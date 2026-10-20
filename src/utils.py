@@ -1,0 +1,135 @@
+"""通用工具函数与数据结构。"""
+from __future__ import annotations
+
+import os
+import random
+from dataclasses import dataclass
+from typing import Any, Optional
+
+import numpy as np
+import torch
+from omegaconf import DictConfig, OmegaConf
+
+
+@dataclass
+class PlaceHolder:
+    """用于承载多种特征（X/E/y）的轻量容器，支持统一掩码与设备迁移。"""
+
+    X: torch.Tensor
+    E: torch.Tensor
+    y: torch.Tensor
+
+    def type_as(self, x: torch.Tensor) -> "PlaceHolder":
+        return PlaceHolder(
+            X=self.X.type_as(x), E=self.E.type_as(x), y=self.y.type_as(x)
+        )
+
+    def mask(self, node_mask: torch.Tensor, collapse: bool = False) -> "PlaceHolder":
+        x_mask = node_mask.unsqueeze(-1)
+        e_mask1 = x_mask.unsqueeze(2)
+        e_mask2 = x_mask.unsqueeze(1)
+        if collapse:
+            return PlaceHolder(
+                X=torch.argmax(self.X, dim=-1),
+                E=torch.argmax(self.E, dim=-1),
+                y=self.y,
+            )
+        return PlaceHolder(
+            X=self.X * x_mask,
+            E=self.E * e_mask1 * e_mask2,
+            y=self.y,
+        )
+
+
+def load_config(
+    config_dir: str = "configs",
+    config_name: str = "config.yaml",
+    overrides: Optional[list[str]] = None,
+) -> DictConfig:
+    """加载并合并基于 `defaults` 列表拆分的多级 YAML 配置。
+
+    `config.yaml` 中的 `defaults` 形如：``[{dataset: fegdif}, general_default, ...]``，
+    每个条目可指定分组 ``<group>: <name>`` 或裸名称（表示 ``<group>/<name>`` 或根级文件）。
+    """
+    cfg_path = os.path.join(config_dir, config_name)
+    cfg = OmegaConf.load(cfg_path)
+    merged = OmegaConf.create()
+
+    for entry in cfg.get("defaults", []):
+        if isinstance(entry, DictConfig):
+            group, name = next(iter(entry.items()))
+            sub_path = os.path.join(config_dir, group, f"{name}.yaml")
+            sub = OmegaConf.load(sub_path)
+            merged = OmegaConf.merge(merged, {group: sub})
+        elif isinstance(entry, str):
+            if "/" in entry:
+                group, name = entry.split("/", 1)
+                sub_path = os.path.join(config_dir, group, f"{name}.yaml")
+                sub = OmegaConf.load(sub_path)
+                merged = OmegaConf.merge(merged, {group: sub})
+            else:
+                sub_path = os.path.join(config_dir, f"{entry}.yaml")
+                if os.path.exists(sub_path):
+                    sub = OmegaConf.load(sub_path)
+                    merged = OmegaConf.merge(merged, sub)
+                else:
+                    raise FileNotFoundError(f"配置条目 {entry} 未找到对应文件 {sub_path}")
+        else:
+            raise TypeError(f"不支持的 defaults 条目类型: {type(entry)}")
+
+    # 合并根配置中的非 defaults 键
+    for key, value in cfg.items():
+        if key != "defaults":
+            merged[key] = value
+
+    if overrides:
+        merged = OmegaConf.merge(merged, OmegaConf.from_dotlist(overrides))
+    return merged
+
+
+def set_seed(seed: int) -> None:
+    """设置 Python/numpy/torch 的随机种子以保证可复现性。"""
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
+
+
+def get_device(device: str) -> torch.device:
+    """解析配置中的设备名，自动回退到可用的 CUDA/CPU。"""
+    if device == "cuda" and torch.cuda.is_available():
+        return torch.device("cuda")
+    if device == "cuda" and not torch.cuda.is_available():
+        print("[警告] CUDA 不可用，回退到 CPU")
+        return torch.device("cpu")
+    return torch.device(device)
+
+
+def save_checkpoint(
+    model: torch.nn.Module,
+    path: str,
+    optimizer: Optional[torch.optim.Optimizer] = None,
+    epoch: Optional[int] = None,
+) -> None:
+    """保存模型（及可选优化器）检查点。"""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    state: dict[str, Any] = {"model": model.state_dict()}
+    if optimizer is not None:
+        state["optimizer"] = optimizer.state_dict()
+    if epoch is not None:
+        state["epoch"] = epoch
+    torch.save(state, path)
+
+
+def load_checkpoint(
+    model: torch.nn.Module,
+    path: str,
+    optimizer: Optional[torch.optim.Optimizer] = None,
+) -> Optional[int]:
+    """加载检查点到模型，返回记录的 epoch（若存在）。"""
+    state = torch.load(path, map_location="cpu")
+    model.load_state_dict(state["model"])
+    if optimizer is not None and "optimizer" in state:
+        optimizer.load_state_dict(state["optimizer"])
+    return state.get("epoch", None)

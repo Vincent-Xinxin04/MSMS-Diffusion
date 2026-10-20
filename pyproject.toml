@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=61.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "feg-diff"
+version = "0.1.0"
+description = "FEG-Diff: Fragment-Evidence-Guided Discrete Graph Diffusion for Molecular Structure Elucidation from MS/MS"
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = [
+    "torch>=2.0",
+    "rdkit",
+    "numpy",
+    "tqdm",
+    "omegaconf",
+    "pyyaml",
+]
+
+[project.optional-dependencies]
+dev = ["pytest", "black", "isort"]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["src*", "configs*"]
+
+[tool.setuptools.package-data]
+configs = ["*.yaml", "**/*.yaml"]

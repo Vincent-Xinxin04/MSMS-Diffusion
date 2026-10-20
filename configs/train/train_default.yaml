@@ -1,0 +1,8 @@
+# 训练配置
+name: train_default
+batch_size: 32
+num_epochs: 100
+lr: 1e-3
+warmup_steps: 1000
+num_workers: 4
+save_interval: 10

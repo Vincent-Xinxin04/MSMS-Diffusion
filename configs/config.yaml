@@ -1,0 +1,6 @@
+# FEG-Diff 根配置：通过 defaults 组合各子配置
+defaults:
+  - dataset: fegdif
+  - general: general_default
+  - model: model_default
+  - train: train_default

@@ -1,0 +1,27 @@
+# 模型配置
+name: model_default
+
+# 图 Transformer 骨干
+hidden_dim: 256
+num_layers: 6
+num_heads: 8
+dropout: 0.0
+
+# 离散扩散
+timesteps: 500
+noise_schedule: cosine   # cosine | custom
+
+# 双轨拓扑偏置超参数
+lambda0: 1.0             # 引导强度基准 λ0
+gamma: 2.0               # 退火曲率指数 γ (>=1)
+beta_gate: 4.0           # 覆盖度门控陡度 β
+eta_bound: 1.0           # 边界缝合引导强度 η
+
+# 动态峰权重温度
+kappa1: 1.0              # 峰强度温度 κ1
+kappa2: 1.0              # 不确定性抑制温度 κ2
+
+# 联合损失权重
+loss_alpha1: 1.0         # 成对共属损失权重 α1
+loss_alpha2: 1.0         # 碎片内部键损失权重 α2
+loss_alpha3: 1.0         # 边界断裂键损失权重 α3

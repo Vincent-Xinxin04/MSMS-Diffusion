@@ -1,0 +1,5 @@
+# 通用配置
+name: general_default
+seed: 0
+device: cuda
+outdir: outputs

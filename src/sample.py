@@ -1,0 +1,183 @@
+"""FEG-Diff 推理/采样入口：由质谱 S 与分子式 C 生成分子图并导出 SMILES。
+
+仅使用 S 与 C，不访问任何真实拓扑标注。反向马尔可夫受控采样循环：
+    p(a^{t-1}=u | A^t) = Σ_w H^t(u|v,w) · p̂_guided(A^0=w | A^t, S, Ĉ^t)
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import pickle
+
+import numpy as np
+import torch
+
+from src.analysis.rdkit_functions import DEFAULT_ATOM_TYPES, formula_to_X, graph_to_smiles
+from src.diffusion.diffusion_utils import (
+    reverse_posterior_given_clean,
+    sample_edges_from_distribution,
+    sample_from_marginal,
+)
+from src.diffusion.noise_schedule import build_edge_transition
+from src.metrics.molecular_metrics import compute_exact_match, compute_uniqueness, compute_validity
+from src.models.diffusion_model import FEGDiffModel
+from src.utils import get_device, load_checkpoint, load_config, set_seed
+
+
+def load_inference_samples(path: str) -> list[dict]:
+    """加载推理样本：每个样本含 "S" (K,2)、"formula"，可选 "smiles"。"""
+    if path.endswith(".pkl"):
+        with open(path, "rb") as f:
+            samples = pickle.load(f)
+    elif path.endswith(".json"):
+        with open(path, "r", encoding="utf-8") as f:
+            samples = json.load(f)
+    else:
+        raise ValueError("推理样本需为 .pkl 或 .json")
+    return samples
+
+
+def collate_inference(
+    samples: list[dict], atom_types: list[str], device: torch.device
+) -> tuple[dict, list[str]]:
+    """将推理样本填充为批次，返回 (batch, reference_smiles)。"""
+    X_list = []
+    for s in samples:
+        X = formula_to_X(s["formula"], atom_types)
+        if X is None:
+            raise ValueError(f"无法解析分子式: {s['formula']}")
+        X_list.append(X)
+
+    bs = len(samples)
+    max_n = max(X.shape[0] for X in X_list)
+    max_K = max(len(s["S"]) for s in samples)
+    dx = len(atom_types)
+
+    X = torch.zeros(bs, max_n, dx)
+    S = torch.zeros(bs, max_K, 2)
+    node_mask = torch.zeros(bs, max_n, dtype=torch.bool)
+    peak_mask = torch.zeros(bs, max_K, dtype=torch.bool)
+    n_per_sample = []
+
+    for b, s in enumerate(samples):
+        n = X_list[b].shape[0]
+        K = len(s["S"])
+        X[b, :n] = X_list[b]
+        S[b, :K] = torch.as_tensor(s["S"], dtype=torch.float32)
+        node_mask[b, :n] = True
+        peak_mask[b, :K] = True
+        n_per_sample.append(n)
+
+    batch = {
+        "X": X.to(device),
+        "S": S.to(device),
+        "node_mask": node_mask.to(device),
+        "peak_mask": peak_mask.to(device),
+        "n_per_sample": n_per_sample,
+    }
+    ref_smiles = [s.get("smiles") for s in samples]
+    return batch, ref_smiles
+
+
+def sample_molecules(
+    model: FEGDiffModel,
+    schedule,
+    transition,
+    X: torch.Tensor,
+    S: torch.Tensor,
+    peak_mask: torch.Tensor,
+    node_mask: torch.Tensor,
+    cfg,
+) -> torch.Tensor:
+    """反向受控采样，返回干净边 One-hot A^0 (bs, n, n, de)。"""
+    bs, n, _ = X.shape
+    T = int(cfg.model.timesteps)
+    E = sample_from_marginal(model.marginals, n, bs, node_mask, X.device)
+
+    for t_int in range(T, 0, -1):
+        t = torch.full((bs,), t_int / T, device=X.device)
+        out = model(X, E, S, peak_mask, node_mask, t, M_valid=None)
+        p_clean = out["guided_probs"]
+
+        idx = torch.full((bs,), t_int, device=X.device, dtype=torch.long)
+        idx_prev = torch.full((bs,), t_int - 1, device=X.device, dtype=torch.long)
+
+        alpha_bar_t = schedule.get_alpha_bar_int(idx)
+        beta_t = schedule.get_beta_int(idx)
+        Qt = transition.get_Qt(beta_t)
+        Qsb = transition.get_Qt_bar(schedule.get_alpha_bar_int(idx_prev))
+        Qtb = transition.get_Qt_bar(alpha_bar_t)
+
+        p_prev = reverse_posterior_given_clean(p_clean, E, Qt, Qsb, Qtb)
+        E = sample_edges_from_distribution(p_prev, node_mask)
+
+    return E
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--config", type=str, default="configs/config.yaml")
+    parser.add_argument("--checkpoint", type=str, required=True)
+    parser.add_argument("--samples", type=str, required=True, help="推理样本 .pkl/.json")
+    parser.add_argument("--output", type=str, default="outputs/samples.json")
+    parser.add_argument("--device", type=str, default=None)
+    args = parser.parse_args()
+
+    config_dir = os.path.dirname(args.config) or "configs"
+    config_name = os.path.basename(args.config)
+    cfg = load_config(config_dir, config_name)
+    set_seed(int(cfg.general.seed))
+    device = get_device(args.device or str(cfg.general.device))
+
+    atom_types = list(cfg.dataset.atom_types)
+    samples = load_inference_samples(args.samples)
+    batch, ref_smiles = collate_inference(samples, atom_types, device)
+
+    # 以占位边缘分布构造模型，随后由检查点恢复真实 marginal
+    de = int(cfg.dataset.num_bond_types)
+    dummy_m = torch.ones(de) / de
+    model = FEGDiffModel(cfg, dummy_m, device).to(device)
+    load_checkpoint(model, args.checkpoint)
+
+    e_marginals = model.marginals.detach()
+    schedule, transition = build_edge_transition(
+        str(cfg.model.noise_schedule), int(cfg.model.timesteps), e_marginals
+    )
+
+    model.eval()
+    with torch.no_grad():
+        E0 = sample_molecules(
+            model, schedule, transition,
+            batch["X"], batch["S"], batch["peak_mask"], batch["node_mask"], cfg,
+        )
+
+    # 转换为 SMILES
+    gen_smiles = []
+    for b, n in enumerate(batch["n_per_sample"]):
+        smi = graph_to_smiles(batch["X"][b, :n], E0[b, :n, :n], atom_types)
+        gen_smiles.append(smi)
+
+    results = []
+    for i, (smi, ref) in enumerate(zip(gen_smiles, ref_smiles)):
+        results.append({"id": i, "smiles": smi, "reference": ref})
+
+    metrics = {
+        "validity": compute_validity(gen_smiles),
+        "uniqueness": compute_uniqueness(gen_smiles),
+        "exact_match": compute_exact_match(gen_smiles, ref_smiles) if any(ref_smiles) else None,
+    }
+
+    os.makedirs(os.path.dirname(args.output), exist_ok=True)
+    with open(args.output, "w", encoding="utf-8") as f:
+        json.dump({"results": results, "metrics": metrics}, f, ensure_ascii=False, indent=2)
+
+    print("生成结果:")
+    for r in results:
+        print(f"  [{r['id']}] ref={r['reference']} -> gen={r['smiles']}")
+    print("指标:", metrics)
+    print(f"结果已保存至 {args.output}")
+
+
+if __name__ == "__main__":
+    main()

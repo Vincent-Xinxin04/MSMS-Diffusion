@@ -1,0 +1,16 @@
+# FEG-Diff 数据集配置
+name: fegdif
+
+# 预处理数据集目录（含 train/val/test 的分子-质谱对）
+data_path: null
+
+# 化学元素词表（与节点 One-hot 编码顺序一致）
+atom_types: [C, N, O, S, P, F, Cl, Br]
+num_atom_types: 8
+
+# 化学键类别数：0 无键, 1 单键, 2 双键, 3 叁键, 4 芳香键
+num_bond_types: 5
+
+# 谱峰处理
+max_peaks: 64          # 每个质谱保留的峰数上限（按强度排序截断）
+peak_norm: true        # 是否将强度归一化到 [0, 1]
