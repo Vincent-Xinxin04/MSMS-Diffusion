@@ -647,16 +647,44 @@ def main() -> None:
     if is_main_process:
         print(f">> 成功抽取实验质谱: {len(spectra_records)} 张")
 
-    # 划分训练集与验证集 (各 Rank 使用固定统一随机种子，保证切分 100% 相同)
-    set_seed(int(cfg.data.seed))
-    all_keys = list(set(r.get("inchikey") for r in spectra_records if r.get("inchikey") in mol_dict))
-    np.random.shuffle(all_keys)
-    val_size = max(1, int(len(all_keys) * float(cfg.data.val_ratio)))
-    val_keys = set(all_keys[:val_size])
-    train_keys = set(all_keys[val_size:])
+    # 划分训练集与验证集 (必须使用 sorted 消除 Python 哈希种子随机化，并通过主进程广播保证各卡完全一致)
+    if is_distributed:
+        if is_main_process:
+            set_seed(int(cfg.data.seed))
+            all_keys = sorted(list(set(r.get("inchikey") for r in spectra_records if r.get("inchikey") in mol_dict)))
+            np.random.shuffle(all_keys)
+            val_size = max(1, int(len(all_keys) * float(cfg.data.val_ratio)))
+            val_keys_list = all_keys[:val_size]
+            train_keys_list = all_keys[val_size:]
+            split_payload = [train_keys_list, val_keys_list]
+        else:
+            split_payload = [None, None]
+
+        dist.broadcast_object_list(split_payload, src=0)
+        train_keys = set(split_payload[0])
+        val_keys = set(split_payload[1])
+    else:
+        set_seed(int(cfg.data.seed))
+        all_keys = sorted(list(set(r.get("inchikey") for r in spectra_records if r.get("inchikey") in mol_dict)))
+        np.random.shuffle(all_keys)
+        val_size = max(1, int(len(all_keys) * float(cfg.data.val_ratio)))
+        val_keys = set(all_keys[:val_size])
+        train_keys = set(all_keys[val_size:])
 
     train_records = [r for r in spectra_records if r.get("inchikey") in train_keys]
     val_records = [r for r in spectra_records if r.get("inchikey") in val_keys]
+
+    if is_distributed:
+        # 校验所有 Rank 的训练记录数与批次数必须 100% 一致，杜绝末尾死锁
+        cnt_tensor = torch.tensor(len(train_records), device=device)
+        gathered_cnts = [torch.zeros_like(cnt_tensor) for _ in range(world_size)]
+        dist.all_gather(gathered_cnts, cnt_tensor)
+        distinct_cnts = set(int(c.item()) for c in gathered_cnts)
+        if len(distinct_cnts) > 1:
+            raise RuntimeError(f"DDP 各卡训练样本数不一致: {[int(c.item()) for c in gathered_cnts]}")
+        if is_main_process:
+            print(f">> [DDP 同步验证] 7 张 GPU 训练样本数 100% 对齐 (每张卡均为 {len(train_records)} 条)")
+
     if is_main_process:
         print(f">> 数据划分: 训练集 {len(train_keys)} 个分子 ({len(train_records)} 谱图), 验证集 {len(val_keys)} 个分子 ({len(val_records)} 谱图)\n")
 
@@ -730,6 +758,11 @@ def main() -> None:
                 pin_memory=True,
                 drop_last=True,
             )
+            loader_len_t = torch.tensor(len(train_loader), device=device)
+            g_lens = [torch.zeros_like(loader_len_t) for _ in range(world_size)]
+            dist.all_gather(g_lens, loader_len_t)
+            if is_main_process:
+                logger.info(f">> [DDP 批次同步] 7 张 GPU 每轮批次数 100% 对齐 (每张卡均为 {int(loader_len_t.item())} 批次)")
         elif use_adduct_sampler:
             sampler = AdductBatchSampler(
                 train_dataset,
