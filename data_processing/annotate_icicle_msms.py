@@ -2328,7 +2328,8 @@ class SpectrumProcessor:
 
 
 # ===== JSON/JSONL adapter (new code) =====
-DEFAULT_DATA_DIR = Path('/hpc2hdd/home/fye374/SHY/PycharmProjects/MSMS2SMILES/Nist20_dataset/data')
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_DATA_DIR = PROJECT_ROOT / 'data' / 'processed data'
 ANNOTATION_NOTICE = (
     'ICICLE/MAGMa topology candidates matched to MS/MS peaks using exact formula '
     'masses, explicit ion/adduct hypotheses, electron correction, and a '

@@ -230,3 +230,81 @@ $$a_{ij}^T \sim \operatorname{Categorical}(m), \quad \forall 1 \le i < j \le n$$
 推理时延开销            1× (标准扩散)                 > 5× (多轮前向模拟器迭代)   ~ 1.15× (轻量头单步前向)
 ======================================================================================================
 ```
+
+---
+
+## 6. 第一阶段：谱图编码器预训练 (Stage 1: Spectrum Encoder Pre-training)
+
+针对大规模实验配对质谱数据（NIST20 中 102.7 万张实验 MS/MS 谱图与 2.7 万个分子），第一阶段首要训练**谱图编码器 (Spectrum Encoder)**。该阶段不依赖扩散模型，旨在建立从连续质谱信号到离散分子化学子结构空间的特征映射。
+
+```mermaid
+flowchart LR
+    Peaks["实验谱峰: S = {(m_k, I_k)}"] --> Embed["1. 谱峰高频正弦与强度嵌入"]
+    Embed --> TF["2. 谱图 Transformer (自注意力交互)"]
+    TF --> CLS["[CLS] 全局表征 h_global"]
+    TF --> PeakFeat["谱峰局部特征 h_k^S<br/>(保留至扩散阶段)"]
+    CLS --> MLP["3. 指纹预测头 (MLP + Sigmoid)"]
+    MLP --> Loss["4. 目标指纹损失 L_enc (BCE)<br/>与真实指纹 y 计算梯度"]
+```
+
+### 步骤 1：输入数据与监督标签定义
+* **输入谱图 (Input Spectrum)**：
+  $$S = \{(m_k, I_k)\}_{k=1}^K$$
+  * $S$：输入实验串级质谱；
+  * $K$：选取的特征峰数量（若不足则补零掩码，若超出按丰度排序截断）；
+  * $m_k \in \mathbb{R}^+$：第 $k$ 个峰的质荷比（$m/z$）；
+  * $I_k \in [0, 1]$：第 $k$ 个峰的归一化相对丰度。
+* **监督指纹标签 (Ground-Truth Fingerprint)**：
+  根据配对分子的规范 SMILES 计算 Morgan 结构指纹（ECFP4，半径为 2）：
+  $$y \in \{0, 1\}^{d_y}$$
+  * $y$：分子结构指纹的真实二元向量；
+  * $d_y = 2048$：结构指纹向量的位宽（Bit dimension）。
+
+### 步骤 2：谱峰多模态连续嵌入
+对每个离散谱峰 $(m_k, I_k)$，融合高频物理位置编码与非线性丰度投影：
+$$e_k = \mathbf{W}_e \left[ \text{PE}(m_k) \,\|\, \operatorname{MLP}_I(\sqrt{I_k}) \right]$$
+* $e_k \in \mathbb{R}^d$：第 $k$ 个谱峰的输入稠密嵌入向量；
+* $d$：模型隐藏层特征维度；
+* $\text{PE}(m_k) \in \mathbb{R}^{d/2}$：基于正弦与余弦函数的高频质量位置编码；
+* $\operatorname{MLP}_I(\cdot)$：对平方根丰度进行非线性缩放的单层多层感知机；
+* $\mathbf{W}_e \in \mathbb{R}^{d \times d}$：线性融合投影矩阵；
+* $[ \cdot \,\|\, \cdot ]$：特征拼接操作。
+
+并在谱峰序列首位拼接一个可学习的全局总结标记：
+$$E = [e_{\text{cls}}, e_1, e_2, \dots, e_K] \in \mathbb{R}^{(K+1) \times d}$$
+* $e_{\text{cls}} \in \mathbb{R}^d$：可学习的 `[CLS]` 分类标记向量。
+
+### 步骤 3：谱图自注意力特征提取
+通过多层 Transformer 编码器建立碎片峰间的全解离关系（捕捉母离子与碎片峰、碎片峰之间的中性丢失质量关联）：
+$$H = \operatorname{TransformerEncoder}(E)$$
+$$h_{\text{global}} = H_0 \in \mathbb{R}^d, \quad h_k^S = H_k \in \mathbb{R}^d \quad (1 \le k \le K)$$
+* $H \in \mathbb{R}^{(K+1) \times d}$：Transformer 输出的上下文特征矩阵；
+* $h_{\text{global}} \in \mathbb{R}^d$：聚合全谱图宏观信息的全局表征向量；
+* $h_k^S \in \mathbb{R}^d$：第 $k$ 个局部峰的稠密上下文表征向量（冻结或作为后续扩散引导模块的特征输入）。
+
+### 步骤 4：分子结构指纹概率预测
+将全局表征 $h_{\text{global}}$ 投射至分子子结构指纹空间：
+$$\hat{y} = \sigma\left( \mathbf{W}_2 \operatorname{GELU}(\mathbf{W}_1 h_{\text{global}} + \mathbf{b}_1) + \mathbf{b}_2 \right)$$
+* $\hat{y} \in (0, 1)^{d_y}$：编码器对目标分子各子结构片段存在性的预测概率向量；
+* $\mathbf{W}_1 \in \mathbb{R}^{d_{\text{ff}} \times d}, \mathbf{b}_1 \in \mathbb{R}^{d_{\text{ff}}}$：预测头第一层前馈权重与偏置；
+* $\mathbf{W}_2 \in \mathbb{R}^{d_y \times d_{\text{ff}}}, \mathbf{b}_2 \in \mathbb{R}^{d_y}$：输出层权重与偏置；
+* $\sigma(\cdot)$：逐元素 Sigmoid 激活函数；
+* $\operatorname{GELU}(\cdot)$：高斯误差线性单元激活函数。
+
+### 步骤 5：训练损失函数与优化目标
+采用多标签二元交叉熵损失函数（BCE Loss）监督编码器参数 $\psi$：
+$$\mathcal{L}_{\text{enc}}(\psi) = -\frac{1}{d_y} \sum_{d=1}^{d_y} \left[ y_d \log \hat{y}_d + (1 - y_d) \log (1 - \hat{y}_d) \right]$$
+* $\mathcal{L}_{\text{enc}}(\psi)$：谱图编码器在单张质谱上的标量训练损失；
+* $\psi$：编码器全部可学习参数集合（含嵌入层、Transformer 与预测头）；
+* $y_d \in \{0, 1\}$：第 $d$ 个分子结构指纹位点的真实二元标签；
+* $\hat{y}_d \in (0, 1)$：模型对第 $d$ 个位点的预测置信概率。
+
+### 步骤 6：预训练质量评估准则
+在验证集上采用化学结构通用相似度指标评价编码器表征质量：
+1. **宏观 Tanimoto / Jaccard 相似度**（阈值 $\tau = 0.5$ 二值化）：
+   $$\operatorname{Tanimoto}(\hat{y}, y) = \frac{\sum_{d=1}^{d_y} \mathbb{I}[\hat{y}_d > \tau \land y_d = 1]}{\sum_{d=1}^{d_y} \mathbb{I}[\hat{y}_d > \tau \lor y_d = 1]}$$
+   * $\mathbb{I}[\cdot]$：指示函数；Tanimoto 分数达到 $0.70 \sim 0.85$ 表明编码器已具备优异的质谱拓扑解析能力。
+2. **余弦相似度 (Cosine Similarity)**：
+   $$\operatorname{Cosine}(\hat{y}, y) = \frac{\hat{y}^\top y}{\|\hat{y}\|_2 \|y\|_2}$$
+   * 衡量连续预测概率向量与真实分子指纹向量的方向对齐程度。
+

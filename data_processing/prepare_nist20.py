@@ -33,11 +33,17 @@ except ImportError as exc:
 # 默认路径
 # =============================================================================
 
-DEFAULT_MSP = "./NIST20_export/hr_msms_nist.MSP"
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
-DEFAULT_STRUCTURE_ROOT = "./NIST20_export"
+DEFAULT_MSP = str(
+    PROJECT_ROOT / "data" / "raw data" / "NIST20 Data" / "hr_msms_nist.MSP"
+)
 
-DEFAULT_OUTPUT = "./data"
+DEFAULT_STRUCTURE_ROOT = str(
+    PROJECT_ROOT / "data" / "raw data" / "NIST20 Data"
+)
+
+DEFAULT_OUTPUT = str(PROJECT_ROOT / "data" / "processed data")
 
 MAX_OPEN_SUBSET_FILES = 64
 ASSUME_BARE_NUMERIC_COLLISION_ENERGY_IS_EV = True
@@ -801,19 +807,21 @@ def iter_molecules_from_file(
         Chem.Mol | None,
         str,
         dict[str, Any] | None,
+        int,
     ]
 ]:
     """
     返回：
         mol,
         source,
-        error_info
+        error_info,
+        current_bytes
 
     正常：
-        (mol, source, None)
+        (mol, source, None, current_bytes)
 
     失败：
-        (None, source, error_info)
+        (None, source, error_info, current_bytes)
 
     RDKit 的读取日志在这里局部屏蔽。
     真正失败的记录会通过 error_info 返回。
@@ -825,9 +833,9 @@ def iter_molecules_from_file(
         ".sd",
     }:
         try:
-            with rdBase.BlockLogs():
-                supplier = Chem.SDMolSupplier(
-                    str(path),
+            with path.open("rb") as f, rdBase.BlockLogs():
+                supplier = Chem.ForwardSDMolSupplier(
+                    f,
                     removeHs=False,
                     sanitize=True,
                 )
@@ -839,6 +847,7 @@ def iter_molecules_from_file(
                     source = (
                         f"{path}#{idx}"
                     )
+                    pos = f.tell()
 
                     if mol is None:
                         yield (
@@ -850,6 +859,7 @@ def iter_molecules_from_file(
                                 "file_type": suffix,
                                 "record_index": idx,
                             },
+                            pos,
                         )
                         continue
 
@@ -857,6 +867,7 @@ def iter_molecules_from_file(
                         mol,
                         source,
                         None,
+                        pos,
                     )
 
         except Exception as exc:
@@ -870,9 +881,11 @@ def iter_molecules_from_file(
                     "exception_type": type(exc).__name__,
                     "exception": str(exc),
                 },
+                path.stat().st_size,
             )
 
     elif suffix == ".mol":
+        file_sz = path.stat().st_size
         try:
             with rdBase.BlockLogs():
                 mol = Chem.MolFromMolFile(
@@ -890,12 +903,14 @@ def iter_molecules_from_file(
                         "error_code": "rdkit_mol_none",
                         "file_type": suffix,
                     },
+                    file_sz,
                 )
             else:
                 yield (
                     mol,
                     str(path),
                     None,
+                    file_sz,
                 )
 
         except Exception as exc:
@@ -909,9 +924,11 @@ def iter_molecules_from_file(
                     "exception_type": type(exc).__name__,
                     "exception": str(exc),
                 },
+                file_sz,
             )
 
     elif suffix == ".mol2":
+        file_sz = path.stat().st_size
         try:
             with rdBase.BlockLogs():
                 mol = Chem.MolFromMol2File(
@@ -929,12 +946,14 @@ def iter_molecules_from_file(
                         "error_code": "rdkit_mol2_none",
                         "file_type": suffix,
                     },
+                    file_sz,
                 )
             else:
                 yield (
                     mol,
                     str(path),
                     None,
+                    file_sz,
                 )
 
         except Exception as exc:
@@ -948,6 +967,7 @@ def iter_molecules_from_file(
                     "exception_type": type(exc).__name__,
                     "exception": str(exc),
                 },
+                file_sz,
             )
 
 
@@ -988,33 +1008,57 @@ def build_structure_index(
         exist_ok=True,
     )
 
-    # 重建结构索引时，同步重建错误日志。
-    if error_path.exists():
-        error_path.unlink()
+    total_bytes = sum(p.stat().st_size for p in files)
+
+    tmp_index_path = index_path.with_suffix(".jsonl.tmp")
+    tmp_error_path = error_path.with_suffix(".jsonl.tmp")
+
+    if tmp_index_path.exists():
+        tmp_index_path.unlink()
+    if tmp_error_path.exists():
+        tmp_error_path.unlink()
 
     with (
-        index_path.open(
+        tmp_index_path.open(
             "w",
             encoding="utf-8",
         ) as out,
-        error_path.open(
+        tmp_error_path.open(
             "w",
             encoding="utf-8",
         ) as error_out,
-    ):
-        for path in tqdm(
-            files,
+        tqdm(
+            total=total_bytes,
             desc="[1/2] Index local structures",
-            unit="file",
+            unit="B",
+            unit_scale=True,
+            unit_divisor=1024,
             dynamic_ncols=True,
-        ):
+            mininterval=0.25,
+        ) as pbar,
+    ):
+        total_mols = 0
+        for path in files:
+            file_size = path.stat().st_size
+            last_file_pos = 0
+
             for (
                 mol,
                 source,
                 read_error,
+                cur_pos,
             ) in iter_molecules_from_file(
                 path
             ):
+                total_mols += 1
+                if cur_pos > last_file_pos:
+                    pbar.update(cur_pos - last_file_pos)
+                    last_file_pos = cur_pos
+
+                pbar.set_postfix_str(
+                    f"{total_mols:,} mols | {valid:,} valid | {invalid_structure:,} skipped",
+                    refresh=False,
+                )
                 # ---------------------------------------------------------
                 # 1. 结构文件读取失败
                 # ---------------------------------------------------------
@@ -1227,6 +1271,13 @@ def build_structure_index(
                     )
                     + "\n"
                 )
+
+    if error_path.exists():
+        error_path.unlink()
+    if index_path.exists():
+        index_path.unlink()
+    tmp_error_path.replace(error_path)
+    tmp_index_path.replace(index_path)
 
     print()
     print("Local structure index:")
