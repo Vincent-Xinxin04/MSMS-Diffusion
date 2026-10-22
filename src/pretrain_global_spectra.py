@@ -37,6 +37,9 @@ import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+import torch.distributed as dist
+from torch.nn.parallel import DistributedDataParallel as DDP
+from torch.utils.data.distributed import DistributedSampler
 from omegaconf import OmegaConf
 from torch.utils.data import DataLoader
 from tqdm import tqdm
@@ -374,9 +377,13 @@ class ExperimentLogger:
     2. 将每轮 (Epoch) 损失与 15+ 维细粒度验证指标记录至 metrics_history.csv；
     3. 保留最优指标并保存 eval_metrics.json。
     """
-    def __init__(self, output_dir: str, mode_title: str):
+    def __init__(self, output_dir: str, mode_title: str, is_main: bool = True):
         self.output_dir = output_dir
         self.mode_title = mode_title
+        self.is_main = is_main
+        if not self.is_main:
+            return
+
         os.makedirs(output_dir, exist_ok=True)
         self.log_file = os.path.join(output_dir, "train.log")
         self.csv_file = os.path.join(output_dir, "metrics_history.csv")
@@ -391,6 +398,8 @@ class ExperimentLogger:
 
     def info(self, msg: str, echo_console: bool = True) -> None:
         """输出并持久化日志行"""
+        if not self.is_main:
+            return
         if echo_console:
             print(msg)
         timestamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -399,6 +408,8 @@ class ExperimentLogger:
 
     def log_epoch_csv(self, epoch: int, train_loss: float, metrics: dict[str, float]) -> None:
         """记录每轮指标到 metrics_history.csv"""
+        if not self.is_main:
+            return
         row = {
             "epoch": epoch,
             "train_loss": round(train_loss, 4),
@@ -460,7 +471,6 @@ def main() -> None:
     elif args.use_subsets:
         cfg.data.spectra_file = None
     elif args.debug and not args.all_spectra:
-        # debug 模式未显式指定全量时，默认走子集抽样避免读取 10.7GB 大文件
         cfg.data.spectra_file = None
 
     if args.batch_size is not None:
@@ -484,10 +494,30 @@ def main() -> None:
     else:
         modes_to_run = [3, 1, 2, 4]
 
+    # 分布式 DDP 环境检测与初始化 (支持 torchrun 多卡数据并行与单卡透明兼容)
+    is_distributed = "WORLD_SIZE" in os.environ and int(os.environ["WORLD_SIZE"]) > 1
+    if is_distributed:
+        rank = int(os.environ["RANK"])
+        local_rank = int(os.environ["LOCAL_RANK"])
+        world_size = int(os.environ["WORLD_SIZE"])
+        torch.cuda.set_device(local_rank)
+        dist.init_process_group(backend="nccl")
+        device = torch.device(f"cuda:{local_rank}")
+    else:
+        rank = 0
+        local_rank = 0
+        world_size = 1
+        device = get_device(str(cfg.train.device))
+    is_main_process = (rank == 0)
+
+    # 保证分布式所有进程共享完全一致的实验批次时间戳
     session_timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+    if is_distributed:
+        ts_list = [session_timestamp]
+        dist.broadcast_object_list(ts_list, src=0)
+        session_timestamp = ts_list[0]
+
     exp_tag = args.exp_name if args.exp_name else ("debug" if args.debug else "exp")
-    device = get_device(str(cfg.train.device))
-    set_seed(int(cfg.data.seed))
 
     mode_descs = {
         3: "【基线模式 3】常规谱图编码器 vs 常规分子编码器 (Base Spec + Base Mol - 双基线)",
@@ -496,12 +526,13 @@ def main() -> None:
         4: "【完整方案 4】我们的谱图编码器 vs 我们的分子编码器 (Our Spec + Our Mol - 完整双塔)",
     }
 
-    print(f"\n{'=' * 85}")
-    print(f"🚀 [全局谱表征预训练流水线启动]")
-    print(f"   - 待执行模式序列: {modes_to_run}")
-    print(f"   - 运行计算设备: {device}")
-    print(f"   - 批次时间戳标识: {session_timestamp}")
-    print(f"{'=' * 85}\n")
+    if is_main_process:
+        print(f"\n{'=' * 85}")
+        print(f"🚀 [全局谱表征预训练流水线启动]")
+        print(f"   - 待执行模式序列: {modes_to_run}")
+        print(f"   - 运行计算模式: {'DDP 分布式数据并行 (共 ' + str(world_size) + ' 张 GPU 并行加速)' if is_distributed else '单卡模式 (' + str(device) + ')'}")
+        print(f"   - 批次时间戳标识: {session_timestamp}")
+        print(f"{'=' * 85}\n")
 
     # 2. 一次性加载数据集 (在内存中复用，极大避免重复读取大文件造成 I/O 浪费)
     data_root = str(cfg.data.data_root)
@@ -513,25 +544,31 @@ def main() -> None:
     else:
         max_records = cfg.data.get("max_records")
 
-    print(f">> 正在加载规范分子结构库 (molecule_structures.jsonl)...")
+    if is_main_process:
+        print(f">> 正在加载规范分子结构库 (molecule_structures.jsonl)...")
     mol_dict = load_molecule_index(os.path.join(data_root, "molecule_structures.jsonl"))
-    print(f">> 成功解析分子结构库: {len(mol_dict)} 个规范分子")
+    if is_main_process:
+        print(f">> 成功解析分子结构库: {len(mol_dict)} 个规范分子")
 
     spectra_file = cfg.data.get("spectra_file", None)
     if spectra_file and os.path.exists(os.path.join(data_root, spectra_file)):
         full_spec_path = os.path.join(data_root, spectra_file)
-        print(f">> [数据源: 全量单文件] 正在加载: {full_spec_path} ...")
+        if is_main_process:
+            print(f">> [数据源: 全量单文件] 正在加载: {full_spec_path} ...")
         spectra_records = load_spectra_from_file(full_spec_path, max_records=max_records)
     else:
-        print(f">> [数据源: 核心子集抽样] 正在从 {data_root} 加载前 {top_k} 个核心加合-能量子集...")
+        if is_main_process:
+            print(f">> [数据源: 核心子集抽样] 正在从 {data_root} 加载前 {top_k} 个核心加合-能量子集...")
         spectra_records = load_spectra_from_subsets(
             data_root=data_root,
             top_k_subsets=top_k,
             max_records=max_records,
         )
-    print(f">> 成功抽取实验质谱: {len(spectra_records)} 张")
+    if is_main_process:
+        print(f">> 成功抽取实验质谱: {len(spectra_records)} 张")
 
-    # 划分训练集与验证集 (严格按分子结构切分，保证所有消融模式评测基准 100% 一致)
+    # 划分训练集与验证集 (各 Rank 使用固定统一随机种子，保证切分 100% 相同)
+    set_seed(int(cfg.data.seed))
     all_keys = list(set(r.get("inchikey") for r in spectra_records if r.get("inchikey") in mol_dict))
     np.random.shuffle(all_keys)
     val_size = max(1, int(len(all_keys) * float(cfg.data.val_ratio)))
@@ -540,7 +577,8 @@ def main() -> None:
 
     train_records = [r for r in spectra_records if r.get("inchikey") in train_keys]
     val_records = [r for r in spectra_records if r.get("inchikey") in val_keys]
-    print(f">> 数据划分: 训练集 {len(train_keys)} 个分子 ({len(train_records)} 谱图), 验证集 {len(val_keys)} 个分子 ({len(val_records)} 谱图)\n")
+    if is_main_process:
+        print(f">> 数据划分: 训练集 {len(train_keys)} 个分子 ({len(train_records)} 谱图), 验证集 {len(val_keys)} 个分子 ({len(val_records)} 谱图)\n")
 
     train_dataset = PretrainSpectraDataset(
         spectra_records=train_records,
@@ -584,17 +622,37 @@ def main() -> None:
             folder_name = f"{exp_type}_{session_timestamp}"
 
         output_dir = os.path.join(str(cfg.output.checkpoint_dir), folder_name)
-        logger = ExperimentLogger(output_dir, mode_title)
+        logger = ExperimentLogger(output_dir, mode_title, is_main=is_main_process)
 
-        logger.info(f"\n{'#' * 85}")
-        logger.info(f"# [{idx}/{len(modes_to_run)}] 启动实验: {mode_title}")
-        logger.info(f"# 实验类型标识: {exp_type}")
-        logger.info(f"# 归档目录: {output_dir}")
-        logger.info(f"{'#' * 85}")
+        if is_main_process:
+            logger.info(f"\n{'#' * 85}")
+            logger.info(f"# [{idx}/{len(modes_to_run)}] 启动实验: {mode_title}")
+            logger.info(f"# 实验类型标识: {exp_type}")
+            logger.info(f"# 归档目录: {output_dir}")
+            if is_distributed:
+                logger.info(f"# 分布式加速: 启用 DDP (当前共 {world_size} 张 GPU)")
+            logger.info(f"{'#' * 85}")
 
         set_seed(int(cfg.data.seed) + ablation_mode)
 
-        if use_adduct_sampler:
+        if is_distributed:
+            train_sampler = DistributedSampler(
+                train_dataset,
+                num_replicas=world_size,
+                rank=rank,
+                shuffle=True,
+                drop_last=True,
+            )
+            train_loader = DataLoader(
+                train_dataset,
+                batch_size=batch_size,
+                sampler=train_sampler,
+                collate_fn=pretrain_collate_fn,
+                num_workers=2,
+                pin_memory=True,
+                drop_last=True,
+            )
+        elif use_adduct_sampler:
             sampler = AdductBatchSampler(
                 train_dataset,
                 batch_size=batch_size,
@@ -623,7 +681,8 @@ def main() -> None:
             drop_last=False,
         )
 
-        logger.info(f">> 初始化 PretrainSpectraDualTower (消融模式: {ablation_mode})...")
+        if is_main_process:
+            logger.info(f">> 初始化 PretrainSpectraDualTower (消融模式: {ablation_mode})...")
         model = PretrainSpectraDualTower(
             hidden_dim=int(cfg.model.hidden_dim),
             num_layers=int(cfg.model.num_layers),
@@ -633,8 +692,18 @@ def main() -> None:
             ablation_mode=ablation_mode,
         ).to(device)
 
-        total_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
-        logger.info(f">> 可训练参数总量: {total_params:,} ({total_params / 1e6:.2f} M)")
+        if is_distributed:
+            model = DDP(
+                model,
+                device_ids=[local_rank],
+                output_device=local_rank,
+                find_unused_parameters=True,
+            )
+
+        raw_model = model.module if hasattr(model, "module") else model
+        total_params = sum(p.numel() for p in raw_model.parameters() if p.requires_grad)
+        if is_main_process:
+            logger.info(f">> 可训练参数总量: {total_params:,} ({total_params / 1e6:.2f} M)")
 
         optimizer = torch.optim.AdamW(
             model.parameters(),
@@ -655,9 +724,12 @@ def main() -> None:
 
         # 当前消融模式的 Epoch 训练循环
         for epoch in range(1, max_epochs + 1):
+            if is_distributed:
+                train_sampler.set_epoch(epoch)
+
             model.train()
             train_losses: list[float] = []
-            pbar = tqdm(train_loader, desc=f"[Mode {ablation_mode}] Epoch {epoch:02d}/{max_epochs:02d}")
+            pbar = tqdm(train_loader, desc=f"[{ablation_mode}] Epoch {epoch:02d}/{max_epochs:02d}") if is_main_process else train_loader
 
             for batch in pbar:
                 batch_gpu = {
@@ -691,62 +763,70 @@ def main() -> None:
 
                 train_losses.append(total_loss.item())
 
-                pbar.set_postfix({
-                    "loss": f"{total_loss.item():.3f}",
-                    "clip": f"{losses.get('loss_clip', torch.tensor(0.0)).item():.3f}",
-                    "cross": f"{losses.get('loss_cross_cond', torch.tensor(0.0)).item():.3f}",
-                    "ad_sup": f"{losses.get('loss_adduct_supcon', torch.tensor(0.0)).item():.3f}",
-                    "fp_soft": f"{losses.get('loss_fp_soft', torch.tensor(0.0)).item():.3f}",
-                })
+                if is_main_process and hasattr(pbar, "set_postfix"):
+                    pbar.set_postfix({
+                        "loss": f"{total_loss.item():.3f}",
+                        "clip": f"{losses.get('loss_clip', torch.tensor(0.0)).item():.3f}",
+                        "cross": f"{losses.get('loss_cross_cond', torch.tensor(0.0)).item():.3f}",
+                        "ad_sup": f"{losses.get('loss_adduct_supcon', torch.tensor(0.0)).item():.3f}",
+                        "fp_soft": f"{losses.get('loss_fp_soft', torch.tensor(0.0)).item():.3f}",
+                    })
 
             scheduler.step()
             avg_train_loss = float(np.mean(train_losses))
 
-            val_metrics = evaluate(model, val_loader, device, loss_weights)
-            logger.info(f"\n[Epoch {epoch:02d}/{max_epochs:02d} 评测报告 ({mode_title})]")
-            logger.info(f"  - 总损失: Train={avg_train_loss:.4f} | Val={val_metrics['val_loss']:.4f}")
-            logger.info(f"  - [步骤 2 检索] S->M R@1={val_metrics.get('recall_s2m@1', 0.0):.2f}% | R@5={val_metrics.get('recall_s2m@5', 0.0):.2f}% | MRR={val_metrics.get('mrr_s2m', 0.0):.4f} | M->S R@1={val_metrics.get('recall_m2s@1', 0.0):.2f}%")
-            logger.info(f"  - [步骤 3 跨能量] 同分子跨能量 Top-1={val_metrics.get('cross_energy_top1', 0.0):.2f}%")
-            logger.info(f"  - [步骤 4 同加合] 聚类比率={val_metrics.get('adduct_cluster_ratio', 0.0):.2f} | kNN准确率={val_metrics.get('adduct_knn_acc', 0.0):.2f}%")
-            logger.info(f"  - [步骤 5 指纹对齐] Spearman={val_metrics.get('fp_align_spearman', 0.0):.4f} | 对齐MAE={val_metrics.get('fp_align_mae', 0.0):.4f}")
-            logger.info(f"  - [辅助物理任务] 加合分类={val_metrics['acc_adduct']:.2f}% | 能量等级={val_metrics['acc_energy_regime']:.2f}% | 质量MAE={val_metrics['mae_exact_mass_da']:.2f} Da")
+            # 验证集评估在主进程统一计算，防止多卡竞争显存与死锁
+            raw_model = model.module if hasattr(model, "module") else model
+            if is_main_process:
+                val_metrics = evaluate(raw_model, val_loader, device, loss_weights)
+                logger.info(f"\n[Epoch {epoch:02d}/{max_epochs:02d} 评测报告 ({mode_title})]")
+                logger.info(f"  - 总损失: Train={avg_train_loss:.4f} | Val={val_metrics['val_loss']:.4f}")
+                logger.info(f"  - [步骤 2 检索] S->M R@1={val_metrics.get('recall_s2m@1', 0.0):.2f}% | R@5={val_metrics.get('recall_s2m@5', 0.0):.2f}% | MRR={val_metrics.get('mrr_s2m', 0.0):.4f} | M->S R@1={val_metrics.get('recall_m2s@1', 0.0):.2f}%")
+                logger.info(f"  - [步骤 3 跨能量] 同分子跨能量 Top-1={val_metrics.get('cross_energy_top1', 0.0):.2f}%")
+                logger.info(f"  - [步骤 4 同加合] 聚类比率={val_metrics.get('adduct_cluster_ratio', 0.0):.2f} | kNN准确率={val_metrics.get('adduct_knn_acc', 0.0):.2f}%")
+                logger.info(f"  - [步骤 5 指纹对齐] Spearman={val_metrics.get('fp_align_spearman', 0.0):.4f} | 对齐MAE={val_metrics.get('fp_align_mae', 0.0):.4f}")
+                logger.info(f"  - [辅助物理任务] 加合分类={val_metrics['acc_adduct']:.2f}% | 能量等级={val_metrics['acc_energy_regime']:.2f}% | 质量MAE={val_metrics['mae_exact_mass_da']:.2f} Da")
 
-            logger.log_epoch_csv(epoch, avg_train_loss, val_metrics)
+                logger.log_epoch_csv(epoch, avg_train_loss, val_metrics)
 
-            metrics_file = os.path.join(output_dir, "eval_metrics.json")
-            with open(metrics_file, "w", encoding="utf-8") as f:
-                json.dump({
-                    "experiment_type": exp_type,
-                    "ablation_mode": ablation_mode,
-                    "mode_title": mode_title,
-                    "epoch": epoch,
-                    "metrics": val_metrics,
-                }, f, indent=2, ensure_ascii=False)
+                metrics_file = os.path.join(output_dir, "eval_metrics.json")
+                with open(metrics_file, "w", encoding="utf-8") as f:
+                    json.dump({
+                        "experiment_type": exp_type,
+                        "ablation_mode": ablation_mode,
+                        "mode_title": mode_title,
+                        "epoch": epoch,
+                        "metrics": val_metrics,
+                    }, f, indent=2, ensure_ascii=False)
 
-            curr_loss = val_metrics["val_loss"]
-            if curr_loss < best_val_loss:
-                best_val_loss = curr_loss
+                curr_loss = val_metrics["val_loss"]
+                if curr_loss < best_val_loss:
+                    best_val_loss = curr_loss
 
-                dual_tower_path = os.path.join(output_dir, "best_pretrain_dual_tower.pt")
-                torch.save({
-                    "epoch": epoch,
-                    "ablation_mode": ablation_mode,
-                    "model_state_dict": model.state_dict(),
-                    "val_metrics": val_metrics,
-                }, dual_tower_path)
+                    dual_tower_path = os.path.join(output_dir, "best_pretrain_dual_tower.pt")
+                    torch.save({
+                        "epoch": epoch,
+                        "ablation_mode": ablation_mode,
+                        "model_state_dict": raw_model.state_dict(),
+                        "val_metrics": val_metrics,
+                    }, dual_tower_path)
 
-                spectra_encoder_path = os.path.join(output_dir, "best_global_spectra_encoder.pt")
-                torch.save({
-                    "epoch": epoch,
-                    "ablation_mode": ablation_mode,
-                    "spectra_encoder_state_dict": model.spectra_encoder.state_dict(),
-                    "val_metrics": val_metrics,
-                    "hidden_dim": model.hidden_dim,
-                }, spectra_encoder_path)
+                    spectra_encoder_path = os.path.join(output_dir, "best_global_spectra_encoder.pt")
+                    torch.save({
+                        "epoch": epoch,
+                        "ablation_mode": ablation_mode,
+                        "spectra_encoder_state_dict": raw_model.spectra_encoder.state_dict(),
+                        "val_metrics": val_metrics,
+                        "hidden_dim": raw_model.hidden_dim,
+                    }, spectra_encoder_path)
 
-        logger.info(f"\n================== 预训练完成: {mode_title} =================")
-        logger.info(f">> 最优评测指标已归档: {metrics_file}")
-        completed_folders.append(folder_name)
+            if is_distributed:
+                dist.barrier()
+
+        if is_main_process:
+            logger.info(f"\n================== 预训练完成: {mode_title} =================")
+            logger.info(f">> 最优评测指标已归档: {metrics_file}")
+            completed_folders.append(folder_name)
 
         # 释放显存与对象
         del model, optimizer, scheduler, train_loader, val_loader
@@ -754,21 +834,29 @@ def main() -> None:
             torch.cuda.empty_cache()
         gc.collect()
 
-    # 4. 全部模式执行完成后，自动进行综合消融对比并打印学术三线表
-    print(f"\n{'=' * 85}")
-    print(f"🎉 全部预训练与消融模式执行完毕 (共完成 {len(completed_folders)} 个模式)！")
-    print(f"{'=' * 85}")
+        if is_distributed:
+            dist.barrier()
 
-    try:
-        from src.analysis.evaluate_ablations import load_ablation_results, print_markdown_report
-        summary_md = os.path.join(str(cfg.output.checkpoint_dir), f"ablation_summary_{exp_tag}_{session_timestamp}.md")
-        df_summary = load_ablation_results(
-            base_dir=str(cfg.output.checkpoint_dir),
-            folders=completed_folders,
-        )
-        print_markdown_report(df_summary, output_md=summary_md)
-    except Exception as e:
-        print(f">> 综合报表生成提示: {e}")
+    # 4. 全部模式执行完成后，自动进行综合消融对比并打印学术三线表 (仅 Rank 0 执行)
+    if is_main_process:
+        print(f"\n{'=' * 85}")
+        print(f"🎉 全部预训练与消融模式执行完毕 (共完成 {len(completed_folders)} 个模式)！")
+        print(f"{'=' * 85}")
+
+        try:
+            from src.analysis.evaluate_ablations import load_ablation_results, print_markdown_report
+            summary_md = os.path.join(str(cfg.output.checkpoint_dir), f"ablation_summary_{exp_tag}_{session_timestamp}.md")
+            df_summary = load_ablation_results(
+                base_dir=str(cfg.output.checkpoint_dir),
+                folders=completed_folders,
+            )
+            print_markdown_report(df_summary, output_md=summary_md)
+        except Exception as e:
+            print(f">> 综合报表生成提示: {e}")
+
+    if is_distributed:
+        dist.barrier()
+        dist.destroy_process_group()
 
 
 if __name__ == "__main__":
