@@ -465,7 +465,7 @@ def main() -> None:
     parser.add_argument("--use-subsets", action="store_true", help="强制从 80 个核心子集加载 (用于小数据量快速测试)")
     parser.add_argument("--max-records", type=int, default=None, help="最大抽样加载谱图记录数 (用于快速小规模测试)")
     parser.add_argument("--exp-name", type=str, default=None, help="自定义小实验名称 (创建专属子文件夹并输出独立日志)")
-    parser.add_argument("--save-every-epoch", type=int, default=None, help="每隔多少轮保存一次模型检查点与细粒度评测 (默认 1，即每轮均保存)")
+    parser.add_argument("--save-every-epoch", type=int, default=None, help="每隔多少轮保存一次模型检查点与细粒度评测 (默认 2，即每隔 2 轮保存)")
     parser.add_argument("--num-layers", type=int, default=None, help="覆盖谱图 Transformer 的网络层数 (默认读取 config: 4)")
     parser.add_argument("--all-ablations", action="store_true", help="一键全量消融 (4 组架构组件消融 + Mode 4 深度消融)")
     parser.add_argument("--depth-ablation", action="store_true", help="仅执行谱图 Transformer 深度消融实验 (在 Mode 4 完整双塔上顺序测试不同层数)")
@@ -697,10 +697,13 @@ def main() -> None:
         output_dir = os.path.join(str(cfg.output.checkpoint_dir), folder_name)
         logger = ExperimentLogger(output_dir, mode_title, is_main=is_main_process)
 
+        spec_arch_desc = f"Transformer ({exp_layers} 层)" if ablation_mode in (1, 4) else "常规基线 MLP (无 Transformer)"
+        mol_arch_desc = "双指纹融合深度编码器 (ECFP4+MACCS)" if ablation_mode in (2, 4) else "常规基线 MLP (纯 ECFP4)"
+
         if is_main_process:
             logger.info(f"\n{'#' * 85}")
             logger.info(f"# [{idx}/{len(experiments)}] 启动实验: {mode_title}")
-            logger.info(f"# 实验类型标识: {exp_type} | 谱图 Transformer 层数: {exp_layers}")
+            logger.info(f"# 实验标识: {exp_type} | 谱图: {spec_arch_desc} | 分子: {mol_arch_desc}")
             logger.info(f"# 归档目录: {output_dir}")
             if is_distributed:
                 logger.info(f"# 分布式加速: 启用 DDP (当前共 {world_size} 张 GPU)")
@@ -755,7 +758,7 @@ def main() -> None:
         )
 
         if is_main_process:
-            logger.info(f">> 初始化 PretrainSpectraDualTower (模式: {ablation_mode}, 深度: {exp_layers} 层)...")
+            logger.info(f">> 初始化 PretrainSpectraDualTower (模式: {ablation_mode}, 谱图架构: {spec_arch_desc})...")
         model = PretrainSpectraDualTower(
             hidden_dim=int(cfg.model.hidden_dim),
             num_layers=exp_layers,
@@ -800,7 +803,7 @@ def main() -> None:
         best_epoch = 1
         best_metrics: dict[str, float] = {}
         epoch_history: list[dict] = []
-        save_every_epoch = int(cfg.output.get("save_every_epoch", 1))
+        save_every_epoch = int(cfg.output.get("save_every_epoch", 2))
 
         # 当前消融模式的 Epoch 训练循环
         for epoch in range(1, max_epochs + 1):

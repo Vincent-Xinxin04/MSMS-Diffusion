@@ -46,4 +46,4 @@ loss_weights:
 
 output:
   checkpoint_dir: "checkpoints/pretrain_global_spectra"
-  save_every_epoch: 1 # 每轮均保存检查点与完整指标
+  save_every_epoch: 2 # 每隔 2 轮保存一次检查点 (10 轮设置下保存 Epoch 2, 4, 6, 8, 10 以及最优模型)
