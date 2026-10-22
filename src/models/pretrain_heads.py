@@ -171,7 +171,7 @@ def adduct_supervised_contrastive_loss(
     valid_anchors = num_pos > 0
 
     if not valid_anchors.any():
-        return torch.tensor(0.0, device=features.device)
+        return 0.0 * features.sum()
 
     # 对所有负样本与正样本分母做 log_softmax
     log_probs = F.log_softmax(sim_masked, dim=-1)
@@ -423,7 +423,7 @@ class PretrainSpectraDualTower(nn.Module):
                     pred_mode[valid_mode], target_mode[valid_mode]
                 )
             else:
-                losses["loss_mode"] = torch.tensor(0.0, device=device)
+                losses["loss_mode"] = 0.0 * pred_mode.sum()
 
             # 碰撞能量等级分类
             target_regime = cond1["energy_regime"]
