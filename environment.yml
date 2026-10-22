@@ -1,9 +1,9 @@
 name: LDX_MSMS_Diffusion
 channels:
+  - conda-forge
   - pytorch
   - nvidia
-  - conda-forge
-  - defaults
+  - nodefaults
 dependencies:
   - python=3.10
   - pip

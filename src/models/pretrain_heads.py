@@ -163,7 +163,7 @@ def adduct_supervised_contrastive_loss(
 
     # 屏蔽对角线自身
     diag_mask = torch.eye(bs, dtype=torch.bool, device=features.device)
-    sim_masked = sim.masked_fill(diag_mask, -1e9)
+    sim_masked = sim.masked_fill(diag_mask, -1e4)
 
     # 找出相同加合类别且非自身的正样本掩码
     pos_mask = (adduct_ids.unsqueeze(1) == adduct_ids.unsqueeze(0)) & (~diag_mask)

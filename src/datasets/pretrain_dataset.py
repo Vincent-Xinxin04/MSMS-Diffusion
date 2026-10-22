@@ -20,6 +20,7 @@ import numpy as np
 import pandas as pd
 import torch
 from torch.utils.data import Dataset, Sampler
+from tqdm import tqdm
 
 from src.datasets.condition_vocab import (
     SpectrumCondition,
@@ -92,12 +93,14 @@ class PretrainSpectraDataset(Dataset):
         self.molecule_dict = molecule_dict
         self.fp_cache: dict[str, tuple[np.ndarray, np.ndarray]] = {}
 
-        # 2. 按 inchikey 聚合质谱，构建同分子多能量索引
+        # 2. 收集有效质谱记录与同分子多能量索引
+        self.records: list[dict[str, Any]] = []
         self.mol_to_spectra: dict[str, list[dict[str, Any]]] = {}
         for rec in spectra_records:
             ikey = rec.get("inchikey")
             if not ikey or ikey not in self.molecule_dict:
                 continue
+            self.records.append(rec)
             if ikey not in self.mol_to_spectra:
                 self.mol_to_spectra[ikey] = []
             self.mol_to_spectra[ikey].append(rec)
@@ -105,20 +108,18 @@ class PretrainSpectraDataset(Dataset):
         # 有效分子唯一键列表
         self.unique_inchikeys = list(self.mol_to_spectra.keys())
 
-        # 3. 记录每个分子的代表性加合类别 (供步骤 4 加合平衡批次采样使用)
-        self.mol_primary_adduct: dict[str, int] = {}
-        for ikey, spec_list in self.mol_to_spectra.items():
-            first_spec = spec_list[0]
-            c = SpectrumCondition.from_record(first_spec)
-            self.mol_primary_adduct[ikey] = c.adduct_id
+        # 3. 预计算分子指纹缓存 (常驻内存，彻底消除训练期的 RDKit CPU 瓶颈)
+        for ikey in self.unique_inchikeys:
+            self._get_fingerprints(ikey)
 
     def __len__(self) -> int:
-        return len(self.unique_inchikeys)
+        return len(self.records)
 
     def get_adduct_id(self, idx: int) -> int:
-        """获取指定索引分子的主加合离子类别 ID。"""
-        ikey = self.unique_inchikeys[idx]
-        return self.mol_primary_adduct.get(ikey, 0)
+        """获取指定索引质谱的加合离子类别 ID。"""
+        rec = self.records[idx]
+        c = SpectrumCondition.from_record(rec)
+        return c.adduct_id
 
     def _process_peaks(
         self,
@@ -190,11 +191,11 @@ class PretrainSpectraDataset(Dataset):
         return combined, maccs
 
     def __getitem__(self, idx: int) -> dict[str, Any]:
-        inchikey = self.unique_inchikeys[idx]
+        # 抽取第一视角 S1 (当前真实的质谱记录)
+        spec1 = self.records[idx]
+        inchikey = spec1["inchikey"]
         spectra_list = self.mol_to_spectra[inchikey]
 
-        # 抽取第一视角 S1
-        spec1 = random.choice(spectra_list)
         S1, mask1 = self._process_peaks(spec1.get("peaks", []))
         cond1 = SpectrumCondition.from_record(spec1)
 
@@ -394,11 +395,14 @@ def load_spectra_from_file(
 ) -> list[dict[str, Any]]:
     """直接从单个 .jsonl 文件 (如全量 all_spectra.jsonl) 加载谱图记录。"""
     records: list[dict[str, Any]] = []
+    total_est = max_records if max_records else (1026712 if "all_spectra" in os.path.basename(file_path) else None)
     with open(file_path, "r", encoding="utf-8") as f:
-        for line in f:
+        pbar = tqdm(f, total=total_est, desc=">> 读取并解析实验质谱", unit="条", mininterval=0.5)
+        for line in pbar:
             if not line.strip():
                 continue
             records.append(json.loads(line))
             if max_records and len(records) >= max_records:
-                return records
+                break
+        pbar.close()
     return records

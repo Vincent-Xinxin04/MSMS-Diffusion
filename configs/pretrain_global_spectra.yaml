@@ -3,8 +3,8 @@ name: pretrain_global_spectra
 
 data:
   data_root: "data/processed data"
-  spectra_file: null     # 为 null 时按 subset_index.csv 读取 top_k_subsets；也可填 "all_spectra.jsonl" 跑单大文件
-  top_k_subsets: 80       # 选取谱图数量最多的前 80 个核心加合-能量子集 (覆盖正负模式各典型条件)
+  spectra_file: "all_spectra.jsonl" # 全量 102 万张谱图单文件训练 (若为 null 则按 subset_index.csv 抽取子集)
+  top_k_subsets: 80       # 当 spectra_file 为 null 时生效
   max_records: null      # 为 null 时加载全部选定子集
   max_peaks: 60          # 每张质谱截取的前 K 大特征谱峰
   val_ratio: 0.1         # 验证集分子比例 (10%)
