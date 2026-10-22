@@ -9,12 +9,17 @@ description = "FEG-Diff: Fragment-Evidence-Guided Discrete Graph Diffusion for M
 readme = "README.md"
 requires-python = ">=3.9"
 dependencies = [
-    "torch>=2.0",
-    "rdkit",
-    "numpy",
-    "tqdm",
-    "omegaconf",
-    "pyyaml",
+    "torch>=2.0.0",
+    "rdkit>=2022.9.5",
+    "numpy>=1.23.0",
+    "pandas>=1.5.0",
+    "scipy>=1.9.0",
+    "tqdm>=4.64.0",
+    "omegaconf>=2.3.0",
+    "pyyaml>=6.0",
+    "tabulate>=0.9.0",
+    "matplotlib>=3.6.0",
+    "networkx>=2.8.0",
 ]
 
 [project.optional-dependencies]

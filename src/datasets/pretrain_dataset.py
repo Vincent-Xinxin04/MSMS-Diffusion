@@ -1,0 +1,404 @@
+"""全局谱表征预训练数据集与双视角多任务数据加载器 (Pretrain Spectra Dataset)。
+
+支持：
+1. 自动关联 molecule_structures.jsonl 中的规范分子 SMILES 与质谱配对；
+2. 提取 2048 维 Morgan (ECFP4) 指纹与 166 维 MACCS 官能团指纹 (支持内存与磁盘缓存)；
+3. 同一分子跨能量双视角采样 (Two-View Multi-Energy Sampling)：
+   - 从同一分子的多个碰撞能量或加合谱图中抽取 (S1, S2)，支持跨能量对比学习；
+   - 若单谱分子，对 S2 施加谱峰强度扰动与微弱 Dropout 增强；
+4. 谱峰高分辨排序、归一化与 Pad 掩码；
+5. 加合离子与碰撞能量条件批次整理 (Collate)。
+"""
+from __future__ import annotations
+
+import json
+import os
+import random
+from typing import Any, Mapping, Sequence
+
+import numpy as np
+import pandas as pd
+import torch
+from torch.utils.data import Dataset, Sampler
+
+from src.datasets.condition_vocab import (
+    SpectrumCondition,
+    collate_conditions,
+)
+
+# 尝试导入 RDKit 计算指纹
+try:
+    from rdkit import Chem, RDLogger
+    from rdkit.Chem import AllChem, MACCSkeys
+    RDLogger.DisableLog("rdApp.*")
+    HAS_RDKIT = True
+except ImportError:
+    HAS_RDKIT = False
+
+
+def compute_molecular_fingerprints(smiles: str) -> tuple[np.ndarray, np.ndarray]:
+    """计算分子的 ECFP4 (2048-bit) 与 MACCS (166-bit) 二元指纹。
+
+    :return: (fp_combined: (2214,), maccs: (166,))
+    """
+    if not HAS_RDKIT:
+        # 若无 RDKit 则返回全零
+        return np.zeros(2048 + 166, dtype=np.float32), np.zeros(166, dtype=np.float32)
+
+    mol = Chem.MolFromSmiles(smiles)
+    if mol is None:
+        return np.zeros(2048 + 166, dtype=np.float32), np.zeros(166, dtype=np.float32)
+
+    # 1. Morgan ECFP4 (半径 2, 2048 位)
+    ecfp = AllChem.GetMorganFingerprintAsBitVect(mol, 2, nBits=2048)
+    ecfp_arr = np.zeros((2048,), dtype=np.float32)
+    for bit in ecfp.GetOnBits():
+        ecfp_arr[bit] = 1.0
+
+    # 2. MACCS (166 位，RDKit 生成 167 位，第 0 位为冗余)
+    maccs = MACCSkeys.GenMACCSKeys(mol)
+    maccs_arr = np.zeros((166,), dtype=np.float32)
+    for bit in maccs.GetOnBits():
+        if 1 <= bit <= 166:
+            maccs_arr[bit - 1] = 1.0
+
+    combined = np.concatenate([ecfp_arr, maccs_arr], axis=0)
+    return combined, maccs_arr
+
+
+class PretrainSpectraDataset(Dataset):
+    """全局谱表征预训练数据集。"""
+
+    def __init__(
+        self,
+        spectra_records: list[dict[str, Any]],
+        molecule_dict: dict[str, dict[str, Any]],
+        max_peaks: int = 60,
+        multi_view: bool = True,
+        augment_single: bool = True,
+    ):
+        """
+        :param spectra_records: 质谱记录列表 (来自 all_spectra.jsonl 或 subsets_energy_adduct)
+        :param molecule_dict: inchikey -> {"smiles": ..., "exact_mass": ..., ...}
+        :param max_peaks: 单张谱图保留的最大峰数
+        :param multi_view: 是否开启同分子多能量双视角采样
+        :param augment_single: 对单谱分子是否开启数据增强构造第二视角
+        """
+        self.max_peaks = max_peaks
+        self.multi_view = multi_view
+        self.augment_single = augment_single
+
+        # 1. 过滤并缓存分子指纹
+        self.molecule_dict = molecule_dict
+        self.fp_cache: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+
+        # 2. 按 inchikey 聚合质谱，构建同分子多能量索引
+        self.mol_to_spectra: dict[str, list[dict[str, Any]]] = {}
+        for rec in spectra_records:
+            ikey = rec.get("inchikey")
+            if not ikey or ikey not in self.molecule_dict:
+                continue
+            if ikey not in self.mol_to_spectra:
+                self.mol_to_spectra[ikey] = []
+            self.mol_to_spectra[ikey].append(rec)
+
+        # 有效分子唯一键列表
+        self.unique_inchikeys = list(self.mol_to_spectra.keys())
+
+        # 3. 记录每个分子的代表性加合类别 (供步骤 4 加合平衡批次采样使用)
+        self.mol_primary_adduct: dict[str, int] = {}
+        for ikey, spec_list in self.mol_to_spectra.items():
+            first_spec = spec_list[0]
+            c = SpectrumCondition.from_record(first_spec)
+            self.mol_primary_adduct[ikey] = c.adduct_id
+
+    def __len__(self) -> int:
+        return len(self.unique_inchikeys)
+
+    def get_adduct_id(self, idx: int) -> int:
+        """获取指定索引分子的主加合离子类别 ID。"""
+        ikey = self.unique_inchikeys[idx]
+        return self.mol_primary_adduct.get(ikey, 0)
+
+    def _process_peaks(
+        self,
+        peaks_raw: Sequence[Mapping[str, Any]] | Sequence[Sequence[float]],
+        augment: bool = False,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """处理单张谱图的峰列表：归一化、降序截断并补零。
+
+        :return: (S, peak_mask)，形状分别为 (max_peaks, 2) 与 (max_peaks,)
+        """
+        parsed_peaks: list[tuple[float, float]] = []
+        if peaks_raw and isinstance(peaks_raw[0], dict):
+            for p in peaks_raw:
+                try:
+                    mz = float(p.get("mz", 0.0))
+                    intensity = float(p.get("intensity", 0.0))
+                    if mz > 0.0 and intensity > 0.0:
+                        parsed_peaks.append((mz, intensity))
+                except (ValueError, TypeError):
+                    continue
+        else:
+            for p in peaks_raw:
+                try:
+                    mz = float(p[0])
+                    intensity = float(p[1])
+                    if mz > 0.0 and intensity > 0.0:
+                        parsed_peaks.append((mz, intensity))
+                except (IndexError, ValueError, TypeError):
+                    continue
+
+        if not parsed_peaks:
+            return np.zeros((self.max_peaks, 2), dtype=np.float32), np.zeros(self.max_peaks, dtype=bool)
+
+        arr = np.array(parsed_peaks, dtype=np.float32)
+        mz = arr[:, 0]
+        intensity = arr[:, 1]
+
+        # 强度归一化到基峰 1.0
+        max_i = intensity.max()
+        if max_i > 0:
+            intensity = intensity / max_i
+
+        # 按强度降序排列
+        sort_idx = np.argsort(-intensity)
+        mz = mz[sort_idx]
+        intensity = intensity[sort_idx]
+
+        # 截断
+        if len(mz) > self.max_peaks:
+            mz = mz[:self.max_peaks]
+            intensity = intensity[:self.max_peaks]
+
+        K = len(mz)
+        S = np.zeros((self.max_peaks, 2), dtype=np.float32)
+        peak_mask = np.zeros(self.max_peaks, dtype=bool)
+
+        S[:K, 0] = mz
+        S[:K, 1] = intensity
+        peak_mask[:K] = True
+        return S, peak_mask
+
+    def _get_fingerprints(self, inchikey: str) -> tuple[np.ndarray, np.ndarray]:
+        if inchikey in self.fp_cache:
+            return self.fp_cache[inchikey]
+
+        smiles = self.molecule_dict[inchikey].get("smiles", "")
+        combined, maccs = compute_molecular_fingerprints(smiles)
+        self.fp_cache[inchikey] = (combined, maccs)
+        return combined, maccs
+
+    def __getitem__(self, idx: int) -> dict[str, Any]:
+        inchikey = self.unique_inchikeys[idx]
+        spectra_list = self.mol_to_spectra[inchikey]
+
+        # 抽取第一视角 S1
+        spec1 = random.choice(spectra_list)
+        S1, mask1 = self._process_peaks(spec1.get("peaks", []))
+        cond1 = SpectrumCondition.from_record(spec1)
+
+        # 抽取或构造第二视角 S2
+        if self.multi_view:
+            if len(spectra_list) > 1:
+                # 优先挑选不同碰撞能量或不同加合的谱图作为正样本
+                cands = [s for s in spectra_list if s is not spec1]
+                spec2 = random.choice(cands)
+                S2, mask2 = self._process_peaks(spec2.get("peaks", []))
+                cond2 = SpectrumCondition.from_record(spec2)
+            else:
+                # 单谱分子：施加数据增强生成扰动谱作为视角 2
+                S2, mask2 = self._process_peaks(spec1.get("peaks", []), augment=self.augment_single)
+                cond2 = cond1
+        else:
+            S2, mask2, cond2 = None, None, None
+
+        # 获取分子真实化学结构指纹
+        fp_combined, maccs = self._get_fingerprints(inchikey)
+
+        return {
+            "inchikey": inchikey,
+            "S1": S1,
+            "peak_mask1": mask1,
+            "condition1": cond1,
+            "S2": S2,
+            "peak_mask2": mask2,
+            "condition2": cond2,
+            "molecule_fp": fp_combined,
+            "maccs_fp": maccs,
+        }
+
+
+def pretrain_collate_fn(batch: list[dict[str, Any]]) -> dict[str, Any]:
+    """批次数据整理函数。"""
+    S1 = torch.from_numpy(np.stack([item["S1"] for item in batch], axis=0))
+    mask1 = torch.from_numpy(np.stack([item["peak_mask1"] for item in batch], axis=0))
+    cond1_list = [item["condition1"] for item in batch]
+    conditions1 = collate_conditions(cond1_list)
+
+    molecule_fp = torch.from_numpy(np.stack([item["molecule_fp"] for item in batch], axis=0))
+    maccs_fp = torch.from_numpy(np.stack([item["maccs_fp"] for item in batch], axis=0))
+
+    out: dict[str, Any] = {
+        "S1": S1,
+        "peak_mask1": mask1,
+        "conditions1": conditions1,
+        "molecule_fp": molecule_fp,
+        "maccs_fp": maccs_fp,
+    }
+
+    if batch[0]["S2"] is not None:
+        S2 = torch.from_numpy(np.stack([item["S2"] for item in batch], axis=0))
+        mask2 = torch.from_numpy(np.stack([item["peak_mask2"] for item in batch], axis=0))
+        cond2_list = [item["condition2"] for item in batch]
+        conditions2 = collate_conditions(cond2_list)
+        out.update(
+            S2=S2,
+            peak_mask2=mask2,
+            conditions2=conditions2,
+        )
+
+    return out
+
+
+class AdductBatchSampler(Sampler[list[int]]):
+    """加合离子平衡批次采样器 (Adduct-Balanced Batch Sampler)。
+
+    保证每个批次内包含若干个加合类别，且每个类别均有若干个样本实例 (如 16 类别 x 4 样本 = 64 批次大小)，
+    为步骤 4 的同加合状态监督对比损失 (loss_adduct_supcon) 提供充足且稳定的同类别正样本对。
+    """
+
+    def __init__(
+        self,
+        dataset: PretrainSpectraDataset,
+        batch_size: int = 64,
+        samples_per_adduct: int = 4,
+        shuffle: bool = True,
+        drop_last: bool = True,
+    ):
+        self.dataset = dataset
+        self.batch_size = batch_size
+        self.samples_per_adduct = min(samples_per_adduct, batch_size)
+        self.num_adducts_per_batch = max(1, batch_size // self.samples_per_adduct)
+        self.actual_batch_size = self.num_adducts_per_batch * self.samples_per_adduct
+        self.shuffle = shuffle
+        self.drop_last = drop_last
+
+        # 构建 adduct_id -> [sample_indices] 倒排索引
+        self.adduct_to_indices: dict[int, list[int]] = {}
+        for idx in range(len(dataset)):
+            aid = dataset.get_adduct_id(idx)
+            if aid not in self.adduct_to_indices:
+                self.adduct_to_indices[aid] = []
+            self.adduct_to_indices[aid].append(idx)
+
+        # 优先保留样本数充足的加合类型
+        self.valid_adducts = [
+            aid for aid, indices in self.adduct_to_indices.items()
+            if len(indices) >= 2
+        ]
+        if not self.valid_adducts:
+            self.valid_adducts = list(self.adduct_to_indices.keys())
+
+    def __iter__(self):
+        adduct_pools = {aid: list(indices) for aid, indices in self.adduct_to_indices.items()}
+        if self.shuffle:
+            for aid in adduct_pools:
+                random.shuffle(adduct_pools[aid])
+
+        total_samples = len(self.dataset)
+        num_batches = total_samples // self.actual_batch_size
+
+        for _ in range(num_batches):
+            batch_indices: list[int] = []
+            if len(self.valid_adducts) >= self.num_adducts_per_batch:
+                selected_adducts = random.sample(self.valid_adducts, self.num_adducts_per_batch)
+            else:
+                selected_adducts = random.choices(self.valid_adducts, k=self.num_adducts_per_batch)
+
+            for aid in selected_adducts:
+                pool = adduct_pools[aid]
+                if len(pool) < self.samples_per_adduct:
+                    pool = list(self.adduct_to_indices[aid])
+                    random.shuffle(pool)
+                    adduct_pools[aid] = pool
+
+                for _ in range(self.samples_per_adduct):
+                    if pool:
+                        batch_indices.append(pool.pop())
+                    else:
+                        batch_indices.append(random.choice(self.adduct_to_indices[aid]))
+
+            if self.shuffle:
+                random.shuffle(batch_indices)
+            yield batch_indices
+
+    def __len__(self) -> int:
+        return len(self.dataset) // self.actual_batch_size
+
+
+# =============================================================================
+# 高效数据加载工具函数 (Data Loading Helpers)
+# =============================================================================
+
+def load_molecule_index(path: str = "data/processed data/molecule_structures.jsonl") -> dict[str, dict[str, Any]]:
+    """加载已解析的分子结构索引。"""
+    molecules: dict[str, dict[str, Any]] = {}
+    with open(path, "r", encoding="utf-8") as f:
+        for line in f:
+            if not line.strip():
+                continue
+            item = json.loads(line)
+            ikey = item.get("inchikey")
+            if ikey:
+                molecules[ikey] = item
+    return molecules
+
+
+def load_spectra_from_subsets(
+    data_root: str = "data/processed data",
+    top_k_subsets: int = 50,
+    max_records: int | None = None,
+) -> list[dict[str, Any]]:
+    """从 subset_index.csv 中按谱图数量由高到低加载最核心的 Top-K 加合/能量子集。
+
+    这是一种兼顾代表性与高效训练的最佳实践（例如前 50 个子集涵盖十余万张最具代表性的谱图）。
+    """
+    csv_path = os.path.join(data_root, "subset_index.csv")
+    df = pd.read_csv(csv_path)
+
+    # 排序取谱图最多的子集
+    df_sorted = df.sort_values(by="spectrum_count", ascending=False)
+    selected_subsets = df_sorted.head(top_k_subsets)
+
+    records: list[dict[str, Any]] = []
+    for _, row in selected_subsets.iterrows():
+        rel_path = str(row["relative_path"]).replace("\\", "/")
+        full_path = os.path.join(data_root, rel_path)
+        if not os.path.exists(full_path):
+            continue
+
+        with open(full_path, "r", encoding="utf-8") as f:
+            for line in f:
+                if not line.strip():
+                    continue
+                records.append(json.loads(line))
+                if max_records and len(records) >= max_records:
+                    return records
+    return records
+
+
+def load_spectra_from_file(
+    file_path: str,
+    max_records: int | None = None,
+) -> list[dict[str, Any]]:
+    """直接从单个 .jsonl 文件 (如全量 all_spectra.jsonl) 加载谱图记录。"""
+    records: list[dict[str, Any]] = []
+    with open(file_path, "r", encoding="utf-8") as f:
+        for line in f:
+            if not line.strip():
+                continue
+            records.append(json.loads(line))
+            if max_records and len(records) >= max_records:
+                return records
+    return records

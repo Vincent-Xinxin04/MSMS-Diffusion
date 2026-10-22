@@ -1,0 +1,49 @@
+# 全局谱表征预训练配置 (Global Spectrum Representation Pre-training)
+name: pretrain_global_spectra
+
+data:
+  data_root: "data/processed data"
+  spectra_file: null     # 为 null 时按 subset_index.csv 读取 top_k_subsets；也可填 "all_spectra.jsonl" 跑单大文件
+  top_k_subsets: 80       # 选取谱图数量最多的前 80 个核心加合-能量子集 (覆盖正负模式各典型条件)
+  max_records: null      # 为 null 时加载全部选定子集
+  max_peaks: 60          # 每张质谱截取的前 K 大特征谱峰
+  val_ratio: 0.1         # 验证集分子比例 (10%)
+  multi_view: true       # 启用同一分子跨能量正样本对抽取
+  seed: 42
+
+model:
+  hidden_dim: 256        # 隐层表征维度 (与 downstream FEGDiffModel 的 hidden_dim 对齐)
+  num_layers: 4          # 谱图 Transformer 层数
+  num_heads: 4           # 多头注意力头数
+  dropout: 0.1           # Dropout 丢弃率
+  temperature: 0.07      # 对比学习基准温度参数
+  ablation_mode: 4       # 消融模式: 1(Our Spec vs Base Mol), 2(Base Spec vs Our Mol), 3(Base Spec vs Base Mol), 4(Full Model)
+
+train:
+  batch_size: 64         # 批次大小 (同时也是对比学习中的负样本池基数)
+  use_adduct_sampler: true # 启用步骤 4 的加合平衡批次采样器
+  samples_per_adduct: 4  # 每个加合类别每次采样的样本数
+  lr: 3.0e-4             # 初始峰值学习率
+  min_lr: 1.0e-5         # 余弦退火最低学习率
+  weight_decay: 1.0e-4   # 权重衰减
+  warmup_epochs: 2       # 学习率线性预热轮数
+  max_epochs: 25         # 最大预训练轮数
+  grad_clip: 1.0         # 梯度裁剪阈值
+  amp: true              # 自动混合精度加速 (FP16 / BF16)
+  device: "cuda"         # 优先使用 cuda
+
+loss_weights:
+  clip: 1.0              # 步骤 2：谱-分子双塔跨模态对比损失权重
+  cross_cond: 0.5        # 步骤 3：同分子跨能量拉近 + 分子指纹难负样本排斥损失权重
+  adduct_supcon: 0.3     # 步骤 4：同加合状态谱图表征拉近监督对比损失权重
+  fp_soft: 0.5           # 步骤 5：基于分子化学指纹 Tanimoto 相似度的软目标对齐蒸馏损失权重
+  adduct: 0.5            # 辅助任务：加合离子多分类交叉熵损失权重
+  mode: 0.2              # 辅助任务：极性分类损失权重
+  energy_regime: 0.3     # 辅助任务：碰撞能量等级分类 (Low/Mid/High) 损失权重
+  energy_val: 0.5        # 辅助任务：连续能量标量回归损失权重
+  mass: 0.5              # 辅助任务：前体精确质量回归损失权重
+  maccs: 0.5             # 辅助任务：MACCS 166 维官能团指纹多标签分类损失权重
+
+output:
+  checkpoint_dir: "checkpoints/pretrain_global_spectra"
+  save_every_epoch: 5

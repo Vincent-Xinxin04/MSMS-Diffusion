@@ -1,0 +1,40 @@
+# =============================================================================
+# FEG-Diff & 全局质谱表征预训练项目依赖 (Requirements)
+# =============================================================================
+#
+# 推荐 Python 版本: >= 3.9, <= 3.11
+#
+# 提示 (GPU 服务器环境)：
+# 若需要指定特定 CUDA 版本的 PyTorch，建议优先通过官方源安装 PyTorch：
+#   CUDA 11.8: pip install torch --index-url https://download.pytorch.org/whl/cu118
+#   CUDA 12.1: pip install torch --index-url https://download.pytorch.org/whl/cu121
+# 然后再运行: pip install -r requirements.txt
+# =============================================================================
+
+# 核心深度学习框架
+torch>=2.0.0
+
+# 化学信息学与指纹计算
+rdkit>=2022.9.5
+
+# 数值计算与数据分析
+numpy>=1.23.0
+pandas>=1.5.0
+scipy>=1.9.0
+
+# 训练配置管理与进度可视化
+omegaconf>=2.3.0
+pyyaml>=6.0
+tqdm>=4.64.0
+
+# 结果报表与消融对比格式化
+tabulate>=0.9.0
+
+# 可视化与图论工具 (可选，用于分子图生成与谱峰图绘制)
+matplotlib>=3.6.0
+networkx>=2.8.0
+
+# 开发与测试环境 (可选)
+# pytest>=7.0.0
+# black>=23.0.0
+# isort>=5.12.0

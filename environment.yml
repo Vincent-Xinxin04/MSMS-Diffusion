@@ -1,0 +1,25 @@
+name: fegdiff
+channels:
+  - pytorch
+  - nvidia
+  - conda-forge
+  - defaults
+dependencies:
+  - python=3.10
+  - pip
+  # PyTorch 与 CUDA 支持 (根据服务器实际显卡驱动选择对应版本)
+  - pytorch>=2.0.0
+  - pytorch-cuda=11.8
+  # 化学与科学计算核心库
+  - rdkit>=2022.9.5
+  - numpy>=1.23.0
+  - pandas>=1.5.0
+  - scipy>=1.9.0
+  - matplotlib>=3.6.0
+  - networkx>=2.8.0
+  - tqdm>=4.64.0
+  - pyyaml>=6.0
+  # 通过 pip 安装的工具包
+  - pip:
+      - omegaconf>=2.3.0
+      - tabulate>=0.9.0

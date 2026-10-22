@@ -23,7 +23,6 @@ checkpoints/
 
 # Data
 data/
-datasets/
 *.pickle
 *.pkl
 
