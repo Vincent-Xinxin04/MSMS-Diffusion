@@ -1,4 +1,4 @@
-name: fegdiff
+name: LDX_MSMS_Diffusion
 channels:
   - pytorch
   - nvidia
