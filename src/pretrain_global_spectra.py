@@ -28,10 +28,14 @@ import math
 import os
 import sys
 import time
+import warnings
 from typing import Any
 
-# 处理 Windows OpenMP 冲突
+# 处理 Windows OpenMP 冲突与屏蔽冗余警告
 os.environ["KMP_DUPLICATE_LIB_OK"] = "TRUE"
+warnings.filterwarnings("ignore", category=FutureWarning)
+warnings.filterwarnings("ignore", message=".*find_unused_parameters.*")
+warnings.filterwarnings("ignore", message=".*torch.cuda.amp.*")
 
 import numpy as np
 import torch
@@ -461,11 +465,21 @@ def main() -> None:
     parser.add_argument("--use-subsets", action="store_true", help="强制从 80 个核心子集加载 (用于小数据量快速测试)")
     parser.add_argument("--max-records", type=int, default=None, help="最大抽样加载谱图记录数 (用于快速小规模测试)")
     parser.add_argument("--exp-name", type=str, default=None, help="自定义小实验名称 (创建专属子文件夹并输出独立日志)")
+    parser.add_argument("--save-every-epoch", type=int, default=None, help="每隔多少轮保存一次模型检查点与细粒度评测 (默认 1，即每轮均保存)")
+    parser.add_argument("--num-layers", type=int, default=None, help="覆盖谱图 Transformer 的网络层数 (默认读取 config: 4)")
+    parser.add_argument("--all-ablations", action="store_true", help="一键全量消融 (4 组架构组件消融 + Mode 4 深度消融)")
+    parser.add_argument("--depth-ablation", action="store_true", help="仅执行谱图 Transformer 深度消融实验 (在 Mode 4 完整双塔上顺序测试不同层数)")
+    parser.add_argument("--depths", type=int, nargs="+", default=[2, 4, 6, 8], help="深度消融实验待测试的层数列表 (默认: 2 4 6 8)")
+    parser.add_argument("--no-depth", action="store_true", help="若指定，则仅执行 4 组架构组件消融，不执行额外深度消融")
     parser.add_argument("--overwrite", action="store_true", help="若目录已存在，强制覆盖旧实验；默认不覆盖，自动创建带时间戳的新目录进行保护")
     args = parser.parse_args()
 
     # 1. 加载配置与命令行覆盖
     cfg = OmegaConf.load(args.config)
+    if args.save_every_epoch is not None:
+        cfg.output.save_every_epoch = args.save_every_epoch
+    if args.num_layers is not None:
+        cfg.model.num_layers = args.num_layers
     if args.all_spectra:
         cfg.data.spectra_file = "all_spectra.jsonl"
     elif args.use_subsets:
@@ -488,11 +502,78 @@ def main() -> None:
     if args.device is not None:
         cfg.train.device = args.device
 
-    # 确定消融执行序列：若未显式指定 --ablation，则一键顺序跑完整套 4 组消融 (双基线 3 -> 谱图消融 1 -> 分子消融 2 -> 完整双塔 4)
-    if args.ablation is not None:
-        modes_to_run = [args.ablation]
+    exp_type_names = {
+        3: "baseline_dual_mlp",            # 常规谱图MLP + 常规分子MLP (双基线对照实验)
+        1: "ablation_spectra_encoder",     # 我们的谱图Transformer + 常规分子MLP (谱图编码器消融实验)
+        2: "ablation_molecule_encoder",    # 常规谱图MLP + 我们的分子指纹融合 (分子编码器消融实验)
+        4: "full_dual_tower_ours",         # 我们的谱图Transformer + 我们的分子指纹融合 (完整双塔方案)
+    }
+
+    mode_descs = {
+        3: "【基线模式 3】常规谱图编码器 vs 常规分子编码器 (Base Spec + Base Mol - 双基线)",
+        1: "【消融模式 1】我们的谱图编码器 vs 常规分子编码器 (Our Spec + Base Mol - 谱图消融)",
+        2: "【消融模式 2】常规谱图编码器 vs 我们的分子编码器 (Base Spec + Our Mol - 分子消融)",
+        4: "【完整方案 4】我们的谱图编码器 vs 我们的分子编码器 (Our Spec + Our Mol - 完整双塔)",
+    }
+
+    # 确定消融执行序列 (全量综合流水线 vs 纯架构消融 vs 纯深度消融)
+    if args.depth_ablation:
+        target_depths = [int(d) for d in args.depths] if args.depths else [2, 4, 6, 8]
+        experiments = [
+            {
+                "ablation_mode": 4,
+                "num_layers": d,
+                "exp_type": f"depth_layers_{d}",
+                "title": f"【深度消融 Mode 4】谱图 Transformer {d} 层 (Our Spec {d}L + Our Mol)",
+            }
+            for d in target_depths
+        ]
+    elif args.ablation is not None:
+        experiments = [
+            {
+                "ablation_mode": args.ablation,
+                "num_layers": int(cfg.model.num_layers),
+                "exp_type": exp_type_names.get(args.ablation, f"mode_{args.ablation}"),
+                "title": mode_descs.get(args.ablation, f"Mode {args.ablation}"),
+            }
+        ]
     else:
-        modes_to_run = [3, 1, 2, 4]
+        # 默认模式：一键顺序执行全部消融 (4 组架构组件消融 + Mode 4 深度消融)
+        experiments = [
+            {
+                "ablation_mode": 3,
+                "num_layers": 4,
+                "exp_type": "baseline_dual_mlp",
+                "title": mode_descs[3],
+            },
+            {
+                "ablation_mode": 1,
+                "num_layers": 4,
+                "exp_type": "ablation_spectra_encoder",
+                "title": mode_descs[1],
+            },
+            {
+                "ablation_mode": 2,
+                "num_layers": 4,
+                "exp_type": "ablation_molecule_encoder",
+                "title": mode_descs[2],
+            },
+            {
+                "ablation_mode": 4,
+                "num_layers": 4,
+                "exp_type": "full_dual_tower_ours",
+                "title": mode_descs[4] + " (4 层基准)",
+            },
+        ]
+        if not args.no_depth:
+            extra_depths = [int(d) for d in args.depths if int(d) != 4] if args.depths else [2, 6, 8]
+            for d in extra_depths:
+                experiments.append({
+                    "ablation_mode": 4,
+                    "num_layers": d,
+                    "exp_type": f"depth_layers_{d}",
+                    "title": f"【深度消融 Mode 4】谱图 Transformer {d} 层 (Our Spec {d}L + Our Mol)",
+                })
 
     # 分布式 DDP 环境检测与初始化 (支持 torchrun 多卡数据并行与单卡透明兼容)
     is_distributed = "WORLD_SIZE" in os.environ and int(os.environ["WORLD_SIZE"]) > 1
@@ -519,17 +600,14 @@ def main() -> None:
 
     exp_tag = args.exp_name if args.exp_name else ("debug" if args.debug else "exp")
 
-    mode_descs = {
-        3: "【基线模式 3】常规谱图编码器 vs 常规分子编码器 (Base Spec + Base Mol - 双基线)",
-        1: "【消融模式 1】我们的谱图编码器 vs 常规分子编码器 (Our Spec + Base Mol - 谱图消融)",
-        2: "【消融模式 2】常规谱图编码器 vs 我们的分子编码器 (Base Spec + Our Mol - 分子消融)",
-        4: "【完整方案 4】我们的谱图编码器 vs 我们的分子编码器 (Our Spec + Our Mol - 完整双塔)",
-    }
-
     if is_main_process:
         print(f"\n{'=' * 85}")
-        print(f"🚀 [全局谱表征预训练流水线启动]")
-        print(f"   - 待执行模式序列: {modes_to_run}")
+        if args.depth_ablation:
+            print(f"🚀 [谱图 Transformer 深度消融流水线启动 (Mode 4 专属)]")
+            print(f"   - 待测试层数序列: {[e['num_layers'] for e in experiments]}")
+        else:
+            print(f"🚀 [全局谱表征预训练流水线启动]")
+            print(f"   - 待执行模式序列: {[e['ablation_mode'] for e in experiments]}")
         print(f"   - 运行计算模式: {'DDP 分布式数据并行 (共 ' + str(world_size) + ' 张 GPU 并行加速)' if is_distributed else '单卡模式 (' + str(device) + ')'}")
         print(f"   - 批次时间戳标识: {session_timestamp}")
         print(f"{'=' * 85}\n")
@@ -602,17 +680,12 @@ def main() -> None:
 
     completed_folders: list[str] = []
 
-    exp_type_names = {
-        3: "baseline_dual_mlp",            # 常规谱图MLP + 常规分子MLP (双基线对照实验)
-        1: "ablation_spectra_encoder",     # 我们的谱图Transformer + 常规分子MLP (谱图编码器消融实验)
-        2: "ablation_molecule_encoder",    # 常规谱图MLP + 我们的分子指纹融合 (分子编码器消融实验)
-        4: "full_dual_tower_ours",         # 我们的谱图Transformer + 我们的分子指纹融合 (完整双塔方案)
-    }
-
-    # 3. 循环执行待训练的消融模式序列
-    for idx, ablation_mode in enumerate(modes_to_run, 1):
-        mode_title = mode_descs.get(ablation_mode, f"Custom Mode {ablation_mode}")
-        exp_type = exp_type_names.get(ablation_mode, f"mode_{ablation_mode}")
+    # 3. 循环执行待训练的实验序列 (普通架构消融或 Mode 4 谱图 Transformer 深度消融)
+    for idx, exp_cfg in enumerate(experiments, 1):
+        ablation_mode = int(exp_cfg["ablation_mode"])
+        exp_layers = int(exp_cfg["num_layers"])
+        mode_title = str(exp_cfg["title"])
+        exp_type = str(exp_cfg["exp_type"])
 
         if args.exp_name:
             folder_name = f"{exp_type}_{args.exp_name}_{session_timestamp}"
@@ -626,14 +699,14 @@ def main() -> None:
 
         if is_main_process:
             logger.info(f"\n{'#' * 85}")
-            logger.info(f"# [{idx}/{len(modes_to_run)}] 启动实验: {mode_title}")
-            logger.info(f"# 实验类型标识: {exp_type}")
+            logger.info(f"# [{idx}/{len(experiments)}] 启动实验: {mode_title}")
+            logger.info(f"# 实验类型标识: {exp_type} | 谱图 Transformer 层数: {exp_layers}")
             logger.info(f"# 归档目录: {output_dir}")
             if is_distributed:
                 logger.info(f"# 分布式加速: 启用 DDP (当前共 {world_size} 张 GPU)")
             logger.info(f"{'#' * 85}")
 
-        set_seed(int(cfg.data.seed) + ablation_mode)
+        set_seed(int(cfg.data.seed) + ablation_mode * 10 + exp_layers)
 
         if is_distributed:
             train_sampler = DistributedSampler(
@@ -682,10 +755,10 @@ def main() -> None:
         )
 
         if is_main_process:
-            logger.info(f">> 初始化 PretrainSpectraDualTower (消融模式: {ablation_mode})...")
+            logger.info(f">> 初始化 PretrainSpectraDualTower (模式: {ablation_mode}, 深度: {exp_layers} 层)...")
         model = PretrainSpectraDualTower(
             hidden_dim=int(cfg.model.hidden_dim),
-            num_layers=int(cfg.model.num_layers),
+            num_layers=exp_layers,
             num_heads=int(cfg.model.num_heads),
             dropout=float(cfg.model.dropout),
             temperature=float(cfg.model.temperature),
@@ -697,7 +770,7 @@ def main() -> None:
                 model,
                 device_ids=[local_rank],
                 output_device=local_rank,
-                find_unused_parameters=True,
+                find_unused_parameters=False,
             )
 
         raw_model = model.module if hasattr(model, "module") else model
@@ -718,9 +791,16 @@ def main() -> None:
             return 0.5 * (1.0 + math.cos(math.pi * progress))
 
         scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda)
-        scaler = torch.cuda.amp.GradScaler(enabled=use_amp)
+        try:
+            scaler = torch.amp.GradScaler("cuda", enabled=use_amp)
+        except (AttributeError, TypeError):
+            scaler = torch.cuda.amp.GradScaler(enabled=use_amp)
 
         best_val_loss = float("inf")
+        best_epoch = 1
+        best_metrics: dict[str, float] = {}
+        epoch_history: list[dict] = []
+        save_every_epoch = int(cfg.output.get("save_every_epoch", 1))
 
         # 当前消融模式的 Epoch 训练循环
         for epoch in range(1, max_epochs + 1):
@@ -745,7 +825,12 @@ def main() -> None:
                     batch_gpu["conditions2"] = {k: v.to(device) for k, v in batch["conditions2"].items()}
 
                 optimizer.zero_grad()
-                with torch.cuda.amp.autocast(enabled=use_amp):
+                try:
+                    autocast_ctx = torch.amp.autocast("cuda", enabled=use_amp)
+                except (AttributeError, TypeError):
+                    autocast_ctx = torch.cuda.amp.autocast(enabled=use_amp)
+
+                with autocast_ctx:
                     out = model(batch_gpu, compute_loss=True)
                     losses = out["losses"]
 
@@ -789,19 +874,69 @@ def main() -> None:
 
                 logger.log_epoch_csv(epoch, avg_train_loss, val_metrics)
 
-                metrics_file = os.path.join(output_dir, "eval_metrics.json")
-                with open(metrics_file, "w", encoding="utf-8") as f:
+                # 记录本轮指标到专属 json 并加入全流程历史追踪列表
+                epoch_data = {
+                    "epoch": epoch,
+                    "train_loss": avg_train_loss,
+                    "val_loss": val_metrics["val_loss"],
+                    "metrics": val_metrics,
+                }
+                epoch_history.append(epoch_data)
+
+                # 保留当前单轮指标独立文件
+                epoch_metrics_file = os.path.join(output_dir, f"metrics_epoch_{epoch:02d}.json")
+                with open(epoch_metrics_file, "w", encoding="utf-8") as f:
                     json.dump({
                         "experiment_type": exp_type,
                         "ablation_mode": ablation_mode,
                         "mode_title": mode_title,
                         "epoch": epoch,
+                        "train_loss": avg_train_loss,
                         "metrics": val_metrics,
                     }, f, indent=2, ensure_ascii=False)
 
+                # 刷新全轮次历史指标记录 (metrics_history.json)
+                history_json_file = os.path.join(output_dir, "metrics_history.json")
+                with open(history_json_file, "w", encoding="utf-8") as f:
+                    json.dump(epoch_history, f, indent=2, ensure_ascii=False)
+
+                # 保存当前轮次独立模型权重 (按 save_every_epoch 频率或最终轮次)
+                if epoch % save_every_epoch == 0 or epoch == max_epochs:
+                    epoch_dual_path = os.path.join(output_dir, f"dual_tower_epoch_{epoch:02d}.pt")
+                    torch.save({
+                        "epoch": epoch,
+                        "ablation_mode": ablation_mode,
+                        "model_state_dict": raw_model.state_dict(),
+                        "optimizer_state_dict": optimizer.state_dict(),
+                        "train_loss": avg_train_loss,
+                        "val_metrics": val_metrics,
+                    }, epoch_dual_path)
+
+                    epoch_spec_path = os.path.join(output_dir, f"spectra_encoder_epoch_{epoch:02d}.pt")
+                    torch.save({
+                        "epoch": epoch,
+                        "ablation_mode": ablation_mode,
+                        "spectra_encoder_state_dict": raw_model.spectra_encoder.state_dict(),
+                        "val_metrics": val_metrics,
+                        "hidden_dim": raw_model.hidden_dim,
+                    }, epoch_spec_path)
+
+                # 保存最新轮次检查点 (支持恢复与快速评估)
+                latest_dual_path = os.path.join(output_dir, "latest_pretrain_dual_tower.pt")
+                torch.save({
+                    "epoch": epoch,
+                    "ablation_mode": ablation_mode,
+                    "model_state_dict": raw_model.state_dict(),
+                    "optimizer_state_dict": optimizer.state_dict(),
+                    "val_metrics": val_metrics,
+                }, latest_dual_path)
+
+                # 更新最优模型检查点
                 curr_loss = val_metrics["val_loss"]
                 if curr_loss < best_val_loss:
                     best_val_loss = curr_loss
+                    best_epoch = epoch
+                    best_metrics = val_metrics
 
                     dual_tower_path = os.path.join(output_dir, "best_pretrain_dual_tower.pt")
                     torch.save({
@@ -819,6 +954,23 @@ def main() -> None:
                         "val_metrics": val_metrics,
                         "hidden_dim": raw_model.hidden_dim,
                     }, spectra_encoder_path)
+
+                # 实时更新 eval_metrics.json (包含最优指标以及完整的各轮次结果历史)
+                metrics_file = os.path.join(output_dir, "eval_metrics.json")
+                with open(metrics_file, "w", encoding="utf-8") as f:
+                    json.dump({
+                        "experiment_type": exp_type,
+                        "ablation_mode": ablation_mode,
+                        "num_layers": exp_layers,
+                        "total_params": total_params,
+                        "mode_title": mode_title,
+                        "epoch": best_epoch,
+                        "best_epoch": best_epoch,
+                        "metrics": best_metrics if best_metrics else val_metrics,
+                        "latest_epoch": epoch,
+                        "latest_metrics": val_metrics,
+                        "epoch_history": epoch_history,
+                    }, f, indent=2, ensure_ascii=False)
 
             if is_distributed:
                 dist.barrier()
@@ -840,17 +992,37 @@ def main() -> None:
     # 4. 全部模式执行完成后，自动进行综合消融对比并打印学术三线表 (仅 Rank 0 执行)
     if is_main_process:
         print(f"\n{'=' * 85}")
-        print(f"🎉 全部预训练与消融模式执行完毕 (共完成 {len(completed_folders)} 个模式)！")
+        print(f"🎉 全部预训练实验执行完毕 (共完成 {len(completed_folders)} 个模式/配置)！")
         print(f"{'=' * 85}")
 
         try:
-            from src.analysis.evaluate_ablations import load_ablation_results, print_markdown_report
-            summary_md = os.path.join(str(cfg.output.checkpoint_dir), f"ablation_summary_{exp_tag}_{session_timestamp}.md")
-            df_summary = load_ablation_results(
-                base_dir=str(cfg.output.checkpoint_dir),
-                folders=completed_folders,
+            from src.analysis.evaluate_ablations import (
+                load_ablation_results,
+                print_markdown_report,
+                load_depth_ablation_results,
+                print_depth_markdown_report,
             )
-            print_markdown_report(df_summary, output_md=summary_md)
+
+            # 1. 架构组件消融三线表 (表 1)
+            if not args.depth_ablation:
+                summary_md = os.path.join(str(cfg.output.checkpoint_dir), f"ablation_summary_{exp_tag}_{session_timestamp}.md")
+                df_summary = load_ablation_results(
+                    base_dir=str(cfg.output.checkpoint_dir),
+                    folders=completed_folders,
+                )
+                if not df_summary.empty:
+                    print_markdown_report(df_summary, output_md=summary_md)
+
+            # 2. 谱图 Transformer 深度消融三线表 (表 2)
+            if args.depth_ablation or (not args.no_depth and args.ablation is None):
+                depth_summary_md = os.path.join(str(cfg.output.checkpoint_dir), f"depth_ablation_summary_{exp_tag}_{session_timestamp}.md")
+                df_depth = load_depth_ablation_results(
+                    base_dir=str(cfg.output.checkpoint_dir),
+                    folders=completed_folders,
+                )
+                if not df_depth.empty and len(df_depth) > 1:
+                    print_depth_markdown_report(df_depth, output_md=depth_summary_md)
+
         except Exception as e:
             print(f">> 综合报表生成提示: {e}")
 

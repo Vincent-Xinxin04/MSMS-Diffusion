@@ -26,8 +26,8 @@ train:
   lr: 3.0e-4             # 初始峰值学习率
   min_lr: 1.0e-5         # 余弦退火最低学习率
   weight_decay: 1.0e-4   # 权重衰减
-  warmup_epochs: 2       # 学习率线性预热轮数
-  max_epochs: 25         # 最大预训练轮数
+  warmup_epochs: 1       # 学习率线性预热轮数
+  max_epochs: 10         # 默认最大预训练轮数 (10 轮)
   grad_clip: 1.0         # 梯度裁剪阈值
   amp: true              # 自动混合精度加速 (FP16 / BF16)
   device: "cuda"         # 优先使用 cuda
@@ -46,4 +46,4 @@ loss_weights:
 
 output:
   checkpoint_dir: "checkpoints/pretrain_global_spectra"
-  save_every_epoch: 5
+  save_every_epoch: 1 # 每轮均保存检查点与完整指标
