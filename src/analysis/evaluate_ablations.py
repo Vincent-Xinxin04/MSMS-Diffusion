@@ -387,7 +387,7 @@ def dataframe_to_markdown(df: pd.DataFrame, columns: list[str]) -> str:
 
 
 def print_markdown_report(df: pd.DataFrame, output_md: str | None = None) -> None:
-    """输出架构消融报告与 LaTeX 源码。"""
+    """输出架构消融报告。"""
     if df.empty:
         return
 
@@ -396,7 +396,6 @@ def print_markdown_report(df: pd.DataFrame, output_md: str | None = None) -> Non
     print("\n" + three_line_table + "\n")
 
     table_md = dataframe_to_markdown(df, CORE_METRIC_COLUMNS)
-    latex_code = render_latex_booktabs(df, title=table_title)
 
     md_content = [
         f"# {table_title}\n",
@@ -404,13 +403,11 @@ def print_markdown_report(df: pd.DataFrame, output_md: str | None = None) -> Non
         "```text\n" + three_line_table + "\n```\n",
         "## 2. 实验指标对比表 (Markdown 格式)",
         table_md,
-        "\n## 3. 论文直接可用 LaTeX Booktabs 三线表源码",
-        "```latex\n" + latex_code + "\n```\n",
-        "## 4. 消融实验核心结论：",
+        "\n## 3. 消融实验核心结论：",
         "1. **谱图架构升级 (Exp 1 vs Exp 2)**：引入物理掩码建模 (MSM Scheme A) 与高分辨 Transformer 自注意力后，谱图端特征提取能力大幅飞跃，检索 R@1 与跨能量稳定性显著增强；",
         "2. **分子架构升级 (Exp 1 vs Exp 3)**：引入 SMILES 序列拓扑与掩码原子建模 (MMM) 后，分子端表征从离散哈希跃迁至连续流形；",
         "3. **双升级纯架构协同 (Exp 4)**：双塔自注意力在无需外部先验下即可达成强劲的跨模态互补；",
-        "4. **Morgan 指纹相似度辅助拉升 (Exp 5 & Exp 6)**：引入真实化学指纹 Tanimoto 连续软对齐与难负样本排斥后，嵌入空间的化学流形相关性 (指纹 Spearman) 进一步跃升，达到全维度最佳 SOTA 性能。",
+        "4. **Morgan 指纹相似度辅助拉升 (Exp 5 & Exp 6)**：引入真实化学指纹 Tanimoto 连续软对齐与异质负样本排斥后，嵌入空间的化学流形相关性 (指纹 Spearman) 进一步跃升，达到最佳综合表征能力。",
     ]
 
     full_text = "\n".join(md_content)

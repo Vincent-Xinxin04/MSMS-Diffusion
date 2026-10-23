@@ -37,19 +37,19 @@ train:
   device: "cuda"         # 优先使用 cuda
 
 loss_weights:
-  clip: 1.0              # 步骤 2：谱-分子双塔跨模态对比损失权重
+  clip: 2.0              # 步骤 2：谱-分子双塔跨模态主对比检索损失 (提高主任务主导权)
   cross_cond: 0.5        # 步骤 3：同分子跨能量拉近 (开启先验时按化学指纹差异施加异质负样本加权排斥)
-  adduct_supcon: 0.3     # 步骤 4：同加合状态谱图表征拉近监督对比损失权重
-  fp_soft: 0.5           # 步骤 5：基于分子化学指纹 Tanimoto 相似度的软目标对齐蒸馏损失权重
-  spec_msm: 0.5          # 谱图端自监督：掩码谱图建模 (MSM Scheme A: 连续 m/z 与丰度 Smooth L1 回归)
-  mol_mmm: 0.5           # 分子端自监督：掩码原子拓扑重构损失权重 (MMM)
-  mol_mass: 0.5          # 分子端自监督：分子自身精确质量回归损失权重 (形成双塔质量共振)
-  adduct: 0.5            # 辅助任务：加合离子多分类交叉熵损失权重
-  mode: 0.2              # 辅助任务：极性分类损失权重
-  energy_regime: 0.3     # 辅助任务：碰撞能量等级分类 (Low/Mid/High) 损失权重
-  energy_val: 0.5        # 辅助任务：连续能量标量回归损失权重
-  mass: 0.5              # 辅助任务：前体精确质量回归损失权重
-  maccs: 0.5             # 辅助任务：MACCS 166 维官能团指纹多标签分类损失权重
+  adduct_supcon: 0.3     # 步骤 4：同加合状态谱图表征拉近监督对比损失
+  fp_soft: 0.3           # 步骤 5：基于分子化学指纹 Tanimoto 相似度的软目标对齐蒸馏损失
+  spec_msm: 0.3          # 谱图端自监督：掩码谱图建模 (MSM Scheme A: 连续 m/z 与丰度 Smooth L1 回归)
+  mol_mmm: 0.3           # 分子端自监督：掩码原子拓扑重构损失权重 (MMM)
+  mol_mass: 0.2          # 分子端自监督：分子自身精确质量回归损失权重
+  adduct: 0.2            # 辅助任务：加合离子多分类交叉熵损失权重
+  mode: 0.1              # 辅助任务：极性分类损失权重
+  energy_regime: 0.1     # 辅助任务：碰撞能量等级分类损失权重
+  energy_val: 0.2        # 辅助任务：连续能量标量回归损失权重
+  mass: 0.2              # 辅助任务：前体精确质量回归损失权重
+  maccs: 0.2             # 辅助任务：MACCS 166 维官能团指纹多标签分类损失权重
 
 output:
   checkpoint_dir: "checkpoints/pretrain_global_spectra"
