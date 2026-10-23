@@ -294,98 +294,6 @@ def render_three_line_table(
     return "\n".join(content)
 
 
-def render_latex_booktabs(
-    df: pd.DataFrame,
-    title: str = "表 1：不同谱图与分子编码器组合的预训练效果对比",
-) -> str:
-    """生成 LaTeX Booktabs 三线表源码。"""
-    dims = sorted(list(df["_dim"].unique())) if "_dim" in df.columns and len(df) > 0 else [256]
-    dim_str = f"{dims[0]} 维" if len(dims) == 1 else f"{dims} 维"
-    spec_ls = sorted(list(df["_spec_layers"].unique())) if "_spec_layers" in df.columns and len(df) > 0 else [4]
-    spec_str = f"{spec_ls[0]} 层" if len(spec_ls) == 1 else f"{spec_ls} 层"
-    mol_ls = sorted(list(df["_mol_layers"].unique())) if "_mol_layers" in df.columns and len(df) > 0 else [4]
-    mol_str = f"{mol_ls[0]} 层" if len(mol_ls) == 1 else f"{mol_ls} 层"
-    note_str = f"注：各实验模式基准隐藏维度为 {dim_str}，谱图 Transformer 为 {spec_str}，分子 Transformer 为 {mol_str}，在相同训练/验证划分下对齐。"
-
-    latex_lines = [
-        r"\begin{table*}[t]",
-        r"\centering",
-        f"\\caption{{{title}}}",
-        r"\label{tab:ablation_study}",
-        r"\begin{tabular}{lcccccccc}",
-        r"\toprule",
-        (
-            r"\textbf{组合情况} & \textbf{Val Loss} $\downarrow$ & \textbf{S$\to$M R@1 (\%)} $\uparrow$ & "
-            r"\textbf{S$\to$M MRR} $\uparrow$ & \textbf{M$\to$S R@1 (\%)} $\uparrow$ & "
-            r"\textbf{跨能量 R@1 (\%)} $\uparrow$ & \textbf{同加合比率} $\uparrow$ & "
-            r"\textbf{指纹 Spearman} $\uparrow$ & \textbf{质量 MAE (Da)} $\downarrow$ \\"
-        ),
-        r"\midrule",
-    ]
-
-    for _, row in df.iterrows():
-        setup = str(row.get("组合情况 (Model Setup)", "-"))
-        mode = row.get("_mode", 0)
-        val_loss = f"{row.get('Val Loss', 0.0):.3f}"
-        sm_r1 = f"{row.get('S->M R@1 (%)', 0.0):.2f}"
-        sm_mrr = f"{row.get('S->M MRR', 0.0):.4f}"
-        ms_r1 = f"{row.get('M->S R@1 (%)', 0.0):.2f}"
-        ce_top1 = f"{row.get('跨能量 R@1 (%)', 0.0):.2f}"
-        ad_ratio = f"{row.get('同加合比率', 0.0):.2f}"
-        fp_spear = f"{row.get('指纹 Spearman', 0.0):.4f}"
-        mass_mae = f"{row.get('质量 MAE (Da)', 0.0):.2f}"
-
-        if mode == 6:
-            line = (
-                f"\\textbf{{{setup}}} & \\textbf{{{val_loss}}} & \\textbf{{{sm_r1}}} & "
-                f"\\textbf{{{sm_mrr}}} & \\textbf{{{ms_r1}}} & \\textbf{{{ce_top1}}} & "
-                f"\\textbf{{{ad_ratio}}} & \\textbf{{{fp_spear}}} & \\textbf{{{mass_mae}}} \\\\"
-            )
-        else:
-            line = (
-                f"{setup} & {val_loss} & {sm_r1} & "
-                f"{sm_mrr} & {ms_r1} & {ce_top1} & "
-                f"{ad_ratio} & {fp_spear} & {mass_mae} \\\\"
-            )
-        latex_lines.append(line)
-
-    latex_lines.extend([
-        r"\bottomrule",
-        r"\end{tabular}",
-        f"\\par\\raggedright\\footnotesize {note_str}",
-        r"\end{table*}",
-    ])
-    return "\n".join(latex_lines)
-
-
-def dataframe_to_markdown(df: pd.DataFrame, columns: list[str]) -> str:
-    """渲染对齐 Markdown 表格。"""
-    display_df = format_dataframe(df, columns)
-    headers = [str(c) for c in display_df.columns]
-    rows = display_df.astype(str).values.tolist()
-
-    col_widths = [display_width(h) for h in headers]
-    for row in rows:
-        for i, val in enumerate(row):
-            col_widths[i] = max(col_widths[i], display_width(val))
-
-    header_cells = [
-        pad_str(h, col_widths[i], align="left" if i == 0 else "right")
-        for i, h in enumerate(headers)
-    ]
-    header_line = "| " + " | ".join(header_cells) + " |"
-    sep_cells = [
-        ("-" * col_widths[i] if i == 0 else "-" * (col_widths[i] - 1) + ":")
-        for i in range(len(headers))
-    ]
-    sep_line = "| " + " | ".join(sep_cells) + " |"
-    row_lines = [
-        "| " + " | ".join(pad_str(val, col_widths[i], align="left" if i == 0 else "right") for i, val in enumerate(r)) + " |"
-        for r in rows
-    ]
-    return "\n".join([header_line, sep_line] + row_lines)
-
-
 def print_markdown_report(df: pd.DataFrame, output_md: str | None = None) -> None:
     """输出架构消融报告。"""
     if df.empty:
@@ -399,15 +307,7 @@ def print_markdown_report(df: pd.DataFrame, output_md: str | None = None) -> Non
 
     md_content = [
         f"# {table_title}\n",
-        "## 1. 预训练消融对比三线表 (Terminal / Text 格式)",
-        "```text\n" + three_line_table + "\n```\n",
-        "## 2. 实验指标对比表 (Markdown 格式)",
         table_md,
-        "\n## 3. 消融实验核心结论：",
-        "1. **谱图架构升级 (Exp 1 vs Exp 2)**：引入物理掩码建模 (MSM Scheme A) 与高分辨 Transformer 自注意力后，谱图端特征提取能力大幅飞跃，检索 R@1 与跨能量稳定性显著增强；",
-        "2. **分子架构升级 (Exp 1 vs Exp 3)**：引入 SMILES 序列拓扑与掩码原子建模 (MMM) 后，分子端表征从离散哈希跃迁至连续流形；",
-        "3. **双升级纯架构协同 (Exp 4)**：双塔自注意力在无需外部先验下即可达成强劲的跨模态互补；",
-        "4. **Morgan 指纹相似度辅助拉升 (Exp 5 & Exp 6)**：引入真实化学指纹 Tanimoto 连续软对齐与异质负样本排斥后，嵌入空间的化学流形相关性 (指纹 Spearman) 进一步跃升，达到最佳综合表征能力。",
     ]
 
     full_text = "\n".join(md_content)
@@ -528,9 +428,6 @@ def print_dim_markdown_report(df: pd.DataFrame, output_md: str | None = None) ->
 
     md_content = [
         f"# {table_title}\n",
-        "## 1. 维度消融对比三线表 (Terminal / Text 格式)",
-        "```text\n" + three_line + "\n```\n",
-        "## 2. 实验指标对比表 (Markdown 格式)",
         table_md,
     ]
     full_text = "\n".join(md_content)
@@ -652,9 +549,6 @@ def print_mol_depth_markdown_report(df: pd.DataFrame, output_md: str | None = No
 
     md_content = [
         f"# {table_title}\n",
-        "## 1. 分子深度消融对比三线表 (Terminal / Text 格式)",
-        "```text\n" + three_line + "\n```\n",
-        "## 2. 实验指标对比表 (Markdown 格式)",
         table_md,
     ]
     full_text = "\n".join(md_content)
@@ -779,9 +673,6 @@ def print_depth_markdown_report(df: pd.DataFrame, output_md: str | None = None) 
 
     md_content = [
         f"# {table_title}\n",
-        "## 1. 谱图深度消融对比三线表 (Terminal / Text 格式)",
-        "```text\n" + three_line + "\n```\n",
-        "## 2. 实验指标对比表 (Markdown 格式)",
         table_md,
     ]
     full_text = "\n".join(md_content)
