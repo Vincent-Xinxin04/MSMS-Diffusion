@@ -12,16 +12,19 @@
 from __future__ import annotations
 
 import math
+import re
 from typing import Any, Mapping
 
 import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+import torch.distributed as dist
 
 from src.datasets.condition_vocab import (
     NUM_ADDUCT_CLASSES,
     NUM_ENERGY_REGIMES,
+    UNK_ADDUCT_ID,
 )
 from src.models.layers import MLP
 from src.models.spectra_encoder import SpectraEncoder
@@ -29,34 +32,183 @@ from src.models.spectra_encoder_baseline import BaselineSpectraEncoder
 from src.models.mol_encoder_baseline import BaselineMoleculeEncoder
 
 
-class MoleculeEncoder(nn.Module):
-    """增强型分子结构编码器：将 2048 维 Morgan ECFP4 与 166 维 MACCS 指纹编码为稠密分子表征 h_M。"""
+# =============================================================================
+# 动态分子自注意力 Transformer 编码器 (SMILES 序列级非确定性表征体系)
+# =============================================================================
 
-    def __init__(self, hidden_dim: int, in_dim: int = 2048 + 166, dropout: float = 0.1):
+SMILES_TOKENS = [
+    "[PAD]", "[UNK]", "[CLS]", "[MASK]",
+    "C", "c", "N", "n", "O", "o", "S", "s", "P", "p", "F", "Cl", "Br", "I", "B", "Si", "H",
+    "=", "#", "-", "+", ":", ".", "(", ")", "[", "]",
+    "0", "1", "2", "3", "4", "5", "6", "7", "8", "9",
+    "@", "/", "\\", "%",
+    "[O-]", "[N+]", "[nH]", "[NH+]", "[NH2+]", "[NH3+]", "[S-]", "[S+]", "[Si]", "[B-]",
+    "[Fe]", "[Na+]", "[Cl-]", "[Br-]", "[I-]", "[K+]", "[Ca+2]", "[OH-]"
+]
+SMILES_VOCAB: dict[str, int] = {tok: idx for idx, tok in enumerate(SMILES_TOKENS)}
+SMILES_REGEX = re.compile(r"(\[[^\]]+]|Br|Cl|Si|Na|Ca|Fe|Se|se|as|As|[A-Za-z]|[\d()=\#\-+:.@/\\%])")
+
+
+def tokenize_smiles(smiles: str, max_len: int = 128) -> list[int]:
+    """将 SMILES 字符串转为定长 token 索引列表 (首位注入 [CLS])。"""
+    if not smiles or not isinstance(smiles, str):
+        return [SMILES_VOCAB["[CLS]"]] + [SMILES_VOCAB["[PAD]"]] * (max_len - 1)
+    raw_tokens = SMILES_REGEX.findall(str(smiles).strip())
+    tokens = ["[CLS]"] + raw_tokens
+    if len(tokens) > max_len:
+        tokens = tokens[:max_len]
+    ids = [SMILES_VOCAB.get(t, SMILES_VOCAB["[UNK]"]) for t in tokens]
+    if len(ids) < max_len:
+        ids += [SMILES_VOCAB["[PAD]"]] * (max_len - len(ids))
+    return ids
+
+
+class MolecularTransformerEncoder(nn.Module):
+    """动态分子自注意力 Transformer 编码器 (非确定性、端到端自监督进化架构)。
+
+    设计理念：完全对称参考谱图编码器 (SpectraEncoder) 的成功策略：
+    1. 动态输入：不再使用静态离散哈希指纹，输入为分子的原子/字符级连续拓扑序列；
+    2. 多层自注意力：4 层标准 Transformer Encoder，学习原子之间的化学共价与空间交互；
+    3. 自监督辅助任务 1 (MMM)：随机掩码 15% 的化学 Token，迫使模型预测被遮蔽的原子/基团；
+    4. 自监督辅助任务 2 (Mass & Physics)：从全局 [CLS] 向量预测自身分子量 (Exact Mass)；
+    5. 能够源源不断地通过训练自监督进化出成熟的高维化学流形，反哺拉升谱图编码器！
+    """
+
+    def __init__(
+        self,
+        hidden_dim: int = 256,
+        num_layers: int = 4,
+        num_heads: int = 4,
+        max_len: int = 128,
+        dropout: float = 0.1,
+        **kwargs: Any,
+    ):
         super().__init__()
-        self.net = nn.Sequential(
-            nn.Linear(in_dim, hidden_dim * 2),
-            nn.BatchNorm1d(hidden_dim * 2),
-            nn.GELU(),
-            nn.Dropout(dropout),
-            nn.Linear(hidden_dim * 2, hidden_dim),
-            nn.BatchNorm1d(hidden_dim),
-            nn.GELU(),
-            nn.Linear(hidden_dim, hidden_dim),
+        self.hidden_dim = hidden_dim
+        self.max_len = max_len
+        self.vocab_size = len(SMILES_TOKENS)
+
+        self.token_embed = nn.Embedding(self.vocab_size, hidden_dim, padding_idx=0)
+        self.pos_embed = nn.Parameter(torch.randn(1, max_len, hidden_dim) * 0.02)
+
+        encoder_layer = nn.TransformerEncoderLayer(
+            d_model=hidden_dim,
+            nhead=num_heads,
+            dim_feedforward=hidden_dim * 4,
+            dropout=dropout,
+            activation="gelu",
+            batch_first=True,
+            norm_first=True,
         )
+        self.transformer = nn.TransformerEncoder(encoder_layer, num_layers=num_layers)
+        self.norm = nn.LayerNorm(hidden_dim)
+
+        # 跨模态对齐投影头
         self.proj = nn.Sequential(
             nn.Linear(hidden_dim, hidden_dim),
-            nn.LayerNorm(hidden_dim),
+            nn.GELU(),
+            nn.Linear(hidden_dim, hidden_dim),
         )
 
-    def forward(self, fp: torch.Tensor) -> torch.Tensor:
+        # 自监督辅助头 1：掩码原子拓扑重构 (Masked Molecular Modeling, MMM)
+        self.head_mmm = nn.Linear(hidden_dim, self.vocab_size)
+
+        # 自监督辅助头 2：自身精确分子量回归 (预测 Exact Mass / 1000.0)
+        self.head_mass = nn.Sequential(
+            nn.Linear(hidden_dim, hidden_dim // 2),
+            nn.GELU(),
+            nn.Linear(hidden_dim // 2, 1),
+        )
+
+        # 兼容备用投影头 (若偶发传入一维指纹浮点输入)
+        self.fp_fallback = nn.Sequential(
+            nn.Linear(2048 + 166, hidden_dim),
+            nn.LayerNorm(hidden_dim),
+            nn.GELU(),
+            nn.Linear(hidden_dim, hidden_dim),
+        )
+
+    def forward(
+        self,
+        smiles_input: list[str] | torch.Tensor,
+        mask_prob: float = 0.15,
+        device: torch.device | None = None,
+    ) -> dict[str, torch.Tensor]:
         """
-        :param fp: (bs, in_dim) 的分子指纹浮点向量
-        :return: (bs, hidden_dim) 的归一化分子表征向量
+        :param smiles_input: 字符串列表或预先 tokenized 的张量 (bs, max_len)
+        :param mask_prob: 训练时随机掩码概率 (仅在 self.training 时生效)
+        :return: 包含全局表征 z_M 与自监督预测字典
         """
-        h = self.net(fp)
-        h = self.proj(h)
-        return F.normalize(h, p=2, dim=-1)
+        # 兼容异常浮点输入回退
+        if isinstance(smiles_input, torch.Tensor) and smiles_input.dtype.is_floating_point:
+            dev = smiles_input.device
+            in_dim = smiles_input.shape[-1]
+            if in_dim != 2048 + 166:
+                pad_w = 2048 + 166 - in_dim
+                smiles_input = F.pad(smiles_input, (0, max(0, pad_w)))
+            h = self.fp_fallback(smiles_input)
+            z_M = F.normalize(self.proj(h), p=2, dim=-1)
+            return {
+                "g_M": h,
+                "z_M": z_M,
+                "pred_tokens": None,
+                "target_tokens": None,
+                "mask_indices": None,
+                "pred_mass": self.head_mass(h).squeeze(-1),
+            }
+
+        if isinstance(smiles_input, (list, tuple)):
+            token_ids_list = [tokenize_smiles(s, self.max_len) for s in smiles_input]
+            tokens = torch.tensor(
+                token_ids_list,
+                dtype=torch.long,
+                device=device or next(self.parameters()).device,
+            )
+        else:
+            tokens = smiles_input.to(device or next(self.parameters()).device)
+
+        seq_len = tokens.shape[1]
+        target_tokens = tokens.clone()
+
+        # 训练期实施掩码原子拓扑建模 (MMM: Masked Molecular Modeling)
+        if self.training and mask_prob > 0.0:
+            rand = torch.rand(tokens.shape, device=tokens.device)
+            # 排除 [PAD] (0) 和 [CLS] (2) 的遮蔽
+            maskable = (tokens != 0) & (tokens != 2)
+            mask_indices = maskable & (rand < mask_prob)
+            tokens = tokens.masked_fill(mask_indices, SMILES_VOCAB["[MASK]"])
+        else:
+            mask_indices = torch.zeros_like(tokens, dtype=torch.bool)
+
+        # 构建注意力 Padding Mask
+        pad_mask = (tokens == 0)
+
+        # 前向 Embedding 与自注意力
+        x = self.token_embed(tokens) + self.pos_embed[:, :seq_len, :]
+        h = self.transformer(x, src_key_padding_mask=pad_mask)
+        h = self.norm(h)
+
+        # 提取全局 [CLS] 特征
+        g_M = h[:, 0, :]  # (bs, hidden_dim)
+        z_M = F.normalize(self.proj(g_M), p=2, dim=-1)
+
+        # 自监督辅助预测
+        pred_tokens = self.head_mmm(h)  # (bs, seq_len, vocab_size)
+        pred_mass = self.head_mass(g_M).squeeze(-1)  # (bs,)
+
+        return {
+            "g_M": g_M,
+            "z_M": z_M,
+            "h_seq": h,
+            "pred_tokens": pred_tokens,
+            "target_tokens": target_tokens,
+            "mask_indices": mask_indices,
+            "pred_mass": pred_mass,
+        }
+
+
+# 别名兼容，保留外部 MoleculeEncoder 接口一致性
+MoleculeEncoder = MolecularTransformerEncoder
 
 
 # =============================================================================
@@ -82,17 +234,52 @@ def compute_tanimoto_matrix(fp: torch.Tensor, n_bits: int = 2048) -> torch.Tenso
     return tanimoto.clamp(0.0, 1.0)
 
 
+class GatherLayer(torch.autograd.Function):
+    """分布式跨卡特征汇总，且正确传递反向传播梯度。"""
+
+    @staticmethod
+    def forward(ctx, input_tensor: torch.Tensor) -> torch.Tensor:
+        ctx.save_for_backward(input_tensor)
+        world_size = dist.get_world_size()
+        output_list = [torch.zeros_like(input_tensor) for _ in range(world_size)]
+        dist.all_gather(output_list, input_tensor)
+        return torch.cat(output_list, dim=0)
+
+    @staticmethod
+    def backward(ctx, grad_output: torch.Tensor) -> torch.Tensor:
+        input_tensor, = ctx.saved_tensors
+        world_size = dist.get_world_size()
+        rank = dist.get_rank()
+        chunks = grad_output.chunk(world_size, dim=0)
+        return chunks[rank]
+
+
+def ddp_gather_tensor(x: torch.Tensor) -> torch.Tensor:
+    if dist.is_available() and dist.is_initialized() and torch.is_grad_enabled():
+        return GatherLayer.apply(x)
+    return x
+
+
 def symmetric_infonce_loss(
     feat_a: torch.Tensor,
     feat_b: torch.Tensor,
     temperature: float = 0.07,
 ) -> torch.Tensor:
-    """步骤 2：计算标准对称 InfoNCE 对比损失 (CLIP 损失)。"""
-    logits_ab = (feat_a @ feat_b.T) / temperature
-    logits_ba = logits_ab.T
-
+    """步骤 2：计算标准对称 InfoNCE 对比损失 (支持分布式 DDP 跨卡聚合负样本)。"""
     bs = feat_a.shape[0]
-    labels = torch.arange(bs, device=feat_a.device)
+    device = feat_a.device
+
+    if dist.is_available() and dist.is_initialized() and torch.is_grad_enabled():
+        rank = dist.get_rank()
+        all_a = ddp_gather_tensor(feat_a)
+        all_b = ddp_gather_tensor(feat_b)
+        logits_ab = (feat_a @ all_b.T) / temperature
+        logits_ba = (feat_b @ all_a.T) / temperature
+        labels = torch.arange(rank * bs, (rank + 1) * bs, device=device)
+    else:
+        logits_ab = (feat_a @ feat_b.T) / temperature
+        logits_ba = logits_ab.T
+        labels = torch.arange(bs, device=device)
 
     loss_ab = F.cross_entropy(logits_ab, labels)
     loss_ba = F.cross_entropy(logits_ba, labels)
@@ -165,8 +352,9 @@ def adduct_supervised_contrastive_loss(
     diag_mask = torch.eye(bs, dtype=torch.bool, device=features.device)
     sim_masked = sim.masked_fill(diag_mask, -1e4)
 
-    # 找出相同加合类别且非自身的正样本掩码
-    pos_mask = (adduct_ids.unsqueeze(1) == adduct_ids.unsqueeze(0)) & (~diag_mask)
+    # 找出相同加合类别且非自身的正样本掩码 (屏蔽未知的长尾加合 UNK_ADDUCT_ID)
+    valid_adduct = (adduct_ids != UNK_ADDUCT_ID)
+    pos_mask = (adduct_ids.unsqueeze(1) == adduct_ids.unsqueeze(0)) & (~diag_mask) & valid_adduct.unsqueeze(1) & valid_adduct.unsqueeze(0)
     num_pos = pos_mask.sum(dim=1)
     valid_anchors = num_pos > 0
 
@@ -212,9 +400,9 @@ def tanimoto_soft_alignment_loss(
     loss_soft_m2s = -(p_target_m2s * log_q_m2s).sum(dim=-1).mean()
     loss_soft = 0.5 * (loss_soft_s2m + loss_soft_m2s)
 
-    # 连续值直接对齐
+    # 连续值直接对齐 (放缓权重至 0.05，避免破坏超球面对比分布)
     loss_mse = F.mse_loss(sim_pred, tanimoto_sim)
-    return loss_soft + 0.5 * loss_mse
+    return loss_soft + 0.05 * loss_mse
 
 
 # =============================================================================
@@ -271,16 +459,25 @@ class PretrainSpectraDualTower(nn.Module):
             nn.Linear(hidden_dim, hidden_dim),
         )
 
+        # 2.1 加合离子专用对比投影头 (解耦主检索空间与加合流形，消除同加合比率死锁)
+        self.adduct_proj = nn.Sequential(
+            nn.Linear(hidden_dim, hidden_dim // 2),
+            nn.LayerNorm(hidden_dim // 2),
+            nn.GELU(),
+            nn.Linear(hidden_dim // 2, hidden_dim // 2),
+        )
+
         # 3. 分子结构编码器分支构建 (根据消融模式)
         if ablation_mode in (2, 4):
-            # 我们的多指纹残差归一化分子编码器 (ECFP4 + MACCS)
-            self.molecule_encoder = MoleculeEncoder(
+            # 我们的动态分子自注意力 Transformer 编码器 (非确定性、端到端自监督进化)
+            self.molecule_encoder = MolecularTransformerEncoder(
                 hidden_dim=hidden_dim,
-                in_dim=fp_dim,
+                num_layers=num_layers,
+                num_heads=num_heads,
                 dropout=dropout,
             )
         else:
-            # 常规基准单层/双层 MLP 分子编码器 (纯 ECFP4 2048 维)
+            # 常规基准单层/双层 MLP 分子编码器 (纯 ECFP4 2048 维消融基准)
             self.molecule_encoder = BaselineMoleculeEncoder(
                 hidden_dim=hidden_dim,
                 in_dim=2048,
@@ -333,27 +530,32 @@ class PretrainSpectraDualTower(nn.Module):
         peak_mask: torch.Tensor,
         conditions: Mapping[str, torch.Tensor] | None = None,
         precursor_mz: torch.Tensor | None = None,
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         """前向提取谱图特征。
 
-        :return: (h_k, g_S, z_S)
+        :return: (h_k, g_S, z_S, z_adduct)
             - h_k: 逐峰特征 (bs, K, d)
             - g_S: 全局谱表征 (bs, d)
             - z_S: 对比学习空间的 L2 归一化投影 (bs, d)
+            - z_adduct: 加合流形空间的 L2 归一化投影 (bs, d/2)
         """
         h_k, g_S = self.spectra_encoder(
             S, peak_mask, conditions=conditions, precursor_mz=precursor_mz
         )
         z_S = F.normalize(self.spectra_proj(g_S), p=2, dim=-1)
-        return h_k, g_S, z_S
+        z_adduct = F.normalize(self.adduct_proj(g_S), p=2, dim=-1)
+        return h_k, g_S, z_S, z_adduct
 
-    def encode_molecule(self, fp: torch.Tensor) -> torch.Tensor:
+    def encode_molecule(self, x: Any, device: torch.device | None = None) -> torch.Tensor:
         """提取分子表征。
 
-        :param fp: (bs, in_dim) 分子指纹
+        :param x: SMILES 字符串列表、Token 张量或指纹向量
         :return: (bs, d) 归一化分子表征
         """
-        return self.molecule_encoder(fp)
+        if isinstance(self.molecule_encoder, MolecularTransformerEncoder):
+            out = self.molecule_encoder(x, device=device)
+            return out["z_M"]
+        return self.molecule_encoder(x)
 
     def forward(
         self,
@@ -368,16 +570,20 @@ class PretrainSpectraDualTower(nn.Module):
         device = next(self.parameters()).device
         temp = self.temperature.clamp(min=0.01, max=0.5)
 
-        # 1. 第一视角谱图 S1 编码 (预训练期严格从裸谱提取物理特征)
+        # 1. 第一视角谱图 S1 编码 (预训练期严格从裸谱提取物理特征，注入真实前体m/z计算中性丢失)
         S1 = batch["S1"]
         mask1 = batch["peak_mask1"]
         cond1 = batch.get("conditions1")
-        h_k1, g_S1, z_S1 = self.encode_spectrum(S1, mask1, conditions=None)
+        prec_mz1 = cond1.get("precursor_mz") if cond1 is not None else None
+        h_k1, g_S1, z_S1, z_adduct1 = self.encode_spectrum(
+            S1, mask1, conditions=None, precursor_mz=prec_mz1
+        )
 
         out: dict[str, Any] = {
             "h_k": h_k1,
             "g_S": g_S1,
             "z_S": z_S1,
+            "z_adduct": z_adduct1,
         }
 
         # 预测头计算 (在 S1 的全局表征 g_S1 上计算)
@@ -449,17 +655,55 @@ class PretrainSpectraDualTower(nn.Module):
             )
 
         # 3.3 步骤 2：谱-分子跨模态对比损失 (S1 与 Molecule)
-        if "molecule_fp" in batch:
-            z_M = self.encode_molecule(batch["molecule_fp"])
+        if self.ablation_mode in (2, 4):
+            # 模式 2 & 4：启用 4 层 MolecularTransformer 及其专属自监督任务
+            smiles_input = batch.get("smiles")
+            if smiles_input is not None and len(smiles_input) > 0 and isinstance(smiles_input[0], str):
+                mol_in = smiles_input
+            else:
+                mol_in = batch.get("molecule_fp")
+
+            mol_out = self.molecule_encoder(mol_in, device=device)
+            z_M = mol_out["z_M"]
             out["z_M"] = z_M
+            out["mol_out"] = mol_out
             losses["loss_clip"] = symmetric_infonce_loss(z_S1, z_M, temperature=temp)
+
+            # 分子端专属自监督任务 1：掩码原子拓扑重构 (MMM: Masked Molecular Modeling)
+            mask_idx = mol_out.get("mask_indices")
+            if mol_out.get("pred_tokens") is not None:
+                if mask_idx is not None and mask_idx.any():
+                    logits = mol_out["pred_tokens"][mask_idx]
+                    targets = mol_out["target_tokens"][mask_idx]
+                    losses["loss_mol_mmm"] = F.cross_entropy(logits, targets)
+                else:
+                    losses["loss_mol_mmm"] = 0.0 * mol_out["pred_tokens"].sum()
+
+            # 分子端专属自监督任务 2：自身精确分子量回归 (与谱图端质量预测形成物理共振)
+            if mol_out.get("pred_mass") is not None:
+                if cond1 is not None and "exact_mass" in cond1:
+                    target_mass = cond1["exact_mass"] / 1000.0
+                    losses["loss_mol_mass"] = F.smooth_l1_loss(mol_out["pred_mass"], target_mass)
+                else:
+                    losses["loss_mol_mass"] = 0.0 * mol_out["pred_mass"].sum()
+        else:
+            # 模式 1 & 3：常规基准分子 MLP 投影
+            if "molecule_fp" in batch:
+                z_M = self.molecule_encoder(batch["molecule_fp"])
+                out["z_M"] = z_M
+                losses["loss_clip"] = symmetric_infonce_loss(z_S1, z_M, temperature=temp)
 
         # 3.4 步骤 3：拉近同分子不同能量视角，拉远指纹不同的分子 (带 Tanimoto 排斥惩罚的对比损失)
         if "S2" in batch and batch["S2"] is not None:
             S2 = batch["S2"]
             mask2 = batch["peak_mask2"]
-            _, _, z_S2 = self.encode_spectrum(S2, mask2, conditions=None)
+            cond2 = batch.get("conditions2")
+            prec_mz2 = cond2.get("precursor_mz") if cond2 is not None else None
+            _, _, z_S2, z_adduct2 = self.encode_spectrum(
+                S2, mask2, conditions=None, precursor_mz=prec_mz2
+            )
             out["z_S2"] = z_S2
+            out["z_adduct2"] = z_adduct2
 
             if tanimoto_matrix is not None:
                 losses["loss_cross_cond"] = hard_negative_repel_contrastive_loss(
@@ -470,10 +714,10 @@ class PretrainSpectraDualTower(nn.Module):
                     z_S1, z_S2, temperature=temp
                 )
 
-        # 3.5 步骤 4：拉近同一加合状态的谱图 (Adduct Supervised Contrastive Loss)
+        # 3.5 步骤 4：拉近同一加合状态的谱图 (在加合专用流形空间 z_adduct 计算，彻底避免破坏主检索空间)
         if cond1 is not None and "adduct_id" in cond1:
             losses["loss_adduct_supcon"] = adduct_supervised_contrastive_loss(
-                z_S1, cond1["adduct_id"], temperature=0.1
+                z_adduct1, cond1["adduct_id"], temperature=0.1
             )
 
         # 3.6 步骤 5：根据分子指纹软相似度拉近谱图和分子的拓扑分布 (Soft Alignment Distillation)

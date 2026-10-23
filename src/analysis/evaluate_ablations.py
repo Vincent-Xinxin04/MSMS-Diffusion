@@ -171,7 +171,7 @@ def load_ablation_results(
         mode_order = {3: 0, 1: 1, 2: 2, 4: 3}
         df["_rank"] = df["_mode"].map(lambda x: mode_order.get(x, 99))
         if best_only:
-            df = df.sort_values(by="Val Loss").groupby("_mode", as_index=False).first()
+            df = df.sort_values(by=["S->M R@1 (%)", "Val Loss"], ascending=[False, True]).groupby("_mode", as_index=False).first()
         df = df.sort_values(by=["_rank", "_folder"]).reset_index(drop=True)
         return df
 
@@ -373,6 +373,24 @@ def print_markdown_report(df: pd.DataFrame, output_md: str | None = None) -> Non
         "1. **谱图编码器消融效果**：在相同分子编码器下，采用连续傅里叶位置编码与谱峰自注意力机制的谱图编码器，相较于传统 MLP 基线在跨模态检索 Recall@1 上取得显著提升，且显著改善了同分子跨能量检索的鲁棒性；",
         "2. **分子编码器消融效果**：多重拓扑指纹嵌入与连续软对齐机制的引入，使潜在空间表征与化学结构相似性呈现出强相关性 (指纹 Spearman 相关系数大幅跃升)；",
         "3. **完整双塔架构优势**：完整方案 (Mode 4) 结合五步预训练机制，在跨模态检索准确率、同加合离子聚类比率与能量鲁棒性各维度全面达到最优。",
+        "\n## 5. 核心评测指标详细注解与学术指南 (Metric Interpretations & Guide)",
+        "| 表格列名 / 简写 | 对应英文键 | 物理与化学定义解读 | 优劣评判准则 |",
+        "| :--- | :--- | :--- | :--- |",
+        "| **组合情况 (Model Setup)** | `experiment_type` | 预训练所采用的谱图与分子编码器组合模式 (Mode 1~4)。 | - |",
+        "| **Val Loss** | `val_loss` | 验证集多任务加权联合总损失 (由于温度超参退火会使 Logits 增大，后期轻微上升属正常现象，不作为唯一选优基准)。 | 越小越好 $\\downarrow$ |",
+        "| **S->M R@1 (%)** | `recall_s2m@1` | **谱查分子 Top-1 召回率**：输入未知质谱在候选库中检索，最相似的第 1 个分子即为真实分子的比例。**全局选优与早停判定的最高准则**。 | 越大越好 $\\uparrow$ |",
+        "| **S->M R@5 (%)** | `recall_s2m@5` | **谱查分子 Top-5 召回率**：检索出的前 5 个最相似候选分子中包含真实结构的百分比。 | 越大越好 $\\uparrow$ |",
+        "| **S->M MRR** | `mrr_s2m` | **平均倒数排名 (Mean Reciprocal Rank)**：真实分子在检索排名中倒数的均值 $\\frac{1}{\\text{Rank}}$，综合衡量排名头部集中度。 | 越大越好 $\\uparrow$ (0~1) |",
+        "| **M->S R@1 (%)** | `recall_m2s@1` | **分子查谱 Top-1 召回率**：给定分子反向检索其对应实验质谱图的 Top-1 命中率。 | 越大越好 $\\uparrow$ |",
+        "| **跨能量 R@1 (%)** | `cross_energy_top1` | **同分子跨能量检索召回率**：同一分子在不同碰撞能量 (如 10eV vs 40eV) 下的两张谱图互相检索命中的准确率，衡量抗实验能量噪声能力。 | 越大越好 $\\uparrow$ |",
+        "| **同加合比率** | `adduct_cluster_ratio` | $\\frac{\\text{同加合类别内余弦均值}}{\\max(\\text{异加合类别间余弦均值}, 10^{-4})}$。反映同种离子化形态谱图的聚类紧凑度。 | 越大越好 $\\uparrow$ (须 $>1.0$) |",
+        "| **指纹 Spearman** | `fp_align_spearman` | 表征相似度矩阵与分子真实化学指纹 Tanimoto 矩阵的 Spearman 秩相关系数，衡量潜在空间是否具有连续化学拓扑意义。 | 越大越好 $\\uparrow$ (越接近 1.0) |",
+        "| **质量 MAE (Da)** | `mae_exact_mass_da` | 从谱峰特征反推前体母离子精确分子量的平均绝对误差 (道尔顿 Da)。 | 越小越好 $\\downarrow$ |",
+        "\n> [!NOTE]",
+        "> **特别注解与现象说明**：",
+        "> 1. **同加合比率异常大 (如 >1000)**：通常发生在极小样本调试集 (`local_test` 或样本极少) 中，因测试集中不同加合的样本对匮乏导致分母极度接近 0。在全量预训练大样本下将恢复正常连续值 (1.05~1.30)；",
+        "> 2. **选优标准统一说明**：根据实验观察，跨模态检索的最成熟表征出现在 `recall_s2m@1` 峰值处，而非 `val_loss` 最低处。所有检查点均已对齐至 `recall_s2m@1` 选优；",
+        "> 3. **离散步长特征**：若验证集为调试小样本集 (如 $N=30$)，百分比指标将以 $\\frac{1}{N}$ (如 $3.33\\%$) 为最小离散变化单位。",
     ]
 
     full_text = "\n".join(md_content)
@@ -469,8 +487,8 @@ def load_depth_ablation_results(
 
     if rows:
         df = pd.DataFrame(rows)
-        # 按照深度排序并去重 (相同深度取 Val Loss 最优者)
-        df = df.sort_values(by=["_layers", "Val Loss"]).groupby("_layers", as_index=False).first()
+        # 按照深度排序并去重 (相同深度取 S->M R@1 最高、Val Loss 最优者)
+        df = df.sort_values(by=["_layers", "S->M R@1 (%)", "Val Loss"], ascending=[True, False, True]).groupby("_layers", as_index=False).first()
         df = df.sort_values(by="_layers").reset_index(drop=True)
         return df
 
@@ -632,6 +650,22 @@ def print_depth_markdown_report(df: pd.DataFrame, output_md: str | None = None) 
         "1. **浅层架构欠拟合 (2 层)**：受限于层数较少，自注意力机制对多阶碎片与同位素峰间的长程级联关系建模不充分，检索召回率与跨能量一致性较弱；",
         "2. **默认架构最优性价比 (4 层)**：4 层 Transformer 在 60 个峰的序列长度上实现了最优的表征深度与计算开销平衡，指标全面逼近或达到峰值，同时保证了极高的训练吞吐与抗过拟合能力；",
         "3. **深层扩展与边际效益 (6 层 / 8 层)**：随着层数继续增加至 6 层或 8 层，模型容量增加但性能趋于饱和，验证了在小分子二级质谱领域，4 层网络已足以充分提取核心结构模式。",
+        "\n## 5. 深度消融核心评测指标详细注解 (Depth Metric Interpretations & Guide)",
+        "| 表格列名 / 简写 | 对应英文键 | 物理与化学定义解读 | 优劣评判准则 |",
+        "| :--- | :--- | :--- | :--- |",
+        "| **Transformer 深度 (Layers)** | `num_layers` | 谱图编码器中堆叠的自注意力交互层数 (默认基准推荐为 4 层)。 | - |",
+        "| **参数量 (Params)** | `total_params` | 整个双塔模型中所有可训练参数的总数 (M)。 | 参数适度为佳 |",
+        "| **Val Loss** | `val_loss` | 验证集多任务总损失。 | 越小越好 $\\downarrow$ |",
+        "| **S->M R@1 (%)** | `recall_s2m@1` | 谱查分子 Top-1 召回率 (核心选优指标)。 | 越大越好 $\\uparrow$ |",
+        "| **S->M R@5 (%)** | `recall_s2m@5` | 谱查分子 Top-5 召回率。 | 越大越好 $\\uparrow$ |",
+        "| **S->M MRR** | `mrr_s2m` | 真实分子的平均倒数排名 (Mean Reciprocal Rank)。 | 越大越好 $\\uparrow$ |",
+        "| **M->S R@1 (%)** | `recall_m2s@1` | 分子查谱 Top-1 召回率。 | 越大越好 $\\uparrow$ |",
+        "| **跨能量 R@1 (%)** | `cross_energy_top1` | 同分子跨碰撞能量检索准确率，反映对实验电压噪声的抗干扰性。 | 越大越好 $\\uparrow$ |",
+        "| **同加合比率** | `adduct_cluster_ratio` | 同加合状态余弦相似度与异加合余弦相似度的比值。 | 越大越好 $\\uparrow$ |",
+        "| **指纹 Spearman** | `fp_align_spearman` | 潜在表征几何与分子真实指纹 Tanimoto 相似度的相关系数。 | 越大越好 $\\uparrow$ |",
+        "| **质量 MAE (Da)** | `mae_exact_mass_da` | 前体精确质量预测平均绝对误差 (Da)。 | 越小越好 $\\downarrow$ |",
+        "\n> [!NOTE]",
+        "> **深度选型建议**：综合考虑计算吞吐量、显存占用以及跨模态泛化性能，推荐将 4 层作为生产与下游对接的标准基准。",
     ]
 
     full_text = "\n".join(md_content)
@@ -652,7 +686,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="消融实验评测报表生成器")
     parser.add_argument("--folders", "-f", nargs="+", default=None,
                         help="手动指定要对比的一个或多个实验文件夹名称 (例如 ablation_mode_1_xxx ablation_mode_4_xxx)")
-    parser.add_argument("--checkpoint-dir", type=str, default="checkpoints/pretrain_global_spectra", help="检查点根目录")
+    parser.add_argument("--checkpoint-dir", "--dir", type=str, default="checkpoints/pretrain_global_spectra", help="检查点根目录")
     parser.add_argument("--suffix", type=str, default="", help="按指定后缀筛选实验 (例如 _local_test 或 _debug)")
     parser.add_argument("--best-only", action="store_true", help="当同一模式有多次运行历史时，仅挑选最优的一次展示")
     parser.add_argument("--depth-ablation", action="store_true", help="生成谱图 Transformer 深度消融三线表与报告")

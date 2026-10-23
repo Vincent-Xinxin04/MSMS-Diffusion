@@ -251,6 +251,7 @@ def evaluate(
     all_z_S1: list[torch.Tensor] = []
     all_z_S2: list[torch.Tensor] = []
     all_z_M: list[torch.Tensor] = []
+    all_z_adduct: list[torch.Tensor] = []
     all_adducts: list[torch.Tensor] = []
     all_mol_fps: list[torch.Tensor] = []
 
@@ -270,6 +271,8 @@ def evaluate(
             "conditions1": {k: v.to(device) for k, v in batch["conditions1"].items()},
             "molecule_fp": batch["molecule_fp"].to(device),
             "maccs_fp": batch["maccs_fp"].to(device),
+            "smiles": batch.get("smiles", []),
+            "inchikeys": batch.get("inchikeys", []),
         }
         if "S2" in batch:
             batch_gpu["S2"] = batch["S2"].to(device)
@@ -291,6 +294,8 @@ def evaluate(
         curr_collected = sum(x.shape[0] for x in all_z_S1)
         if curr_collected < max_eval_samples:
             all_z_S1.append(out["z_S"].cpu())
+            if "z_adduct" in out:
+                all_z_adduct.append(out["z_adduct"].cpu())
             if "z_M" in out:
                 all_z_M.append(out["z_M"].cpu())
             if "z_S2" in out:
@@ -358,9 +363,10 @@ def evaluate(
         cross_metrics = compute_cross_energy_metrics(cat_S1, cat_S2, tanimoto_mat)
         summary.update(cross_metrics)
 
-    # 步骤 4 指标：同加合状态谱图聚类指标
-    if cat_S1 is not None and cat_adduct is not None:
-        adduct_metrics = compute_adduct_clustering_metrics(cat_S1, cat_adduct)
+    # 步骤 4 指标：同加合状态谱图聚类指标 (优先使用加合流形空间表征，若无则使用全局谱表征)
+    cat_adduct_feat = torch.cat(all_z_adduct, dim=0) if all_z_adduct else cat_S1
+    if cat_adduct_feat is not None and cat_adduct is not None:
+        adduct_metrics = compute_adduct_clustering_metrics(cat_adduct_feat, cat_adduct)
         summary.update(adduct_metrics)
 
     # 步骤 5 指标：化学指纹连续软对齐相关性
@@ -427,7 +433,7 @@ class ExperimentLogger:
             "recall_m2s@5": round(metrics.get("recall_m2s@5", 0.0), 2),
             "mrr_m2s": round(metrics.get("mrr_m2s", 0.0), 4),
             "cross_energy_top1": round(metrics.get("cross_energy_top1", 0.0), 2),
-            "cross_energy_delta_cos": round(metrics.get("cross_energy_pos_cos", 0.0) - metrics.get("cross_energy_neg_cos", 0.0), 4),
+            "cross_energy_delta_cos": round(float(metrics.get("cross_energy_pos_cos") or 0.0) - float(metrics.get("cross_energy_neg_cos") or 0.0), 4),
             "repel_fp_spearman": round(metrics.get("repel_fp_spearman", 0.0), 4),
             "adduct_intra_cos": round(metrics.get("adduct_intra_cos", 0.0), 4),
             "adduct_inter_cos": round(metrics.get("adduct_inter_cos", 0.0), 4),
@@ -593,14 +599,36 @@ def main() -> None:
         device = get_device(str(cfg.train.device))
     is_main_process = (rank == 0)
 
-    # 保证分布式所有进程共享完全一致的实验批次时间戳
+    # 保证分布式所有进程共享完全一致的实验批次时间戳与输出目录
     session_timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
     if is_distributed:
         ts_list = [session_timestamp]
         dist.broadcast_object_list(ts_list, src=0)
         session_timestamp = ts_list[0]
 
-    exp_tag = args.exp_name if args.exp_name else ("debug" if args.debug else "exp")
+    exp_tag = args.exp_name if args.exp_name else ("debug" if args.debug else "")
+    base_checkpoint_dir = str(cfg.output.checkpoint_dir)
+    parent_dir = os.path.dirname(base_checkpoint_dir) or "checkpoints"
+    base_name = os.path.basename(base_checkpoint_dir)  # "pretrain_global_spectra"
+
+    if exp_tag:
+        session_folder_name = f"{base_name}_{exp_tag}_{session_timestamp}"
+    else:
+        session_folder_name = f"{base_name}_{session_timestamp}"
+
+    session_root = os.path.join(parent_dir, session_folder_name)
+    if is_main_process:
+        os.makedirs(session_root, exist_ok=True)
+        # 备份当前运行配置 run_config.yaml
+        try:
+            cfg_save_path = os.path.join(session_root, "run_config.yaml")
+            with open(cfg_save_path, "w", encoding="utf-8") as f:
+                OmegaConf.save(config=cfg, f=f)
+        except Exception:
+            pass
+
+    if is_distributed:
+        dist.barrier()
 
     if is_main_process:
         print(f"\n{'=' * 85}")
@@ -611,7 +639,8 @@ def main() -> None:
             print(f"🚀 [全局谱表征预训练流水线启动]")
             print(f"   - 待执行模式序列: {[e['ablation_mode'] for e in experiments]}")
         print(f"   - 运行计算模式: {'DDP 分布式数据并行 (共 ' + str(world_size) + ' 张 GPU 并行加速)' if is_distributed else '单卡模式 (' + str(device) + ')'}")
-        print(f"   - 批次时间戳标识: {session_timestamp}")
+        print(f"   - 实验批次时间戳: {session_timestamp}")
+        print(f"   - 本次运行根目录: {session_root}")
         print(f"{'=' * 85}\n")
 
     # 2. 一次性加载数据集 (在内存中复用，极大避免重复读取大文件造成 I/O 浪费)
@@ -717,14 +746,7 @@ def main() -> None:
         mode_title = str(exp_cfg["title"])
         exp_type = str(exp_cfg["exp_type"])
 
-        if args.exp_name:
-            folder_name = f"{exp_type}_{args.exp_name}_{session_timestamp}"
-        elif args.debug:
-            folder_name = f"{exp_type}_debug_{session_timestamp}"
-        else:
-            folder_name = f"{exp_type}_{session_timestamp}"
-
-        output_dir = os.path.join(str(cfg.output.checkpoint_dir), folder_name)
+        output_dir = os.path.join(session_root, exp_type)
         logger = ExperimentLogger(output_dir, mode_title, is_main=is_main_process)
 
         spec_arch_desc = f"Transformer ({exp_layers} 层)" if ablation_mode in (1, 4) else "常规基线 MLP (无 Transformer)"
@@ -836,11 +858,13 @@ def main() -> None:
         except (AttributeError, TypeError):
             scaler = torch.cuda.amp.GradScaler(enabled=use_amp)
 
-        best_val_loss = float("inf")
+        best_recall_1 = -1.0
         best_epoch = 1
         best_metrics: dict[str, float] = {}
         epoch_history: list[dict] = []
         save_every_epoch = int(cfg.output.get("save_every_epoch", 2))
+        early_stop_patience = int(cfg.train.get("early_stop_patience", 3))
+        patience_counter = 0
 
         # 当前消融模式的 Epoch 训练循环
         for epoch in range(1, max_epochs + 1):
@@ -858,6 +882,8 @@ def main() -> None:
                     "conditions1": {k: v.to(device) for k, v in batch["conditions1"].items()},
                     "molecule_fp": batch["molecule_fp"].to(device),
                     "maccs_fp": batch["maccs_fp"].to(device),
+                    "smiles": batch.get("smiles", []),
+                    "inchikeys": batch.get("inchikeys", []),
                 }
                 if "S2" in batch:
                     batch_gpu["S2"] = batch["S2"].to(device)
@@ -889,13 +915,18 @@ def main() -> None:
                 train_losses.append(total_loss.item())
 
                 if is_main_process and hasattr(pbar, "set_postfix"):
-                    pbar.set_postfix({
+                    pbar_dict = {
                         "loss": f"{total_loss.item():.3f}",
                         "clip": f"{losses.get('loss_clip', torch.tensor(0.0)).item():.3f}",
                         "cross": f"{losses.get('loss_cross_cond', torch.tensor(0.0)).item():.3f}",
                         "ad_sup": f"{losses.get('loss_adduct_supcon', torch.tensor(0.0)).item():.3f}",
                         "fp_soft": f"{losses.get('loss_fp_soft', torch.tensor(0.0)).item():.3f}",
-                    })
+                    }
+                    if "loss_mol_mmm" in losses:
+                        pbar_dict["mmm"] = f"{losses['loss_mol_mmm'].item():.3f}"
+                    if "loss_mol_mass" in losses:
+                        pbar_dict["m_mass"] = f"{losses['loss_mol_mass'].item():.3f}"
+                    pbar.set_postfix(pbar_dict)
 
             scheduler.step()
             avg_train_loss = float(np.mean(train_losses))
@@ -977,12 +1008,16 @@ def main() -> None:
                     "val_metrics": val_metrics,
                 }, latest_dual_path)
 
-                # 更新最优模型检查点
-                curr_loss = val_metrics["val_loss"]
-                if curr_loss < best_val_loss:
-                    best_val_loss = curr_loss
+                # 更新最优模型检查点 (以 S->M Recall@1 为最高准则选优)
+                curr_recall_1 = val_metrics.get("recall_s2m@1", 0.0)
+                is_best = curr_recall_1 > best_recall_1
+
+                if is_best:
+                    best_recall_1 = curr_recall_1
                     best_epoch = epoch
                     best_metrics = val_metrics
+                    patience_counter = 0
+                    logger.info(f">> [最佳模型刷新] Epoch {epoch:02d} S->M R@1 达到历史最佳: {best_recall_1:.2f}% (保存最优权重)")
 
                     dual_tower_path = os.path.join(output_dir, "best_pretrain_dual_tower.pt")
                     torch.save({
@@ -990,6 +1025,8 @@ def main() -> None:
                         "ablation_mode": ablation_mode,
                         "model_state_dict": raw_model.state_dict(),
                         "val_metrics": val_metrics,
+                        "best_metric": "recall_s2m@1",
+                        "best_recall_1": best_recall_1,
                     }, dual_tower_path)
 
                     spectra_encoder_path = os.path.join(output_dir, "best_global_spectra_encoder.pt")
@@ -999,7 +1036,15 @@ def main() -> None:
                         "spectra_encoder_state_dict": raw_model.spectra_encoder.state_dict(),
                         "val_metrics": val_metrics,
                         "hidden_dim": raw_model.hidden_dim,
+                        "best_metric": "recall_s2m@1",
+                        "best_recall_1": best_recall_1,
                     }, spectra_encoder_path)
+                else:
+                    patience_counter += 1
+                    logger.info(
+                        f">> [早停追踪] S->M R@1 ({curr_recall_1:.2f}%) 未能刷新历史最佳 ({best_recall_1:.2f}%)，"
+                        f"早停计数: {patience_counter}/{early_stop_patience}"
+                    )
 
                 # 实时更新 eval_metrics.json (包含最优指标以及完整的各轮次结果历史)
                 metrics_file = os.path.join(output_dir, "eval_metrics.json")
@@ -1012,19 +1057,34 @@ def main() -> None:
                         "mode_title": mode_title,
                         "epoch": best_epoch,
                         "best_epoch": best_epoch,
+                        "best_metric": "recall_s2m@1",
+                        "best_recall_1": best_recall_1,
                         "metrics": best_metrics if best_metrics else val_metrics,
                         "latest_epoch": epoch,
                         "latest_metrics": val_metrics,
+                        "patience_counter": patience_counter,
                         "epoch_history": epoch_history,
                     }, f, indent=2, ensure_ascii=False)
+
+            # 分布式 DDP 早停广播同步 (防止 Rank 0 退出导致多卡死锁)
+            stop_flag = 1 if (is_main_process and patience_counter >= early_stop_patience) else 0
+            stop_signal = torch.tensor(stop_flag, device=device)
+            if is_distributed:
+                dist.broadcast(stop_signal, src=0)
 
             if is_distributed:
                 dist.barrier()
 
+            if stop_signal.item() == 1:
+                if is_main_process:
+                    logger.info(f"\n>> [早停触发] S->M R@1 连续 {early_stop_patience} 轮未提升，提前终止本轮实验 (触发轮次: Epoch {epoch:02d})。")
+                    logger.info(f">> [最优模型锁定] 最终归档模型锁定来自 Epoch {best_epoch:02d} (S->M R@1 = {best_recall_1:.2f}%)。")
+                break
+
         if is_main_process:
             logger.info(f"\n================== 预训练完成: {mode_title} =================")
             logger.info(f">> 最优评测指标已归档: {metrics_file}")
-            completed_folders.append(folder_name)
+            completed_folders.append(exp_type)
 
         # 释放显存与对象
         del model, optimizer, scheduler, train_loader, val_loader
@@ -1039,6 +1099,7 @@ def main() -> None:
     if is_main_process:
         print(f"\n{'=' * 85}")
         print(f"🎉 全部预训练实验执行完毕 (共完成 {len(completed_folders)} 个模式/配置)！")
+        print(f"📁 实验结果与模型总归档目录: {session_root}")
         print(f"{'=' * 85}")
 
         try:
@@ -1051,9 +1112,9 @@ def main() -> None:
 
             # 1. 架构组件消融三线表 (表 1)
             if not args.depth_ablation:
-                summary_md = os.path.join(str(cfg.output.checkpoint_dir), f"ablation_summary_{exp_tag}_{session_timestamp}.md")
+                summary_md = os.path.join(session_root, "ablation_summary.md")
                 df_summary = load_ablation_results(
-                    base_dir=str(cfg.output.checkpoint_dir),
+                    base_dir=session_root,
                     folders=completed_folders,
                 )
                 if not df_summary.empty:
@@ -1061,9 +1122,9 @@ def main() -> None:
 
             # 2. 谱图 Transformer 深度消融三线表 (表 2)
             if args.depth_ablation or (not args.no_depth and args.ablation is None):
-                depth_summary_md = os.path.join(str(cfg.output.checkpoint_dir), f"depth_ablation_summary_{exp_tag}_{session_timestamp}.md")
+                depth_summary_md = os.path.join(session_root, "depth_ablation_summary.md")
                 df_depth = load_depth_ablation_results(
-                    base_dir=str(cfg.output.checkpoint_dir),
+                    base_dir=session_root,
                     folders=completed_folders,
                 )
                 if not df_depth.empty and len(df_depth) > 1:

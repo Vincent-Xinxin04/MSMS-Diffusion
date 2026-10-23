@@ -216,9 +216,11 @@ class PretrainSpectraDataset(Dataset):
 
         # 获取分子真实化学结构指纹
         fp_combined, maccs = self._get_fingerprints(inchikey)
+        smiles = self.molecule_dict[inchikey].get("smiles", "")
 
         return {
             "inchikey": inchikey,
+            "smiles": smiles,
             "S1": S1,
             "peak_mask1": mask1,
             "condition1": cond1,
@@ -246,6 +248,8 @@ def pretrain_collate_fn(batch: list[dict[str, Any]]) -> dict[str, Any]:
         "conditions1": conditions1,
         "molecule_fp": molecule_fp,
         "maccs_fp": maccs_fp,
+        "smiles": [item["smiles"] for item in batch],
+        "inchikeys": [item["inchikey"] for item in batch],
     }
 
     if batch[0]["S2"] is not None:

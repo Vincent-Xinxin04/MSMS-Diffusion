@@ -123,15 +123,18 @@ class SpectraEncoder(nn.Module):
         mz = S[..., 0]
         intensity = S[..., 1].clamp(min=0.0)
 
-        # 计算特征母离子质量（优先使用传入的前体 m/z，缺省时取当前谱图有效峰的最大 m/z）
+        # 计算特征母离子质量（优先使用传入的前体 m/z，缺省或无效时安全回退至当前谱图有效峰的最大 m/z）
+        safe_mz = torch.where(peak_mask, mz, torch.zeros_like(mz))
+        fallback_mz = safe_mz.max(dim=1, keepdim=True).values.clamp(min=1.0)
+
         if conditions is not None and "precursor_mz" in conditions:
-            p_mz = conditions["precursor_mz"].view(bs, 1)
+            cand_p_mz = conditions["precursor_mz"].view(bs, 1)
+            p_mz = torch.where(cand_p_mz > 1.0, cand_p_mz, fallback_mz)
         elif precursor_mz is not None:
-            p_mz = precursor_mz.view(bs, 1)
+            cand_p_mz = precursor_mz.view(bs, 1)
+            p_mz = torch.where(cand_p_mz > 1.0, cand_p_mz, fallback_mz)
         else:
-            # 安全取有效峰的最大值
-            safe_mz = torch.where(peak_mask, mz, torch.zeros_like(mz))
-            p_mz = safe_mz.max(dim=1, keepdim=True).values.clamp(min=1.0)
+            p_mz = fallback_mz
 
         # 特征中性丢失 Δm = m_pre - m_k
         neutral_loss = (p_mz - mz).clamp(min=0.0)

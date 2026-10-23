@@ -28,6 +28,8 @@ train:
   weight_decay: 1.0e-4   # 权重衰减
   warmup_epochs: 1       # 学习率线性预热轮数
   max_epochs: 10         # 默认最大预训练轮数 (10 轮)
+  early_stop_patience: 3 # 早停机制容忍轮数 (基于 S->M Recall@1，连续 3 轮未提升则自动提前终止)
+  selection_metric: "recall_s2m@1" # 最优模型选优判定指标 (S->M R@1 最大化)
   grad_clip: 1.0         # 梯度裁剪阈值
   amp: true              # 自动混合精度加速 (FP16 / BF16)
   device: "cuda"         # 优先使用 cuda
@@ -43,6 +45,8 @@ loss_weights:
   energy_val: 0.5        # 辅助任务：连续能量标量回归损失权重
   mass: 0.5              # 辅助任务：前体精确质量回归损失权重
   maccs: 0.5             # 辅助任务：MACCS 166 维官能团指纹多标签分类损失权重
+  mol_mmm: 0.5           # 分子端自监督任务：掩码原子拓扑重构损失权重 (MMM)
+  mol_mass: 0.5          # 分子端自监督任务：分子自身精确质量回归损失权重 (形成双塔质量共振)
 
 output:
   checkpoint_dir: "checkpoints/pretrain_global_spectra"
