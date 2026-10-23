@@ -51,6 +51,11 @@ warnings.filterwarnings("ignore", category=FutureWarning)
 warnings.filterwarnings("ignore", message=".*find_unused_parameters.*")
 warnings.filterwarnings("ignore", message=".*torch.cuda.amp.*")
 
+# 确保项目根目录在 sys.path 中，支持以脚本方式直接运行 (python src/pretrain_global_spectra.py)
+_PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+if _PROJECT_ROOT not in sys.path:
+    sys.path.insert(0, _PROJECT_ROOT)
+
 import numpy as np
 import torch
 import torch.nn as nn
