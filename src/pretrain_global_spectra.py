@@ -508,7 +508,7 @@ def main() -> None:
     parser.add_argument("--spec-depth", type=int, choices=[2, 4, 6, 8], default=None, help="覆盖谱图 Transformer 层数 (2, 4, 6, 8)")
     parser.add_argument("--dim-ablation", action="store_true", help="一键启动输出表征维度消融矩阵 (测试 128, 256, 512, 768 维)")
     parser.add_argument("--mol-depth-ablation", action="store_true", help="一键启动分子 Transformer 深度消融矩阵 (测试 2, 4, 6, 8 层)")
-    parser.add_argument("--spec-depth-ablation", action="store_true", help="一键启动谱图 Transformer 深度消融矩阵 (测试 2, 4, 6, 8 层)")
+    parser.add_argument("--spec-depth-ablation", "--depth-ablation", dest="spec_depth_ablation", action="store_true", help="一键启动谱图 Transformer 深度消融矩阵 (测试 2, 4, 6, 8 层)")
     parser.add_argument("--depths", type=int, nargs="+", default=[2, 4, 6, 8], help="深度消融待测试层数列表 (默认: 2 4 6 8)")
     parser.add_argument("--all-ablations", "--full-matrix", action="store_true",
                         help="一键启动论文全套消融大满贯 (包含架构消融 6 组 + 维度消融 128/512/768 + 谱图深度 2/6/8 + 分子深度 2/6/8，共 15 组实验并汇总全套 4 张表格)")
@@ -654,7 +654,7 @@ def main() -> None:
             }
             for l in target_depths
         ]
-    elif args.spec_depth_ablation or args.depth_ablation:
+    elif args.spec_depth_ablation:
         target_depths = [int(d) for d in args.depths] if args.depths else [2, 4, 6, 8]
         experiments = [
             {
@@ -757,7 +757,11 @@ def main() -> None:
 
     if is_main_process:
         master_log(f"\n{'=' * 85}")
-        if args.spec_depth_ablation or args.depth_ablation:
+        if args.all_ablations:
+            master_log(">> [全套消融大满贯流水线启动 (共 15 组实验)]")
+            master_log("   - 包含: 架构消融 6 组 + 维度消融 3 组 + 谱图深度 3 组 + 分子深度 3 组")
+            master_log(f"   - 待执行实验总数: {len(experiments)} 个")
+        elif args.spec_depth_ablation:
             master_log(">> [谱图 Transformer 深度消融流水线启动]")
             master_log(f"   - 待测试谱图层数序列: {[e.get('spec_layers', e.get('num_layers')) for e in experiments]}")
         elif args.dim_ablation:
