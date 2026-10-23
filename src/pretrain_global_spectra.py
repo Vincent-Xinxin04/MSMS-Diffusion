@@ -955,7 +955,8 @@ def main() -> None:
 
         # 计算全局总训练步数与步级预热调度器 (Step-level Warmup + Cosine Annealing)
         total_steps = max(1, max_epochs * len(train_loader))
-        warmup_steps = max(10, min(1000, int(total_steps * 0.05)))
+        warmup_steps = max(1, min(1000, int(total_steps * 0.05)))
+        warmup_steps = min(warmup_steps, max(1, total_steps // 2))
         min_lr_val = float(cfg.train.get("min_lr", 1e-5))
         base_lr_val = float(cfg.train.lr)
         min_lr_ratio = max(0.001, min_lr_val / max(base_lr_val, 1e-8))
@@ -963,7 +964,7 @@ def main() -> None:
         def step_lr_lambda(current_step: int) -> float:
             if current_step < warmup_steps:
                 return float(current_step + 1) / float(max(1, warmup_steps))
-            progress = float(current_step - warmup_steps) / float(max(1, total_steps - warmup_steps))
+            progress = min(1.0, max(0.0, float(current_step - warmup_steps) / float(max(1, total_steps - warmup_steps))))
             cosine_decay = 0.5 * (1.0 + math.cos(math.pi * progress))
             return min_lr_ratio + (1.0 - min_lr_ratio) * cosine_decay
 
