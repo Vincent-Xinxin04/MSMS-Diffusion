@@ -54,15 +54,19 @@ class SpectraEncoder(nn.Module):
         self,
         hidden_dim: int,
         num_layers: int = 4,
-        num_heads: int = 4,
+        num_heads: int | None = None,
         dropout: float = 0.1,
         num_adducts: int = NUM_ADDUCT_CLASSES,
         max_peaks: int = 60,
     ):
         super().__init__()
         self.hidden_dim = hidden_dim
-        self.num_heads = num_heads
-        self.head_dim = hidden_dim // num_heads
+        if num_heads is None:
+            # 自动适配 128 (4头), 256 (4头), 512 (8头), 768 (12头)
+            self.num_heads = max(4, hidden_dim // 64)
+        else:
+            self.num_heads = num_heads
+        self.head_dim = hidden_dim // self.num_heads
 
         # 1. 峰级连续物理特征投影
         # m/z 正弦编码 (hidden_dim // 2) + 中性丢失正弦编码 (hidden_dim // 4) + 丰度特征 (3维)
@@ -76,7 +80,15 @@ class SpectraEncoder(nn.Module):
             nn.Linear(hidden_dim, hidden_dim),
         )
 
-        # 2. 条件嵌入与融合 (加合离子、离子模式、碰撞能量)
+        # 2. 自监督掩码谱图建模 (MSM Scheme A: 掩码标记与连续谱峰重构头)
+        self.mask_peak_embed = nn.Parameter(torch.randn(1, 1, hidden_dim) * 0.02)
+        self.msm_head = nn.Sequential(
+            nn.Linear(hidden_dim, hidden_dim),
+            nn.GELU(),
+            nn.Linear(hidden_dim, 2),  # 预测 [m/z / 1000.0, intensity] 连续物理值
+        )
+
+        # 3. 条件嵌入与融合 (加合离子、离子模式、碰撞能量)
         self.adduct_embed = nn.Embedding(num_adducts, hidden_dim // 2)
         self.mode_embed = nn.Embedding(3, hidden_dim // 4)
         self.energy_mlp = nn.Sequential(
@@ -95,9 +107,9 @@ class SpectraEncoder(nn.Module):
         # 默认无条件时的全局虚拟 [CLS] 标记
         self.uncond_cls = nn.Parameter(torch.randn(1, 1, hidden_dim) * 0.02)
 
-        # 3. 谱图 Transformer 层序列
+        # 4. 谱图 Transformer 层序列
         self.layers = nn.ModuleList(
-            [SpectraTransformerLayer(hidden_dim, num_heads, dropout) for _ in range(num_layers)]
+            [SpectraTransformerLayer(hidden_dim, self.num_heads, dropout) for _ in range(num_layers)]
         )
         self.norm = nn.LayerNorm(hidden_dim)
 
@@ -107,14 +119,18 @@ class SpectraEncoder(nn.Module):
         peak_mask: torch.Tensor,
         conditions: Mapping[str, torch.Tensor] | None = None,
         precursor_mz: torch.Tensor | None = None,
-    ) -> tuple[torch.Tensor, torch.Tensor]:
+        mask_prob: float = 0.15,
+        return_msm: bool = False,
+    ) -> tuple[torch.Tensor, torch.Tensor] | tuple[torch.Tensor, torch.Tensor, dict[str, Any]]:
         """前向传播。
 
         :param S: (bs, K, 2)，第 0 维为归一化或原始 m/z，第 1 维为归一化强度 [0, 1]。
         :param peak_mask: (bs, K) 的 bool 掩码，True 表示有效真实峰。
         :param conditions: 可选的条件字典 (包含 adduct_id, ion_mode, energy_feat, precursor_mz 等)。
-        :param precursor_mz: 可选的 (bs,) 前体荷质比。若提供且 conditions 未包含，则用于计算中性丢失。
-        :return: (h_k, g_S)，分别为逐峰特征 (bs, K, d) 与全局谱表征 (bs, d)。
+        :param precursor_mz: 可选的 (bs,) 前体荷质比。
+        :param mask_prob: 掩码谱图建模随机遮蔽概率 (默认 0.15)
+        :param return_msm: 是否返回 MSM 谱峰重构字典 (供预训练自监督损失使用)
+        :return: (h_k, g_S) 或 (h_k, g_S, msm_dict)
         """
         bs, K, _ = S.shape
         device = S.device
@@ -152,6 +168,20 @@ class SpectraEncoder(nn.Module):
         peak_in = torch.cat([emb_mz, emb_loss, intensity_feat], dim=-1)
         h_peaks = self.peak_proj(peak_in)   # (bs, K, d)
 
+        # 2.1 训练期实施峰级掩码谱图建模 (MSM Scheme A)
+        masked_indices = torch.zeros_like(peak_mask, dtype=torch.bool)
+        if self.training and mask_prob > 0.0 and return_msm:
+            rand = torch.rand(bs, K, device=device)
+            masked_indices = peak_mask & (rand < mask_prob)
+            # 80% 替换为可学习 mask token，10% 添加扰动噪声，10% 保持不变
+            replace_mask = masked_indices & (torch.rand(bs, K, device=device) < 0.8)
+            noise_mask = (masked_indices & ~replace_mask) & (torch.rand(bs, K, device=device) < 0.5)
+
+            h_peaks = torch.where(replace_mask.unsqueeze(-1), self.mask_peak_embed.expand(bs, K, -1), h_peaks)
+            if noise_mask.any():
+                noise_val = torch.randn_like(h_peaks) * 0.02
+                h_peaks = torch.where(noise_mask.unsqueeze(-1), h_peaks + noise_val, h_peaks)
+
         # 3. 构造全局总结 Token ([CLS] 或 条件调制 Token)
         if conditions is not None and "adduct_id" in conditions:
             c_ad = self.adduct_embed(conditions["adduct_id"].clamp(min=0, max=self.adduct_embed.num_embeddings - 1))
@@ -186,6 +216,18 @@ class SpectraEncoder(nn.Module):
 
         # 屏蔽无效 padding 峰特征
         h_k = h_k * peak_mask.unsqueeze(-1).float()
+
+        if return_msm:
+            pred_peaks = self.msm_head(h_k)  # (bs, K, 2)
+            # 连续物理回归目标：m/z 归一化至 [0, 2] 量级 (m/z / 1000.0)，intensity 保持 [0, 1]
+            target_peaks = torch.stack([mz / 1000.0, intensity], dim=-1)
+            msm_dict = {
+                "pred_peaks": pred_peaks,
+                "target_peaks": target_peaks,
+                "mask_indices": masked_indices,
+            }
+            return h_k, g_S, msm_dict
+
         return h_k, g_S
 
 

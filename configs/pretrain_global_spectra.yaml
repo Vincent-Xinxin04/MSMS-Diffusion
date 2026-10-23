@@ -6,18 +6,20 @@ data:
   spectra_file: "all_spectra.jsonl" # 全量 102 万张谱图单文件训练 (若为 null 则按 subset_index.csv 抽取子集)
   top_k_subsets: 80       # 当 spectra_file 为 null 时生效
   max_records: null      # 为 null 时加载全部选定子集
-  max_peaks: 60          # 每张质谱截取的前 K 大特征谱峰
+  max_peaks: 64          # 每张质谱截取的前 K 大特征谱峰
   val_ratio: 0.1         # 验证集分子比例 (10%)
   multi_view: true       # 启用同一分子跨能量正样本对抽取
   seed: 42
 
 model:
-  hidden_dim: 256        # 隐层表征维度 (与 downstream FEGDiffModel 的 hidden_dim 对齐)
-  num_layers: 4          # 谱图 Transformer 层数
-  num_heads: 4           # 多头注意力头数
+  hidden_dim: 256        # 隐层表征维度 (支持 128, 256, 512, 768)
+  num_layers: 4          # 默认 Transformer 层数 (支持 2, 4, 6, 8)
+  spec_layers: 4         # 谱图编码器专属层数 (缺省时继承 num_layers)
+  mol_layers: 4          # 分子编码器专属层数 (缺省时继承 num_layers)
+  num_heads: null        # 注意力头数 (为 null 时自动根据 hidden_dim // 64 适配)
   dropout: 0.1           # Dropout 丢弃率
   temperature: 0.07      # 对比学习基准温度参数
-  ablation_mode: 4       # 消融模式: 1(Our Spec vs Base Mol), 2(Base Spec vs Our Mol), 3(Base Spec vs Base Mol), 4(Full Model)
+  ablation_mode: 6       # 消融模式: 1(BaseSpec+MorganFP), 2(MaskSpec+MorganFP), 3(BaseSpec+MaskMol), 4(MaskSpec+MaskMol NoAux), 5(BaseSpec+MaskMol MorganAux), 6(Full Ours)
 
 train:
   batch_size: 64         # 批次大小 (同时也是对比学习中的负样本池基数)
@@ -28,7 +30,7 @@ train:
   weight_decay: 1.0e-4   # 权重衰减
   warmup_epochs: 1       # 学习率线性预热轮数
   max_epochs: 10         # 默认最大预训练轮数 (10 轮)
-  early_stop_patience: 3 # 早停机制容忍轮数 (基于 S->M Recall@1，连续 3 轮未提升则自动提前终止)
+  early_stop_patience: 4 # 早停机制容忍轮数 (基于 S->M Recall@1，连续 4 轮未提升则自动提前终止)
   selection_metric: "recall_s2m@1" # 最优模型选优判定指标 (S->M R@1 最大化)
   grad_clip: 1.0         # 梯度裁剪阈值
   amp: true              # 自动混合精度加速 (FP16 / BF16)
@@ -36,18 +38,19 @@ train:
 
 loss_weights:
   clip: 1.0              # 步骤 2：谱-分子双塔跨模态对比损失权重
-  cross_cond: 0.5        # 步骤 3：同分子跨能量拉近 + 分子指纹难负样本排斥损失权重
+  cross_cond: 0.5        # 步骤 3：同分子跨能量拉近 (开启先验时按化学指纹差异施加异质负样本加权排斥)
   adduct_supcon: 0.3     # 步骤 4：同加合状态谱图表征拉近监督对比损失权重
   fp_soft: 0.5           # 步骤 5：基于分子化学指纹 Tanimoto 相似度的软目标对齐蒸馏损失权重
+  spec_msm: 0.5          # 谱图端自监督：掩码谱图建模 (MSM Scheme A: 连续 m/z 与丰度 Smooth L1 回归)
+  mol_mmm: 0.5           # 分子端自监督：掩码原子拓扑重构损失权重 (MMM)
+  mol_mass: 0.5          # 分子端自监督：分子自身精确质量回归损失权重 (形成双塔质量共振)
   adduct: 0.5            # 辅助任务：加合离子多分类交叉熵损失权重
   mode: 0.2              # 辅助任务：极性分类损失权重
   energy_regime: 0.3     # 辅助任务：碰撞能量等级分类 (Low/Mid/High) 损失权重
   energy_val: 0.5        # 辅助任务：连续能量标量回归损失权重
   mass: 0.5              # 辅助任务：前体精确质量回归损失权重
   maccs: 0.5             # 辅助任务：MACCS 166 维官能团指纹多标签分类损失权重
-  mol_mmm: 0.5           # 分子端自监督任务：掩码原子拓扑重构损失权重 (MMM)
-  mol_mass: 0.5          # 分子端自监督任务：分子自身精确质量回归损失权重 (形成双塔质量共振)
 
 output:
   checkpoint_dir: "checkpoints/pretrain_global_spectra"
-  save_every_epoch: 2 # 每隔 2 轮保存一次检查点 (10 轮设置下保存 Epoch 2, 4, 6, 8, 10 以及最优模型)
+  save_every_epoch: 2    # 每隔 2 轮保存一次检查点 (10 轮设置下保存 Epoch 2, 4, 6, 8, 10 以及最优模型)

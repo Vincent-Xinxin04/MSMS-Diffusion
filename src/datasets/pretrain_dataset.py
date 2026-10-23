@@ -198,6 +198,11 @@ class PretrainSpectraDataset(Dataset):
 
         S1, mask1 = self._process_peaks(spec1.get("peaks", []))
         cond1 = SpectrumCondition.from_record(spec1)
+        if cond1.exact_mass <= 0.0 and inchikey in self.molecule_dict:
+            try:
+                cond1.exact_mass = float(self.molecule_dict[inchikey].get("exact_mass", 0.0))
+            except (ValueError, TypeError):
+                pass
 
         # 抽取或构造第二视角 S2
         if self.multi_view:
@@ -207,6 +212,11 @@ class PretrainSpectraDataset(Dataset):
                 spec2 = random.choice(cands)
                 S2, mask2 = self._process_peaks(spec2.get("peaks", []))
                 cond2 = SpectrumCondition.from_record(spec2)
+                if cond2.exact_mass <= 0.0 and inchikey in self.molecule_dict:
+                    try:
+                        cond2.exact_mass = float(self.molecule_dict[inchikey].get("exact_mass", 0.0))
+                    except (ValueError, TypeError):
+                        pass
             else:
                 # 单谱分子：施加数据增强生成扰动谱作为视角 2
                 S2, mask2 = self._process_peaks(spec1.get("peaks", []), augment=self.augment_single)
