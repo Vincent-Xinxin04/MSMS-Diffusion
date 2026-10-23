@@ -299,6 +299,34 @@ def render_three_line_table(
     return "\n".join(content)
 
 
+def dataframe_to_markdown(df: pd.DataFrame, columns: list[str]) -> str:
+    """渲染对齐 Markdown 表格。"""
+    display_df = format_dataframe(df, columns)
+    headers = [str(c) for c in display_df.columns]
+    rows = display_df.astype(str).values.tolist()
+
+    col_widths = [display_width(h) for h in headers]
+    for row in rows:
+        for i, val in enumerate(row):
+            col_widths[i] = max(col_widths[i], display_width(val))
+
+    header_cells = [
+        pad_str(h, col_widths[i], align="left" if i == 0 else "right")
+        for i, h in enumerate(headers)
+    ]
+    header_line = "| " + " | ".join(header_cells) + " |"
+    sep_cells = [
+        ("-" * col_widths[i] if i == 0 else "-" * (col_widths[i] - 1) + ":")
+        for i in range(len(headers))
+    ]
+    sep_line = "| " + " | ".join(sep_cells) + " |"
+    row_lines = [
+        "| " + " | ".join(pad_str(val, col_widths[i], align="left" if i == 0 else "right") for i, val in enumerate(r)) + " |"
+        for r in rows
+    ]
+    return "\n".join([header_line, sep_line] + row_lines)
+
+
 def print_markdown_report(df: pd.DataFrame, output_md: str | None = None) -> None:
     """输出架构消融报告。"""
     if df.empty:
