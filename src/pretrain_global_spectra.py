@@ -118,40 +118,75 @@ def compute_pearson_spearman(x: np.ndarray, y: np.ndarray) -> tuple[float, float
 def compute_retrieval_metrics(
     z_S: torch.Tensor,
     z_M: torch.Tensor,
+    inchikeys: list[str] | None = None,
     topk: tuple[int, ...] = (1, 5, 10),
 ) -> dict[str, float]:
     """步骤 2 评估指标：计算谱-分子双向零样本检索 Recall@K 与 MRR。
 
     :param z_S: (N, d) 归一化谱图表征
-    :param z_M: (N, d) 归一化分子表征 (对角线为真实配对正样本)
+    :param z_M: (N, d) 归一化分子表征
+    :param inchikeys: (N,) 每个样本对应的规范分子 InChIKey (化学等价判定)
     """
     sim_matrix = z_S @ z_M.T  # (N, N)
     N = sim_matrix.shape[0]
-    labels = torch.arange(N, device=sim_matrix.device)
-
-    # 谱检索分子 (Spectrum -> Molecule)
-    _, top_indices = sim_matrix.topk(min(max(topk), N), dim=-1)
     metrics: dict[str, float] = {}
-    for k in topk:
-        if k <= N:
-            correct = (top_indices[:, :k] == labels.unsqueeze(1)).any(dim=-1).float().mean()
-            metrics[f"recall_s2m@{k}"] = float(correct.item() * 100.0)
 
-    # 计算 MRR (Mean Reciprocal Rank)
-    ranks = (sim_matrix.argsort(dim=-1, descending=True) == labels.unsqueeze(1)).nonzero(as_tuple=True)[1]
-    mrr_s2m = (1.0 / (ranks.float() + 1.0)).mean().item()
-    metrics["mrr_s2m"] = float(mrr_s2m)
+    if inchikeys is not None and len(inchikeys) == N:
+        # 化学等价真实命中率 (InChIKey-Equivalence Hit Rate):
+        # 相同分子的不同谱图属于同一化学实体，检索出的候选只要是目标分子即判定为命中
+        ikey_arr = np.array(inchikeys)
+        _, top_indices = sim_matrix.topk(min(max(topk), N), dim=-1)
+        top_np = top_indices.cpu().numpy()
 
-    # 分子检索谱图 (Molecule -> Spectrum)
-    _, top_indices_m2s = sim_matrix.T.topk(min(max(topk), N), dim=-1)
-    for k in topk:
-        if k <= N:
-            correct_m2s = (top_indices_m2s[:, :k] == labels.unsqueeze(1)).any(dim=-1).float().mean()
-            metrics[f"recall_m2s@{k}"] = float(correct_m2s.item() * 100.0)
+        for k in topk:
+            if k <= N:
+                retrieved_ikeys = ikey_arr[top_np[:, :k]]  # (N, k)
+                hits = (retrieved_ikeys == ikey_arr[:, None]).any(axis=-1)
+                metrics[f"recall_s2m@{k}"] = float(np.mean(hits) * 100.0)
 
-    ranks_m2s = (sim_matrix.T.argsort(dim=-1, descending=True) == labels.unsqueeze(1)).nonzero(as_tuple=True)[1]
-    mrr_m2s = (1.0 / (ranks_m2s.float() + 1.0)).mean().item()
-    metrics["mrr_m2s"] = float(mrr_m2s)
+        # MRR：首次出现目标分子 InChIKey 的倒数排名
+        sorted_indices = sim_matrix.argsort(dim=-1, descending=True).cpu().numpy()
+        sorted_ikeys = ikey_arr[sorted_indices]
+        match_mask = (sorted_ikeys == ikey_arr[:, None])
+        first_match = np.argmax(match_mask, axis=-1)  # 0-based rank
+        mrr_s2m = float(np.mean(1.0 / (first_match + 1.0)))
+        metrics["mrr_s2m"] = mrr_s2m
+
+        # 分子检索谱图 (Molecule -> Spectrum)
+        _, top_indices_m2s = sim_matrix.T.topk(min(max(topk), N), dim=-1)
+        top_m2s_np = top_indices_m2s.cpu().numpy()
+        for k in topk:
+            if k <= N:
+                retrieved_ikeys_m2s = ikey_arr[top_m2s_np[:, :k]]
+                hits_m2s = (retrieved_ikeys_m2s == ikey_arr[:, None]).any(axis=-1)
+                metrics[f"recall_m2s@{k}"] = float(np.mean(hits_m2s) * 100.0)
+
+        sorted_m2s = sim_matrix.T.argsort(dim=-1, descending=True).cpu().numpy()
+        match_m2s = (ikey_arr[sorted_m2s] == ikey_arr[:, None])
+        first_m2s = np.argmax(match_m2s, axis=-1)
+        metrics["mrr_m2s"] = float(np.mean(1.0 / (first_m2s + 1.0)))
+    else:
+        # 回退至单纯序号索引对齐
+        labels = torch.arange(N, device=sim_matrix.device)
+        _, top_indices = sim_matrix.topk(min(max(topk), N), dim=-1)
+        for k in topk:
+            if k <= N:
+                correct = (top_indices[:, :k] == labels.unsqueeze(1)).any(dim=-1).float().mean()
+                metrics[f"recall_s2m@{k}"] = float(correct.item() * 100.0)
+
+        ranks = (sim_matrix.argsort(dim=-1, descending=True) == labels.unsqueeze(1)).nonzero(as_tuple=True)[1]
+        mrr_s2m = (1.0 / (ranks.float() + 1.0)).mean().item()
+        metrics["mrr_s2m"] = float(mrr_s2m)
+
+        _, top_indices_m2s = sim_matrix.T.topk(min(max(topk), N), dim=-1)
+        for k in topk:
+            if k <= N:
+                correct_m2s = (top_indices_m2s[:, :k] == labels.unsqueeze(1)).any(dim=-1).float().mean()
+                metrics[f"recall_m2s@{k}"] = float(correct_m2s.item() * 100.0)
+
+        ranks_m2s = (sim_matrix.T.argsort(dim=-1, descending=True) == labels.unsqueeze(1)).nonzero(as_tuple=True)[1]
+        mrr_m2s = (1.0 / (ranks_m2s.float() + 1.0)).mean().item()
+        metrics["mrr_m2s"] = float(mrr_m2s)
 
     return metrics
 
@@ -159,15 +194,21 @@ def compute_retrieval_metrics(
 def compute_cross_energy_metrics(
     z_S1: torch.Tensor,
     z_S2: torch.Tensor,
+    inchikeys: list[str] | None = None,
     tanimoto_mat: torch.Tensor | None = None,
 ) -> dict[str, float]:
     """步骤 3 评估指标：同分子跨能量一致性与异质指纹分子排斥效果。"""
     sim_matrix = z_S1 @ z_S2.T  # (N, N)
     N = sim_matrix.shape[0]
-    labels = torch.arange(N, device=sim_matrix.device)
 
-    top1 = sim_matrix.argmax(dim=-1)
-    acc = (top1 == labels).float().mean().item() * 100.0
+    if inchikeys is not None and len(inchikeys) == N:
+        ikey_arr = np.array(inchikeys)
+        top1_idx = sim_matrix.argmax(dim=-1).cpu().numpy()
+        acc = float(np.mean(ikey_arr[top1_idx] == ikey_arr) * 100.0)
+    else:
+        labels = torch.arange(N, device=sim_matrix.device)
+        top1 = sim_matrix.argmax(dim=-1)
+        acc = (top1 == labels).float().mean().item() * 100.0
 
     diag_sim = sim_matrix.diag().mean().item()
     mask_off = ~torch.eye(N, dtype=torch.bool, device=sim_matrix.device)
@@ -274,6 +315,7 @@ def evaluate(
     all_z_adduct: list[torch.Tensor] = []
     all_adducts: list[torch.Tensor] = []
     all_mol_fps: list[torch.Tensor] = []
+    all_inchikeys: list[str] = []
 
     correct_adduct = 0
     total_adduct = 0
@@ -330,6 +372,7 @@ def evaluate(
                 all_z_S2.append(out["z_S2"].cpu())
             all_adducts.append(batch_gpu["conditions1"]["adduct_id"].cpu())
             all_mol_fps.append(batch["molecule_fp"])
+            all_inchikeys.extend(batch.get("inchikeys", []))
 
         # 辅助任务：加合离子分类精度
         target_adduct = batch_gpu["conditions1"]["adduct_id"]
@@ -383,14 +426,14 @@ def evaluate(
     if cat_fp is not None:
         tanimoto_mat = compute_tanimoto_matrix(cat_fp)
 
-    # 步骤 2 指标：双向跨模态零样本检索
+    # 步骤 2 指标：双向跨模态零样本检索 (带化学等价真实判定)
     if cat_S1 is not None and cat_M is not None:
-        ret_metrics = compute_retrieval_metrics(cat_S1, cat_M)
+        ret_metrics = compute_retrieval_metrics(cat_S1, cat_M, inchikeys=all_inchikeys)
         summary.update(ret_metrics)
 
     # 步骤 3 指标：同分子跨能量一致性与指纹难负样本排斥
     if cat_S1 is not None and cat_S2 is not None:
-        cross_metrics = compute_cross_energy_metrics(cat_S1, cat_S2, tanimoto_mat)
+        cross_metrics = compute_cross_energy_metrics(cat_S1, cat_S2, inchikeys=all_inchikeys, tanimoto_mat=tanimoto_mat)
         summary.update(cross_metrics)
 
     # 步骤 4 指标：同加合状态谱图聚类指标 (优先使用加合流形空间表征，若无则使用全局谱表征)
@@ -510,12 +553,22 @@ def main() -> None:
     parser.add_argument("--mol-depth-ablation", action="store_true", help="一键启动分子 Transformer 深度消融矩阵 (测试 2, 4, 6, 8 层)")
     parser.add_argument("--spec-depth-ablation", "--depth-ablation", dest="spec_depth_ablation", action="store_true", help="一键启动谱图 Transformer 深度消融矩阵 (测试 2, 4, 6, 8 层)")
     parser.add_argument("--depths", type=int, nargs="+", default=[2, 4, 6, 8], help="深度消融待测试层数列表 (默认: 2 4 6 8)")
+    parser.add_argument("--dims", type=int, nargs="+", default=[128, 256, 512, 768], help="维度消融待测试列表 (默认: 128 256 512 768)")
+    parser.add_argument("--spec-depths", type=int, nargs="+", default=[2, 4, 6, 8], help="谱图 Transformer 深度消融待测试列表 (默认: 2 4 6 8)")
+    parser.add_argument("--mol-depths", type=int, nargs="+", default=[2, 4, 6, 8], help="分子 Transformer 深度消融待测试列表 (默认: 2 4 6 8)")
+    parser.add_argument("--skip-arch-ablations", "--skip-arch", action="store_true",
+                        help="跳过 Exp 1~5 简易基线架构消融，仅以 Exp 6 (Full Ours: MaskSpec+MaskMol+MorganAux) 为全量基线，并继续执行维度与深度的消融矩阵")
     parser.add_argument("--all-ablations", "--full-matrix", action="store_true",
-                        help="一键启动论文全套消融大满贯 (包含架构消融 6 组 + 维度消融 128/512/768 + 谱图深度 2/6/8 + 分子深度 2/6/8，共 15 组实验并汇总全套 4 张表格)")
+                        help="一键启动全套消融大满贯 (默认架构 6 组 + 维度消融 + 谱图深度 + 分子深度，配合 --skip-arch 可只跑全量模型及其维度/深度矩阵)")
     parser.add_argument("--debug", action="store_true", help="启用调试模式 (少量数据快速试跑)")
     parser.add_argument("--batch-size", type=int, default=None, help="覆盖批次大小")
-    parser.add_argument("--epochs", type=int, default=None, help="覆盖训练轮数")
-    parser.add_argument("--lr", type=float, default=None, help="覆盖初始学习率")
+    parser.add_argument("--epochs", type=int, default=None, help="覆盖训练轮数 (建议 15~20 轮)")
+    parser.add_argument("--lr", type=float, default=None, help="覆盖初始/最高峰值学习率 (默认从 config 读取或 5e-4)")
+    parser.add_argument("--min-lr", type=float, default=None, help="覆盖最低学习率 (默认从 config 读取或 3e-5)")
+    parser.add_argument("--warmup-ratio", type=float, default=0.05, help="步级预热阶段占总步数比例 (默认 0.05，即前 5% 步数快速升温)")
+    parser.add_argument("--scheduler", type=str, choices=["cosine", "onecycle", "linear"], default="cosine",
+                        help="学习率动态调度策略: cosine (余弦退火), onecycle (单周期大步探索后退火), linear (线性退火)")
+    parser.add_argument("--patience", type=int, default=None, help="早停容忍轮数 (默认从 config 读取或 5)")
     parser.add_argument("--device", type=str, default=None, help="指定设备 (cuda 或 cpu)")
     parser.add_argument("--all-spectra", action="store_true", help="启用全量 102 万张谱图训练 (读取 all_spectra.jsonl)")
     parser.add_argument("--use-subsets", action="store_true", help="强制从 80 个核心子集加载 (用于小数据量快速测试)")
@@ -524,6 +577,8 @@ def main() -> None:
     parser.add_argument("--save-every-epoch", type=int, default=None, help="每隔多少轮保存一次模型检查点与细粒度评测 (默认 2)")
     parser.add_argument("--num-layers", type=int, default=None, help="覆盖双塔 Transformer 默认层数 (默认读取 config: 4)")
     parser.add_argument("--checkpoint-dir", type=str, default=None, help="指定统一总输出文件夹路径 (默认: checkpoints/pretrain_global_spectra)")
+    parser.add_argument("--resume", nargs="?", const="auto", default=None,
+                        help="启用断点续训。可指定已存在的检查点目录 (例如 checkpoints/pretrain_global_spectra_xxx)；若仅指定 --resume 则自动寻找最新的检查点目录。支持跳过已跑完的实验，并对被中断的实验无缝从上次的 Epoch 继续。")
     parser.add_argument("--no-depth", action="store_true", help="若指定，则仅执行架构消融，不执行额外深度消融")
     parser.add_argument("--overwrite", action="store_true", help="若目录已存在，强制覆盖旧实验")
     args = parser.parse_args()
@@ -560,6 +615,10 @@ def main() -> None:
 
     if args.lr is not None:
         cfg.train.lr = args.lr
+    if args.min_lr is not None:
+        cfg.train.min_lr = args.min_lr
+    if args.patience is not None:
+        cfg.train.early_stop_patience = args.patience
     if args.device is not None:
         cfg.train.device = args.device
 
@@ -585,11 +644,16 @@ def main() -> None:
     spec_l_default = int(cfg.model.get("spec_layers", cfg.model.num_layers))
     mol_l_default = int(cfg.model.get("mol_layers", cfg.model.num_layers))
 
+    target_dims = [int(d) for d in args.dims] if args.dims else [128, 256, 512, 768]
+    target_spec_depths = [int(d) for d in args.spec_depths] if args.spec_depths else [2, 4, 6, 8]
+    target_mol_depths = [int(d) for d in args.mol_depths] if args.mol_depths else [2, 4, 6, 8]
+
     # 确定消融执行序列
     if args.all_ablations:
         experiments = []
-        # 1. 架构消融 6 组 (Exp 1 ~ Exp 6, 基准 256 维, 4L + 4L)
-        for m in [1, 2, 3, 4, 5, 6]:
+        # 1. 架构消融组 (若指定 --skip-arch-ablations，则跳过 Exp 1~5，只保留 Exp 6 完整全量模型作为基准)
+        arch_modes = [6] if args.skip_arch_ablations else [1, 2, 3, 4, 5, 6]
+        for m in arch_modes:
             experiments.append({
                 "ablation_mode": m,
                 "hidden_dim": dim_default,
@@ -598,8 +662,10 @@ def main() -> None:
                 "exp_type": exp_type_names[m],
                 "title": mode_descs[m],
             })
-        # 2. 向量维度消融 (128, 512, 768 维; 256 维直接复用 Exp 6)
-        for d in [128, 512, 768]:
+        # 2. 向量维度消融 (以 Exp 6 为基准，测试其余维度)
+        for d in target_dims:
+            if d == dim_default:
+                continue
             experiments.append({
                 "ablation_mode": 6,
                 "hidden_dim": d,
@@ -608,8 +674,10 @@ def main() -> None:
                 "exp_type": f"dim_{d}",
                 "title": f"【维度消融 Exp】输出表征向量 {d} 维 (Full Ours {spec_l_default}L+{mol_l_default}L)",
             })
-        # 3. 谱图 Transformer 深度消融 (2, 6, 8 层; 4 层直接复用 Exp 6)
-        for l in [2, 6, 8]:
+        # 3. 谱图 Transformer 深度消融 (以 Exp 6 为基准，测试其余深度)
+        for l in target_spec_depths:
+            if l == spec_l_default:
+                continue
             experiments.append({
                 "ablation_mode": 6,
                 "hidden_dim": dim_default,
@@ -618,8 +686,10 @@ def main() -> None:
                 "exp_type": f"spec_depth_{l}L",
                 "title": f"【谱图深度消融 Exp】谱图 Transformer {l} 层 (Spec {l}L + Mol {mol_l_default}L, {dim_default}维)",
             })
-        # 4. 分子 Transformer 深度消融 (2, 6, 8 层; 4 层直接复用 Exp 6)
-        for l in [2, 6, 8]:
+        # 4. 分子 Transformer 深度消融 (以 Exp 6 为基准，测试其余深度)
+        for l in target_mol_depths:
+            if l == mol_l_default:
+                continue
             experiments.append({
                 "ablation_mode": 6,
                 "hidden_dim": dim_default,
@@ -629,43 +699,40 @@ def main() -> None:
                 "title": f"【分子深度消融 Exp】分子 Transformer {l} 层 (Spec {spec_l_default}L + Mol {l}L, {dim_default}维)",
             })
     elif args.dim_ablation:
-        target_dims = [128, 256, 512, 768]
         experiments = [
             {
                 "ablation_mode": 6,
                 "hidden_dim": d,
                 "spec_layers": spec_l_default,
                 "mol_layers": mol_l_default,
-                "exp_type": f"dim_{d}",
+                "exp_type": f"dim_{d}" if d != dim_default else "exp6_full_ours",
                 "title": f"【维度消融 Exp】输出表征向量 {d} 维 (Full Ours {spec_l_default}L+{mol_l_default}L)",
             }
             for d in target_dims
         ]
     elif args.mol_depth_ablation:
-        target_depths = [2, 4, 6, 8]
         experiments = [
             {
                 "ablation_mode": 6,
                 "hidden_dim": dim_default,
                 "spec_layers": spec_l_default,
                 "mol_layers": l,
-                "exp_type": f"mol_depth_{l}L",
+                "exp_type": f"mol_depth_{l}L" if l != mol_l_default else "exp6_full_ours",
                 "title": f"【分子深度消融 Exp】分子 Transformer {l} 层 (Spec {spec_l_default}L + Mol {l}L, {dim_default}维)",
             }
-            for l in target_depths
+            for l in target_mol_depths
         ]
     elif args.spec_depth_ablation:
-        target_depths = [int(d) for d in args.depths] if args.depths else [2, 4, 6, 8]
         experiments = [
             {
                 "ablation_mode": 6,
                 "hidden_dim": dim_default,
                 "spec_layers": l,
                 "mol_layers": mol_l_default,
-                "exp_type": f"spec_depth_{l}L",
+                "exp_type": f"spec_depth_{l}L" if l != spec_l_default else "exp6_full_ours",
                 "title": f"【谱图深度消融 Exp】谱图 Transformer {l} 层 (Spec {l}L + Mol {mol_l_default}L, {dim_default}维)",
             }
-            for l in target_depths
+            for l in target_spec_depths
         ]
     elif args.ablation is not None:
         tag = exp_type_names.get(args.ablation, f"mode_{args.ablation}")
@@ -722,7 +789,37 @@ def main() -> None:
         dist.broadcast_object_list(ts_list, src=0)
         session_timestamp = ts_list[0]
 
-    if args.checkpoint_dir:
+    resume_dir = None
+    if is_main_process:
+        if args.resume is not None:
+            if args.resume != "auto" and os.path.exists(args.resume):
+                resume_dir = os.path.abspath(args.resume)
+            elif args.checkpoint_dir and os.path.exists(args.checkpoint_dir):
+                resume_dir = os.path.abspath(args.checkpoint_dir)
+            else:
+                # 自动在 checkpoints 目录下寻找最新的 pretrain 目录
+                base_search = os.path.dirname(str(cfg.output.checkpoint_dir)) or "checkpoints"
+                if os.path.exists(base_search):
+                    candidates = [
+                        os.path.join(base_search, d)
+                        for d in os.listdir(base_search)
+                        if (d.startswith("pretrain_global_spectra") or d.startswith("pretrain_spectra"))
+                        and os.path.isdir(os.path.join(base_search, d))
+                    ]
+                    if candidates:
+                        candidates.sort(key=lambda x: os.path.getmtime(x), reverse=True)
+                        resume_dir = os.path.abspath(candidates[0])
+
+    if is_distributed:
+        resume_list = [resume_dir]
+        dist.broadcast_object_list(resume_list, src=0)
+        resume_dir = resume_list[0]
+
+    if resume_dir:
+        session_root = resume_dir
+        if is_main_process:
+            master_log(f">> [断点续训模式激活] 目标会话目录锁定: {session_root}")
+    elif args.checkpoint_dir:
         session_root = str(args.checkpoint_dir)
     else:
         base_dir = str(cfg.output.checkpoint_dir)
@@ -889,6 +986,40 @@ def main() -> None:
         exp_type = str(exp_cfg["exp_type"])
 
         output_dir = os.path.join(session_root, exp_type)
+        metrics_file = os.path.join(output_dir, "eval_metrics.json")
+        latest_dual_path = os.path.join(output_dir, "latest_pretrain_dual_tower.pt")
+
+        # 检查是否已完成训练 (断点续训时跳过已跑完的实验)
+        is_completed = False
+        latest_ep_done = 0
+        if not args.overwrite and os.path.exists(metrics_file):
+            try:
+                with open(metrics_file, "r", encoding="utf-8") as f:
+                    old_m = json.load(f)
+                latest_ep_done = int(old_m.get("latest_epoch", 0))
+                old_patience = int(old_m.get("patience_counter", 0))
+                if latest_ep_done >= max_epochs or old_patience >= int(cfg.train.get("early_stop_patience", 3)):
+                    is_completed = True
+            except Exception:
+                is_completed = False
+
+        if is_distributed:
+            comp_tensor = torch.tensor(1 if is_completed else 0, device=device)
+            dist.all_reduce(comp_tensor, op=dist.ReduceOp.MAX)
+            is_completed = bool(comp_tensor.item() > 0)
+
+        if is_completed:
+            if is_main_process:
+                master_log(f"\n{'=' * 85}")
+                master_log(f">> [断点续训 - 跳过已完成实验] [{idx}/{len(experiments)}] {mode_title}")
+                master_log(f">> 目录: {output_dir}")
+                master_log(f">> 历史记录显示已完成 {latest_ep_done}/{max_epochs} 轮训练并归档，直接跳过并计入汇总！")
+                master_log(f"{'=' * 85}\n")
+                completed_folders.append(exp_type)
+            if is_distributed:
+                dist.barrier()
+            continue
+
         logger = ExperimentLogger(session_root, output_dir, mode_title, is_main=is_main_process)
 
         spec_arch_desc = (
@@ -1000,37 +1131,103 @@ def main() -> None:
             weight_decay=float(cfg.train.weight_decay),
         )
 
-        # 计算全局总训练步数与步级预热调度器 (Step-level Warmup + Cosine Annealing)
+        # 计算全局总训练步数与步级预热调度器 (支持 Cosine / OneCycle / Linear 动态调度，先大后小)
         total_steps = max(1, max_epochs * len(train_loader))
-        warmup_steps = max(1, min(1000, int(total_steps * 0.05)))
+        warmup_ratio = float(args.warmup_ratio) if args.warmup_ratio is not None else float(cfg.train.get("warmup_ratio", 0.05))
+        warmup_steps = max(1, int(total_steps * warmup_ratio))
         warmup_steps = min(warmup_steps, max(1, total_steps // 2))
-        min_lr_val = float(cfg.train.get("min_lr", 1e-5))
+
+        min_lr_val = float(cfg.train.get("min_lr", 3e-5))
         base_lr_val = float(cfg.train.lr)
         min_lr_ratio = max(0.001, min_lr_val / max(base_lr_val, 1e-8))
+        scheduler_type = str(args.scheduler).lower()
 
-        def step_lr_lambda(current_step: int) -> float:
-            if current_step < warmup_steps:
-                return float(current_step + 1) / float(max(1, warmup_steps))
-            progress = min(1.0, max(0.0, float(current_step - warmup_steps) / float(max(1, total_steps - warmup_steps))))
-            cosine_decay = 0.5 * (1.0 + math.cos(math.pi * progress))
-            return min_lr_ratio + (1.0 - min_lr_ratio) * cosine_decay
+        if scheduler_type == "onecycle":
+            scheduler = torch.optim.lr_scheduler.OneCycleLR(
+                optimizer,
+                max_lr=base_lr_val,
+                total_steps=total_steps,
+                pct_start=warmup_ratio,
+                anneal_strategy="cos",
+                div_factor=10.0,
+                final_div_factor=max(1.0, base_lr_val / max(min_lr_val, 1e-8)),
+            )
+        else:
+            def step_lr_lambda(current_step: int) -> float:
+                if current_step < warmup_steps:
+                    # 预热升温：从 0.1 * base_lr 迅速升温至 1.0 * base_lr
+                    return 0.1 + 0.9 * (float(current_step + 1) / float(max(1, warmup_steps)))
+                progress = min(1.0, max(0.0, float(current_step - warmup_steps) / float(max(1, total_steps - warmup_steps))))
+                if scheduler_type == "linear":
+                    decay = 1.0 - progress
+                else:  # cosine (默认余弦退火)
+                    decay = 0.5 * (1.0 + math.cos(math.pi * progress))
+                return min_lr_ratio + (1.0 - min_lr_ratio) * decay
 
-        scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, step_lr_lambda)
+            scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, step_lr_lambda)
+
         try:
             scaler = torch.amp.GradScaler("cuda", enabled=use_amp)
         except (AttributeError, TypeError):
             scaler = torch.cuda.amp.GradScaler(enabled=use_amp)
 
+        start_epoch = 1
         best_recall_1 = -1.0
         best_epoch = 1
         best_metrics: dict[str, float] = {}
         epoch_history: list[dict] = []
         save_every_epoch = int(cfg.output.get("save_every_epoch", 2))
-        early_stop_patience = int(cfg.train.get("early_stop_patience", 3))
+        early_stop_patience = int(cfg.train.get("early_stop_patience", 5))
         patience_counter = 0
 
-        # 当前消融模式的 Epoch 训练循环
-        for epoch in range(1, max_epochs + 1):
+        # 断点续训：检查是否有中途被杀/中断的未完成检查点
+        can_resume = False
+        if not args.overwrite and os.path.exists(latest_dual_path):
+            can_resume = True
+
+        if is_distributed:
+            res_tensor = torch.tensor(1 if can_resume else 0, device=device)
+            dist.all_reduce(res_tensor, op=dist.ReduceOp.MIN)
+            can_resume = bool(res_tensor.item() > 0)
+
+        if can_resume:
+            try:
+                ckpt = torch.load(latest_dual_path, map_location=device)
+                saved_epoch = int(ckpt.get("epoch", 0))
+                if 1 <= saved_epoch < max_epochs:
+                    raw_model.load_state_dict(ckpt["model_state_dict"])
+                    optimizer.load_state_dict(ckpt["optimizer_state_dict"])
+                    start_epoch = saved_epoch + 1
+
+                    # 从 eval_metrics.json 恢复历史指标与早停计数
+                    if os.path.exists(metrics_file):
+                        try:
+                            with open(metrics_file, "r", encoding="utf-8") as f:
+                                old_m = json.load(f)
+                            best_recall_1 = float(old_m.get("best_recall_1", -1.0))
+                            best_epoch = int(old_m.get("best_epoch", 1))
+                            best_metrics = old_m.get("metrics", {})
+                            epoch_history = old_m.get("epoch_history", [])
+                            patience_counter = int(old_m.get("patience_counter", 0))
+                        except Exception:
+                            pass
+
+                    # 快速对齐步级学习率调度器状态
+                    start_step = saved_epoch * len(train_loader)
+                    for _ in range(start_step):
+                        scheduler.step()
+
+                    if is_main_process:
+                        logger.info(f">> [断点续训 - 成功恢复] 成功载入 {exp_type} 已完成的 Epoch {saved_epoch:02d} 权重与优化器状态！")
+                        logger.info(f">> 历史最佳 S->M R@1: {best_recall_1:.2f}% (来自 Epoch {best_epoch:02d})，早停计数: {patience_counter}/{early_stop_patience}")
+                        logger.info(f">> 自动从 Epoch {start_epoch:02d} 继续训练至第 {max_epochs:02d} 轮！")
+            except Exception as e:
+                if is_main_process:
+                    logger.info(f">> [断点续训提示] 检查点加载异常 ({e})，将从第 1 轮重新开始训练。")
+                start_epoch = 1
+
+        # 当前消融模式的 Epoch 训练循环 (支持断点续训)
+        for epoch in range(start_epoch, max_epochs + 1):
             if is_distributed:
                 train_sampler.set_epoch(epoch)
 

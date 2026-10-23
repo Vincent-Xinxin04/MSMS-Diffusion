@@ -25,12 +25,12 @@ train:
   batch_size: 64         # 批次大小 (同时也是对比学习中的负样本池基数)
   use_adduct_sampler: true # 启用步骤 4 的加合平衡批次采样器
   samples_per_adduct: 4  # 每个加合类别每次采样的样本数
-  lr: 3.0e-4             # 初始峰值学习率
-  min_lr: 1.0e-5         # 余弦退火最低学习率
+  lr: 5.0e-4             # 初始峰值学习率 (升温后最高学习率，提供充分更新动能)
+  min_lr: 3.0e-5         # 余弦退火最低学习率 (避免后期衰减过死导致停滞)
   weight_decay: 1.0e-4   # 权重衰减
   warmup_epochs: 1       # 学习率线性预热轮数
-  max_epochs: 10         # 默认最大预训练轮数 (10 轮)
-  early_stop_patience: 4 # 早停机制容忍轮数 (基于 S->M Recall@1，连续 4 轮未提升则自动提前终止)
+  max_epochs: 15         # 默认最大预训练轮数 (从 10 轮调大至 15 轮，充分发挥深层模型容量)
+  early_stop_patience: 5 # 早停机制容忍轮数 (基于 S->M Recall@1，连续 5 轮未提升则自动提前终止)
   selection_metric: "recall_s2m@1" # 最优模型选优判定指标 (S->M R@1 最大化)
   grad_clip: 1.0         # 梯度裁剪阈值
   amp: true              # 自动混合精度加速 (FP16 / BF16)

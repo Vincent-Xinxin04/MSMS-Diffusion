@@ -73,7 +73,7 @@ def compute_tanimoto_matrix(fp: torch.Tensor, n_bits: int = 2048) -> torch.Tenso
 
 
 class GatherLayer(torch.autograd.Function):
-    """分布式跨卡特征汇总，且正确传递反向传播梯度。"""
+    """分布式跨卡特征汇总，且全规约反向传播梯度 (防止跨卡负样本梯度被丢弃)。"""
 
     @staticmethod
     def forward(ctx, input_tensor: torch.Tensor) -> torch.Tensor:
@@ -85,16 +85,23 @@ class GatherLayer(torch.autograd.Function):
 
     @staticmethod
     def backward(ctx, grad_output: torch.Tensor) -> torch.Tensor:
-        input_tensor, = ctx.saved_tensors
+        # 全卡规约求和：保证每张卡均能接收到来自其余所有卡负样本的完整梯度惩罚
+        grad_out_sum = grad_output.contiguous()
+        dist.all_reduce(grad_out_sum, op=dist.ReduceOp.SUM)
         world_size = dist.get_world_size()
         rank = dist.get_rank()
-        chunks = grad_output.chunk(world_size, dim=0)
+        chunks = grad_out_sum.chunk(world_size, dim=0)
         return chunks[rank]
 
 
 def ddp_gather_tensor(x: torch.Tensor) -> torch.Tensor:
     if dist.is_available() and dist.is_initialized() and torch.is_grad_enabled():
-        return GatherLayer.apply(x)
+        try:
+            import torch.distributed.nn as dist_nn
+            out_list = dist_nn.all_gather(x)
+            return torch.cat(out_list, dim=0)
+        except Exception:
+            return GatherLayer.apply(x)
     return x
 
 
