@@ -509,8 +509,9 @@ def main() -> None:
     parser.add_argument("--dim-ablation", action="store_true", help="一键启动输出表征维度消融矩阵 (测试 128, 256, 512, 768 维)")
     parser.add_argument("--mol-depth-ablation", action="store_true", help="一键启动分子 Transformer 深度消融矩阵 (测试 2, 4, 6, 8 层)")
     parser.add_argument("--spec-depth-ablation", action="store_true", help="一键启动谱图 Transformer 深度消融矩阵 (测试 2, 4, 6, 8 层)")
-    parser.add_argument("--depth-ablation", action="store_true", help="谱图深度消融别名 (等同于 --spec-depth-ablation)")
     parser.add_argument("--depths", type=int, nargs="+", default=[2, 4, 6, 8], help="深度消融待测试层数列表 (默认: 2 4 6 8)")
+    parser.add_argument("--all-ablations", "--full-matrix", action="store_true",
+                        help="一键启动论文全套消融大满贯 (包含架构消融 6 组 + 维度消融 128/512/768 + 谱图深度 2/6/8 + 分子深度 2/6/8，共 15 组实验并汇总全套 4 张表格)")
     parser.add_argument("--debug", action="store_true", help="启用调试模式 (少量数据快速试跑)")
     parser.add_argument("--batch-size", type=int, default=None, help="覆盖批次大小")
     parser.add_argument("--epochs", type=int, default=None, help="覆盖训练轮数")
@@ -585,7 +586,49 @@ def main() -> None:
     mol_l_default = int(cfg.model.get("mol_layers", cfg.model.num_layers))
 
     # 确定消融执行序列
-    if args.dim_ablation:
+    if args.all_ablations:
+        experiments = []
+        # 1. 架构消融 6 组 (Exp 1 ~ Exp 6, 基准 256 维, 4L + 4L)
+        for m in [1, 2, 3, 4, 5, 6]:
+            experiments.append({
+                "ablation_mode": m,
+                "hidden_dim": dim_default,
+                "spec_layers": spec_l_default,
+                "mol_layers": mol_l_default,
+                "exp_type": exp_type_names[m],
+                "title": mode_descs[m],
+            })
+        # 2. 向量维度消融 (128, 512, 768 维; 256 维直接复用 Exp 6)
+        for d in [128, 512, 768]:
+            experiments.append({
+                "ablation_mode": 6,
+                "hidden_dim": d,
+                "spec_layers": spec_l_default,
+                "mol_layers": mol_l_default,
+                "exp_type": f"dim_{d}",
+                "title": f"【维度消融 Exp】输出表征向量 {d} 维 (Full Ours {spec_l_default}L+{mol_l_default}L)",
+            })
+        # 3. 谱图 Transformer 深度消融 (2, 6, 8 层; 4 层直接复用 Exp 6)
+        for l in [2, 6, 8]:
+            experiments.append({
+                "ablation_mode": 6,
+                "hidden_dim": dim_default,
+                "spec_layers": l,
+                "mol_layers": mol_l_default,
+                "exp_type": f"spec_depth_{l}L",
+                "title": f"【谱图深度消融 Exp】谱图 Transformer {l} 层 (Spec {l}L + Mol {mol_l_default}L, {dim_default}维)",
+            })
+        # 4. 分子 Transformer 深度消融 (2, 6, 8 层; 4 层直接复用 Exp 6)
+        for l in [2, 6, 8]:
+            experiments.append({
+                "ablation_mode": 6,
+                "hidden_dim": dim_default,
+                "spec_layers": spec_l_default,
+                "mol_layers": l,
+                "exp_type": f"mol_depth_{l}L",
+                "title": f"【分子深度消融 Exp】分子 Transformer {l} 层 (Spec {spec_l_default}L + Mol {l}L, {dim_default}维)",
+            })
+    elif args.dim_ablation:
         target_dims = [128, 256, 512, 768]
         experiments = [
             {
@@ -1242,57 +1285,14 @@ def main() -> None:
         master_log(f"{'=' * 85}")
 
         try:
-            from src.analysis.evaluate_ablations import (
-                load_ablation_results,
-                print_markdown_report,
-                load_dim_ablation_results,
-                print_dim_markdown_report,
-                load_mol_depth_ablation_results,
-                print_mol_depth_markdown_report,
-                load_depth_ablation_results,
-                print_depth_markdown_report,
+            from src.analysis.evaluate_ablations import generate_combined_markdown_report
+
+            summary_md = os.path.join(session_root, "ablation_summary.md")
+            generate_combined_markdown_report(
+                base_dir=session_root,
+                folders=completed_folders,
+                output_md=summary_md,
             )
-
-            # 1. 架构组件消融三线表 (类别一)
-            if not (args.dim_ablation or args.mol_depth_ablation or args.spec_depth_ablation or args.depth_ablation):
-                summary_md = os.path.join(session_root, "ablation_summary.md")
-                df_summary = load_ablation_results(
-                    base_dir=session_root,
-                    folders=completed_folders,
-                )
-                if not df_summary.empty:
-                    print_markdown_report(df_summary, output_md=summary_md)
-
-            # 2. 向量维度消融三线表 (类别二)
-            if args.dim_ablation or any("dim_" in f for f in completed_folders):
-                dim_summary_md = os.path.join(session_root, "dim_ablation_summary.md")
-                df_dim = load_dim_ablation_results(
-                    base_dir=session_root,
-                    folders=completed_folders,
-                )
-                if not df_dim.empty:
-                    print_dim_markdown_report(df_dim, output_md=dim_summary_md)
-
-            # 3. 分子深度消融三线表 (类别三)
-            if args.mol_depth_ablation or any("mol_depth_" in f for f in completed_folders):
-                mol_depth_md = os.path.join(session_root, "mol_depth_ablation_summary.md")
-                df_mol_depth = load_mol_depth_ablation_results(
-                    base_dir=session_root,
-                    folders=completed_folders,
-                )
-                if not df_mol_depth.empty:
-                    print_mol_depth_markdown_report(df_mol_depth, output_md=mol_depth_md)
-
-            # 4. 谱图深度消融三线表 (备选)
-            if args.spec_depth_ablation or args.depth_ablation or any("spec_depth_" in f for f in completed_folders):
-                depth_summary_md = os.path.join(session_root, "spec_depth_ablation_summary.md")
-                df_depth = load_depth_ablation_results(
-                    base_dir=session_root,
-                    folders=completed_folders,
-                )
-                if not df_depth.empty:
-                    print_depth_markdown_report(df_depth, output_md=depth_summary_md)
-
         except Exception as e:
             print(f">> 综合报表生成提示: {e}")
 

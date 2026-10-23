@@ -717,6 +717,122 @@ def print_depth_markdown_report(df: pd.DataFrame, output_md: str | None = None) 
 
 
 # =============================================================================
+# 全局多表格自动综合汇总 (Table 1 + Table 2 + Table 3 + Table 4)
+# =============================================================================
+
+def generate_combined_markdown_report(
+    base_dir: str = "checkpoints/pretrain_global_spectra",
+    folders: list[str] | None = None,
+    output_md: str | None = None,
+    suffix: str = "",
+    best_only: bool = False,
+) -> str:
+    """自动扫描并汇总全部存在的消融实验表格 (表1架构、表2维度、表3分子深度、表4谱图深度) 到统一报表。"""
+    sections: list[str] = []
+
+    # 1. 架构组件消融 (Table 1)
+    df_arch = load_ablation_results(base_dir=base_dir, folders=folders, suffix=suffix, best_only=best_only)
+    if not df_arch.empty:
+        table_title = "表 1：不同谱图与分子编码器组合的预训练效果对比"
+        three_line = render_three_line_table(df_arch, title=table_title)
+        print("\n" + three_line + "\n")
+        table_md = dataframe_to_markdown(df_arch, CORE_METRIC_COLUMNS)
+        sections.append(f"# {table_title}\n\n{table_md}")
+
+    # 2. 向量维度消融 (Table 2)
+    df_dim = load_dim_ablation_results(base_dir=base_dir, folders=folders, suffix=suffix)
+    if not df_dim.empty and len(df_dim) > 1:
+        spec_ls = sorted(list(df_dim["_spec_layers"].unique())) if "_spec_layers" in df_dim.columns else [4]
+        spec_str = f"{spec_ls[0]} 层" if len(spec_ls) == 1 else f"{spec_ls} 层"
+        mol_ls = sorted(list(df_dim["_mol_layers"].unique())) if "_mol_layers" in df_dim.columns else [4]
+        mol_str = f"{mol_ls[0]} 层" if len(mol_ls) == 1 else f"{mol_ls} 层"
+        table_title = f"表 2：不同输出表征向量长度消融对比 (谱图 {spec_str}, 分子 {mol_str})"
+        note_str = f"注：实验均采用 Full Ours 架构，双塔深度固定为谱图 {spec_str}，分子 {mol_str}。"
+        display_df = format_dataframe(df_dim, DIM_METRIC_COLUMNS)
+        table_md = dataframe_to_markdown(df_dim, DIM_METRIC_COLUMNS)
+
+        headers = [str(c) for c in display_df.columns]
+        rows = display_df.astype(str).values.tolist()
+        col_widths = [display_width(h) for h in headers]
+        for row in rows:
+            for i, val in enumerate(row):
+                col_widths[i] = max(col_widths[i], display_width(val))
+        total_width = sum(col_widths) + 3 * (len(headers) - 1)
+        top_rule = "=" * total_width
+        mid_rule = "-" * total_width
+        bot_rule = "=" * total_width
+        header_str = "   ".join(pad_str(h, col_widths[i], align="left" if i <= 1 else "right") for i, h in enumerate(headers))
+        data_lines = ["   ".join(pad_str(val, col_widths[i], align="left" if i <= 1 else "right") for i, val in enumerate(r)) for r in rows]
+        three_line = f"{table_title}\n{top_rule}\n{header_str}\n{mid_rule}\n" + "\n".join(data_lines) + f"\n{bot_rule}\n{note_str}"
+        print("\n" + three_line + "\n")
+        sections.append(f"# {table_title}\n\n{table_md}")
+
+    # 3. 分子深度消融 (Table 3)
+    df_mol = load_mol_depth_ablation_results(base_dir=base_dir, folders=folders, suffix=suffix)
+    if not df_mol.empty and len(df_mol) > 1:
+        spec_ls = sorted(list(df_mol["_spec_layers"].unique())) if "_spec_layers" in df_mol.columns else [4]
+        spec_str = f"{spec_ls[0]} 层" if len(spec_ls) == 1 else f"{spec_ls} 层"
+        dims = sorted(list(df_mol["_dim"].unique())) if "_dim" in df_mol.columns else [256]
+        dim_str = f"{dims[0]} 维" if len(dims) == 1 else f"{dims} 维"
+        table_title = f"表 3：分子 Transformer 深度 (Layers) 消融实验效果对比 (谱图固定 {spec_str}, {dim_str})"
+        note_str = f"注：实验均采用 Full Ours 方案，固定维度 {dim_str}，谱图 Transformer 固定为 {spec_str}。"
+        display_df = format_dataframe(df_mol, DEPTH_METRIC_COLUMNS)
+        table_md = dataframe_to_markdown(df_mol, DEPTH_METRIC_COLUMNS)
+
+        headers = [str(c) for c in display_df.columns]
+        rows = display_df.astype(str).values.tolist()
+        col_widths = [display_width(h) for h in headers]
+        for row in rows:
+            for i, val in enumerate(row):
+                col_widths[i] = max(col_widths[i], display_width(val))
+        total_width = sum(col_widths) + 3 * (len(headers) - 1)
+        top_rule = "=" * total_width
+        mid_rule = "-" * total_width
+        bot_rule = "=" * total_width
+        header_str = "   ".join(pad_str(h, col_widths[i], align="left" if i <= 1 else "right") for i, h in enumerate(headers))
+        data_lines = ["   ".join(pad_str(val, col_widths[i], align="left" if i <= 1 else "right") for i, val in enumerate(r)) for r in rows]
+        three_line = f"{table_title}\n{top_rule}\n{header_str}\n{mid_rule}\n" + "\n".join(data_lines) + f"\n{bot_rule}\n{note_str}"
+        print("\n" + three_line + "\n")
+        sections.append(f"# {table_title}\n\n{table_md}")
+
+    # 4. 谱图深度消融 (Table 4)
+    df_spec = load_depth_ablation_results(base_dir=base_dir, folders=folders, suffix=suffix)
+    if not df_spec.empty and len(df_spec) > 1:
+        mol_ls = sorted(list(df_spec["_mol_layers"].unique())) if "_mol_layers" in df_spec.columns else [4]
+        mol_str = f"{mol_ls[0]} 层" if len(mol_ls) == 1 else f"{mol_ls} 层"
+        dims = sorted(list(df_spec["_dim"].unique())) if "_dim" in df_spec.columns else [256]
+        dim_str = f"{dims[0]} 维" if len(dims) == 1 else f"{dims} 维"
+        table_title = f"表 4：谱图 Transformer 深度 (Layers) 消融实验效果对比 (分子固定 {mol_str}, {dim_str})"
+        note_str = f"注：实验均采用 Full Ours 方案，固定维度 {dim_str}，分子 Transformer 固定为 {mol_str}。"
+        display_df = format_dataframe(df_spec, DEPTH_METRIC_COLUMNS)
+        table_md = dataframe_to_markdown(df_spec, DEPTH_METRIC_COLUMNS)
+
+        headers = [str(c) for c in display_df.columns]
+        rows = display_df.astype(str).values.tolist()
+        col_widths = [display_width(h) for h in headers]
+        for row in rows:
+            for i, val in enumerate(row):
+                col_widths[i] = max(col_widths[i], display_width(val))
+        total_width = sum(col_widths) + 3 * (len(headers) - 1)
+        top_rule = "=" * total_width
+        mid_rule = "-" * total_width
+        bot_rule = "=" * total_width
+        header_str = "   ".join(pad_str(h, col_widths[i], align="left" if i <= 1 else "right") for i, h in enumerate(headers))
+        data_lines = ["   ".join(pad_str(val, col_widths[i], align="left" if i <= 1 else "right") for i, val in enumerate(r)) for r in rows]
+        three_line = f"{table_title}\n{top_rule}\n{header_str}\n{mid_rule}\n" + "\n".join(data_lines) + f"\n{bot_rule}\n{note_str}"
+        print("\n" + three_line + "\n")
+        sections.append(f"# {table_title}\n\n{table_md}")
+
+    combined_text = "\n\n".join(sections)
+    if output_md and combined_text:
+        os.makedirs(os.path.dirname(output_md) or ".", exist_ok=True)
+        with open(output_md, "w", encoding="utf-8") as f:
+            f.write(combined_text + "\n")
+        print(f">> 学术评测汇总报告已导出至: {output_md}")
+    return combined_text
+
+
+# =============================================================================
 # 命令行入口
 # =============================================================================
 
@@ -734,9 +850,9 @@ def main() -> None:
     parser.add_argument("--checkpoint-dir", "--dir", type=str, default="checkpoints/pretrain_global_spectra", help="检查点根目录")
     parser.add_argument("--suffix", type=str, default="", help="按指定后缀筛选实验")
     parser.add_argument("--best-only", action="store_true", help="当同一模式有多次运行历史时，仅挑选最优的一次展示")
-    parser.add_argument("--dim-ablation", action="store_true", help="生成输出表征维度消融三线表与报告")
-    parser.add_argument("--mol-depth-ablation", action="store_true", help="生成分子 Transformer 深度消融三线表与报告")
-    parser.add_argument("--depth-ablation", action="store_true", help="生成谱图 Transformer 深度消融三线表与报告")
+    parser.add_argument("--dim-ablation", action="store_true", help="仅生成输出表征维度消融三线表与报告")
+    parser.add_argument("--mol-depth-ablation", action="store_true", help="仅生成分子 Transformer 深度消融三线表与报告")
+    parser.add_argument("--depth-ablation", action="store_true", help="仅生成谱图 Transformer 深度消融三线表与报告")
     parser.add_argument("--output", type=str, default=None, help="输出报告路径")
     args = parser.parse_args()
 
@@ -765,14 +881,14 @@ def main() -> None:
         out_path = args.output if args.output else os.path.join(args.checkpoint_dir, "depth_ablation_summary.md")
         print_depth_markdown_report(df, out_path)
     else:
-        df = load_ablation_results(
+        out_path = args.output if args.output else os.path.join(args.checkpoint_dir, "ablation_summary.md")
+        generate_combined_markdown_report(
             base_dir=args.checkpoint_dir,
             folders=args.folders,
+            output_md=out_path,
             suffix=args.suffix,
             best_only=args.best_only,
         )
-        out_path = args.output if args.output else os.path.join(args.checkpoint_dir, "ablation_summary.md")
-        print_markdown_report(df, out_path)
 
 
 if __name__ == "__main__":
