@@ -99,6 +99,20 @@ DEPTH_METRIC_COLUMNS = [
     "质量 MAE (Da)",
 ]
 
+MOL_DEPTH_METRIC_COLUMNS = [
+    "分子 Transformer 深度 (Layers)",
+    "参数量 (Params)",
+    "Val Loss",
+    "S->M R@1 (%)",
+    "S->M R@5 (%)",
+    "S->M MRR",
+    "M->S R@1 (%)",
+    "跨能量 R@1 (%)",
+    "同加合比率",
+    "指纹 Spearman",
+    "质量 MAE (Da)",
+]
+
 
 def display_width(text: str) -> int:
     """计算字符串在等宽终端中的实际显示字符宽度 (考虑中文字符占两格)。"""
@@ -160,6 +174,9 @@ def load_ablation_results(
 
     if folders:
         for f in folders:
+            folder_base = os.path.basename(str(f).rstrip("/\\"))
+            if folder_base.startswith("dim_") or "depth_" in folder_base:
+                continue
             if os.path.exists(f) and os.path.isdir(f):
                 target_dir = f
             elif os.path.exists(os.path.join(base_dir, f)) and os.path.isdir(os.path.join(base_dir, f)):
@@ -560,8 +577,8 @@ def print_mol_depth_markdown_report(df: pd.DataFrame, output_md: str | None = No
     table_title = f"表 3：分子 Transformer 深度 (Layers) 消融实验效果对比 (谱图固定 {spec_str}, {dim_str})"
     note_str = f"注：实验均采用 Full Ours 方案，固定维度 {dim_str}，谱图 Transformer 固定为 {spec_str}。"
 
-    table_md = dataframe_to_markdown(df, DEPTH_METRIC_COLUMNS)
-    display_df = format_dataframe(df, DEPTH_METRIC_COLUMNS)
+    table_md = dataframe_to_markdown(df, MOL_DEPTH_METRIC_COLUMNS)
+    display_df = format_dataframe(df, MOL_DEPTH_METRIC_COLUMNS)
 
     headers = [str(c) for c in display_df.columns]
     rows = display_df.astype(str).values.tolist()
@@ -607,6 +624,9 @@ def load_depth_ablation_results(
 
     if folders:
         for f in folders:
+            folder_base = os.path.basename(str(f).rstrip("/\\"))
+            if not ("spec_depth_" in folder_base.lower() or "depth_layers_" in folder_base.lower() or folder_base.endswith("full_ours")):
+                continue
             if os.path.exists(f) and os.path.isdir(f):
                 target_dir = f
             elif os.path.exists(os.path.join(base_dir, f)) and os.path.isdir(os.path.join(base_dir, f)):
@@ -619,7 +639,7 @@ def load_depth_ablation_results(
     elif os.path.exists(base_dir):
         for entry in os.scandir(base_dir):
             if entry.is_dir():
-                if "spec_depth_" not in entry.name.lower() and "depth_layers_" not in entry.name.lower():
+                if not ("spec_depth_" in entry.name.lower() or "depth_layers_" in entry.name.lower() or entry.name.endswith("full_ours")):
                     continue
                 if suffix and suffix not in entry.name:
                     continue
@@ -776,8 +796,8 @@ def generate_combined_markdown_report(
         dim_str = f"{dims[0]} 维" if len(dims) == 1 else f"{dims} 维"
         table_title = f"表 3：分子 Transformer 深度 (Layers) 消融实验效果对比 (谱图固定 {spec_str}, {dim_str})"
         note_str = f"注：实验均采用 Full Ours 方案，固定维度 {dim_str}，谱图 Transformer 固定为 {spec_str}。"
-        display_df = format_dataframe(df_mol, DEPTH_METRIC_COLUMNS)
-        table_md = dataframe_to_markdown(df_mol, DEPTH_METRIC_COLUMNS)
+        display_df = format_dataframe(df_mol, MOL_DEPTH_METRIC_COLUMNS)
+        table_md = dataframe_to_markdown(df_mol, MOL_DEPTH_METRIC_COLUMNS)
 
         headers = [str(c) for c in display_df.columns]
         rows = display_df.astype(str).values.tolist()
