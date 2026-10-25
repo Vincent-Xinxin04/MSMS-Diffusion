@@ -498,12 +498,17 @@ def parse_peak_line(line: str) -> dict[str, Any]:
     if not m:
         return {
             "mz": None,
+            "mz_raw": None,
             "intensity": None,
             "raw": line.rstrip("\r\n"),
         }
 
     result = {
         "mz": safe_float(m.group(1)),
+        # Preserve the source token so later annotation can distinguish a
+        # rounded peak (for example 45.9600) from a JSON float with no
+        # reliable display-precision metadata.
+        "mz_raw": m.group(1),
         "intensity": safe_float(m.group(2)),
     }
     result.update(

@@ -27,7 +27,7 @@ except ImportError as exc:
 
 UPSTREAM_COMMIT = '4739f2b7462f575ffcab4b564b6c27629de9a1ae'
 UPSTREAM_URL = 'https://github.com/coleygroup/icicle/tree/'+UPSTREAM_COMMIT
-ADAPTER_VERSION = '2.0.0-msms-bond-only'
+ADAPTER_VERSION = '2.1.0-msms-fragment-hypotheses'
 UPSTREAM_SHA256 = {'src/icicle/data/fragmentation_engine.py': '9a443dc67df2a0d94bf1b40b1b8407b6e005518bc96154c8811b63df9075a707', 'src/icicle/data/isotope_distribution.py': 'c3c17c0440dc25b20c8327fecd41e9ffb6e2ef4c625bd7888e70a862a46e163d', 'src/icicle/utils/chem/constants.py': '580f8499c5ab9c8678bac4c1bd175f7edfa7a305598a2c0c8279ffe624d9c7ce', 'src/icicle/utils/chem/formula_utils.py': 'fb0b76835af99e07cdb241a5d02aa6809c137ff959eb206e769a70ba5ca4fb1e', 'src/icicle/utils/chem/isotopes.py': '52698ff3eca92a88619e8fbf6f0117ce24c75bd0787a9206a4b841aad1b5d78b', 'src/icicle/utils/chem/mass_spec_utils.py': '025a0519c320032c6caf401f9781b9304d8136d0550582d996a2d07a17488f50', 'examples/scripts/data_processing/label_ground_truth_dags.py': '094ec59f0410615289785b227871f42bafbfd027163bdcd1eb83d765b86339f9', 'LICENSE': '8e08db4f57214a342c64980e018837d901b6a5dbcb058c3b869748b824bc11c3'}
 
 # ===== UPSTREAM CONSTANTS (unchanged definitions) =====
@@ -1173,38 +1173,35 @@ class FragmentEngine:
         self,
         template_fragment: int,
     ) -> str:
-        """Compute WL hash of a fragment using integer polynomial hashing.
+        """Build a multiround WL fingerprint and canonical graph identity.
 
         Same WL neighborhood-aggregation logic as before, but uses integer
         arithmetic instead of blake2b + string formatting.  Results are cached
         per engine instance keyed on the bitmask integer, so the same fragment
-        reached via different BFS paths is only hashed once.
+        reached via different BFS paths is only hashed once. The canonical
+        induced-subgraph representation is included in the returned key so a
+        WL collision cannot merge non-isomorphic fragments.
 
         Args:
             template_fragment: Int defining template fragment (bitmask over atoms)
 
         Return:
-            Hex string uniquely identifying the fragment graph
+            Stable identity string for the fragment graph
         """
         if template_fragment in self._hash_cache:
             return self._hash_cache[template_fragment]
 
+        fragment_atoms = [
+            atom for atom in range(self.natoms)
+            if template_fragment & (1 << atom)
+        ]
         cur_hashes = list(self._atom_init_hashes)
 
-        graph_hash = _get_graph_hash_int(
-            [
-                cur_hashes[a]
-                for a in range(self.natoms)
-                if template_fragment & (1 << a)
-            ]
-        )
-        iterations = self.natoms
-        changed = True
-        ct = 0
-
-        while ct <= iterations and changed:
+        # Refine exactly once per fragment atom. 1-WL colors are not expected
+        # to become numerically identical between rounds, so a color-count
+        # stabilization check is not a sound stopping condition here.
+        for _ in range(len(fragment_atoms)):
             new_hashes = []
-            temp_atoms = 0
             for atom in range(self.natoms):
                 atombit = 1 << atom
                 cur_hash = cur_hashes[atom]
@@ -1212,8 +1209,6 @@ class FragmentEngine:
                 if not atombit & template_fragment:
                     new_hashes.append(cur_hash)
                     continue
-
-                temp_atoms += 1
 
                 neighbor_labels = []
                 for targind in self.bonded_atoms[atom]:
@@ -1230,19 +1225,27 @@ class FragmentEngine:
                 ]
                 new_hashes.append(_poly_hash_ints(vals))
 
-            iterations = temp_atoms
-            new_graph_hash = _get_graph_hash_int(
-                [
-                    new_hashes[a]
-                    for a in range(self.natoms)
-                    if template_fragment & (1 << a)
-                ]
-            )
-            changed = new_graph_hash != graph_hash
-            graph_hash = new_graph_hash
-            cur_hash = new_hashes  # type: ignore  # matches original convergence behaviour
+            # This assignment is the state transition for the next WL round.
+            cur_hashes = new_hashes
 
-        result = hex(graph_hash)
+        wl_graph_hash = _get_graph_hash_int([cur_hashes[a] for a in fragment_atoms])
+        try:
+            canonical_graph = Chem.MolFragmentToSmiles(
+                self.mol,
+                atomsToUse=fragment_atoms,
+                canonical=True,
+                isomericSmiles=False,
+                allHsExplicit=True,
+                allBondsExplicit=True,
+            )
+            # The WL digest is useful for indexing, but is not a proof of graph
+            # identity. Include RDKit's canonical induced-subgraph form in the
+            # key so non-isomorphic graphs with a colliding WL digest stay apart.
+            result = f'{hex(wl_graph_hash)}:{canonical_graph}'
+        except Exception:
+            # If canonicalization fails, prefer retaining duplicate nodes over
+            # merging structures on an unverified WL digest.
+            result = f'{hex(wl_graph_hash)}:mask:{template_fragment}'
         self._hash_cache[template_fragment] = result
         return result
 
@@ -2554,9 +2557,11 @@ def precursor_mass_check(record, parent_formula):
 
 
 def peak_rounding_tolerance(mz, cap_da):
-    """Estimate half the printed m/z unit, capped to avoid broad integer bins."""
+    """Estimate half the printed m/z unit from preserved source text only."""
+    if not isinstance(mz, str):
+        return 0.0
     try:
-        value = Decimal(str(mz))
+        value = Decimal(mz)
         exponent = value.as_tuple().exponent
         # Decimal exponent is the signed power-of-ten precision, e.g. -2
         # for two displayed decimal places. The unit is therefore 10**exp.
@@ -2599,7 +2604,7 @@ def source_atom_mapping(engine, smiles):
 
 
 def fragment_occurrences(engine, atom_indices, source_to_engine=None, max_occurrences=200):
-    """Find distinct parent locations for a WL-deduplicated fragment graph."""
+    """Find distinct parent locations and occurrence-specific bond indices."""
     atom_indices = [int(i) for i in atom_indices]
     local = {source_index: i for i, source_index in enumerate(atom_indices)}
     query_rw = Chem.RWMol()
@@ -2617,18 +2622,30 @@ def fragment_occurrences(engine, atom_indices, source_to_engine=None, max_occurr
             query_rw.AddBond(local[left], local[right], bond.GetBondType())
     query = query_rw.GetMol()
     cap = max(1, int(max_occurrences))
+    occurrence_search_error = None
     try:
         matches = engine.mol.GetSubstructMatches(
             query, uniquify=True, useChirality=False, maxMatches=cap + 1)
-    except Exception:
+    except Exception as exc:
         matches = ()
+        occurrence_search_error = f'{type(exc).__name__}: {exc}'
     if not matches:
         matches = [tuple(atom_indices)]
-        query_order = list(atom_indices)
+        occurrence_search_status = (
+            'representative_only_fallback_after_search_error'
+            if occurrence_search_error else 'representative_only_fallback_no_match'
+        )
+    elif len(matches) > cap:
+        occurrence_search_status = 'truncated'
     else:
-        query_order = atom_indices
+        occurrence_search_status = 'complete'
     occurrences = []
     seen = set()
+    engine_to_source = (
+        {engine_index: source_index
+         for source_index, engine_index in enumerate(source_to_engine)}
+        if source_to_engine is not None else None
+    )
     for match in matches[:cap]:
         mask = tuple(sorted(int(i) for i in match))
         if mask in seen:
@@ -2650,22 +2667,49 @@ def fragment_occurrences(engine, atom_indices, source_to_engine=None, max_occurr
                 internal_bonds.append(entry)
             elif in_begin != in_end:
                 boundary_bonds.append(entry)
-        source_indices = None
-        if source_to_engine is not None:
-            engine_to_source = {engine_index: source_index
-                                for source_index, engine_index in enumerate(source_to_engine)}
-            source_indices = sorted(engine_to_source[i] for i in mask if i in engine_to_source)
+        source_indices = (
+            sorted(engine_to_source[i] for i in mask if i in engine_to_source)
+            if engine_to_source is not None else None
+        )
+        internal_bond_indices = [b['bond_index'] for b in internal_bonds]
+        boundary_bond_indices = [b['bond_index'] for b in boundary_bonds]
+
+        def original_bonds(entries):
+            if engine_to_source is None:
+                return None
+            return [
+                {
+                    'bond_index_upstream': item['bond_index'],
+                    'begin_atom_index': engine_to_source.get(item['begin']),
+                    'end_atom_index': engine_to_source.get(item['end']),
+                    'bond_type': item['bond_type'],
+                    'bond_order': item['bond_order'],
+                }
+                for item in entries
+            ]
+
         occurrences.append({
+            'occurrence_index': len(occurrences),
             'atom_indices_upstream': list(mask),
+            'atom_mask_decimal': str(sum(1 << i for i in mask)),
             'atom_indices_original_smiles': source_indices,
+            'internal_bond_indices': internal_bond_indices,
+            'boundary_bond_indices': boundary_bond_indices,
             'internal_bonds': internal_bonds,
             'boundary_bonds': boundary_bonds,
+            'internal_bonds_original_smiles': original_bonds(internal_bonds),
+            'boundary_bonds_original_smiles': original_bonds(boundary_bonds),
             'boundary_bond_count': len(boundary_bonds),
         })
     return {
-        'occurrences': occurrences,
-        'occurrence_count_found': len(seen),
+        'candidate_occurrences': occurrences,
+        'occurrence_count_found': len(matches),
+        'occurrence_count_is_lower_bound': (
+            len(matches) > cap or occurrence_search_status.startswith('representative_only_')
+        ),
         'occurrences_truncated': len(matches) > cap,
+        'occurrence_search_status': occurrence_search_status,
+        'occurrence_search_error': occurrence_search_error,
     }
 
 
@@ -2859,9 +2903,10 @@ def molecule_flags(engine):
 def export_full_dag(engine, key, canonical, include_smiles=False):
     """Keep every upstream node; add an explicit representation of its subgraph.
 
-    Atom indices belong to the upstream InChI-roundtripped molecule. A WL node
-    retains one representative mask, so merged parent paths are not all complete
-    atom-mapped reaction paths. SMILES here describe subgraphs, not ion states.
+    Atom indices belong to the upstream InChI-roundtripped molecule. Each node
+    identifies a canonical induced subgraph, while retaining one representative
+    atom mask; annotation output restores all searched parent occurrences.
+    SMILES here describe subgraphs, not ion states.
     """
     atoms = [{
         'index': a.GetIdx(), 'element': a.GetSymbol(),
@@ -2902,12 +2947,12 @@ def export_full_dag(engine, key, canonical, include_smiles=False):
                           'removed_atom_index': int(removed)})
     root_hash = next(h for h, v in engine.frag_to_entry.items() if v.tree_depth == 0)
     return {
-        'schema': 'icicle_full_candidate_dag_v1', 'molecule_key': key,
+        'schema': 'icicle_full_candidate_dag_v2', 'molecule_key': key,
         'canonical_smiles_no_stereo': canonical, 'root_inchi': engine.inchi,
         'root_hash': root_hash, 'root_atoms': atoms, 'root_bonds': bonds,
         'root_reference_mass': float(engine.full_weight),
         'atom_index_basis': 'upstream_MolFromInchi_then_Kekulize',
-        'wl_mapping': 'one_representative_atom_mask_per_hash',
+        'wl_mapping': 'wl_refinement_plus_canonical_subgraph_identity; one representative mask per identity',
         'flags': molecule_flags(engine), 'nodes': nodes, 'edges': edges,
         'n_nodes': len(nodes), 'n_edges': len(edges),
         'max_broken_is_not_boundary_bond_count': True,
@@ -2992,7 +3037,7 @@ def domain_assessment(record):
 
 
 def prepare_peaks(record, max_peaks):
-    """Validate peaks and select all by default; keep every original peak row."""
+    """Validate peaks while retaining source m/z text when it is available."""
     raw = record.get('peaks')
     if not isinstance(raw, list):
         raise ValueError('peaks must be a list of {mz, intensity} objects')
@@ -3002,10 +3047,35 @@ def prepare_peaks(record, max_peaks):
         try:
             if not isinstance(peak, dict):
                 raise ValueError('Peak is not an object')
+            raw_mz = peak.get('mz_raw')
+            if not isinstance(raw_mz, str) and isinstance(peak.get('mz'), str):
+                raw_mz = peak['mz']
+            # JSON numeric tokens have already lost their printed precision by
+            # this point. Do not infer display precision from their float value.
+            if not isinstance(raw_mz, str):
+                raw_mz = None
             mz, intensity = float(peak['mz']), float(peak['intensity'])
             if not math.isfinite(mz) or not math.isfinite(intensity) or mz <= 0 or intensity < 0:
                 raise ValueError('Require finite mz>0 and intensity>=0')
-            entry.update(mz=mz, intensity=intensity)
+            if raw_mz is not None:
+                try:
+                    printed_mz = Decimal(raw_mz)
+                    agrees = (
+                        printed_mz.is_finite()
+                        and abs(float(printed_mz) - mz) <= max(1e-9, abs(mz) * 1e-12)
+                    )
+                    if not agrees:
+                        raw_mz = None
+                except Exception:
+                    raw_mz = None
+            entry.update(
+                mz=mz,
+                mz_raw=raw_mz,
+                mz_precision_source=(
+                    'preserved_source_text' if raw_mz is not None else 'unavailable'
+                ),
+                intensity=intensity,
+            )
             valid_indices.append(index)
             pairs.append([mz, intensity])
         except (KeyError, TypeError, ValueError, OverflowError) as exc:
@@ -3053,7 +3123,11 @@ def analyze_record(record, engine, graph, settings, line_number):
         peak = peak_annotations[peak_index]
         mz = float(peak['mz'])
         ppm_da = mz * ppm_tolerance / 1e6
-        rounding_da = peak_rounding_tolerance(mz, rounding_cap) if rounding_aware else 0.0
+        raw_mz_text = peak.get('mz_raw')
+        rounding_da = (
+            peak_rounding_tolerance(raw_mz_text, rounding_cap)
+            if rounding_aware and raw_mz_text is not None else 0.0
+        )
         tolerance_da = max(ppm_da, rounding_da)
         lower = bisect_left(mz_index, mz - tolerance_da)
         upper = bisect_right(mz_index, mz + tolerance_da)
@@ -3062,6 +3136,7 @@ def analyze_record(record, engine, graph, settings, line_number):
             theoretical = float(mass_entry['theoretical_mz'])
             error_da = mz - theoretical
             error_ppm = error_da / theoretical * 1e6
+            strict_ppm_match = abs(error_ppm) <= ppm_tolerance
             candidate = dict(mass_entry)
             candidate.update({
                 'mass_error_da': error_da,
@@ -3069,12 +3144,19 @@ def analyze_record(record, engine, graph, settings, line_number):
                 'effective_tolerance_da': tolerance_da,
                 'tolerance_ppm_setting': ppm_tolerance,
                 'rounding_tolerance_da': rounding_da,
+                'is_mass_compatible': True,
+                'is_strict_ppm_compatible': strict_ppm_match,
+                'matched_only_by_rounding': not strict_ppm_match,
+                'is_topology_compatible': True,
+                'posterior_probability': None,
+                'posterior_probability_status': 'not_estimated_by_heuristic_annotator',
                 'mass_match_basis': (
-                    'max(ppm tolerance, half displayed m/z unit)' if rounding_aware
-                    else 'ppm tolerance only'),
+                    'strict_ppm' if strict_ppm_match
+                    else 'preserved_raw_mz_rounding_expansion'),
                 'fragment_is_precursor_graph': (
                     len(candidate['atom_indices_upstream']) == engine.natoms),
                 'is_verified_fragment_structure': False,
+                'top_level_indices_scope': 'representative_occurrence_only',
             })
             occurrence_key = candidate['frag_hash']
             if occurrence_key not in occurrence_cache:
@@ -3085,6 +3167,9 @@ def analyze_record(record, engine, graph, settings, line_number):
                     max_occurrences=settings['max_occurrences'],
                 )
             candidate.update(occurrence_cache[occurrence_key])
+            candidate['candidate_occurrences_complete'] = (
+                candidate['occurrence_search_status'] == 'complete'
+            )
             if engine_to_source is not None:
                 candidate['atom_indices_original_smiles'] = sorted(
                     engine_to_source[i] for i in candidate['atom_indices_upstream']
@@ -3110,10 +3195,34 @@ def analyze_record(record, engine, graph, settings, line_number):
             item['tree_depth'],
             item['frag_hash'],
         ))
+        for rank, candidate in enumerate(candidates, 1):
+            candidate['candidate_rank'] = rank
+            candidate['candidate_rank_is_probability'] = False
         peak['candidates'] = candidates
         peak['candidate_count'] = len(candidates)
+        peak['strict_ppm_candidate_count'] = sum(
+            bool(candidate['is_strict_ppm_compatible']) for candidate in candidates
+        )
+        peak['rounding_only_candidate_count'] = sum(
+            bool(candidate['matched_only_by_rounding']) for candidate in candidates
+        )
+        peak['mass_match_precision_status'] = (
+            'strict_ppm_match' if peak['strict_ppm_candidate_count'] else
+            'rounding_expanded_match' if candidates else
+            'unmatched_under_effective_tolerance'
+        )
+        peak['annotation_search_status'] = (
+            'candidates_found_within_configured_enumeration'
+            if candidates else 'no_candidate_found_within_configured_enumeration'
+        )
+        peak['candidate_occurrence_search_truncated'] = any(
+            candidate['occurrences_truncated'] for candidate in candidates
+        )
+        peak['candidate_occurrence_search_incomplete'] = any(
+            not candidate['candidate_occurrences_complete'] for candidate in candidates
+        )
         if candidates:
-            peak['status'] = 'matched_exact_mass_candidate'
+            peak['status'] = 'matched_mass_and_topology_candidate'
         if peak_index < len(raw_peaks) and isinstance(raw_peaks[peak_index], dict):
             peak['source_peak_fields'] = raw_peaks[peak_index]
 
@@ -3126,9 +3235,31 @@ def analyze_record(record, engine, graph, settings, line_number):
     root_formula = root.form if root else None
     precursor_check = precursor_mass_check(record, root_formula) if root_formula else {
         'status': 'unavailable', 'reason': 'root formula unavailable'}
+    precursor_gate = {
+        'mass_consistent': 'mass_consistent_pending_annotation_quality_review',
+        'mass_mismatch': 'review_required_precursor_mass_mismatch',
+        'unavailable': 'review_required_precursor_mass_unavailable',
+    }.get(precursor_check['status'], 'review_required_unknown_precursor_status')
+    strict_ppm_matched_peaks = sum(
+        bool(p.get('strict_ppm_candidate_count')) for p in peak_annotations
+        if p['peak_index'] in selected
+    )
+    rounding_only_matched_peaks = sum(
+        bool(p['candidate_count']) and not bool(p.get('strict_ppm_candidate_count'))
+        for p in peak_annotations if p['peak_index'] in selected
+    )
+    rounding_only_candidate_count = sum(
+        p.get('rounding_only_candidate_count', 0) for p in peak_annotations
+    )
+    occurrence_truncated_peaks = sum(
+        bool(p.get('candidate_occurrence_search_truncated')) for p in peak_annotations
+    )
+    occurrence_incomplete_peaks = sum(
+        bool(p.get('candidate_occurrence_search_incomplete')) for p in peak_annotations
+    )
     total_matches = sum(len(p['candidates']) for p in peak_annotations)
     return {
-        'schema': 'icicle_msms_bond_candidate_annotation_v1',
+        'schema': 'icicle_msms_fragment_hypothesis_annotation_v2',
         'input_line_number': line_number, 'spectrum_index': record.get('spectrum_index'),
         'molecule_key': graph['molecule_key'], 'status': 'ok',
         'domain': domain_assessment(record),
@@ -3142,6 +3273,8 @@ def analyze_record(record, engine, graph, settings, line_number):
             'priority': state['priority'],
         } for state in ion_states],
         'precursor_mass_check': precursor_check,
+        'precursor_supervision_gate': precursor_gate,
+        'precursor_check_gates_supervision_only_not_candidate_generation': True,
         'source_smiles_atom_mapping_available': source_to_engine is not None,
         'source_atom_index_note': (
             'atom_indices_upstream use ICICLE InChI-roundtripped molecule order; '
@@ -3155,7 +3288,16 @@ def analyze_record(record, engine, graph, settings, line_number):
             'selected_intensity_coverage': matched_sum / selected_sum if selected_sum else None,
             'all_valid_intensity_coverage': matched_sum / all_sum if all_sum else None,
             'n_peak_fragment_ion_hypotheses': total_matches,
+            'n_strict_ppm_matched_peaks': strict_ppm_matched_peaks,
+            'n_rounding_only_matched_peaks': rounding_only_matched_peaks,
+            'n_rounding_only_candidate_hypotheses': rounding_only_candidate_count,
+            'n_peaks_with_truncated_occurrence_search': occurrence_truncated_peaks,
+            'n_peaks_with_incomplete_occurrence_search': occurrence_incomplete_peaks,
+            'n_selected_peaks_without_preserved_mz_precision': sum(
+                peak_annotations[i].get('mz_raw') is None for i in selected
+            ),
             'coverage_is_not_annotation_accuracy_or_verified_chemistry': True,
+            'candidate_rank_is_not_a_probability': True,
         },
         'fragment_generation': {
             'max_tree_depth': settings['max_tree_depth'],
@@ -3352,16 +3494,28 @@ def export_results(db, args, settings, signature):
         for source, position, smiles, key, error in db.execute('SELECT * FROM aliases ORDER BY source,position'):
             stream.write(dumps(dict(source=source, position=position, original_smiles=smiles,
                                    molecule_key=key, error=error)) + '\n')
-    n_selected, n_matched, n_input, n_matches = 0, 0, 0, 0
+    n_selected = n_matched = n_input = n_matches = 0
+    n_strict_ppm_matched = n_rounding_only_matched = 0
+    n_rounding_only_candidates = n_truncated_occurrence_peaks = 0
+    n_incomplete_occurrence_peaks = 0
+    n_peaks_without_preserved_mz_precision = 0
     columns = ['input_line_number', 'spectrum_index', 'molecule_key', 'peak_index',
-               'mz', 'intensity', 'normalized_intensity', 'status', 'candidate_rank',
+               'mz', 'mz_raw', 'mz_precision_source', 'intensity', 'normalized_intensity',
+               'status', 'mass_match_precision_status', 'annotation_search_status',
+               'candidate_occurrence_search_truncated',
+               'candidate_occurrence_search_incomplete', 'candidate_rank',
                'frag_hash', 'base_formula', 'ion_formula', 'ion_hypothesis',
                'ion_charge', 'theoretical_mz', 'mass_error_da', 'mass_error_ppm',
                'effective_tolerance_da', 'weighted_cut_score', 'tree_depth',
                'upstream_max_broken', 'boundary_bond_count', 'atom_mask_decimal',
                'atom_indices_upstream', 'atom_indices_original_smiles',
                'boundary_bonds_original_smiles', 'fragment_smiles',
-               'ion_state_origin', 'rounding_tolerance_da']
+               'ion_state_origin', 'rounding_tolerance_da', 'is_mass_compatible',
+               'is_strict_ppm_compatible', 'matched_only_by_rounding',
+               'is_topology_compatible', 'posterior_probability',
+               'candidate_occurrences', 'candidate_occurrences_complete',
+               'occurrence_count_found', 'occurrence_count_is_lower_bound',
+               'occurrence_search_status', 'top_level_indices_scope']
     with atomic_text(out / 'annotations.jsonl.gz', True) as annotated, \
          atomic_text(out / 'peak_annotations.tsv.gz', True) as peaks, \
          atomic_text(out / 'errors.jsonl') as errors:
@@ -3375,13 +3529,23 @@ def export_results(db, args, settings, signature):
                 n_matched += coverage['n_matched_peaks']
                 n_input += coverage['n_input_peaks']
                 n_matches += coverage['n_peak_fragment_ion_hypotheses']
+                n_strict_ppm_matched += coverage['n_strict_ppm_matched_peaks']
+                n_rounding_only_matched += coverage['n_rounding_only_matched_peaks']
+                n_rounding_only_candidates += coverage['n_rounding_only_candidate_hypotheses']
+                n_truncated_occurrence_peaks += coverage['n_peaks_with_truncated_occurrence_search']
+                n_incomplete_occurrence_peaks += coverage['n_peaks_with_incomplete_occurrence_search']
+                n_peaks_without_preserved_mz_precision += coverage[
+                    'n_selected_peaks_without_preserved_mz_precision'
+                ]
                 for peak in result['peak_annotations']:
                     base = {'input_line_number': line, 'spectrum_index': result['spectrum_index'],
                             'molecule_key': key, **peak}
                     candidates = peak['candidates']
                     if candidates:
                         for rank, candidate in enumerate(candidates, 1):
-                            writer.writerow({**base, **candidate, 'candidate_rank': rank})
+                            row = {**base, **candidate, 'candidate_rank': rank}
+                            row['candidate_occurrences'] = dumps(candidate['candidate_occurrences'])
+                            writer.writerow(row)
                     else:
                         writer.writerow(base)
             else:
@@ -3404,10 +3568,19 @@ def export_results(db, args, settings, signature):
         'upstream_url': UPSTREAM_URL, 'upstream_source_sha256': UPSTREAM_SHA256,
         'settings': settings, 'input_and_runtime_signature': signature,
         'counts': counts, 'n_input_peaks_in_successful_spectra': n_input,
-        'n_selected_peaks': n_selected, 'n_matched_exact_tolerance_peaks': n_matched,
+        'n_selected_peaks': n_selected, 'n_matched_effective_tolerance_peaks': n_matched,
+        'n_strict_ppm_matched_peaks': n_strict_ppm_matched,
+        'n_rounding_only_matched_peaks': n_rounding_only_matched,
+        'n_rounding_only_candidate_hypotheses': n_rounding_only_candidates,
+        'n_peaks_with_truncated_occurrence_search': n_truncated_occurrence_peaks,
+        'n_peaks_with_incomplete_occurrence_search': n_incomplete_occurrence_peaks,
+        'n_selected_peaks_without_preserved_mz_precision': n_peaks_without_preserved_mz_precision,
         'n_peak_fragment_ion_hypotheses': n_matches,
-        'aggregate_selected_peak_coverage': n_matched / n_selected if n_selected else None,
+        'aggregate_effective_tolerance_peak_coverage': n_matched / n_selected if n_selected else None,
+        'aggregate_strict_ppm_peak_coverage': n_strict_ppm_matched / n_selected if n_selected else None,
+        'aggregate_rounding_only_peak_coverage': n_rounding_only_matched / n_selected if n_selected else None,
         'coverage_is_not_annotation_accuracy_or_verified_chemistry': True,
+        'candidate_rank_is_not_a_probability': True,
         'notice': ANNOTATION_NOTICE,
         'timeout_seconds_per_task': args.timeout,
         'full_dag_is_unpruned': True,
@@ -3457,7 +3630,7 @@ def self_test():
         }
         result = analyze_record(raw, engine, graph, settings, 1)
         assert result['coverage']['n_selected_peaks'] == 3
-        assert result['peak_annotations'][0]['status'] == 'matched_exact_mass_candidate'
+        assert result['peak_annotations'][0]['status'] == 'matched_mass_and_topology_candidate'
         assert result['peak_annotations'][0]['candidates'][0]['fragment_is_precursor_graph']
         assert result['peak_annotations'][1]['status'] == 'unmatched_within_search_budget'
         assert result['peak_annotations'][2]['status'] == 'unmatched_within_search_budget'
@@ -3499,7 +3672,7 @@ def parse_args():
         epilog='Hydrogen-shift and isotope variants are disabled. Matches are candidate hypotheses, not verified product-ion structures.')
     parser.add_argument('--smiles', type=Path, default=DEFAULT_DATA_DIR / 'all_smiles.json')
     parser.add_argument('--spectra', type=Path, default=DEFAULT_DATA_DIR / 'all_spectra.jsonl')
-    parser.add_argument('--output', type=Path, default=DEFAULT_DATA_DIR / 'icicle_msms_bond_annotations_v1')
+    parser.add_argument('--output', type=Path, default=DEFAULT_DATA_DIR / 'icicle_msms_fragment_hypotheses_v2')
     parser.add_argument('--stage', choices=['all', 'enumerate'], default='all',
                         help='enumerate reads only the SMILES list; all also reads/annotates spectra')
     parser.add_argument('--workers', type=int, default=4)
@@ -3512,7 +3685,7 @@ def parse_args():
                         help='Annotate all peaks by default; set a positive value to select the most intense N peaks')
     parser.add_argument('--mass-tolerance-ppm', type=float, default=10.0)
     parser.add_argument('--rounding-aware', action=argparse.BooleanOptionalAction, default=True,
-                        help='Expand tolerance to half the displayed m/z unit for rounded library peaks')
+                        help='Use preserved raw m/z text for rounding tolerance; otherwise use ppm only')
     parser.add_argument('--max-rounding-tolerance-da', type=float, default=0.05)
     parser.add_argument('--max-occurrences', type=int, default=200,
                         help='Maximum parent locations exported for each WL-deduplicated fragment')
