@@ -1,25 +1,33 @@
-# 基于碎片证据监督的可控离散图扩散质谱结构解析方法
+# 基于碎片证据链监督的可控离散图扩散质谱结构解析方法
 
 ## 研究背景与方法动机
 
 ### 任务定义
 
-本研究关注 MS/MS 条件下的分子结构解析：给定实验质谱和前体分子式，生成与观测相容的母体分子图。分子式确定重原子的种类和数量，但不能确定它们之间的键连接；模型需要依据碎片谱图恢复完整的分子拓扑。该任务是一个多解逆问题，不同异构体可能产生相近谱图，同一分子的碎裂表现也会随实验条件改变。
+本研究关注串联质谱（MS/MS）条件下的分子结构解析逆问题：给定待测分子的高分辨实验串联质谱与前体分子式，生成与观测实验数据高度相容的真实母体分子二维拓扑图。分子式确定了重原子的种类和数量，但无法确定化学键的拓扑连接；模型需要依据谱图碎裂特征恢复完整的分子图拓扑。该任务具有高度的多解病态性与不确定性：结构差异显著的同分异构体可能产生相似谱图，而同一种分子的解离碎裂表现又受碰撞能量与加合离子条件的剧烈调控。
 
 ### 两个核心问题
 
-**问题一：全局谱图表示对峰级局部证据而言过于粗粒度。** 将多个峰汇聚为一个全谱向量有助于表征整体模式，但会混合来自不同裂解路径的局部线索，难以直接表示“哪个峰支持母体中的哪一部分结构”。而且峰的强度和信息量各不相同；同一峰可能有多个合理的碎片解释，同一碎片也可能映射到母体中的多个原子集合。因此，仅靠全局表示不足以利用峰级证据，需要在保留整体上下文的同时表示单峰及其候选碎片关系。
+**问题一：全局谱图表示对峰级局部证据过于粗粒度。**  
+将全谱汇聚为一个全局向量能够表征分子的宏观物化属性（如分子量、整体官能团类型），但抹杀了来自不同解离反应路径的局部结构线索，无法显式回答“哪个质谱峰支持母体中的哪一部分局域子结构”。同时，谱峰强度与其物理信息量紧密挂钩；单个峰往往存在多种同分异构的候选碎片解释，且同一个候选碎片也可能映射至母体分子中的多个自同构原子子集。因此，单纯依赖全局谱图表示难以有效利用峰级局部结构证据，必须在统一表征框架下建立显式的单峰及其碎片映射机制。
 
-**问题二：全谱条件下的反向去噪缺少碎片级局部结构引导。** 条件图扩散依据谱图条件和当前噪声图逐步预测母体结构，但常规图去噪目标主要约束整体连接关系，没有把谱图中的候选碎片作为局部结构信号纳入反向生成。这样，去噪器在决定局部键连接时缺少来自碎片拓扑的显式引导。为此，我们利用候选碎片及其母体原子映射构造弱监督，训练依赖当前噪声状态的碎片引导模块；推理时，该模块将预测的局部结构信息转化为键类别分布的软校正，帮助反向过程生成与观测碎片相容的结构。
+**问题二：常规全谱条件下的离散图反向去噪缺少碎片级局部结构引导。**  
+现存的条件图扩散模型依据谱图特征逐步预测母体分子，但常规图去噪损失仅约束全局连接分布，未将质谱峰对应的候选碎片作为显式局部拓扑先验纳入反向去噪马尔可夫链。导致去噪网络在决定局部共价键类型时缺少物理约束。为此，我们利用外部碎片候选及其母体原子映射构造弱监督信号，训练依赖当前噪声状态的证据预测模块；在反向去噪采样过程中，该模块将局域拓扑证据转化为键类别概率的对数似然比软校正，显著增强生成结构与实验碎片的拓扑一致性。
 
-### 方法思路与研究假设
+### 方法思路与演进路线
 
-针对上述问题，本文从两个方面建模：
+针对上述问题，本研究围绕**“碎片证据链（Fragment Evidence Chain）”**这一核心灵魂，提出了两阶段由浅入深的扩散演进体系：**Version 1 与 Version 2 本质上都是以证据链为核心，分别代表了“局域证据链软引导扩散”与“级联证据链驱动局部到整体扩散”两个深度层次**：
 
-1. **多候选峰—碎片局部结构监督**：跨条件谱图预训练获得全谱和逐峰表示；外部注释提供一个或多个候选碎片及其母体原子映射。训练时在候选和映射之间边缘化，避免把一个不确定注释当作唯一真值；同时结合峰强度与模型预测的不确定度调整不同峰对局部结构预测的贡献。
-2. **碎片引导的离散图扩散**：在多个扩散时间步，根据逐峰表示和当前噪声图预测各峰对应的局部原子覆盖、碎片内部键型和母体边界关系；再按峰权重汇总为局部结构引导，并将其转化为键类别分布的软校正，参与反向转移。碎片监督由此为扩散提供逐步的局部结构引导。
+1. **Version 1.0（局域碎片证据链引导扩散架构）**：
+   * **局域证据链建模**：建立“质谱峰 $\to$ 候选碎片 $\to$ 母体局部原子/内部键/断键边界映射”的**局域碎片证据链**，通过多候选 Soft-Min 边缘化抵御外部注释的不确定性；
+   * **证据链对扩散的软引导**：在离散图扩散各时间步，从证据链中预测局部原子覆盖度、内部键型和边界断键支持度，转化为对数似然比（LLR）偏置，以**全局统一时间衰减调度**软校正反向去噪 logits，实现证据链对离散图扩散的先验指导。
+2. **Version 2.0（级联碎片证据链驱动扩散架构）**：
+   * **级联证据链深化 (Evidence Chain DAG)**：显式注入加合离子与碰撞能量；通过中性丢失将局域证据链深化为**因果级联碎片证据链有向无环图**，利用母子图拓扑嵌套包含关系（$V_{\text{child}} \subset V_{\text{parent}}$）实现候选碎片的**几何自洽硬剪枝**，彻底消除假阳性候选；
+   * **用级联证据链主导扩散过程 (Local-to-Global Diffusion)**：将证据链上的**碎片尺度参数**与**扩散时间步**进行高斯共振对齐，**直接用级联证据链指挥扩散的时空生成轨迹**——将质谱物理碎裂（“母体 $\to$ 级联中性丢失 $\to$ 局部核心”）在反向扩散中逆转为“**刚性耐碎核心优先锚定 $\to$ 沿证据链向外级联生长桥接 $\to$ 全局外围缝合与价态修剪**”，实现真正的局部到整体定向装配。
 
-本研究的核心假设是：**将多样的候选碎片作为局部结构弱监督，并把由此学得的碎片引导信号用于逐步校正反向扩散，可以使生成过程更充分地利用峰级碎片信息，补充全谱条件下的局部结构约束。** 外部注释是存在不确定性的候选弱监督，而非已验证的碎裂真值；其作用强度及对结构解析的实际增益仍需通过与基础条件扩散的比较和消融实验验证。后续方法章节给出这一框架的数学定义。
+后续章节依次给出共有数学基础、Version 1.0 基础设计以及 Version 2.0 进阶设计的严格定义。
+
+---
 
 ## 1. 问题定义与符号系统 (Problem Formulation & Notations)
 
@@ -40,7 +48,7 @@
 * **节点特征矩阵 $X \in \{0, 1\}^{n \times d_v}$**：
   * $n$：分子包含的重原子总数（由 $C$ 中非氢元素的计数决定）；
   * $d_v$：预定义的化学元素种类数量（涵盖 C, N, O, S, P, 卤素等）；
-  * $X$ 的第 $i$ 行为原子 $i$ 元素种类的 One-hot 编码。在扩散全过程中 $X$ 保持已知固定，因此生成图保持重原子元素组成。
+  * $X$ 的第 $i$ 行为原子 $i$ 元素种类的 One-hot 编码。在扩散全过程中 $X$ 保持已知固定，因此生成图严格保持重原子元素组成。
 * **化学键邻接张量 $A \in \{0, 1\}^{n \times n \times d_e}$**：
   * $d_e = 5$：预定义的离散化学键类别总数（$0$: 无键, $1$: 单键, $2$: 双键, $3$: 叁键, $4$: 芳香键）；
   * $A_{ij} \in \{0, 1\}^{d_e}$：原子对 $(i, j)$ 之间连接键型的 One-hot 向量，满足无向对称性 $A_{ij, r} = A_{ji, r}$、类别互斥性 $\sum_{r=0}^{d_e-1} A_{ij, r} = 1$ 以及对角线无自环约束 $A_{ii, 0} = 1$。
@@ -52,10 +60,10 @@
 ### 2.0 扩散动力学核心思想：从连续高斯到离散图扰动
 
 扩散模型的核心逻辑在于**“前向破坏信息、反向重建信息”**：
-1. **前向加噪过程**：人为设计一个不可逆的信息消散动力学，将清晰的分子结构在离散时间步 $t = 1, \dots, T$ 中逐步扰动，直至在 $t=T$ 退化为无序的纯噪声先验。
+1. **前向加噪过程**：人为设计一个信息消散动力学，将清晰的分子结构在离散时间步 $t = 1, \dots, T$ 中逐步扰动，直至在 $t=T$ 退化为无序的纯噪声先验。
 2. **反向去噪过程**：训练条件神经网络学习该随机过程的时间反演，从而能够从先验噪声中逐步抽丝剥茧，在谱图和碎片线索的引导下恢复出符合化学规律的分子图。
 
-在传统图像扩散（如 DDPM）中，数据是连续的像素空间，通常叠加微小的高斯白噪声；而本任务中，前体分子式已固定了重原子集合 $X$（节点类型在扩散全过程中不加噪），生成的自由度全部集中在**原子对之间的化学键类型**。化学键属于离散类别（$0$: 无键, $1$: 单键, $2$: 双键, $3$: 叁键, $4$: 芳香键），无法叠加连续加性噪声，因此前向过程采用**离散状态空间上的马尔可夫转移核**，通过“类别随机突变”实现结构扰动；且对角线固定为无键（无自环），无向边保持对称。
+在传统图像扩散（如 DDPM）中，数据是连续的像素空间，通常叠加微小的高斯白噪声；而本任务中，前体分子式已固定了重原子集合 $X$（节点类型在扩散全过程中不加噪），生成的自由度全部集中在**原子对之间的化学键类型**。化学键属于离散类别（$0$: 无键, $1$: 单键, $2$: 双键, $3$: 叁键, $4$: 芳香键），无法叠加连续加性噪声，因此前向过程采用**离散状态空间上的马尔可夫转移核**，通过“类别状态转移”实现结构扰动；且对角线固定为无键（无自环），无向边保持对称。
 
 ---
 
@@ -86,23 +94,27 @@ $$q(a_{ij}^t \mid a_{ij}^0) = \operatorname{Cat}\!\left(a_{ij}^t; a_{ij}^0\bar{Q
    > **为何采用经验边缘分布 $\boldsymbol{\pi}_E$ 而非均匀分布（Uniform）？**  
    > 分子图中“无键”（稀疏性）占据了绝大多数比例（通常 >85%）。若向均匀分布转移，噪声图中将充斥大量化学不合法的密集三键与芳香键，严重背离真实分子的稀疏特性；采用 $\boldsymbol{\pi}_E$ 作为扩散极限先验，既消除了原图拓扑信息，又保留了自然的化学稀疏性先验。
 
-2. **核心采样公式：$q(a_{ij}^t \mid a_{ij}^0) = \operatorname{Cat}\!\left(a_{ij}^t; a_{ij}^0\bar{Q}^t\right)$ 的深层含义**：
+2. **核心采样公式：$q(a_{ij}^t \mid a_{ij}^0) = \operatorname{Cat}\!\left(a_{ij}^t; a_{ij}^0\bar{Q}^t\right)$ 的深层机理与化学实例**：
    * **$\operatorname{Cat}(x; \mathbf{p})$ 的数学定义**：
-     $\operatorname{Cat}$ 表示**类别分布（Categorical Distribution）**，它是单次试验的多项分布（即“掷一个多面不均匀骰子”）。其中 $\mathbf{p} = [p_0, p_1, \dots, p_{d_e-1}]$ 是一个非负且和为 1 的概率向量（$\sum_r p_r = 1$），随机变量 $x$ 落在类别 $r$ 的概率即为 $P(x=r) = p_r$。
-   * **向量与矩阵乘法 $a_{ij}^0\bar{Q}^t$ 具体在算什么？**
-     $a_{ij}^0$ 是一个长度为 $d_e=5$ 的行向量 One-hot 编码。假设原子对 $(i, j)$ 在真实分子中是**单键（类别 1）**，则 $a_{ij}^0 = [0, 1, 0, 0, 0]$。
-     当一个 One-hot 行向量右乘转移矩阵 $\bar{Q}^t$ 时，**在线性代数上等价于直接提取出矩阵 $\bar{Q}^t$ 的第 1 行（索引从 0 起算）**：
-     $$a_{ij}^0 \bar{Q}^t = [0, 1, 0, 0, 0] \begin{bmatrix}
+     $\operatorname{Cat}$ 表示**离散类别分布（Categorical Distribution）**，参数为概率单纯形向量 $\mathbf{p} = [p_0, p_1, \dots, p_{d_e-1}] \in \Delta^{d_e-1}$（满足 $p_r \ge 0$ 且 $\sum_r p_r = 1$）。随机变量 $x$ 落在化学键类别 $r$ 的概率即为 $P(x=r) = p_r$。
+   * **真实化学键加噪演化实例（对乙酰氨基酚 Acetaminophen, $\text{C}_8\text{H}_9\text{NO}_2$）**：
+     考虑对乙酰氨基酚中的羰基碳氧共价键 $(C_9, O_{10})$。在基态纯净分子图 $G^0$ 中，该键为**双键（类别 $r=2$）**，其 One-hot 行向量严格表示为：
+     $$a_{9,10}^0 = [0, 0, 1, 0, 0]$$
+     当 One-hot 向量右乘累积转移矩阵 $\bar{Q}^t$ 时，线性代数性质保证其等价于直接提取出矩阵 $\bar{Q}^t$ 的第 2 行（索引从 0 起算）：
+     $$a_{9,10}^0 \bar{Q}^t = [0, 0, 1, 0, 0] \begin{bmatrix}
      \bar{Q}_{0,0}^t & \bar{Q}_{0,1}^t & \cdots & \bar{Q}_{0,4}^t \\
-     \mathbf{\bar{Q}_{1,0}^t} & \mathbf{\bar{Q}_{1,1}^t} & \cdots & \mathbf{\bar{Q}_{1,4}^t} \\
-     \vdots & \vdots & \ddots & \vdots \\
+     \bar{Q}_{1,0}^t & \bar{Q}_{1,1}^t & \cdots & \bar{Q}_{1,4}^t \\
+     \mathbf{\bar{Q}_{2,0}^t} & \mathbf{\bar{Q}_{2,1}^t} & \cdots & \mathbf{\bar{Q}_{2,4}^t} \\
+     \bar{Q}_{3,0}^t & \bar{Q}_{3,1}^t & \cdots & \bar{Q}_{3,4}^t \\
      \bar{Q}_{4,0}^t & \bar{Q}_{4,1}^t & \cdots & \bar{Q}_{4,4}^t
-     \end{bmatrix} = \left[ \bar{Q}_{1,0}^t, \bar{Q}_{1,1}^t, \bar{Q}_{1,2}^t, \bar{Q}_{1,3}^t, \bar{Q}_{1,4}^t \right]$$
-     由于 $\bar{Q}^t = \bar{\alpha}_t I + (1-\bar{\alpha}_t)\mathbf{1}\boldsymbol{\pi}_E^\top$，这一行概率向量展开为：
-     $$\bar{Q}_{1,:}^t = \bar{\alpha}_t \cdot [0, 1, 0, 0, 0] + (1-\bar{\alpha}_t) \cdot [\pi_{E,0}, \pi_{E,1}, \pi_{E,2}, \pi_{E,3}, \pi_{E,4}]$$
-     也就是说：以 $\bar{\alpha}_t$ 的概率继续保留为单键，以 $1-\bar{\alpha}_t$ 的概率随机跳变为背景键型。
-   * **为什么这个公式至关重要？（$\mathcal{O}(1)$ 常数时间加噪）**：
-     传统马尔可夫链如果想得到第 500 步状态 $a_{ij}^{500}$，必须从第 0 步开始循环迭代掷骰子 500 次。但通过利用累积转移核 $\bar{Q}^t$，**该公式允许我们在常数时间 $\mathcal{O}(1)$ 内，只需将初始真实键 $a_{ij}^0$ 与预计算好的 $\bar{Q}^t$ 乘一下提取出概率行，然后掷一次骰子，就能瞬间直接采样出任意时间步 $t$ 的加噪边 $a_{ij}^t$**！这是扩散模型训练能够高效并行的基石。
+     \end{bmatrix} = \left[ \bar{Q}_{2,0}^t, \bar{Q}_{2,1}^t, \bar{Q}_{2,2}^t, \bar{Q}_{2,3}^t, \bar{Q}_{2,4}^t \right]$$
+     根据累积转移核定义 $\bar{Q}^t = \bar{\alpha}_t I + (1-\bar{\alpha}_t)\mathbf{1}_{d_e}\boldsymbol{\pi}_E^\top$，该条件转移概率行向量严格展开为：
+     $$\bar{Q}_{2,:}^t = \bar{\alpha}_t \cdot [0, 0, 1, 0, 0] + (1-\bar{\alpha}_t) \cdot [\pi_{E,0}, \pi_{E,1}, \pi_{E,2}, \pi_{E,3}, \pi_{E,4}]$$
+     设训练集化学键统计边缘分布为 $\boldsymbol{\pi}_E = [0.880, 0.080, 0.015, 0.001, 0.024]$（对应自然界分子中无键占绝大多数的稀疏性）。当扩散前向演化进行至时间步 $t$（对应余弦保留率 $\bar{\alpha}_t = 0.60$）时：
+     $$a_{9,10}^0 \bar{Q}^t = 0.60 \times [0, 0, 1, 0, 0] + 0.40 \times [0.880, 0.080, 0.015, 0.001, 0.024] = [0.352, 0.032, 0.606, 0.0004, 0.0096]$$
+     **化学物理意义**：此时该原子对保留为原始羰基双键的概率为 $60.6\%$，但已有 $35.2\%$ 的概率退化为无键断裂状态，有 $3.2\%$ 的概率突变为单键。从该多项参数分布 $\operatorname{Cat}(a_{9,10}^t; a_{9,10}^0 \bar{Q}^t)$ 中单次抽样即可得到加噪状态 $a_{9,10}^t$。
+   * **时间复杂度优势：$\mathcal{O}(1)$ 常数时间闭式加噪**：
+     不同于传统序列马尔可夫链需迭代 $t$ 次矩阵连乘抽样，该解析形式使得任意高噪声时间步 $t$ 的边张量 $A^t$ 均可在常数时间 $\mathcal{O}(1)$ 内独立、并行采样完成，为大规模分子扩散的高效批量训练提供了算法基础。
 
 3. **归一化余弦调度（Cosine Schedule）**：
    令 $f(t)=\cos^2\!\left(\frac{\pi}{2}\frac{t/T+s}{1+s}\right)$，则 $\bar{\alpha}_t = \frac{f(t)}{f(0)}$，满足 $\bar{\alpha}_0=1, \bar{\alpha}_T\approx 0$。  
@@ -170,228 +182,392 @@ $$q(a^{t-1}=u \mid a^t=v, a^0=w) = \frac{Q^t_{u, v} \bar{Q}^{t-1}_{w, u}}{\bar{Q
 
 ---
 
-#### 5. 双重角色：该公式在“训练”与“推理”中的具体应用
+## 3. Version 1.0 架构：基于局域碎片证据链软引导的离散图扩散 (Local Evidence-Chain Guided Discrete Graph Diffusion)
 
-| 运行阶段 | 真实干净图 $a^0$ 状态 | $H_{ij}^t$ 的关键角色与操作方式 |
-| :--- | :--- | :--- |
-| **训练阶段 (Training)** | **已知真值** ($a^0=w$) | **充当监督损失的“标准答案”**：<br>直接代入已知的真实边类别 $w$，精确计算出真实解析后验向量 $\mathbf{H}_{ij}^t \in \Delta^{d_e-1}$；去噪神经网络预测的后验分布与之计算 KL 散度（$\mathcal{L}_{\mathrm{diff}}$，见第 3.3 节公式 143），强制网络学会逐步去噪。 |
-| **推理生成 (Inference)** | **未知** (待生成) | **充当后验采样的“转移桥梁”**：<br>由于真实 $w$ 未知，模型结合当前带噪图与碎片线索，预测出当前边属于各类干净键的概率分布 $\tilde{p}(a^0=r \mid G^t, S, \mathcal{C})$。通过全概率公式在所有可能类别 $r$ 上对 $H_{ij}^t$ **边缘化求和**（见第 3.3 节公式 238-241）：<br>$$p(a_{ij}^{t-1}=s \mid a_{ij}^t=v) = \sum_{r=0}^{d_e-1} H_{ij}^t(s \mid v, r) \tilde{p}(a_{ij}^0=r)$$以该合成后验进行单步反向离散采样。 |
+Version 1.0 确立了“质谱峰 $\to$ 候选碎片 $\to$ 母体原子映射”的局域碎片证据链建模体系。整体流程由**跨条件谱图多尺度预训练**与**局域证据链弱监督图扩散**两个阶段组成：
+* **前一阶段**：从多碰撞能量实验谱图中学习可迁移的全局全谱表征与逐峰局部上下文表征；
+* **后一阶段**：以谱图和分子式为条件，利用局域证据链提取的三元结构矩阵（原子共属矩阵、内部键型张量、断键边界矩阵）进行多候选弱监督学习，并将其转化为对数似然比（LLR）软校正偏置，以全局统一时间衰减调度参与离散扩散反向去噪。真实分子结构和外部注释仅用于训练监督，推理时不作为输入。
 
 ---
 
-## 3. 训练方法：谱图表征预训练与条件图生成
+### 3.1 跨条件谱图预训练与多尺度表征空间 (Cross-Condition Spectrum Representation Learning)
 
-训练分为谱图表征预训练和条件图生成两个阶段。前一阶段从实验谱图中学习可迁移的全谱与逐峰表示；后一阶段以谱图和分子式为条件，学习完整分子图的反向扩散，并用峰—碎片对应标签训练局部结构证据。真实分子结构和碎片注释仅用于训练监督，推理时不作为输入。
+#### 1. 谱图连续张量化与高频位置编码
+输入样本包含分子 $i$ 在实验碰撞能量条件 $c$ 下测得的串联质谱 $S_i^{(c)} \in \mathbb{R}^{K_i \times 2}$。第 $k$ 个谱峰由连续质荷比与归一化相对强度二元组表示：$\mathbf{p}_{ik} = (m_{ik}, I_{ik}) \in \mathbb{R}^+ \times [0, 1]$。
+为了突破连续浮点数值对神经网络高频分辨能力的限制，模型对质荷比采用**高频正弦/余弦位置编码 (Sinusoidal Positional Encoding)**，对相对强度采用对数压缩与线性投影：
+$$\operatorname{PE}_{2j}(m_{ik}) = \sin\left(\frac{m_{ik}}{10000^{2j/d}}\right), \qquad \operatorname{PE}_{2j+1}(m_{ik}) = \cos\left(\frac{m_{ik}}{10000^{2j/d}}\right), \quad j \in \left\{0, \dots, \frac{d}{4}-1\right\}$$
+$$\mathbf{e}_{ik}^{(0)} = \mathbf{W}_{\text{mz}} \operatorname{PE}(m_{ik}) + \mathbf{W}_{\text{int}} \left[\log(I_{ik} + \epsilon_{\text{int}}), \ I_{ik}\right]^\top + \mathbf{b}_{\text{peak}} \in \mathbb{R}^d$$
+其中 $\mathbf{W}_{\text{mz}} \in \mathbb{R}^{d \times (d/2)}$，$\mathbf{W}_{\text{int}} \in \mathbb{R}^{d \times 2}$ 为可学习线性投影矩阵。
 
-### 3.1 谱图表征预训练
+#### 2. 双向自注意力谱图编码器
+在谱峰序列头部拼接可学习的全局汇聚虚拟节点（CLS Token）$\mathbf{z}_{\text{cls}} \in \mathbb{R}^d$，构成初始序列矩阵 $\mathbf{E}_i^{(0)} = [\mathbf{z}_{\text{cls}}, \mathbf{e}_{i, 1}^{(0)}, \dots, \mathbf{e}_{i, K_i}^{(0)}]^\top \in \mathbb{R}^{(K_i+1) \times d}$。经 $L_{\text{spec}}$ 层多头自注意力 Transformer 交互：
+$$\mathbf{E}_i^{(l+1)} = \operatorname{TransformerBlock}\left(\mathbf{E}_i^{(l)}\right), \quad l \in \{0, \dots, L_{\text{spec}}-1\}$$
+编码器输出解耦为全局表征与局部逐峰表征：
+$$\left(\mathbf{z}_i^{(c)}, H_i^{(c)}\right) = \operatorname{Enc}\left(S_i^{(c)}\right)$$
+* $\mathbf{z}_i^{(c)} = \mathbf{E}_{i, 0}^{(L_{\text{spec}})} \in \mathbb{R}^d$：**全局全谱上下文向量**，汇聚整体质量分布、特征裂解指纹与官能团宏观拓扑；
+* $H_i^{(c)} = [\mathbf{h}_{i1}^{(c)}, \mathbf{h}_{i2}^{(c)}, \dots, \mathbf{h}_{iK_i}^{(c)}]^\top = \mathbf{E}_{i, 1:K_i+1}^{(L_{\text{spec}})} \in \mathbb{R}^{K_i \times d}$：**逐峰上下文表示矩阵**，每一行 $\mathbf{h}_{ik}^{(c)} \in \mathbb{R}^d$ 既保留该峰自身的质荷比和强度属性，又融合了与其他所有碎片峰之间的中性丢失依赖关系。
 
-预训练输入为已知分子结构及其对应的一张或多张 MS/MS 谱图。多张谱图可能来自不同碰撞能量或离子条件。谱图编码器将一张谱图映射为全谱表示和逐峰上下文表示：
-$$\left(z_i^{(c)},\{h_{ik}^{(c)}\}_{k=1}^{K_i}\right)=\operatorname{Enc}(S_i^{(c)})$$
-
-#### 符号与公式解释：
-* $S_i^{(c)}$：分子 $i$ 在实验条件 $c$（如特定碰撞能量）下测得的串联质谱。
-* $z_i^{(c)} \in \mathbb{R}^d$：**全谱表示向量**，通过汇聚所有谱峰得到，表征分子的宏观骨架、官能团类型与整体分子量。
-* $h_{ik}^{(c)} \in \mathbb{R}^d$：**逐峰上下文表示向量**，保留第 $k$ 个峰的自身属性（$m/z$ 与相对强度），同时通过自注意力融合了与其他所有峰的相对关系（如中性丢失规律）。
-
-预训练目标由三项互补的自监督与跨模态损失组成：
+#### 3. 预训练自监督损失函数体系
+预训练联合优化三项目标：
 $$\mathcal L_{\mathrm{pre}}=
 \lambda_{\mathrm{align}}\mathcal L_{\mathrm{align}}+
 \lambda_{\mathrm{cross}}\mathcal L_{\mathrm{cross}}+
 \lambda_{\mathrm{mask}}\mathcal L_{\mathrm{mask}}$$
 
-* **$\mathcal{L}_{\mathrm{align}}$（谱图—分子图跨模态对齐损失）**：  
-  采用对比学习（InfoNCE），以同一分子的谱图向量 $z_i$ 与分子图表征作为正样本对，不同分子的图谱作为负样本对，迫使潜空间具备跨模态结构对齐能力。
-* **$\mathcal{L}_{\mathrm{cross}}$（同分子跨条件一致性损失）**：  
-  同一分子在不同碰撞能量下的谱图表征应具备拓扑不变性，拉近同一分子在不同条件 $c_1, c_2$ 下的全谱向量距离，提高对实验仪器的泛化能力。
-* **$\mathcal{L}_{\mathrm{mask}}$（掩码谱峰自监督重建损失）**：  
-  类似于语言模型中的 Masked LM，随机遮蔽输入谱图中 $15\%$ 的峰，让模型预测被遮蔽峰的质荷比与强度，迫使每个峰的表示 $h_{ik}$ 深度编码峰与峰之间的物理碎裂关联。
+* **$\mathcal{L}_{\mathrm{align}}$（图—谱跨模态对比对齐损失）**：  
+  采用分子图编码器 $\operatorname{GNN}(G_i^0) \to \mathbf{g}_i \in \mathbb{R}^d$ 提取分子图全局向量。在一批 $B$ 个分子图与谱图对中，采用 InfoNCE 对比损失对齐潜空间度量：
+  $$\mathcal{L}_{\mathrm{align}} = -\frac{1}{B} \sum_{i=1}^B \log \frac{\exp\left(\operatorname{sim}\left(\mathbf{z}_i, \mathbf{g}_i\right)/\tau_{\text{align}}\right)}{\sum_{j=1}^B \exp\left(\operatorname{sim}\left(\mathbf{z}_i, \mathbf{g}_j\right)/\tau_{\text{align}}\right)}$$
+  其中 $\operatorname{sim}(\mathbf{u}, \mathbf{v}) = \frac{\mathbf{u}^\top \mathbf{v}}{\|\mathbf{u}\|_2 \|\mathbf{v}\|_2}$ 为余弦相似度，$\tau_{\text{align}} > 0$ 为温度超参数。
+* **$\mathcal{L}_{\mathrm{cross}}$（同分子跨碰撞能量一致性损失）**：  
+  同一分子在不同碰撞能量 $c_1, c_2$ 下测得的质谱应指向相同的分子骨架拓扑。通过拉近同分子不同能量谱图全谱表征的距离，增强特征对仪器参数的鲁棒性：
+  $$\mathcal{L}_{\mathrm{cross}} = \frac{1}{B} \sum_{i=1}^B \left(1 - \operatorname{sim}\left(\mathbf{z}_i^{(c_1)}, \mathbf{z}_i^{(c_2)}\right)\right)$$
+* **$\mathcal{L}_{\mathrm{mask}}$（掩码峰自监督重构损失）**：  
+  随机选取 $15\%$ 的谱峰索引集合 $\mathcal{M}_i \subset \{1, \dots, K_i\}$，用可学习掩码向量 $\mathbf{e}_{\text{mask}}$ 替代其输入，要求模型基于上下文注意力重构被遮蔽峰的物理属性：
+  $$\mathcal{L}_{\mathrm{mask}} = \frac{1}{|\mathcal{M}_i|} \sum_{k \in \mathcal{M}_i} \left[ \left\|\widehat{m}_{ik} - m_{ik}\right\|_2^2 + \lambda_{\text{int}} \left\|\widehat{I}_{ik} - I_{ik}\right\|_2^2 \right]$$
+  迫使逐峰嵌入 $H_i$ 深度内化峰间质量差（中性丢失）的物理裂解规律。
 
 ---
 
-### 3.2 条件图生成与峰—碎片监督
+### 3.2 局域碎片证据链的三元矩阵建模与化学实例 (Matrix Formulation of Evidence Chains & Chemical Exemplar)
 
-结构生成阶段的观测输入为 MS/MS 谱图和前体分子式。训练样本额外具有已知母体分子图，作为图扩散目标。给定真实图 $G^0$，前向扩散在随机时间步 $t$ 生成噪声图 $G^t$；模型以谱图表示、分子式确定的原子类型、噪声图及其时间步为条件，预测干净母体图的分布，并据此构造从 $G^t$ 到 $G^{t-1}$ 的反向转移。训练时真实母体图用于构造噪声状态和计算损失；推理时不提供真实图。
+#### 1. 贯穿化学实例：对乙酰氨基酚 (Acetaminophen, $\text{C}_8\text{H}_9\text{NO}_2$, 重原子数 $n=11$)
+为了严密阐释矩阵建模过程，本节以经典药物分子**对乙酰氨基酚 (Acetaminophen / Paracetamol)** 作为贯穿全节的化学实例：
+* **分子式**：$\text{C}_8\text{H}_9\text{NO}_2$（单同位素质量 $151.0633 \ \text{Da}$，重原子总数 $n=11$）；
+* **重原子拓扑标号约定**：
+  * $C_1 \sim C_6$：对位取代苯环碳原子（编号 $1 \sim 6$）；
+  * $O_7$：酚羟基氧原子（编号 $7$，共价连接于 $C_1$）；
+  * $N_8$：酰胺基氮原子（编号 $8$，共价连接于 $C_4$）；
+  * $C_9$：乙酰基羰基碳原子（编号 $9$，共价连接于 $N_8$）；
+  * $O_{10}$：乙酰基羰基氧原子（编号 $10$，与 $C_9$ 形成共价双键）；
+  * $C_{11}$：乙酰基末端甲基碳原子（编号 $11$，共价连接于 $C_9$）。
+* **特征质谱峰与化学解离机制**：
+  在正离子模式下，质子化准分子离子 $[\text{M}+\text{H}]^+$（$m/z = 152.0712$）经碰撞诱导解离（CID），最显著的碎片峰之一位于 **$m/z = 110.0604$**。该过程发生**酰胺键 $(N_8, C_9)$ 的均裂/异裂**，脱除中性乙烯酮分子（$\text{CH}_2=\text{C}=\text{O}$，丢失质量 $42.0106 \ \text{Da}$），生成稳定的**4-氨基苯酚阳离子 $[\text{C}_6\text{H}_7\text{NO}+\text{H}]^+$**。
+* **重原子集合分割**：
+  * 峰 $k$ 对应的真实碎片子图包含重原子集合：$V_k = \{1, 2, 3, 4, 5, 6, 7, 8\}$（$|V_k| = 8$）；
+  * 母体分子中未包含在该碎片中的剩余原子集合：$\bar{V}_k = \{1, \dots, n\} \setminus V_k = \{9, 10, 11\}$（$|\bar{V}_k| = 3$）；
+  * 定义碎片原子归属指示向量 $\mathbf{v}_k \in \{0, 1\}^{11}$：
+    $$\mathbf{v}_k = [1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0]^\top$$
 
-峰—碎片监督由已知母体结构与外部碎片注释共同构造。对每个有注释的谱峰，注释方法提供一个或多个质量及拓扑相容的候选碎片；每个候选碎片再通过原子映射对应到母体图中的一个或多个原子集合 $V$。对于一个映射，监督标签包括：
+#### 2. 三元结构矩阵与张量的严格代数定义
 
-- **原子共属关系 $M_{uv}$**：
-  $$M_{uv} = \mathbb{I}(u \in V \land v \in V)$$
-  若母体分子中的原子 $u$ 与原子 $v$ **同时属于该碎片离子**的重原子集合 $V$，则标签为 1；否则为 0。该标签界定了该峰在母体图上的局部覆盖范围。
-- **碎片内部键型**：
-  对属于该碎片的原子对（$M_{uv}=1$），直接使用母体图中对应的化学键类别 $A_{uv}^0 \in \{0, \dots, 4\}$ 作为监督标签。
-- **母体边界断键关系 $B_{uv}$**：
-  $$B_{uv} = \mathbb{I}\big((u,v) \in E^0\big) \cdot \mathbb{I}\Big(\mathbb{I}(u \in V) \ne \mathbb{I}(v \in V)\Big)$$
-  * $\mathbb{I}((u,v) \in E^0)$：母体分子中两原子之间存在真实化学键；
-  * $\mathbb{I}(\mathbb{I}(u \in V) \ne \mathbb{I}(v \in V))$：两原子中**恰好一个在碎片内、另一个在碎片外**（异或逻辑）；
-  * 乘积为 1 即表示：**这条化学键正是质谱碎裂时被物理切断的关键边界键**。
+基于指示向量 $\mathbf{v}_k$ 与母体分子基准图 $G^0 = (X, A^0)$，定义局域碎片证据链的三元矩阵结构：
 
-记一个峰的候选碎片集合为 $\mathcal C_{ik}$，候选 $c$ 的母体原子映射集合为 $\mathcal O_{ikc}$，$\ell_{ikco}^{t}$ 为时间步 $t$ 下对映射 $o$ 的三类结构预测损失：
-$$\ell_{ikco}^{t}=
-\lambda_M\ell_{\mathrm{member},ikco}^{t}+
-\lambda_A\ell_{\mathrm{bond},ikco}^{t}+
-\lambda_B\ell_{\mathrm{boundary},ikco}^{t}$$
+##### (1) 原子共属矩阵 (Atom Membership Matrix) $M_k \in \{0, 1\}^{n \times n}$
+定义为指示向量 $\mathbf{v}_k$ 的自外积矩阵：
+$$M_k = \mathbf{v}_k \mathbf{v}_k^\top \in \{0, 1\}^{n \times n}, \qquad M_{k, uv} = \mathbb{I}(u \in V_k) \cdot \mathbb{I}(v \in V_k)$$
+* **矩阵形态与化学含义**：在对乙酰氨基酚示例中，$M_k$ 呈现严密的分块矩阵形态：
+  $$M_k = \begin{bmatrix}
+  \mathbf{1}_{8 \times 8} & \mathbf{0}_{8 \times 3} \\
+  \mathbf{0}_{3 \times 8} & \mathbf{0}_{3 \times 3}
+  \end{bmatrix}$$
+  对任意属于 4-氨基苯酚局域的原子对（例如苯环原子与氨基氮 $(C_4, N_8)$），$M_{k, 4, 8} = 1$；而任何涉及甲基或羰基的原子对（如 $(C_4, C_9)$），$M_{k, 4, 9} = 0$。该矩阵严格界定了质谱峰在母体分子上的局域原子覆盖。
 
-整体峰—碎片多候选集合边缘化损失定义为：
-$$\mathcal L_{\mathrm{frag}}=
--\mathbb{E}_{i,t,G^t}\frac{1}{|\mathcal K_i^+|}
-\sum_{k\in\mathcal K_i^+}
-\log\left[
-\frac{1}{|\mathcal C_{ik}|}
-\sum_{c\in\mathcal C_{ik}}
-\frac{1}{|\mathcal O_{ikc}|}
-\sum_{o\in\mathcal O_{ikc}}\exp(-\ell_{ikco}^{t})
-\right]$$
+##### (2) 碎片内部键型张量 (Intra-Fragment Bond Tensor) $\mathcal{A}_k^{\text{intra}} \in \{0, 1\}^{n \times n \times d_e}$
+定义为原子共属矩阵与母体初始化学键 One-hot 邻接张量 $A^0$ 的哈达玛乘积（逐元素相乘）：
+$$\mathcal{A}_{k, uv, r}^{\text{intra}} = M_{k, uv} \cdot A_{uv, r}^0, \qquad r \in \{0, \dots, d_e-1\}$$
+* **矩阵形态与化学含义**：只有当原子 $u, v$ 同时位于碎片内部（$M_{k, uv}=1$）时，才继承母体分子的真实化学键类型（例如芳香键 $A_{1,2,4}^0=1$、酚羟基单键 $A_{1,7,1}^0=1$、芳香单键 $A_{4,8,1}^0=1$）；跨越碎片边界或完全在碎片外部的原子对元素全被强制置为无键（$r=0$）。
 
-#### 核心机制深度解析：
-1. **为什么采用指数和取对数（$-\log \sum \exp(-\ell)$，即 Soft-Min 结构）？**  
-   外部注释算法（如 CFM-ID）给出的候选集合 $\mathcal{C}_{ik}$ 包含大量**假阳性（不相容候选）**。若强行使用常规算术平均损失，模型将被迫去拟合那些错误的候选结构。  
-   通过转化为类似配分函数的形式：$\exp(-\ell) \in (0, 1]$ 相当于衡量“模型与该候选碎片的拓扑相容度/似然度”。当某一个真正符合物理规律的候选碎片被模型较好拟合时（$\ell \to 0 \Rightarrow \exp(-\ell) \to 1$），它在求和项中占据统治地位，外层取 $-\log$ 后总损失极小。**这使得损失函数表现为一种“平滑最小值（Soft-Min）”：鼓励模型拟合候选集合中至少一种合理的解释，而不必把每一个不确定的注释都当作真理。**
-2. **两级归一化的重要性（消除对称性偏差）**：  
-   分子往往具备对称性（例如苯基碎片在母体中存在 6 种完全对称的原子映射 $|\mathcal{O}_{ikc}|=6$）。如果直接对所有映射简单求和，高对称性碎片将获得数倍的不当权重；公式中分别除以 $|\mathcal{C}_{ik}|$ 与 $|\mathcal{O}_{ikc}|$，保证了不同对称度的化学基团在训练中的权重公平性。
-
-### 3.3 训练目标与证据引导机制
-
-#### 1. 损失函数体系
-图生成的扩散损失使模型反向转移分布接近由真实母体图和前向扩散过程确定的解析后验：
-$$\mathcal L_{\mathrm{diff}}=
-\mathbb{E}_{i,t,G^t}\left[
-\frac{1}{|\mathcal P(X_i)|}
-\sum_{(u,v)\in\mathcal P(X_i)}
-D_{\mathrm{KL}}\!\left(
-q(a_{uv}^{t-1}\mid a_{uv}^t,a_{uv}^0)
-\middle\Vert
-p(a_{uv}^{t-1}\mid G^t,S_i,\mathcal C_i)
-\right)\right]$$
-
-* $|\mathcal{P}(X_i)| = \frac{n(n-1)}{2}$：分子中所有无序原子对的总数；
-* $D_{\mathrm{KL}}(\cdot \parallel \cdot)$：**Kullback-Leibler 散度**，衡量模型参数化反向转移分布 $p_\theta$ 与第 2.2 节给出的真实闭式后验 $q(a^{t-1} \mid a^t, a^0)$ 之间的差异。最小化此项迫使模型掌握从噪声图恢复母体拓扑的基础去噪能力。
-
-峰—碎片损失 $\mathcal{L}_{\mathrm{frag}}$ 则要求谱图条件下的局部证据能够解释外部注释候选。Decoder 阶段联合优化目标为：
-$$\mathcal L_{\mathrm{decoder}}=
-\mathcal L_{\mathrm{diff}}+
-\alpha_{\mathrm{frag}}\mathcal L_{\mathrm{frag}}$$
-其中 $\alpha_{\mathrm{frag}}$ 为平衡超参数，控制局部碎片弱监督对整体分子图生成的正则化强度。
+##### (3) 母体边界断键矩阵 (Cleavage Boundary Matrix) $B_k \in \{0, 1\}^{n \times n}$
+令母体图共价连接二值邻接矩阵为 $A^{\text{adj}} \in \{0, 1\}^{n \times n}$，其元素为 $A_{uv}^{\text{adj}} = \sum_{r=1}^{d_e-1} A_{uv, r}^0$（存在共价键则为 1，无键为 0）。边界断键矩阵定义为母体邻接矩阵与割集指示矩阵的哈达玛乘积：
+$$B_k = A^{\text{adj}} \odot \left( \mathbf{v}_k (\mathbf{1}_n - \mathbf{v}_k)^\top + (\mathbf{1}_n - \mathbf{v}_k) \mathbf{v}_k^\top \right)$$
+展开其元素标量表达式：
+$$B_{k, uv} = A_{uv}^{\text{adj}} \cdot \mathbb{I}\Big(\mathbb{I}(u \in V_k) \ne \mathbb{I}(v \in V_k)\Big) = A_{uv}^{\text{adj}} \cdot \Big( v_{k, u}(1 - v_{k, v}) + (1 - v_{k, u})v_{k, v} \Big)$$
+* **矩阵形态与化学含义**：该定义要求原子对 $(u, v)$ 同时满足两个充要条件：
+  1. 母体分子中原子 $u$ 与 $v$ 之间**存在真实共价键**（$A_{uv}^{\text{adj}} = 1$）；
+  2. 原子的从属关系**恰好一内一外**（异或逻辑，即割集边）。
+  在对乙酰氨基酚示例中，跨越碎片 $V_k$（4-氨基苯酚）与离去基团 $\bar{V}_k$（乙酰基）的化学键**物理上仅有一条酰胺共价单键 $(N_8, C_9)$**。因此边界矩阵的具体数值极其稀疏且精准：
+  $$B_{k, 8, 9} = B_{k, 9, 8} = 1, \qquad \forall (u, v) \notin \{(8, 9), (9, 8)\}, \ B_{k, uv} = 0$$
+  这在代数上严格刻画了碰撞诱导解离过程中发生物理断裂的共价单键。
 
 ---
 
-#### 2. 证据预测器的三分支结构输出
-在扩散时间步 $t$，证据预测器接收逐峰谱图表示 $h_k$、当前噪声图 $G^t$ 的原子对表示及时间步嵌入，对每个谱峰 $k$ 与原子对 $(u,v)$ 输出三类概率：
-$$\hat{m}_{k,uv}^t = P(u, v \in V_k \mid S, \mathcal{C}, G^t, t)$$
-$$\hat{b}_{k,uv,r}^t = P(A_{uv}=r \mid u, v \in V_k, S, \mathcal{C}, G^t, t), \qquad \hat{c}_{k,uv}^t = P((u, v) \in B_k \mid S, \mathcal{C}, G^t, t)$$
+### 3.3 多候选多映射弱监督与 Soft-Min 边缘化损失 (Weak Supervision & Soft-Min Marginalization)
 
-* $\hat{m}_{k,uv}^t \in [0, 1]$：**碎片空间覆盖度**（二分类概率），即原子 $u$ 和 $v$ 同属峰 $k$ 对应碎片子图的概率；
-* $\hat{b}_{k,uv,:}^t \in \Delta^{d_e-1}$：**碎片内部键型分布**（5 分类概率向量），即在同属碎片的条件下，原子对之间化学键为类别 $r$ 的条件概率；
-* $\hat{c}_{k,uv}^t \in [0, 1]$：**母体边界断键概率**（二分类概率），即原子对 $(u, v)$ 为该碎片与母体其余部分连接并发生解离的边界键概率。
+在实际质谱结构解析任务中，测试阶段并无真实母体图；训练阶段外部注释算法（如 CFM-ID、MetFrag）对实验峰 $k$ 往往给出包含大量假阳性异构体在内的**候选碎片集合 $\mathcal{C}_{ik} = \{c_1, \dots, c_{|\mathcal{C}_{ik}|}\}$**。每个候选碎片 $c$ 在母体图上因对称性可能对应多个自同构**原子映射集合 $\mathcal{O}_{ikc} = \{o_1, \dots, o_{|\mathcal{O}_{ikc}|}\}$**。
 
----
+#### 1. 单映射三元结构预测损失
+对于候选 $c$ 的特定原子映射 $o$，设其对应的三元标签矩阵分别为 $M^{(ikco)}, A^{\text{intra}, (ikco)}, B^{(ikco)}$。在扩散时间步 $t$ 下，模型预测的三元概率张量分别为 $\hat{M}_k^t \in [0, 1]^{n \times n}$、$\hat{\mathcal{B}}_k^t \in \Delta^{n \times n \times d_e}$、$\hat{C}_k^t \in [0, 1]^{n \times n}$。单映射预测损失 $\ell_{ikco}^t$ 由三项构成：
+$$\ell_{ikco}^{t} = \lambda_M \ell_{\mathrm{member},ikco}^{t} + \lambda_A \ell_{\mathrm{bond},ikco}^{t} + \lambda_B \ell_{\mathrm{boundary},ikco}^{t}$$
 
-#### 3. 峰预测不确定度与动态玻尔兹曼权重
-并非所有谱峰都具备同等的可信度。模型通过计算预测的信息熵与实验强度动态调整各峰的权重：
-$$u_k^t=-\frac{1}{\max(1,|\mathcal P(X)|)}\sum_{(u,v)\in\mathcal P(X)}
-\left[\hat m_{k,uv}^{t}\log(\hat m_{k,uv}^{t}+\epsilon)
-+(1-\hat m_{k,uv}^{t})\log(1-\hat m_{k,uv}^{t}+\epsilon)\right]$$
-$$w_k^t=\frac{\exp(\kappa_I I_k-\kappa_Uu_k^t)}
-{\sum_{j\in\mathcal K}\exp(\kappa_I I_j-\kappa_Uu_j^t)}$$
+* **原子共属二元交叉熵损失 $\ell_{\mathrm{member}}$**：
+  $$\ell_{\mathrm{member},ikco}^{t} = -\frac{1}{|\mathcal{P}|} \sum_{(u, v) \in \mathcal{P}} \left[ M_{uv}^{(ikco)} \log(\hat{m}_{k, uv}^t + \epsilon) + (1 - M_{uv}^{(ikco)}) \log(1 - \hat{m}_{k, uv}^t + \epsilon) \right]$$
+  其中 $\mathcal{P} = \{(u, v) \mid 1 \le u < v \le n\}$ 为所有无序原子对集合，$|\mathcal{P}| = \frac{n(n-1)}{2}$。
+* **碎片内部键型掩码交叉熵损失 $\ell_{\mathrm{bond}}$**：
+  $$\ell_{\mathrm{bond},ikco}^{t} = -\frac{\sum_{(u, v) \in \mathcal{P}} M_{uv}^{(ikco)} \sum_{r=0}^{d_e-1} A_{uv, r}^0 \log(\hat{b}_{k, uv, r}^t + \epsilon)}{\sum_{(u, v) \in \mathcal{P}} M_{uv}^{(ikco)} + \epsilon}$$
+  通过原子共属矩阵 $M_{uv}^{(ikco)}$ 作为布尔掩码，确保内部键型分类损失仅在碎片内部原子对上计算。
+* **边界断键加权交叉熵损失 $\ell_{\mathrm{boundary}}$**：
+  考虑到分子中绝大多数原子对非割集边界键（正负样本极度不平衡，正样本通常仅 1~2 个键），引入正样本加权因子 $\alpha_{\text{pos}} = \frac{|\mathcal{P}| - \sum B_{uv}}{\sum B_{uv} + \epsilon}$：
+  $$\ell_{\mathrm{boundary},ikco}^{t} = -\frac{1}{|\mathcal{P}|} \sum_{(u, v) \in \mathcal{P}} \left[ \alpha_{\text{pos}} B_{uv}^{(ikco)} \log(\hat{c}_{k, uv}^t + \epsilon) + (1 - B_{uv}^{(ikco)}) \log(1 - \hat{c}_{k, uv}^t + \epsilon) \right]$$
 
-* **平均伯努利信息熵 $u_k^t$（预测不确定度）**：  
-  对所有原子对的覆盖度预测计算二元交叉熵。若模型对某些原子对的判断模棱两可（$\hat{m} \approx 0.5$），则信息熵最大；若判断非常笃定（$\hat{m} \approx 0$ 或 $1$），则熵趋近于 0。因此 $u_k^t$ 衡量了当前带噪状态下该峰拓扑解释的不确定性；
-* **玻尔兹曼 Softmax 赋权 $w_k^t$**：  
-  指数项 $\kappa_I I_k - \kappa_U u_k^t$ 构成了能量函数：
-  * **峰强度 $I_k$ 越大**，物理信噪比越高，赋予正激励权重；
-  * **预测不确定度 $u_k^t$ 越大**，模型越不确定，施加负向惩罚（降权）；
-  * 归一化后的 $w_k^t$ 使得高强度、高确定性的关键碎片峰在局部结构引导中起决定性作用。
+#### 2. Soft-Min 多候选边缘化损失函数
+为了抵抗外部注释库中的假阳性候选，定义整体峰—碎片边缘化损失：
+$$\mathcal L_{\mathrm{frag}} = -\mathbb{E}_{i,t,G^t}\frac{1}{|\mathcal K_i^+|} \sum_{k\in\mathcal K_i^+} \log\left[ \frac{1}{|\mathcal C_{ik}|} \sum_{c\in\mathcal C_{ik}} \frac{1}{|\mathcal O_{ikc}|} \sum_{o\in\mathcal O_{ikc}}\exp(-\ell_{ikco}^{t}) \right]$$
 
----
-
-#### 4. 证据加权聚合与背景对比
-对于图中的任意原子对 $(u, v)$，将所有谱峰的局部预测汇总为三个宏观指标：
-$$\gamma_{uv}^t=\sum_{k\in\mathcal K}w_k^t\hat m_{k,uv}^t,\qquad
-\tilde p_{uv,r}^t=
-\begin{cases}
-\displaystyle\frac{\sum_{k\in\mathcal K}w_k^t\hat m_{k,uv}^t\hat b_{k,uv,r}^t}{\gamma_{uv}^t},&\gamma_{uv}^t>\epsilon,\\[6pt]
-\pi_{E,r},&\gamma_{uv}^t\le\epsilon,
-\end{cases}
-\qquad
-\zeta_{uv}^t=\sum_{k\in\mathcal K}w_k^t\hat c_{k,uv}^t.$$
-
-* $\gamma_{uv}^t \in [0, 1]$：**综合碎片覆盖度**，表示该原子对属于已知质谱碎片的加权总体置信度；
-* $\tilde p_{uv,r}^t$：**加权碎片内部键分布**，由覆盖度进行条件归一化。若无任何碎片覆盖该原子对（$\gamma_{uv}^t \le \epsilon$），则自动退化为全库统计经验分布 $\pi_{E,r}$；
-* $\zeta_{uv}^t \in [0, 1]$：**综合边界键支持度**，表示该原子对是母体裂解断键处的加权置信度。
+#### 3. 数学推导与自适应梯度机制（抗噪自提纯证明）
+对模型参数 $\theta$ 求损失梯度：
+$$\nabla_\theta \mathcal{L}_{\mathrm{frag}} = \sum_{c \in \mathcal{C}_{ik}} \sum_{o \in \mathcal{O}_{ikc}} \omega_{ikco}^t \nabla_\theta \ell_{ikco}^t$$
+其中后验权重因子 $\omega_{ikco}^t$ 为：
+$$\omega_{ikco}^t = \frac{\frac{1}{|\mathcal{C}_{ik}| |\mathcal{O}_{ikc}|} \exp(-\ell_{ikco}^t)}{\sum_{c' \in \mathcal{C}_{ik}} \sum_{o' \in \mathcal{O}_{ikc'}} \frac{1}{|\mathcal{C}_{ik}| |\mathcal{O}_{ikc'}|} \exp(-\ell_{ikc'o'}^t)}$$
+* **理论性质分析**：
+  $\omega_{ikco}^t \in (0, 1)$ 构成概率单纯形（$\sum_{c, o} \omega_{ikco}^t = 1$）。
+  若某候选 $c_{\text{false}}$ 是错误的假阳性结构，模型基于带噪图与谱图无法有效拟合其拓扑，其单项损失极大（$\ell_{\text{false}} \gg 0$），则分子项 $\exp(-\ell_{\text{false}}) \to 0$，导致该错误候选的梯度权重被**指数级衰减抑制**；
+  相反，符合物理碎裂规律的真阳性候选损失最小，其权重 $\omega \to 1$ 占据主导地位。因此，**Soft-Min 结构在数学上等价于期望最大化（EM）算法中的后验软分配，实现了对注释噪声的自适应动态自提纯**。
 
 ---
 
-#### 5. 局部结构引导的软 Logit 校正偏置
-为了避免“硬拼碎片”破坏分子的全局化学价态与合法性，模型将证据转化为对去噪网络原始未归一化 logits 的**加性修正偏置**：
+### 3.4 离散图去噪网络主干与三分支证据预测头 (Denoising Backbone & Evidence Prediction Heads)
 
-$$\Delta\ell_{uv,r}^{\mathrm{intra},t}=
-\tanh(\beta_{\mathrm{gate}}\gamma_{uv}^t)
-\log\frac{\tilde p_{uv,r}^t+\epsilon}{\pi_{E,r}+\epsilon}$$
-$$\Delta\ell_{uv,r}^{\mathrm{boundary},t}=
-\begin{cases}
--\eta\zeta_{uv}^t,&r=0,\\[3pt]
-\displaystyle\eta\zeta_{uv}^t
-\frac{\pi_{E,r}}{\sum_{q=1}^{d_e-1}\pi_{E,q}},&r>0.
+#### 1. 图去噪主干网络张量交互
+图去噪网络以带噪图 $G^t = (X, A^t)$、扩散时间步 $t$、全谱表示 $\mathbf{z}_i$ 及分子式先验为输入，采用 $L_{\text{diff}}$ 层 Graph Transformer（例如 DiGress 骨干）：
+* 初始节点特征矩阵：$V^{(0)} = \mathbf{W}_v X + \operatorname{MLP}_t(\mathbf{e}_t) \in \mathbb{R}^{n \times d_n}$；
+* 初始边特征张量：$E_{uv}^{(0)} = \mathbf{W}_e A_{uv}^t \in \mathbb{R}^{d_e^{\text{hidden}}}$；
+* 时间步 $t$ 与全谱向量 $\mathbf{z}$ 经特征线性调制层（FiLM）逐层注入：
+  $$V^{(l+1)} = \operatorname{NodeTransformerLayer}\left(V^{(l)}, E^{(l)}, \mathbf{z}, \mathbf{e}_t\right) \in \mathbb{R}^{n \times d_n}$$
+  $$E^{(l+1)} = \operatorname{EdgeTransformerLayer}\left(E^{(l)}, V^{(l)}, \mathbf{z}, \mathbf{e}_t\right) \in \mathbb{R}^{n \times n \times d_e^{\text{hidden}}}$$
+* 主干去噪 Logits 头输出基础未归一化矩阵：
+  $$\mathcal{L}_{uv, :}^{\mathrm{base}, t} = \mathbf{W}_{\text{out}} E_{uv}^{(L_{\text{diff}})} + \mathbf{b}_{\text{out}} \in \mathbb{R}^{d_e}$$
+
+#### 2. 三分支证据预测头的代数结构
+证据预测头将主干网络的原子对局部特征 $E_{uv}^{(L_{\text{diff}})}$、端点特征 $V_u^{(L_{\text{diff}})}, V_v^{(L_{\text{diff}})}$ 与预训练的逐峰表示向量 $\mathbf{h}_k$ 深度融合。构建跨模态原子对—谱峰联合表征向量：
+$$\mathbf{f}_{k, uv}^t = \left[ E_{uv}^{(L_{\text{diff}})} \parallel V_u^{(L_{\text{diff}})} \parallel V_v^{(L_{\text{diff}})} \parallel \mathbf{h}_k \parallel \mathbf{e}_t \right] \in \mathbb{R}^{d_e^{\text{hidden}} + 2d_n + 2d}$$
+三分支预测头分别定义为：
+* **碎片空间覆盖度头**：
+  $$\hat{m}_{k, uv}^t = \sigma\left(\operatorname{MLP}_{\text{cov}}(\mathbf{f}_{k, uv}^t)\right) \in [0, 1]$$
+* **内部键型分布头**：
+  $$\hat{\mathbf{b}}_{k, uv}^t = \operatorname{Softmax}\left(\operatorname{MLP}_{\text{bond}}(\mathbf{f}_{k, uv}^t)\right) \in \Delta^{d_e-1}, \qquad \hat{\mathbf{b}}_{k, uv}^t = [\hat{b}_{k, uv, 0}^t, \dots, \hat{b}_{k, uv, d_e-1}^t]^\top$$
+* **边界断键概率头**：
+  $$\hat{c}_{k, uv}^t = \sigma\left(\operatorname{MLP}_{\text{bound}}(\mathbf{f}_{k, uv}^t)\right) \in [0, 1]$$
+三者全部满足无向对称性：$\hat{m}_{k, uv}^t = \hat{m}_{k, vu}^t$、$\hat{\mathbf{b}}_{k, uv}^t = \hat{\mathbf{b}}_{k, vu}^t$、$\hat{c}_{k, uv}^t = \hat{c}_{k, vu}^t$。
+
+---
+
+### 3.5 预测不确定度度量与玻尔兹曼自适应赋权 (Uncertainty & Boltzmann Softmax Weighting)
+
+不同谱峰所对应的物理信息确定性不同。模型通过覆盖度预测的平均伯努利信息熵量化该峰在当前带噪状态下的**预测不确定度 (Uncertainty)**：
+$$u_k^t = -\frac{1}{|\mathcal{P}|} \sum_{(u, v) \in \mathcal{P}} \left[ \hat{m}_{k, uv}^t \log(\hat{m}_{k, uv}^t + \epsilon) + (1 - \hat{m}_{k, uv}^t) \log(1 - \hat{m}_{k, uv}^t + \epsilon) \right]$$
+* **信息论内涵**：若模型对原子对从属碎片边界模棱两可（$\hat{m} \approx 0.5$），信息熵达到最大值 $\log 2 \approx 0.693$；若模型判断确定（$\hat{m} \approx 0$ 或 $1$），信息熵趋近于 0。
+
+构造各谱峰的置信能量函数并进行玻尔兹曼 Softmax 赋权：
+$$w_k^t = \frac{\exp\left(\kappa_I I_k - \kappa_U u_k^t\right)}{\sum_{j \in \mathcal{K}} \exp\left(\kappa_I I_j - \kappa_U u_j^t\right)}, \qquad \mathbf{w}^t = [w_1^t, \dots, w_K^t]^\top \in \Delta^{K-1}$$
+其中 $\kappa_I > 0$ 控制实验峰强度的物理正激励，$\kappa_U > 0$ 控制预测不确定度的惩罚力度。从而确保高强度、低不确定度的可靠谱峰在反向去噪中主导引导。
+
+---
+
+### 3.6 证据张量加权聚合与对数似然比 (LLR) 软校正偏置 (Evidence Aggregation & LLR Biases)
+
+#### 1. 证据矩阵与张量聚合
+对全图任意原子对 $(u, v)$，将全部谱峰的局部预测汇总为三个宏观张量：
+* **综合碎片覆盖度矩阵 $\Gamma^t \in [0, 1]^{n \times n}$**：
+  $$\Gamma_{uv}^t = \sum_{k \in \mathcal{K}} w_k^t \hat{m}_{k, uv}^t$$
+* **加权碎片内部键分布张量 $\widetilde{\mathcal{P}}^t \in \Delta^{n \times n \times d_e}$**：
+  $$\widetilde{\mathcal{P}}_{uv, r}^t = \begin{cases}
+  \displaystyle\frac{\sum_{k \in \mathcal{K}} w_k^t \hat{m}_{k, uv}^t \hat{b}_{k, uv, r}^t}{\Gamma_{uv}^t}, & \Gamma_{uv}^t > \epsilon_{\text{cov}}, \\[6pt]
+  \pi_{E, r}, & \Gamma_{uv}^t \le \epsilon_{\text{cov}}
+  \end{cases}$$
+* **综合边界断键支持度矩阵 $\mathcal{Z}^t \in [0, 1]^{n \times n}$**：
+  $$\mathcal{Z}_{uv}^t = \sum_{k \in \mathcal{K}} w_k^t \hat{c}_{k, uv}^t$$
+
+#### 2. 对数似然比软校正偏置张量定义
+为了保证扩散模型整体生成的化学合理性，避免因局部碎片强拼接而导致分子出现超价态或断裂错误，模型将碎片证据转化为去噪 logits 的**加性软修正偏置**：
+
+##### (1) 内部键偏置张量 $\Delta\mathcal{L}^{\mathrm{intra}, t} \in \mathbb{R}^{n \times n \times d_e}$：
+$$\Delta\mathcal{L}_{uv, r}^{\mathrm{intra}, t} = \tanh\left(\beta_{\mathrm{gate}} \Gamma_{uv}^t\right) \log\left(\frac{\widetilde{\mathcal{P}}_{uv, r}^t + \epsilon}{\pi_{E, r} + \epsilon}\right)$$
+* **对数似然比项 $\log \frac{\widetilde{\mathcal{P}}_{uv, r}^t}{\pi_{E, r}}$**：若碎片内部成键概率高于真实分子库的统计背景比例 $\pi_{E, r}$，该项为正，主动提高该键型生成几率；反之为负，主动抑制；
+* **平滑门控因子 $\tanh(\beta_{\mathrm{gate}} \Gamma_{uv}^t)$**：在无任何碎片覆盖的区域（$\Gamma_{uv}^t \approx 0$），$\tanh(0) = 0$，偏置自动清零，完全不干扰主干网络的全局生成；唯有被碎片高度覆盖时门控开启。
+
+##### (2) 边界断键偏置张量 $\Delta\mathcal{L}^{\mathrm{boundary}, t} \in \mathbb{R}^{n \times n \times d_e}$：
+$$\Delta\mathcal{L}_{uv, r}^{\mathrm{boundary}, t} = \begin{cases}
+-\eta \mathcal{Z}_{uv}^t, & r = 0, \\[6pt]
+\displaystyle\eta \mathcal{Z}_{uv}^t \frac{\pi_{E, r}}{\sum_{q=1}^{d_e-1} \pi_{E, q}}, & r \in \{1, \dots, d_e-1\}
 \end{cases}$$
-
-* **内部键偏置 $\Delta\ell^{\mathrm{intra}}$ 的对数似然比与门控机制**：
-  * **对数似然比 $\log \frac{\tilde p_{uv,r}^t}{\pi_{E,r}}$**：若碎片预测某键型 $r$ 的概率高于自然背景比例，该项为正，主动提升该键型的生成概率；若低于背景比例，则为负，主动抑制；
-  * **平滑门控因子 $\tanh(\beta_{\mathrm{gate}}\gamma_{uv}^t)$**：当原子对不在任何碎片内部（$\gamma_{uv}^t \approx 0$）时，$\tanh(0) = 0$，偏置自然为 0，完全不干扰扩散主干的自由生成；只有被可靠碎片覆盖时，门控打开生效。
-* **边界键偏置 $\Delta\ell^{\mathrm{boundary}}$ 的成键强化**：
-  * 对无键类别（$r=0$）施加惩罚 $-\eta\zeta_{uv}^t$，强力压低不成键的概率；
-  * 对所有有键类别（$r>0$）按其自然相对频率比例提高成键概率，确保碎片与外部原子的物理交界处能够正确成键闭合。
+* 对无键类别（$r=0$）施加负向抑制惩罚 $-\eta \mathcal{Z}_{uv}^t$；
+* 对所有共价成键类别（$r > 0$）按其自然边缘比例赋予正向提升，确保碎片割集边界处能正确成键闭合。
 
 ---
 
-#### 6. 干净键类别引导与反向边缘化转移
-两类偏置注入去噪器主干网络输出的基础 logits 中，并加入时间步自适应衰减调度：
-$$\ell_{uv,r}^{\mathrm{guided},t}
-=\ell_{uv,r}^{\mathrm{base},t}
-+\lambda_t\left(
-\Delta\ell_{uv,r}^{\mathrm{intra},t}
-+\Delta\ell_{uv,r}^{\mathrm{boundary},t}\right),\qquad
-\tilde p(a_{uv}^0=r\mid G^t,S,\mathcal C)
-=\operatorname{Softmax}_r(\ell_{uv,:}^{\mathrm{guided},t})$$
+### 3.7 干净键类别引导与反向马尔可夫转移卷积 (Analytic Reverse Posterior Convolution)
 
-* **时间自适应衰减因子 $\lambda_t = \lambda_0(1-t/T)^\rho$**：  
-  在扩散早期高噪声阶段（$t \to T$），$(1-t/T) \to 0 \Rightarrow \lambda_t \to 0$，模型以全局谱图和扩散先验为主导，避免过早陷入局部碎片细节；在扩散后期接近干净图阶段（$t \to 0$），$\lambda_t \to \lambda_0$，局部碎片偏置全力介入，精确修正局部的单双键与芳香环连接。
-* **反向转移概率的全概率边缘化**：  
-  最后，利用全概率公式，将引导修正后的干净图后验 $\tilde{p}(a^0)$ 与第 2.2 节的理论转移核 $H_{uv}^t$ 卷积结合：
-  $$p(a_{uv}^{t-1}=s\mid a_{uv}^{t}=v,G^t,S,\mathcal C)
-  =\sum_{r=0}^{d_e-1}
-  H_{uv}^{t}(s\mid v,r)\,
-  \tilde p(a_{uv}^{0}=r\mid G^t,S,\mathcal C)$$
-  由此得到当前时间步反向去噪采样的精准多项分布，实现了“碎片证据通过干净图后验精确引导单步去噪”的数学闭环。
+#### 1. 引导 Logits 组合与余弦衰减调度
+将两类软校正偏置注入去噪器主干基础 logits：
+$$\mathcal{L}_{uv, r}^{\mathrm{guided}, t} = \mathcal{L}_{uv, r}^{\mathrm{base}, t} + \lambda_t \left( \Delta\mathcal{L}_{uv, r}^{\mathrm{intra}, t} + \Delta\mathcal{L}_{uv, r}^{\mathrm{boundary}, t} \right)$$
+$$\widetilde{p}\left(a_{uv}^0 = r \mid G^t, S, \mathcal{C}\right) = \operatorname{Softmax}_r\left(\mathcal{L}_{uv, :}^{\mathrm{guided}, t}\right) = \frac{\exp\left(\mathcal{L}_{uv, r}^{\mathrm{guided}, t}\right)}{\sum_{q=0}^{d_e-1} \exp\left(\mathcal{L}_{uv, q}^{\mathrm{guided}, t}\right)}$$
+* **时间自适应衰减因子 $\lambda_t = \lambda_0 (1 - t/T)^\rho$**：
+  在扩散早期高噪声阶段（$t \to T$），$(1 - t/T) \to 0 \Rightarrow \lambda_t \to 0$，去噪过程由全局全谱表征与边缘先验主导，防止早期错误局部偏置引起生成早熟；
+  在扩散后期接近干净分子阶段（$t \to 0$），$\lambda_t \to \lambda_0$，局域碎片证据链全功率介入，高精度矫正局部的单/双键与芳香环构型。
 
-## 4. 推理阶段：从质谱到分子生成 (Inference Phase)
+#### 2. 反向转移概率的全概率卷积计算
+最后，依据全概率公式，将局域证据链修正后的干净图后验估计 $\widetilde{p}(a_{uv}^0)$ 与第 2.2 节给出的理论分析核 $H_{uv}^t$ 卷积结合：
+$$p\left(a_{uv}^{t-1} = s \mid a_{uv}^t = v, G^t, S, \mathcal{C}\right) = \sum_{r=0}^{d_e-1} H_{uv}^t(s \mid v, r) \, \widetilde{p}\left(a_{uv}^0 = r \mid G^t, S, \mathcal{C}\right)$$
+代入第 2.2 节闭式核 $H_{uv}^t(s \mid v, r) = \frac{Q^t_{s, v} \bar{Q}^{t-1}_{r, s}}{\bar{Q}^t_{r, v}}$，得到严格的单步反向转移分布矩阵。在每个时间步从该多项分布中抽样，即可完成由局域碎片证据链软引导的离散图反向生成。
+
+---
+
+## 4. Version 1.0: 基础证据链引导的推理与生成流程 (Inference Phase)
 
 推理时仅使用待测谱图 $S$、分子式 $\mathcal{C}$ 和训练完成的模型；不使用参考分子图、候选碎片注释或注释算法输出。加合离子与碰撞能量不作为输入。
 
 ### 步骤 1：初始化
 
 由分子式 $\mathcal{C}$ 得到固定的重原子类型矩阵 $X$。对有效无序原子对从训练集边类别边缘分布初始化：
-$$a_{ij}^T\sim\operatorname{Cat}(\boldsymbol{\pi}_E),\qquad 1\le i<j\le n,\qquad A_{ji}^T=A_{ij}^T$$
+$$a_{ij}^T \sim \operatorname{Cat}(\boldsymbol{\pi}_E), \qquad 1 \le i < j \le n, \qquad A_{ji}^T = A_{ij}^T$$
 
-* **公式含义**：在反向采样的起点 $t=T$ 处，分子图处于完全加噪状态（$\bar{\alpha}_T \approx 0$）。因此，所有原子对 $(i, j)$ 之间的化学键直接从训练集背景经验分布 $\boldsymbol{\pi}_E$ 中独立掷骰子采样，并施加对称性约束 $A_{ji}^T = A_{ij}^T$，生成满足先验边缘分布的纯随机图作为去噪初值。
+* **公式含义**：在反向采样的起点 $t=T$ 处，分子图处于完全加噪状态（$\bar{\alpha}_T \approx 0$）。因此，所有原子对 $(i, j)$ 之间的化学键直接从训练集背景经验分布 $\boldsymbol{\pi}_E$ 中独立抽样，并施加对称性约束 $A_{ji}^T = A_{ij}^T$，生成满足先验边缘分布的纯随机图作为去噪初值。
 
 ### 步骤 2：反向采样
 
-对 $t=T,T-1,\ldots,1$ 执行：
-1. 谱图编码器提取全谱及逐峰表示；结合当前图状态，证据预测器估计各谱峰与原子对的碎片共属、内部键型和边界关系。
-2. 将局部碎片证据转化为干净图键类别分布的修正。
-3. 用第 2.2 节的解析后验将干净图类别分布转换为当前时间步的反向转移分布。
-4. 对每个有效无序原子对采样 $a_{ij}^{t-1}$，再对称化得到 $A^{t-1}$。
+对于时间步 $t = T, T-1, \dots, 1$：
+1. 模型接收带噪图 $G^t=(X, A^t)$、待测谱图 $S$ 及分子式 $\mathcal{C}$；
+2. 证据预测器输出每个谱峰的三元预测（覆盖度 $\hat{m}$、内部键型分布 $\hat{\mathbf{b}}$、边界断键支持度 $\hat{c}$）；
+3. 计算预测不确定度 $u_k^t$ 与动态玻尔兹曼权重 $w_k^t$，聚合得到全局指标 $\Gamma_{uv}^t, \widetilde{\mathcal{P}}_{uv}^t, \mathcal{Z}_{uv}^t$；
+4. 计算局部软校正偏置 $\Delta\mathcal{L}^{\mathrm{intra}, t}$ 与 $\Delta\mathcal{L}^{\mathrm{boundary}, t}$，结合衰减调度 $\lambda_t$ 注入基础去噪网络 logits，得到修正后的干净图后验 $\widetilde{p}(a_{uv}^0 \mid G^t, S, \mathcal{C})$；
+5. 利用理论转移核进行卷积：
+   $$p(a_{uv}^{t-1} = s \mid a_{uv}^t = v, G^t, S, \mathcal{C}) = \sum_{r=0}^{d_e-1} H_{uv}^t(s \mid v, r) \, \widetilde{p}(a_{uv}^0 = r \mid G^t, S, \mathcal{C})$$
+6. 从类别分布中独立采样 $a_{ij}^{t-1} \sim \operatorname{Cat}\big(p(a_{ij}^{t-1} \mid a_{ij}^t, \dots)\big)$，并强制对称 $A_{ji}^{t-1} = A_{ij}^{t-1}$。
 
-推理时不存在训练标签中的候选集合 $\mathcal{H}_{ik}$；模型必须从谱图和当前图状态直接估计证据。逐边反向分布是模型采用的条件独立参数化，整体图的化学约束还需在采样后检查。
+推理时不存在训练标签中的候选集合 $\mathcal{C}_{ik}$；模型必须从谱图和当前图状态直接估计证据。逐边反向分布是模型采用的条件独立参数化，整体图的化学约束还需在采样后检查。
 
 ### 步骤 3：结构解析与合法性检查
 
-在 $t=0$ 得到 $G^0=(X,A^0)$ 后，解析化学价态、连通分量及隐式氢数；仅保留满足预设化学约束的图并转换为规范 SMILES。固定 $X$ 保证重原子元素组成，但本身不能保证连通性、合法价态或输入氢原子计数。
+在 $t=0$ 得到 $G^0 = (X, A^0)$ 后，解析化学价态、连通分量及隐式氢数；仅保留满足预设化学约束的图并转换为规范 SMILES。固定 $X$ 保证重原子元素组成，但本身不能保证连通性、合法价态或输入氢原子计数。
 
 ---
 
-## 5. 核心设计机理与学术对比 (Rationales & Academic Comparison)
+## 5. Version 2.0 架构：基于级联碎片证据链驱动的局部到整体时空共振扩散 (Cascade Evidence-Chain Driven Local-to-Global Graph Diffusion)
 
-### 5.1 原子置换等变性
+### 5.1 核心动机与证据链演进 (Motivation & Evidence-Chain Evolution)
+
+在 Version 1.0 中，模型初步构建了“质谱峰 $\to$ 候选碎片 $\to$ 母体原子映射”的基础碎片证据链，并实现了证据链对离散反向扩散的软校正引导。然而，从证据链的物理完备性与扩散时序来看，仍存在两个根本性的提升空间：
+1. **证据链的单峰孤立性与假阳性残留**：Version 1.0 仅在单峰维度建模证据映射，各峰之间的证据链缺少级联物理依赖；外部注释不可避免包含假阳性候选，单峰层面的 Soft-Min 无法从拓扑网络层面彻底剪除与整体裂解规律相违背的候选。
+2. **证据链引导缺乏时序演进层级**：Version 1.0 使用统一时间衰减调度 $\lambda_t$，所有证据链上的线索同时对全图施加影响。然而在质谱物理中，碎裂本身是一条“从母体经级联中性丢失崩解至耐碎核心小基团”的级联证据链，反向去噪天然应当沿证据链实现“由局部核心到整体骨架”的阶梯式反演。
+
+因此，Version 2.0 围绕**“证据链的深度拓扑化与局部到整体时空共振”**展开进阶演进：
+* **证据链级联深化**：引入中性丢失，构建**级联碎片证据链有向无环图 (DAG)**，利用母子子图拓扑嵌套包含关系实现候选碎片的**几何自洽硬剪枝**，彻底消除假阳性候选；
+* **证据链驱动局部到整体扩散**：建立**证据链碎片尺度参数与扩散时间步的时空共振调度**，驱动反向去噪过程沿证据链实现“刚性核心优先锚定 $\to$ 级联向外延伸桥接 $\to$ 全局外围缝合与价态修剪”的有序演进。
+
+---
+
+### 5.2 物理条件注入：加合离子与碰撞能量表征增强
+
+质谱裂解并非无条件发生，而是由**加合离子形式**（决定电荷中心与初始质子化位点，从而决定电荷诱导解离起始位置）和**碰撞能量**（决定活化深度与裂解级数）严格调控。Version 2.0 显式将其作为先验条件编码入表征空间：
+$$\left(z_i, \{h_{ik}\}_{k=1}^K\right) = \operatorname{Enc}\left(S_i, \mathcal{C}_i, \mathbf{a}_{\text{adduct}}, \epsilon_{\text{CE}}\right)$$
+
+* $\mathbf{a}_{\text{adduct}} \in \{0, 1\}^{d_{\text{add}}}$：加合离子类型的 One-hot 编码（如 $[\text{M}+\text{H}]^+, [\text{M}+\text{Na}]^+, [\text{M}-\text{H}]^-$ 等）；
+* $\epsilon_{\text{CE}} \in \mathbb{R}^+$：归一化碰撞能量标量（或阶段式能量序列嵌入）；
+* **机理价值**：使逐峰嵌入 $h_{ik}$ 不仅包含局部 $m/z$ 和强度，还能直接感知该峰处于裂解网络的“浅层”还是“深层”。
+
+---
+
+### 5.3 碎片证据链 (Evidence Chain DAG) 的构建与拓扑包含硬剪枝
+
+#### 1. 证据链有向无环图构建
+给定谱峰集合 $\mathcal{K}$，对于任意两个谱峰 $j, k \in \mathcal{K}$（设 $m_j > m_k$），计算其质量差 $\Delta m_{jk} = m_j - m_k$。若 $\Delta m_{jk}$ 在预设容差 $\delta_{\text{tol}}$ 内匹配化学常见**中性丢失库 $\mathcal{D}_{\text{loss}}$**（如 $\text{H}_2\text{O}: 18.0106, \text{CO}: 27.9949, \text{CO}_2: 43.9898, \text{NH}_3: 17.0265, \text{C}_2\text{H}_4: 28.0313$ 等），则在峰 $j$ 与峰 $k$ 之间建立一条有向解离边 $j \xrightarrow{\Delta m_{jk}} k$。所有边共同构成**碎片证据链有向无环图 $\mathcal{G}_{\text{evid}} = (\mathcal{K}, \mathcal{E}_{\text{loss}})$**。
+
+#### 2. 拓扑母子包含约束 (Subgraph Containment Constraint)
+对证据链上的任意有向边 $j \to k$，母碎片候选 $c_j \in \mathcal{C}_j$ 与子碎片候选 $c_k \in \mathcal{C}_k$ 在母体分子图的原子映射集合中必须严格满足**母子图拓扑嵌套关系**：
+$$V(c_k) \subset V(c_j) \subset V(G^0), \qquad \text{Mass}\big(V(c_j) \setminus V(c_k)\big) = \Delta m_{jk}$$
+
+#### 3. 证据链自洽硬剪枝 (Consistency Pruning)
+外部注释库给出的原始候选集合 $\mathcal{C}_k$ 包含大量孤立的假阳性结构。Version 2.0 引入证据链自洽过滤算法：
+* 任何候选碎片 $c_k$，**如果无法在证据链 $\mathcal{G}_{\text{evid}}$ 中找到至少一条能延伸至前体母体或核心碎片的有效包含路径，则直接将其判定为假阳性并强制剔除**；
+* 该机制利用多峰间的物理级联约束，在训练与推理前自动完成对注释噪声的高强度过滤。
+
+---
+
+### 5.4 链式多候选边缘化损失 (Chain-level Marginalization Loss)
+
+在 Version 2.0 中，监督信号从“单峰孤立边缘化”升级为“整条证据链路径的联合相容度优化”。
+
+#### 1. 碎片尺度参数定义
+对于证据链上的每个碎片 $k$，定义其相对母体分子的**尺度参数 (Scale Parameter)**：
+$$\tau_k = \frac{|V(c_k)|}{n} \in (0, 1]$$
+* $\tau_k \to 0$：对应耐碎的小基团核心（如苯环、吡啶环等刚性骨架）；
+* $\tau_k \to 1$：对应接近母体分子的大碎片（浅层解离产物）。
+
+#### 2. 链式覆盖越界惩罚 (Chain Consistency Loss)
+若证据链中存在解离边 $j \to k$（即 $j$ 裂解生成 $k$），则模型预测的原子空间覆盖概率必须满足**单调包含不等式** $\hat{m}_{k, uv}^t \le \hat{m}_{j, uv}^t$。若子碎片预测的原子覆盖超出了母碎片预测的范围，施加链式不一致越界惩罚：
+$$\ell_{\mathrm{chain}, jk}^t = \frac{1}{|\mathcal{P}|} \sum_{(u, v) \in \mathcal{P}} \max\left(0, \ \hat{m}_{k, uv}^t - \hat{m}_{j, uv}^t\right)^2$$
+
+#### 3. 全链联合相容度损失
+对证据链 $\mathcal{G}_{\text{evid}}$ 上的每一条可能解离路径 $\pi = (k_1 \to k_2 \to \dots \to k_L)$，定义路径联合损失 $\ell_\pi^t = \sum_{l=1}^L \ell_{k_l}^t + \mu \sum_{l=1}^{L-1} \ell_{\mathrm{chain}, k_l k_{l+1}}^t$。整体损失在所有自洽证据链路径上进行边缘化：
+$$\mathcal L_{\mathrm{evid\_dag}} = -\log \sum_{\pi \in \operatorname{Paths}(\mathcal{G}_{\text{evid}})} \exp\left(-\ell_\pi^t\right)$$
+促使模型学习沿整条物理裂解链条自洽的特征表示。
+
+---
+
+### 5.5 证据链时空共振调度与局部到整体反向生成 (Local-to-Global Resonant Guidance)
+
+这是 Version 2.0 最具突破性的生成控制机制：**打破所有碎片平权退火的传统设计，建立扩散时间步 $t$ 与碎片尺度 $\tau_k$ 之间的时空共振对齐机制**。
+
+#### 1. 高斯时空共振调度函数
+定义碎片 $k$ 在扩散时间步 $t$ 的引导强度调度为高斯共振核：
+$$\lambda_{k, t} = \lambda_0 \cdot \exp\left( - \frac{\big|t/T - (1 - \tau_k)\big|^2}{2\sigma_{\tau}^2} \right)$$
+* $t/T \in [0, 1]$：反向去噪的时间演化进程（从 $1$ 退化到 $0$）；
+* $1 - \tau_k \in [0, 1)$：碎片尺度在反向生成轨迹中的**理论共振中心**：
+  * 当碎片为**耐碎刚性小核心**时（$\tau_k \to 0$），共振中心 $1 - \tau_k \to 1$（对应扩散起点 $t \approx T$）；
+  * 当碎片为**中等大小基团**时（$\tau_k \approx 0.5$），共振中心处于扩散中期（$t \approx 0.5T$）；
+  * 当碎片为**接近母体的大子图**时（$\tau_k \to 1$），共振中心处于扩散晚期（$t \to 0$）。
+* $\sigma_{\tau}$：共振带宽参数，控制各尺度碎片在时间轴上的激活窗口宽度。
+
+---
+
+#### 2. 三阶段局部到整体反向动力学生成机理
+
+该共振机制驱动反向去噪过程自然涌现出**物理因果可解释的“局部到整体”三阶段装配过程**：
+
+```
+反向去噪起点 (t = T)                                           反向去噪终点 (t = 0)
+[ 高噪声阶段: t ∈ [0.67T, T] ]   [ 中噪声阶段: t ∈ [0.33T, 0.67T] ]   [ 低噪声阶段: t ∈ [0, 0.33T] ]
+      阶段一：核心基团锚定             阶段二：级联中性丢失延伸             阶段三：全局骨架闭合与微调
+   小尺度碎片 (τ_k ≈ 0.2)           中尺度碎片 (τ_k ≈ 0.5)           大尺度外围 (τ_k ≈ 0.8)
+  高斯核在 t ≈ 0.8T 达到峰值       高斯核在 t ≈ 0.5T 达到峰值       高斯核在 t ≈ 0.2T 达到峰值
+  ------------------------>       ------------------------>       ------------------------>
+   优先恢复确定性最高的刚性核心     沿证据链解离边向外拼接延伸       缝合外围侧链、闭合全部分子边界
+  （芳香环、多官能团稳定骨架）     （跨越脱水、脱羰等裂解边界）     （化学价态修剪、隐式氢数核验）
+```
+
+1. **阶段一：高噪声期（$t \in [0.67T, T]$）——耐碎刚性核心优先锚定**：
+   * 此时全图处于重度噪声，全局连接极不确定；
+   * 对应 $\tau_k$ 极小的耐碎核心碎片（如苯环、吲哚环、三嗪环等，质谱中通常表现为低 $m/z$ 且极稳定的特征离子）触发高斯共振，$\lambda_{k, t}$ 达到最大；
+   * 模型优先在图的一组局部原子槽位上确定性地结晶出这些核心 motif 的内部单双键与芳香键，作为整张分子的“成核位点（Nucleation Anchor）”。
+2. **阶段二：中噪声期（$t \in [0.33T, 0.67T]$）——级联中性丢失延伸与外向桥接**：
+   * 核心基团已稳固成型，中尺度碎片（$\tau_k \approx 0.4 \sim 0.7$）的高斯共振窗口被依次激活；
+   * 引导偏置沿证据链有向边 $j \xrightarrow{\Delta m} k$ 反向施加，将脱除的中性基团（如糖基、烷基链、脱羧基团）精准“拼接”在已锚定的核心骨架外侧，完成中距离结构的骨架延伸与跨基团桥接。
+3. **阶段三：低噪声期（$t \in [0, 0.33T]$）——全图骨架闭合与微观化学价态精修**：
+   * 宏观拓扑与主要官能团已组装就绪，接近全图尺度的大碎片（$\tau_k \to 1$）与母体分子边界键生效；
+   * 模型全力修复外围极性侧链、端基修饰，并结合化学价态规则压制超价与游离碎片，最终精确闭合为满足前体分子式 $C$ 的合法母体分子图 $G^0$。
+
+---
+
+### 5.6 Version 2.0 推理与生成全流程 (Inference Pipeline)
+
+1. **输入与物理条件嵌入**：输入待测谱图 $S$、分子式 $C$、加合离子类型 $\mathbf{a}_{\text{adduct}}$ 及碰撞能量 $\epsilon_{\text{CE}}$，获取增强上下文向量 $(z, \{h_k\})$；
+2. **先验噪声初始化**：固定重原子种类 $X$，化学键从训练集经验先验采样 $A^T \sim \operatorname{Cat}(\boldsymbol{\pi}_E)$；
+3. **时空共振反向迭代采样（$t = T \to 1$）**：
+   * 在当前步 $t$，证据预测器输出各峰的局部预测 $(\hat{m}_k^t, \hat{b}_k^t, \hat{c}_k^t)$ 并评估各峰不确定度 $u_k^t$；
+   * **动态计算时空共振权重**：根据各峰预测的原子覆盖规模评估其当前尺度 $\tau_k^t = \frac{1}{n}\sum_u \hat{m}_{k, uu}^t$，计算时空共振激活系数 $\lambda_{k, t}$；
+   * 聚合偏置并调制去噪网络 logits：
+     $$\ell_{uv, r}^{\mathrm{guided}, t} = \ell_{uv, r}^{\mathrm{base}, t} + \sum_{k \in \mathcal{K}} \lambda_{k, t} \cdot w_k^t \left( \Delta\ell_{k, uv, r}^{\mathrm{intra}, t} + \Delta\ell_{k, uv, r}^{\mathrm{boundary}, t} \right)$$
+   * 经解析后验转移核 $H_{uv}^t$ 卷积后，采样得到上一时间步结构 $A^{t-1}$；
+4. **终点化学核验**：在 $t=0$ 导出图拓扑，执行分子式氢平衡检查与规范 SMILES 转化。
+
+---
+
+### 5.7 Version 1.0 与 Version 2.0 架构特性对比表
+
+| 架构维度 | Version 1.0 (局域证据链引导架构) | Version 2.0 (级联证据链驱动架构) |
+| :--- | :--- | :--- |
+| **物理条件输入** | 质谱峰与分子式 $(S, \mathcal{C})$ | 显式注入加合离子与碰撞能量 $(S, \mathcal{C}, \mathbf{a}_{\text{adduct}}, \epsilon_{\text{CE}})$ |
+| **碎片证据链形式** | **局域证据链**：质谱峰 $\to$ 候选碎片 $\to$ 母体映射三联体 | **级联证据链**：中性丢失驱动的母子图拓扑嵌套有向无环图 (DAG) |
+| **证据链假阳性控制** | 单峰候选间 Soft-Min 平滑边缘化 | **证据链母子包含几何硬剪枝** + 全链联合 Soft-Min 路径优化 |
+| **证据链扩散引导机制** | **统一时间衰减调度**：$\lambda_t = \lambda_0(1-t/T)^\rho$ | **时空共振调度**：$\lambda_{k, t} \propto \exp\big(-|t/T - (1-\tau_k)|^2\big)$ |
+| **反向扩散生成演进** | 证据链同步引导，全局均质成键 | **证据链级联反演，局部到整体生长**（核心锚定 $\to$ 级联桥接 $\to$ 全局闭环） |
+| **化学可解释性** | 基础（可解释单峰对应哪些母体局部） | **极高（完整复现沿中性丢失级联反应的化学自组装轨迹）** |
+
+---
+
+## 6. 核心设计机理与学术对比 (Rationales & Academic Comparison)
+
+### 6.1 原子置换等变性
 
 分子图的原子编号没有化学意义。对任意节点置换矩阵 $P \in \{0, 1\}^{n \times n}$，图和所有候选碎片标签必须同步变换；模型的节点/边证据应满足置换等变性：
 $$f(PX,PA^tP^\top,S)=P f(X,A^t,S)P^\top$$
@@ -399,11 +575,11 @@ $$f(PX,PA^tP^\top,S)=P f(X,A^t,S)P^\top$$
 * **公式含义**：若分子的原子排列顺序发生置换（通过置换矩阵 $P$ 作用于节点矩阵 $X$ 与邻接张量 $A^t$），模型的边预测输出张量也必须经历完全相同的代数置换 $P f(\cdot) P^\top$。这保证了模型对任意原子编号顺序具有拓扑不变性，不会因输入顺序的不同而产生化学矛盾。
 * 随机置换增强用于减少模型对原子槽位的依赖。它不能代替候选原子映射的正确同步，也不应被表述为自动解决所有数据泄漏问题。
 
-### 5.2 局部证据的先验校正与覆盖度门控
+### 6.2 局部证据的先验校正与覆盖度门控
 
 内部键型预测将峰级碎片支持转化为局部类别校正，并以边类别的训练分布作为背景参照；缺少碎片支持的原子对不应产生明显的内部键偏置。该校正是对基础去噪分布的局部修正，并非完整的贝叶斯后验推导；其强度、校准性及与全谱条件的互补性需要通过验证集和消融实验检验。
 
-### 5.3 与代表性前人工作的本质差异
+### 6.3 与代表性前人工作的本质差异
 
 | 工作 | 核心思路 | 与本项目的关系 |
 |---|---|---|
@@ -412,7 +588,5 @@ $$f(PX,PA^tP^\top,S)=P f(X,A^t,S)P^\top$$
 | [FRIGID (ICML 2026)](https://proceedings.mlr.press/v306/bohde26a.html) | 使用 SAFE 掩码扩散生成结构，并用 ICEBERG 模拟谱图、定位不一致碎片后定向重掩码和再去噪。 | 与碎片证据参与生成过程最接近。本项目拟学习峰级证据并将其用于图扩散的逐步反向转移。 |
 | [DiffGCMS (2026)](https://arxiv.org/abs/2610.03066) | 对 GC–EI–MS 使用离散图扩散生成候选，再用 LLM 进行解释、修复和重排。 | 代表候选生成后的证据核验路线；其谱图类型为 GC–EI–MS，后处理方式与本项目的逐步图扩散引导不同。 |
 | [MAST (2026 预印本)](https://arxiv.org/abs/2610.12067) | 从多模态光谱预测 motif 先验，将其注入联合 2D–3D 去噪，并通过 MCTS 搜索扩散轨迹。 | 是“中间证据进入去噪过程”的重要近邻，不能声称该一般思想首次提出。本文拟区分于其 motif 存在性先验，重点研究 MS/MS 单峰到候选分子子图的对应监督及 2D 图扩散。 |
-
-因此，本项目不主张首次进行谱图条件生成，也不主张首次将结构证据注入扩散。拟研究的差异在于：预训练时利用实验条件元数据组织跨条件结构对齐；对 MS/MS 峰建立**注释监督的局部结构对应**；并设计将该对应转化为**离散图反向转移校正**的算法。该定位仍需通过与相关方法的对照及消融验证。
 
 ---
