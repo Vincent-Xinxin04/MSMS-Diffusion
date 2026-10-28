@@ -216,6 +216,8 @@ class SpectrumCondition:
     energy_flag: int
     precursor_mz: float
     exact_mass: float
+    energy_valid: bool = False
+    energy_signature: str = "unknown"
 
     @classmethod
     def from_record(cls, record: Mapping[str, Any]) -> "SpectrumCondition":
@@ -229,6 +231,35 @@ class SpectrumCondition:
             energy_nce=record.get("collision_energy_nce"),
             energy_group=record.get("energy_group"),
         )
+
+        # Keep the physical energy condition explicit. If both NCE and eV are
+        # present, retain both in the grouping key rather than treating their
+        # numeric values as interchangeable.
+        energy_text = " ".join(
+            str(value) for value in (
+                record.get("energy_group"),
+                record.get("collision_energy_raw"),
+                record.get("collision_energy"),
+            ) if value is not None
+        )
+        ev_match = EV_REGEX.search(energy_text)
+        nce_match = NCE_REGEX.search(energy_text)
+        try:
+            direct_ev = float(record.get("collision_energy_ev")) if record.get("collision_energy_ev") is not None else None
+        except (ValueError, TypeError):
+            direct_ev = None
+        try:
+            direct_nce = float(record.get("collision_energy_nce")) if record.get("collision_energy_nce") is not None else None
+        except (ValueError, TypeError):
+            direct_nce = None
+        ev_value = direct_ev if direct_ev is not None else (float(ev_match.group(1)) if ev_match else None)
+        nce_value = direct_nce if direct_nce is not None else (float(nce_match.group(1)) if nce_match else None)
+        if ev_value is not None and nce_value is not None:
+            energy_signature = f"ev:{ev_value:.4f}|nce:{nce_value:.4f}"
+        elif energy_flag != ENERGY_FLAG_OTHER:
+            energy_signature = f"{energy_flag}:{energy_norm:.4f}"
+        else:
+            energy_signature = "unknown"
 
         try:
             precursor_mz = float(record.get("precursor_mz") or 0.0)
@@ -248,6 +279,8 @@ class SpectrumCondition:
             energy_flag=energy_flag,
             precursor_mz=precursor_mz,
             exact_mass=exact_mass,
+            energy_valid=energy_flag != ENERGY_FLAG_OTHER,
+            energy_signature=energy_signature,
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -259,6 +292,8 @@ class SpectrumCondition:
             "energy_flag": self.energy_flag,
             "precursor_mz": self.precursor_mz,
             "exact_mass": self.exact_mass,
+            "energy_valid": self.energy_valid,
+            "energy_signature": self.energy_signature,
         }
 
 
@@ -271,6 +306,7 @@ def collate_conditions(conditions: list[SpectrumCondition], device: torch.device
     energy_flags = torch.tensor([c.energy_flag for c in conditions], dtype=torch.long)
     precursor_mzs = torch.tensor([c.precursor_mz for c in conditions], dtype=torch.float32)
     exact_masses = torch.tensor([c.exact_mass for c in conditions], dtype=torch.float32)
+    energy_valid = torch.tensor([c.energy_valid for c in conditions], dtype=torch.bool)
 
     # 组合连续能量特征向量：[energy_norm, is_ev, is_nce, is_other] (4维)
     is_ev = (energy_flags == ENERGY_FLAG_EV).float().unsqueeze(-1)
@@ -287,6 +323,7 @@ def collate_conditions(conditions: list[SpectrumCondition], device: torch.device
         "energy_feat": energy_feat,
         "precursor_mz": precursor_mzs,
         "exact_mass": exact_masses,
+        "energy_valid": energy_valid,
     }
 
     if device is not None:

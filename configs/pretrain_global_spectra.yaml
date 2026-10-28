@@ -2,13 +2,14 @@
 name: pretrain_global_spectra
 
 data:
-  data_root: "data/processed data"
-  spectra_file: "all_spectra.jsonl" # 全量 102 万张谱图单文件训练 (若为 null 则按 subset_index.csv 抽取子集)
-  top_k_subsets: 80       # 当 spectra_file 为 null 时生效
-  max_records: null      # 为 null 时加载全部选定子集
+  split_dir: "data/Processed data/NIST20_json_split_seed42"
+  train_file: "train.json"
+  validation_file: "validation.json"
+  sdf_file: "data/Raw data/NIST20 Data/hr_msms_nist.SDF"
+  max_records: null      # 调试时可限制训练谱图数；默认使用 train.json 全量
+  max_val_records: null  # 验证集谱图限制；默认使用 validation.json 全量
   max_peaks: 64          # 每张质谱截取的前 K 大特征谱峰
-  val_ratio: 0.1         # 验证集分子比例 (10%)
-  multi_view: true       # 启用同一分子跨能量正样本对抽取
+  shuffle_buffer_size: 128 # 流式打乱分子组的缓存大小
   seed: 42
 
 model:
@@ -22,9 +23,10 @@ model:
   ablation_mode: 6       # 消融模式: 1(BaseSpec+MorganFP), 2(MaskSpec+MorganFP), 3(BaseSpec+MaskMol), 4(MaskSpec+MaskMol NoAux), 5(BaseSpec+MaskMol MorganAux), 6(Full Ours)
 
 train:
-  batch_size: 64         # 批次大小 (同时也是对比学习中的负样本池基数)
-  use_adduct_sampler: true # 启用步骤 4 的加合平衡批次采样器
-  samples_per_adduct: 4  # 每个加合类别每次采样的样本数
+  batch_size: 64         # 旧配置兼容项；新训练按 molecules_per_batch 组织分子组
+  molecules_per_batch: 8  # 每批分子数；批内每个分子的全部谱图都会参与训练
+  use_adduct_sampler: false # 多谱图分子组采样不再按单张谱图加合状态重采样
+  samples_per_adduct: 4  # 旧配置兼容项
   lr: 5.0e-4             # 初始峰值学习率 (升温后最高学习率，提供充分更新动能)
   min_lr: 3.0e-5         # 余弦退火最低学习率 (避免后期衰减过死导致停滞)
   weight_decay: 1.0e-4   # 权重衰减
@@ -38,8 +40,8 @@ train:
 
 loss_weights:
   clip: 2.0              # 步骤 2：谱-分子双塔跨模态主对比检索损失 (提高主任务主导权)
-  cross_cond: 0.5        # 步骤 3：同分子跨能量拉近 (开启先验时按化学指纹差异施加异质负样本加权排斥)
-  adduct_supcon: 0.3     # 步骤 4：同加合状态谱图表征拉近监督对比损失
+  cross_cond: 0.5        # 同一分子不同能量组的谱图一致性；不比较不同分子的能量谱
+  adduct_supcon: 0.3     # 同一分子、同一加合状态的谱图表征拉近
   fp_soft: 0.3           # 步骤 5：基于分子化学指纹 Tanimoto 相似度的软目标对齐蒸馏损失
   spec_msm: 0.3          # 谱图端自监督：掩码谱图建模 (MSM Scheme A: 连续 m/z 与丰度 Smooth L1 回归)
   mol_mmm: 0.3           # 分子端自监督：掩码原子拓扑重构损失权重 (MMM)

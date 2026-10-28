@@ -11,8 +11,8 @@
 损失体系：
 1. loss_spec_msm: 掩码谱图建模 (MSM Scheme A: 连续 m/z 与丰度物理回归损失)；
 2. loss_clip: 谱-分子双塔对称跨模态对比损失 (Symmetric InfoNCE)；
-3. loss_cross_cond: 同分子跨能量拉近，若开启 Morgan 辅助则施加基于化学指纹差异的异质负样本自适应加权排斥 (容忍相似假负样本，强排斥异质无关分子)；
-4. loss_adduct_supcon: 同加合状态谱图表征拉近监督对比损失；
+3. loss_cross_cond: 只拉近同一分子不同能量组的谱图表征，不构造跨分子能量负样本；
+4. loss_adduct_supcon: 只拉近同一分子、同一加合状态的谱图表征；
 5. loss_fp_soft: 基于分子化学指纹 Tanimoto 连续相似度的谱-分子几何拓扑软对齐蒸馏损失；
 6. loss_mol_mmm & loss_mol_mass: 分子端原子掩码重构与自身精确质量回归；
 7. 实验物理感知辅助预测头 (加合分类、极性分类、能量等级与数值回归、母离子质量回归、MACCS 重建)。
@@ -138,37 +138,9 @@ def chemical_aware_cross_energy_contrastive_loss(
     temperature: float = 0.07,
     repel_weight: float = 1.0,
 ) -> torch.Tensor:
-    """步骤 3：同分子跨能量视角一致性拉近 + 基于化学相似度的负样本重加权对比损失。
-
-    化学流形保护机制：
-    1. 正样本对角线 (i, i)：来自同一个分子的不同碰撞能量质谱视角 (S1, S2)，强制拉近以学习碰撞能量不变性；
-    2. 负样本非对角线 (i, j)：来自不同分子的质谱对：
-       - 当分子结构高度相似 (T_{ij} -> 1, 如结构异构体/同系物) 时，两者碎片峰天然高度重叠。
-         标准对比学习会强行推开它们（即假负样本恶性排斥 False Negative Repulsion），破坏化学属性平滑性。
-         此处额外排斥惩罚为 0，软化对其排斥；
-       - 当分子结构完全不相关 (T_{ij} -> 0) 时，两者的谱图若在表征空间靠拢属于严重的几何折叠错误，
-         施加最大惩罚权重 (log(1 + w * 1))，强力将其推开。
-    公式：
-        weighted_logits_{ij} = logits_{ij} + log(1 + repel_weight * (1 - T_{ij}))
-    """
-    bs = feat_1.shape[0]
-    device = feat_1.device
-    labels = torch.arange(bs, device=device)
-
-    logits_12 = (feat_1 @ feat_2.T) / temperature
-    logits_21 = logits_12.T
-
-    sim = tanimoto_sim.to(device)
-    diff = (1.0 - sim).clamp(min=0.0, max=1.0)
-    repel_penalty = torch.log1p(repel_weight * diff)
-    repel_penalty.fill_diagonal_(0.0)
-
-    weighted_12 = logits_12 + repel_penalty
-    weighted_21 = logits_21 + repel_penalty.T
-
-    loss_12 = F.cross_entropy(weighted_12, labels)
-    loss_21 = F.cross_entropy(weighted_21, labels)
-    return 0.5 * (loss_12 + loss_21)
+    """Legacy pair API; align its provided same-molecule spectra only."""
+    del tanimoto_sim, temperature, repel_weight
+    return (1.0 - F.cosine_similarity(feat_1, feat_2, dim=-1)).mean()
 
 
 # 保持兼容别名
@@ -179,6 +151,7 @@ def adduct_supervised_contrastive_loss(
     features: torch.Tensor,
     adduct_ids: torch.Tensor,
     temperature: float = 0.1,
+    molecule_ids: list[str] | None = None,
 ) -> torch.Tensor:
     """步骤 4：拉近同一加合离子状态的谱图 (Supervised Contrastive Loss)。"""
     bs = features.shape[0]
@@ -196,6 +169,13 @@ def adduct_supervised_contrastive_loss(
         & valid_adduct.unsqueeze(1)
         & valid_adduct.unsqueeze(0)
     )
+    if molecule_ids is not None and len(molecule_ids) == bs:
+        same_molecule = torch.tensor(
+            [[left == right for right in molecule_ids] for left in molecule_ids],
+            dtype=torch.bool,
+            device=features.device,
+        )
+        pos_mask &= same_molecule
     num_pos = pos_mask.sum(dim=1)
     valid_anchors = num_pos > 0
 
@@ -229,6 +209,26 @@ def tanimoto_soft_alignment_loss(
 
     loss_mse = F.mse_loss(sim_pred, tanimoto_sim)
     return loss_soft + 0.05 * loss_mse
+
+
+def _group_mean_normalized(
+    features: torch.Tensor, group_ids: torch.Tensor, num_groups: int
+) -> tuple[torch.Tensor, torch.Tensor]:
+    sums = features.new_zeros((num_groups, features.shape[-1]))
+    counts = features.new_zeros((num_groups, 1))
+    sums.index_add_(0, group_ids, features)
+    counts.index_add_(0, group_ids, features.new_ones((features.shape[0], 1)))
+    means = sums / counts.clamp_min(1.0)
+    return F.normalize(means, p=2, dim=-1), counts.squeeze(-1)
+
+
+def _mean_per_molecule(values: torch.Tensor, group_ids: torch.Tensor, num_groups: int) -> torch.Tensor:
+    sums = values.new_zeros(num_groups)
+    counts = values.new_zeros(num_groups)
+    sums.index_add_(0, group_ids, values)
+    counts.index_add_(0, group_ids, values.new_ones(values.shape))
+    valid = counts > 0
+    return (sums[valid] / counts[valid]).mean() if valid.any() else values.sum() * 0.0
 
 
 # =============================================================================
@@ -393,12 +393,182 @@ class PretrainSpectraDualTower(nn.Module):
             return out["z_M"]
         return self.molecule_encoder(x, device=device)
 
+    def forward_molecule_groups(
+        self,
+        batch: Mapping[str, Any],
+        compute_loss: bool = True,
+    ) -> dict[str, Any]:
+        """Train all spectra of each molecule together; molecule ids define positives."""
+        device = next(self.parameters()).device
+        spectra = batch["S1"]
+        peak_mask = batch["peak_mask1"]
+        conditions = batch["conditions1"]
+        group_ids = batch["spectrum_to_molecule"].long()
+        num_molecules = len(batch["inchikeys"])
+        temperature = self.temperature.clamp(min=0.01, max=0.5)
+        precursor_mz = conditions.get("precursor_mz")
+
+        h_k, g_s, z_s, z_adduct, msm = self.encode_spectrum(
+            spectra,
+            peak_mask,
+            conditions=None,
+            precursor_mz=precursor_mz,
+            mask_prob=0.15,
+            return_msm=compute_loss,
+        )
+        z_group, group_counts = _group_mean_normalized(z_s, group_ids, num_molecules)
+
+        smiles = batch.get("smiles", [])
+        if isinstance(self.molecule_encoder, (MaskedMolecularTransformer, MolecularTransformerEncoder)):
+            mol_out = self.molecule_encoder(smiles, device=device)
+            z_m = mol_out["z_M"]
+        else:
+            mol_out = None
+            z_m = self.molecule_encoder(batch["molecule_fp"].to(device), device=device)
+
+        pred_adduct = self.head_adduct(g_s)
+        pred_mode = self.head_ion_mode(g_s)
+        pred_energy_regime = self.head_energy_regime(g_s)
+        pred_energy_val = self.head_energy_val(g_s).squeeze(-1)
+        pred_exact_mass = self.head_exact_mass(g_s).squeeze(-1)
+        pred_maccs = self.head_maccs(g_s)
+        out: dict[str, Any] = {
+            "h_k": h_k,
+            "g_S": g_s,
+            "z_S": z_s,
+            "z_group": z_group,
+            "z_adduct": z_adduct,
+            "z_M": z_m,
+            "group_counts": group_counts,
+            "pred_adduct": pred_adduct,
+            "pred_mode": pred_mode,
+            "pred_energy_regime": pred_energy_regime,
+            "pred_energy_val": pred_energy_val,
+            "pred_exact_mass": pred_exact_mass,
+            "pred_maccs": pred_maccs,
+        }
+        if mol_out is not None:
+            out["mol_out"] = mol_out
+        if not compute_loss:
+            return out
+
+        losses: dict[str, torch.Tensor] = {}
+        if msm is not None and msm.get("mask_indices") is not None:
+            mask_indices = msm["mask_indices"]
+            if mask_indices.any():
+                losses["loss_spec_msm"] = F.smooth_l1_loss(
+                    msm["pred_peaks"][mask_indices], msm["target_peaks"][mask_indices]
+                )
+            else:
+                losses["loss_spec_msm"] = msm["pred_peaks"].sum() * 0.0
+
+        # Spectrum -> unique molecule uses every spectrum as a query. Each
+        # molecule contributes equal weight regardless of its spectrum count.
+        logits_s2m = (z_s @ z_m.T) / temperature
+        s2m_per_spectrum = F.cross_entropy(logits_s2m, group_ids, reduction="none")
+        loss_s2m = _mean_per_molecule(s2m_per_spectrum, group_ids, num_molecules)
+        logits_m2s = (z_m @ z_group.T) / temperature
+        molecule_labels = torch.arange(num_molecules, device=device)
+        loss_m2s = F.cross_entropy(logits_m2s, molecule_labels)
+        losses["loss_clip"] = 0.5 * (loss_s2m + loss_m2s)
+
+        # Physical labels are learned from every spectrum. Unknown energy is
+        # explicitly masked and never treated as a fabricated 25 eV target.
+        adduct_target = conditions["adduct_id"]
+        losses["loss_adduct"] = F.cross_entropy(pred_adduct, adduct_target)
+        mode_target = conditions["ion_mode"]
+        valid_mode = mode_target < 2
+        losses["loss_mode"] = (
+            F.cross_entropy(pred_mode[valid_mode], mode_target[valid_mode])
+            if valid_mode.any() else pred_mode.sum() * 0.0
+        )
+        valid_energy = conditions.get("energy_valid", conditions["energy_flag"] != 2).bool()
+        if valid_energy.any():
+            losses["loss_energy_regime"] = F.cross_entropy(
+                pred_energy_regime[valid_energy], conditions["energy_regime"][valid_energy]
+            )
+            losses["loss_energy_val"] = F.smooth_l1_loss(
+                pred_energy_val[valid_energy], conditions["energy_norm"][valid_energy]
+            )
+        else:
+            losses["loss_energy_regime"] = pred_energy_regime.sum() * 0.0
+            losses["loss_energy_val"] = pred_energy_val.sum() * 0.0
+
+        # Per-spectrum mass and MACCS labels; molecule fingerprints are indexed
+        # by the unique molecule group rather than duplicated candidates.
+        target_mass_spectrum = conditions["exact_mass"] / 1000.0
+        valid_mass = target_mass_spectrum > 0
+        losses["loss_mass"] = (
+            F.smooth_l1_loss(pred_exact_mass[valid_mass], target_mass_spectrum[valid_mass])
+            if valid_mass.any() else pred_exact_mass.sum() * 0.0
+        )
+        target_maccs = batch["maccs_fp"].to(device)[group_ids]
+        losses["loss_maccs"] = F.binary_cross_entropy_with_logits(pred_maccs, target_maccs.float())
+
+        if mol_out is not None:
+            mask_indices = mol_out.get("mask_indices")
+            if mol_out.get("pred_tokens") is not None:
+                if mask_indices is not None and mask_indices.any():
+                    losses["loss_mol_mmm"] = F.cross_entropy(
+                        mol_out["pred_tokens"][mask_indices], mol_out["target_tokens"][mask_indices]
+                    )
+                else:
+                    losses["loss_mol_mmm"] = mol_out["pred_tokens"].sum() * 0.0
+            molecule_mass = batch["molecule_mass"].to(device) / 1000.0
+            valid_molecule_mass = molecule_mass > 0
+            losses["loss_mol_mass"] = (
+                F.smooth_l1_loss(mol_out["pred_mass"][valid_molecule_mass], molecule_mass[valid_molecule_mass])
+                if valid_molecule_mass.any() else mol_out["pred_mass"].sum() * 0.0
+            )
+
+        # Energy consistency is computed only between distinct energy strata
+        # belonging to the same InChIKey. No cross-molecule spectrum pairs enter.
+        energy_signatures = batch.get("energy_signatures", ["unknown"] * len(group_ids))
+        energy_valid_cpu = valid_energy.detach().cpu().tolist()
+        energy_losses: list[torch.Tensor] = []
+        adduct_losses: list[torch.Tensor] = []
+        for molecule_id in range(num_molecules):
+            spectrum_indices = (group_ids == molecule_id).nonzero(as_tuple=False).flatten()
+            by_energy: dict[str, list[int]] = {}
+            for spectrum_id in spectrum_indices.detach().cpu().tolist():
+                if energy_valid_cpu[spectrum_id]:
+                    signature = str(energy_signatures[spectrum_id])
+                    by_energy.setdefault(signature, []).append(spectrum_id)
+            if len(by_energy) > 1:
+                energy_centroids = [F.normalize(z_s[ids].mean(dim=0), dim=0) for ids in by_energy.values()]
+                centroids = torch.stack(energy_centroids)
+                pair_mask = torch.triu(torch.ones_like(centroids @ centroids.T, dtype=torch.bool), diagonal=1)
+                energy_losses.append((1.0 - (centroids @ centroids.T)[pair_mask]).mean())
+
+            molecule_adduct = adduct_target[spectrum_indices]
+            molecule_z_adduct = z_adduct[spectrum_indices]
+            valid_adduct = molecule_adduct != UNK_ADDUCT_ID
+            same_adduct = (molecule_adduct[:, None] == molecule_adduct[None, :]) & valid_adduct[:, None] & valid_adduct[None, :]
+            same_adduct &= ~torch.eye(len(spectrum_indices), dtype=torch.bool, device=device)
+            if same_adduct.any():
+                adduct_losses.append((1.0 - (molecule_z_adduct @ molecule_z_adduct.T)[same_adduct]).mean())
+
+        losses["loss_cross_cond"] = torch.stack(energy_losses).mean() if energy_losses else z_s.sum() * 0.0
+        losses["loss_adduct_supcon"] = torch.stack(adduct_losses).mean() if adduct_losses else z_adduct.sum() * 0.0
+
+        if self.use_morgan_aux:
+            tanimoto = compute_tanimoto_matrix(batch["molecule_fp"].to(device))
+            out["tanimoto_matrix"] = tanimoto
+            losses["loss_fp_soft"] = tanimoto_soft_alignment_loss(
+                z_group, z_m, tanimoto_sim=tanimoto, temp_pred=temperature, temp_target=0.1
+            )
+
+        out["losses"] = losses
+        return out
+
     def forward(
         self,
         batch: Mapping[str, Any],
         compute_loss: bool = True,
     ) -> dict[str, Any]:
         """多任务联合前向与损失计算。"""
+        if "spectrum_to_molecule" in batch:
+            return self.forward_molecule_groups(batch, compute_loss=compute_loss)
         device = next(self.parameters()).device
         temp = self.temperature.clamp(min=0.01, max=0.5)
 
@@ -476,12 +646,17 @@ class PretrainSpectraDualTower(nn.Module):
             else:
                 losses["loss_mode"] = 0.0 * pred_mode.sum()
 
-            losses["loss_energy_regime"] = F.cross_entropy(
-                pred_energy_regime, cond1["energy_regime"]
-            )
-            losses["loss_energy_val"] = F.smooth_l1_loss(
-                pred_energy_val, cond1["energy_norm"]
-            )
+            valid_energy = cond1.get("energy_valid", cond1["energy_flag"] != 2).bool()
+            if valid_energy.any():
+                losses["loss_energy_regime"] = F.cross_entropy(
+                    pred_energy_regime[valid_energy], cond1["energy_regime"][valid_energy]
+                )
+                losses["loss_energy_val"] = F.smooth_l1_loss(
+                    pred_energy_val[valid_energy], cond1["energy_norm"][valid_energy]
+                )
+            else:
+                losses["loss_energy_regime"] = 0.0 * pred_energy_regime.sum()
+                losses["loss_energy_val"] = 0.0 * pred_energy_val.sum()
             target_mass = cond1["exact_mass"] / 1000.0
             losses["loss_mass"] = F.smooth_l1_loss(pred_exact_mass, target_mass)
 
@@ -547,14 +722,15 @@ class PretrainSpectraDualTower(nn.Module):
                     z_S1, z_S2, tanimoto_sim=tanimoto_matrix, temperature=temp, repel_weight=1.0
                 )
             else:
-                losses["loss_cross_cond"] = symmetric_infonce_loss(
-                    z_S1, z_S2, temperature=temp
-                )
+                losses["loss_cross_cond"] = (1.0 - F.cosine_similarity(z_S1, z_S2, dim=-1)).mean()
 
         # 3.6 步骤 4：同加合状态谱图表征拉近 (加合流形空间 z_adduct)
         if cond1 is not None and "adduct_id" in cond1:
             losses["loss_adduct_supcon"] = adduct_supervised_contrastive_loss(
-                z_adduct1, cond1["adduct_id"], temperature=0.1
+                z_adduct1,
+                cond1["adduct_id"],
+                temperature=0.1,
+                molecule_ids=batch.get("inchikeys"),
             )
 
         # 3.7 步骤 5：基于分子化学指纹 Tanimoto 连续相似度的谱-分子几何拓扑软对齐 (仅在开启 Morgan 辅助时生效)

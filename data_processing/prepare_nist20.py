@@ -160,7 +160,10 @@ def collect_targets(test_path: Path) -> tuple[dict[str, str], dict[str, str], in
 
 
 def recover_target_smiles(
-    sdf_path: Path, nistno_to_key: dict[str, str], id_to_key: dict[str, str]
+    sdf_path: Path,
+    nistno_to_key: dict[str, str],
+    id_to_key: dict[str, str],
+    wanted_inchikeys: set[str] | None = None,
 ) -> tuple[dict[str, str], dict[str, str]]:
     try:
         from rdkit import Chem, RDLogger
@@ -172,18 +175,22 @@ def recover_target_smiles(
     invalid_reasons: dict[str, str] = {}
     wanted_nistnos = set(nistno_to_key)
     wanted_ids = set(id_to_key)
-    wanted_keys = set(nistno_to_key.values()) | set(id_to_key.values())
+    wanted_keys = set(nistno_to_key.values()) | set(id_to_key.values()) | set(wanted_inchikeys or ())
 
     for index, record in enumerate(iter_sdf_records(sdf_path), start=1):
         properties, mol_block = parse_sdf_record(record)
         nistno = properties.get("NISTNO", "").strip()
         spectrum_id = properties.get("ID", "").strip()
-        if nistno in wanted_nistnos or spectrum_id in wanted_ids:
+        property_inchikey = properties.get("INCHIKEY", "").strip().upper()
+        direct_key_match = property_inchikey in wanted_keys
+        if nistno in wanted_nistnos or spectrum_id in wanted_ids or direct_key_match:
             expected_keys = {
                 key
                 for key in (nistno_to_key.get(nistno), id_to_key.get(spectrum_id))
                 if key
             }
+            if direct_key_match:
+                expected_keys.add(property_inchikey)
             if len(expected_keys) > 1:
                 raise ValueError(
                     f"SDF 的 NISTNO 和 ID 指向不同测试分子：{sorted(expected_keys)}"

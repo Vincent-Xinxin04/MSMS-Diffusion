@@ -1,25 +1,20 @@
-"""全局谱表征预训练数据集与双视角多任务数据加载器 (Pretrain Spectra Dataset)。
+"""全局谱表征预训练数据集。
 
-支持：
-1. 自动关联 molecule_structures.jsonl 中的规范分子 SMILES 与质谱配对；
-2. 提取 2048 维 Morgan (ECFP4) 指纹与 166 维 MACCS 官能团指纹 (支持内存与磁盘缓存)；
-3. 同一分子跨能量双视角采样 (Two-View Multi-Energy Sampling)：
-   - 从同一分子的多个碰撞能量或加合谱图中抽取 (S1, S2)，支持跨能量对比学习；
-   - 若单谱分子，对 S2 施加谱峰强度扰动与微弱 Dropout 增强；
-4. 谱峰高分辨排序、归一化与 Pad 掩码；
-5. 加合离子与碰撞能量条件批次整理 (Collate)。
+当前预训练入口使用 MoleculeBatchIterableDataset：按现有 split JSON 流式读取，
+每个分子组包含其全部谱图；PretrainSpectraDataset 保留用于旧版平铺 JSONL 调用。
 """
 from __future__ import annotations
 
 import json
 import os
 import random
+from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 import numpy as np
 import pandas as pd
 import torch
-from torch.utils.data import Dataset, Sampler
+from torch.utils.data import Dataset, IterableDataset, Sampler
 from tqdm import tqdm
 
 from src.datasets.condition_vocab import (
@@ -68,7 +63,7 @@ def compute_molecular_fingerprints(smiles: str) -> tuple[np.ndarray, np.ndarray]
 
 
 class PretrainSpectraDataset(Dataset):
-    """全局谱表征预训练数据集。"""
+    """Legacy flat-spectrum dataset; the current training entry uses molecule groups."""
 
     def __init__(
         self,
@@ -243,7 +238,7 @@ class PretrainSpectraDataset(Dataset):
 
 
 def pretrain_collate_fn(batch: list[dict[str, Any]]) -> dict[str, Any]:
-    """批次数据整理函数。"""
+    """Legacy flat-spectrum collator."""
     S1 = torch.from_numpy(np.stack([item["S1"] for item in batch], axis=0))
     mask1 = torch.from_numpy(np.stack([item["peak_mask1"] for item in batch], axis=0))
     cond1_list = [item["condition1"] for item in batch]
@@ -276,8 +271,169 @@ def pretrain_collate_fn(batch: list[dict[str, Any]]) -> dict[str, Any]:
     return out
 
 
+def _process_spectrum_peaks(peaks_raw: Sequence[Any], max_peaks: int) -> tuple[np.ndarray, np.ndarray]:
+    """Parse and normalize a single spectrum without constructing a paired view."""
+    parsed: list[tuple[float, float]] = []
+    for peak in peaks_raw or []:
+        try:
+            if isinstance(peak, Mapping):
+                mz, intensity = float(peak.get("mz", 0.0)), float(peak.get("intensity", 0.0))
+            else:
+                mz, intensity = float(peak[0]), float(peak[1])
+            if mz > 0.0 and intensity > 0.0:
+                parsed.append((mz, intensity))
+        except (IndexError, TypeError, ValueError):
+            continue
+
+    spectrum = np.zeros((max_peaks, 2), dtype=np.float32)
+    peak_mask = np.zeros(max_peaks, dtype=bool)
+    if not parsed:
+        return spectrum, peak_mask
+
+    arr = np.asarray(parsed, dtype=np.float32)
+    intensity = arr[:, 1] / max(float(arr[:, 1].max()), 1e-12)
+    order = np.argsort(-intensity)[:max_peaks]
+    count = len(order)
+    spectrum[:count, 0] = arr[order, 0]
+    spectrum[:count, 1] = intensity[order]
+    peak_mask[:count] = True
+    return spectrum, peak_mask
+
+
+class MoleculeBatchIterableDataset(IterableDataset):
+    """Stream split JSON as molecule groups and include every spectrum in each group."""
+
+    def __init__(
+        self,
+        split_path: str,
+        molecule_dict: dict[str, dict[str, Any]],
+        num_molecules: int,
+        max_peaks: int = 64,
+        molecules_per_batch: int = 16,
+        shuffle: bool = False,
+        seed: int = 42,
+        max_records: int | None = None,
+        shuffle_buffer_size: int = 128,
+    ):
+        super().__init__()
+        self.split_path = split_path
+        self.molecule_dict = molecule_dict
+        self.num_molecules = int(num_molecules)
+        self.max_peaks = int(max_peaks)
+        self.molecules_per_batch = max(1, int(molecules_per_batch))
+        self.shuffle = bool(shuffle)
+        self.seed = int(seed)
+        self.epoch = 0
+        self.max_records = max_records
+        self.shuffle_buffer_size = max(1, int(shuffle_buffer_size))
+        self._fingerprint_cache: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+
+    def set_epoch(self, epoch: int) -> None:
+        self.epoch = int(epoch)
+
+    def __len__(self) -> int:
+        return max(1, (self.num_molecules + self.molecules_per_batch - 1) // self.molecules_per_batch)
+
+    def _iter_groups(self):
+        from data_processing.prepare_nist20 import iter_json_object
+
+        seen_spectra = 0
+        for inchikey, molecule in iter_json_object(Path(self.split_path)):
+            structure = self.molecule_dict.get(inchikey)
+            if structure is None or not structure.get("smiles"):
+                continue
+            spectra = molecule.get("spectra") or []
+            if self.max_records is not None:
+                remaining = int(self.max_records) - seen_spectra
+                if remaining <= 0:
+                    break
+                spectra = spectra[:remaining]
+            if not spectra:
+                continue
+
+            exact_mass = float(structure.get("exact_mass", 0.0) or 0.0)
+            prepared_spectra = []
+            for spectrum in spectra:
+                record = dict(spectrum)
+                record["inchikey"] = inchikey
+                record["exact_mass"] = exact_mass
+                S, mask = _process_spectrum_peaks(record.get("peaks", []), self.max_peaks)
+                condition = SpectrumCondition.from_record(record)
+                if condition.exact_mass <= 0.0:
+                    condition.exact_mass = exact_mass
+                prepared_spectra.append({"S": S, "peak_mask": mask, "condition": condition})
+            seen_spectra += len(spectra)
+
+            if inchikey not in self._fingerprint_cache:
+                fp, maccs = compute_molecular_fingerprints(str(structure["smiles"]))
+                self._fingerprint_cache[inchikey] = (fp.astype(np.uint8), maccs.astype(np.uint8))
+            fp, maccs = self._fingerprint_cache[inchikey]
+            yield {
+                "inchikey": inchikey,
+                "smiles": str(structure["smiles"]),
+                "exact_mass": exact_mass,
+                "spectra": prepared_spectra,
+                "molecule_fp": fp,
+                "maccs_fp": maccs,
+            }
+
+    def _shuffled_groups(self):
+        groups = iter(self._iter_groups())
+        if not self.shuffle:
+            yield from groups
+            return
+
+        rng = random.Random(self.seed + self.epoch)
+        buffer: list[dict[str, Any]] = []
+        for _ in range(self.shuffle_buffer_size):
+            try:
+                buffer.append(next(groups))
+            except StopIteration:
+                break
+        for group in groups:
+            index = rng.randrange(len(buffer))
+            yield buffer[index]
+            buffer[index] = group
+        rng.shuffle(buffer)
+        yield from buffer
+
+    def __iter__(self):
+        batch: list[dict[str, Any]] = []
+        for group in self._shuffled_groups():
+            batch.append(group)
+            if len(batch) >= self.molecules_per_batch:
+                yield pretrain_collate_molecule_groups(batch)
+                batch = []
+        if batch:
+            yield pretrain_collate_molecule_groups(batch)
+
+
+def pretrain_collate_molecule_groups(groups: list[dict[str, Any]]) -> dict[str, Any]:
+    """Flatten spectra for the encoder while retaining unique molecule group ids."""
+    spectra = [spectrum for group in groups for spectrum in group["spectra"]]
+    spectrum_to_molecule = torch.tensor(
+        [mol_index for mol_index, group in enumerate(groups) for _ in group["spectra"]],
+        dtype=torch.long,
+    )
+    conditions = [spectrum["condition"] for spectrum in spectra]
+    return {
+        "S1": torch.from_numpy(np.stack([spectrum["S"] for spectrum in spectra])),
+        "peak_mask1": torch.from_numpy(np.stack([spectrum["peak_mask"] for spectrum in spectra])),
+        "conditions1": collate_conditions(conditions),
+        "energy_signatures": [condition.energy_signature for condition in conditions],
+        "spectrum_to_molecule": spectrum_to_molecule,
+        "molecule_fp": torch.from_numpy(np.stack([group["molecule_fp"] for group in groups]).astype(np.float32)),
+        "maccs_fp": torch.from_numpy(np.stack([group["maccs_fp"] for group in groups]).astype(np.float32)),
+        "molecule_mass": torch.tensor([group["exact_mass"] for group in groups], dtype=torch.float32),
+        "smiles": [group["smiles"] for group in groups],
+        "inchikeys": [group["inchikey"] for group in groups],
+        "spectrum_inchikeys": [group["inchikey"] for group in groups for _ in group["spectra"]],
+        "group_sizes": [len(group["spectra"]) for group in groups],
+    }
+
+
 class AdductBatchSampler(Sampler[list[int]]):
-    """加合离子平衡批次采样器 (Adduct-Balanced Batch Sampler)。
+    """Legacy flat-spectrum adduct sampler; not used by the grouped trainer.
 
     保证每个批次内包含若干个加合类别，且每个类别均有若干个样本实例 (如 16 类别 x 4 样本 = 64 批次大小)，
     为步骤 4 的同加合状态监督对比损失 (loss_adduct_supcon) 提供充足且稳定的同类别正样本对。
@@ -420,3 +576,125 @@ def load_spectra_from_file(
                 break
         pbar.close()
     return records
+
+
+def load_split_molecule_index(
+    split_paths: Mapping[str, str],
+    sdf_path: str,
+    max_spectra_by_split: Mapping[str, int | None] | None = None,
+) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, int]]]:
+    """Recover canonical structures for the existing split JSON files via NIST SDF IDs."""
+    from data_processing.prepare_nist20 import iter_json_object, recover_target_smiles
+
+    nistno_to_key: dict[str, str] = {}
+    id_to_key: dict[str, str] = {}
+    ambiguous_ids: set[str] = set()
+    split_stats: dict[str, dict[str, int]] = {}
+    split_key_spectrum_counts: dict[str, dict[str, int]] = {}
+    wanted_keys: set[str] = set()
+
+    for split_name, split_path in split_paths.items():
+        molecules = 0
+        spectra_count = 0
+        key_spectrum_counts: dict[str, int] = {}
+        for inchikey, molecule in iter_json_object(Path(split_path)):
+            molecule_spectra = molecule.get("spectra", [])
+            limit = (max_spectra_by_split or {}).get(split_name)
+            if limit is not None:
+                remaining = int(limit) - spectra_count
+                if remaining <= 0:
+                    break
+                molecule_spectra = molecule_spectra[:remaining]
+            if not molecule_spectra:
+                continue
+            wanted_keys.add(inchikey)
+            molecules += 1
+            key_spectrum_counts[inchikey] = len(molecule_spectra)
+            for spectrum in molecule_spectra:
+                spectra_count += 1
+                nistno = str(spectrum.get("nistno") or "").strip()
+                spectrum_id = str(spectrum.get("id") or "").strip()
+                if nistno:
+                    previous = nistno_to_key.setdefault(nistno, inchikey)
+                    if previous != inchikey:
+                        raise ValueError(f"NISTNO 对应多个分子：{nistno}")
+                if spectrum_id:
+                    previous = id_to_key.get(spectrum_id)
+                    if previous is None and spectrum_id not in ambiguous_ids:
+                        id_to_key[spectrum_id] = inchikey
+                    elif previous != inchikey:
+                        id_to_key.pop(spectrum_id, None)
+                        ambiguous_ids.add(spectrum_id)
+        split_stats[split_name] = {"molecules": molecules, "spectra": spectra_count}
+        split_key_spectrum_counts[split_name] = key_spectrum_counts
+
+    if not os.path.isfile(sdf_path):
+        raise FileNotFoundError(f"找不到用于恢复 SMILES 的 NIST SDF：{sdf_path}")
+    smiles_map, invalid_reasons = recover_target_smiles(
+        Path(sdf_path), nistno_to_key, id_to_key, wanted_inchikeys=wanted_keys
+    )
+    try:
+        from rdkit import Chem
+        from rdkit.Chem import Descriptors
+    except ImportError as exc:
+        raise RuntimeError("训练分子 Transformer 需要 RDKit 以从 NIST SDF 恢复分子结构。") from exc
+
+    molecule_dict: dict[str, dict[str, Any]] = {}
+    for inchikey, smiles in smiles_map.items():
+        molecule = Chem.MolFromSmiles(smiles)
+        if molecule is None:
+            continue
+        molecule_dict[inchikey] = {
+            "inchikey": inchikey,
+            "smiles": smiles,
+            "exact_mass": float(Descriptors.ExactMolWt(molecule)),
+            "structure_source": "NIST20 SDF",
+        }
+
+    for split_name, split_path in split_paths.items():
+        valid_keys = set(split_key_spectrum_counts[split_name]).intersection(molecule_dict)
+        valid_molecules = len(valid_keys)
+        valid_spectra = sum(split_key_spectrum_counts[split_name][key] for key in valid_keys)
+        split_stats[split_name]["valid_molecules"] = valid_molecules
+        split_stats[split_name]["valid_spectra"] = valid_spectra
+        split_stats[split_name]["missing_structures"] = (
+            split_stats[split_name]["molecules"] - valid_molecules
+        )
+
+    missing_count = len(wanted_keys.difference(molecule_dict))
+    if missing_count:
+        examples = list(sorted(wanted_keys.difference(molecule_dict)))[:5]
+        print(
+            f"警告：{missing_count} 个 train/validation 分子无法从 SDF 恢复结构，将跳过；示例={examples}",
+            flush=True,
+        )
+    if invalid_reasons:
+        print(f"SDF 结构恢复未通过校验的分子数：{len(invalid_reasons)}", flush=True)
+    return molecule_dict, split_stats
+
+
+def count_valid_molecule_groups(
+    split_path: str,
+    molecule_dict: Mapping[str, Mapping[str, Any]],
+    max_records: int | None = None,
+) -> int:
+    """Count molecule groups that the streaming dataset will emit."""
+    from data_processing.prepare_nist20 import iter_json_object
+
+    group_count = 0
+    seen_spectra = 0
+    for inchikey, molecule in iter_json_object(Path(split_path)):
+        if inchikey not in molecule_dict or not molecule_dict[inchikey].get("smiles"):
+            continue
+        spectra_count = len(molecule.get("spectra") or [])
+        if max_records is not None:
+            remaining = int(max_records) - seen_spectra
+            if remaining <= 0:
+                break
+            spectra_count = min(spectra_count, remaining)
+        if spectra_count:
+            group_count += 1
+            seen_spectra += spectra_count
+        if max_records is not None and seen_spectra >= int(max_records):
+            break
+    return group_count

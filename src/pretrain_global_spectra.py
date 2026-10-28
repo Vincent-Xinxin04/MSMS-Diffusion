@@ -10,10 +10,11 @@
    - Exp 4: 掩码谱图 Transformer vs 掩码分子 Transformer (无辅助) (MaskSpec + MaskMol NoAux)
    - Exp 5: 常规加权谱图编码器 vs 掩码分子 Transformer + Morgan 辅助 (BaseSpec + MaskMol MorganAux)
    - Exp 6: 掩码谱图 Transformer vs 掩码分子 Transformer + Morgan 辅助 (Full Ours 完整方案 - 默认模式 6)
-4. 同分子跨能量拉近 + 基于化学指纹差异的异质负样本加权排斥 (容忍相似分子假负样本，强排斥异质无关分子)；
-5. 同加合离子状态谱图表征拉近监督对比学习 (Supervised Contrastive Learning)；
-6. 基于分子化学指纹 Tanimoto 连续相似度的谱-分子几何拓扑软对齐蒸馏 (Soft Distillation Alignment)；
-7. 输出表征向量维度消融 (128, 256, 512, 768 维) 与双塔 Transformer 深度消融 (2L, 4L, 6L, 8L)。
+4. 每个分子的一组全部谱图共同训练；能量一致性只比较同一分子的不同能量组；
+5. 谱图到分子检索按唯一分子构造候选，批内其他分子参与身份检索；
+6. 加合状态分类保留，同分子同加合的谱图才参与加合表征拉近；
+7. 基于分子化学指纹 Tanimoto 连续相似度的谱-分子几何拓扑软对齐蒸馏；
+8. 输出表征向量维度消融 (128, 256, 512, 768 维) 与双塔 Transformer 深度消融 (2L, 4L, 6L, 8L)。
 
 用法示例：
     # 完整方案预训练 (默认模式 6 - Full Ours)
@@ -63,18 +64,13 @@ import torch.nn as nn
 import torch.nn.functional as F
 import torch.distributed as dist
 from torch.nn.parallel import DistributedDataParallel as DDP
-from torch.utils.data.distributed import DistributedSampler
 from omegaconf import OmegaConf
 from torch.utils.data import DataLoader
 from tqdm import tqdm
 
 from src.datasets.pretrain_dataset import (
-    AdductBatchSampler,
-    PretrainSpectraDataset,
-    load_molecule_index,
-    load_spectra_from_subsets,
-    load_spectra_from_file,
-    pretrain_collate_fn,
+    MoleculeBatchIterableDataset,
+    load_split_molecule_index,
 )
 from src.models.pretrain_heads import (
     PretrainSpectraDualTower,
@@ -191,44 +187,121 @@ def compute_retrieval_metrics(
     return metrics
 
 
+def compute_grouped_retrieval_metrics(
+    z_s: torch.Tensor,
+    z_m: torch.Tensor,
+    z_group: torch.Tensor,
+    spectrum_keys: list[str],
+    molecule_keys: list[str],
+    topk: tuple[int, ...] = (1, 5, 10),
+) -> dict[str, float]:
+    """Evaluate retrieval with one candidate per molecule and all spectra as queries."""
+    if not spectrum_keys or not molecule_keys:
+        return {}
+    molecule_index = {key: index for index, key in enumerate(molecule_keys)}
+    labels_np = np.asarray([molecule_index[key] for key in spectrum_keys], dtype=np.int64)
+    labels = torch.as_tensor(labels_np, device=z_s.device)
+    sim_s2m = z_s @ z_m.T
+    rank_s2m = sim_s2m.argsort(dim=-1, descending=True)
+    metrics: dict[str, float] = {"retrieval_candidate_molecules": float(len(molecule_keys))}
+    for k in topk:
+        k_eff = min(k, len(molecule_keys))
+        if k_eff:
+            hits = (rank_s2m[:, :k_eff] == labels[:, None]).any(dim=-1).float()
+            metrics[f"recall_s2m@{k}"] = float(hits.mean().item() * 100.0)
+            per_molecule = []
+            for molecule_id in range(len(molecule_keys)):
+                molecule_hits = hits[labels == molecule_id]
+                if molecule_hits.numel():
+                    per_molecule.append(molecule_hits.mean().item())
+            metrics[f"macro_recall_s2m@{k}"] = float(np.mean(per_molecule) * 100.0) if per_molecule else 0.0
+    match_ranks = (rank_s2m == labels[:, None]).float().argmax(dim=-1)
+    reciprocal = 1.0 / (match_ranks.float() + 1.0)
+    metrics["mrr_s2m"] = float(reciprocal.mean().item())
+    per_molecule_mrr = []
+    for molecule_id in range(len(molecule_keys)):
+        values = reciprocal[labels == molecule_id]
+        if values.numel():
+            per_molecule_mrr.append(values.mean().item())
+    metrics["macro_mrr_s2m"] = float(np.mean(per_molecule_mrr)) if per_molecule_mrr else 0.0
+
+    sim_m2s = z_m @ z_group.T
+    rank_m2s = sim_m2s.argsort(dim=-1, descending=True)
+    molecule_labels = torch.arange(len(molecule_keys), device=z_m.device)
+    for k in topk:
+        k_eff = min(k, len(molecule_keys))
+        if k_eff:
+            hits = (rank_m2s[:, :k_eff] == molecule_labels[:, None]).any(dim=-1).float()
+            metrics[f"recall_m2s@{k}"] = float(hits.mean().item() * 100.0)
+    ranks_m2s = (rank_m2s == molecule_labels[:, None]).float().argmax(dim=-1)
+    metrics["mrr_m2s"] = float((1.0 / (ranks_m2s.float() + 1.0)).mean().item())
+    return metrics
+
+
+def compute_intra_molecule_energy_metrics(
+    z_s: torch.Tensor,
+    spectrum_keys: list[str],
+    energy_signatures: list[str],
+    energy_valid: torch.Tensor,
+) -> dict[str, float]:
+    """Compare energy strata only within each molecule; no cross-molecule negatives."""
+    by_molecule: dict[str, dict[str, list[int]]] = {}
+    valid_cpu = energy_valid.detach().cpu().tolist()
+    for index, key in enumerate(spectrum_keys):
+        if valid_cpu[index] and energy_signatures[index] != "unknown":
+            by_molecule.setdefault(key, {}).setdefault(energy_signatures[index], []).append(index)
+
+    molecule_similarities: list[float] = []
+    pair_count = 0
+    covered_molecules = 0
+    for energy_groups in by_molecule.values():
+        if len(energy_groups) < 2:
+            continue
+        covered_molecules += 1
+        centroids = [F.normalize(z_s[indices].mean(dim=0), dim=0) for indices in energy_groups.values()]
+        centroid_tensor = torch.stack(centroids)
+        similarities = centroid_tensor @ centroid_tensor.T
+        upper = torch.triu(torch.ones_like(similarities, dtype=torch.bool), diagonal=1)
+        molecule_similarities.append(float(similarities[upper].mean().item()))
+        pair_count += int(upper.sum().item())
+
+    return {
+        "cross_energy_pos_cos": float(np.mean(molecule_similarities)) if molecule_similarities else 0.0,
+        "cross_energy_pair_count": float(pair_count),
+        "cross_energy_molecule_coverage": float(covered_molecules / max(len(by_molecule), 1) * 100.0),
+    }
+
+
+def _move_batch_to_device(batch: dict[str, Any], device: torch.device) -> dict[str, Any]:
+    moved: dict[str, Any] = {}
+    for key, value in batch.items():
+        if isinstance(value, torch.Tensor):
+            moved[key] = value.to(device, non_blocking=True)
+        elif isinstance(value, dict):
+            moved[key] = {
+                name: tensor.to(device, non_blocking=True) if isinstance(tensor, torch.Tensor) else tensor
+                for name, tensor in value.items()
+            }
+        else:
+            moved[key] = value
+    return moved
+
+
 def compute_cross_energy_metrics(
     z_S1: torch.Tensor,
     z_S2: torch.Tensor,
     inchikeys: list[str] | None = None,
     tanimoto_mat: torch.Tensor | None = None,
 ) -> dict[str, float]:
-    """步骤 3 评估指标：同分子跨能量一致性与异质指纹分子排斥效果。"""
-    sim_matrix = z_S1 @ z_S2.T  # (N, N)
-    N = sim_matrix.shape[0]
-
-    if inchikeys is not None and len(inchikeys) == N:
-        ikey_arr = np.array(inchikeys)
-        top1_idx = sim_matrix.argmax(dim=-1).cpu().numpy()
-        acc = float(np.mean(ikey_arr[top1_idx] == ikey_arr) * 100.0)
-    else:
-        labels = torch.arange(N, device=sim_matrix.device)
-        top1 = sim_matrix.argmax(dim=-1)
-        acc = (top1 == labels).float().mean().item() * 100.0
-
-    diag_sim = sim_matrix.diag().mean().item()
-    mask_off = ~torch.eye(N, dtype=torch.bool, device=sim_matrix.device)
-    neg_sim = sim_matrix[mask_off].mean().item() if mask_off.any() else 0.0
-
-    metrics = {
-        "cross_energy_top1": float(acc),
-        "cross_energy_pos_cos": float(diag_sim),
-        "cross_energy_neg_cos": float(neg_sim),
+    """Legacy paired-view metric; only compare the aligned same-molecule rows."""
+    del inchikeys, tanimoto_mat
+    if z_S1.shape != z_S2.shape or z_S1.shape[0] == 0:
+        return {"cross_energy_pos_cos": 0.0, "cross_energy_pair_count": 0.0}
+    pair_cosine = F.cosine_similarity(z_S1, z_S2, dim=-1)
+    return {
+        "cross_energy_pos_cos": float(pair_cosine.mean().item()),
+        "cross_energy_pair_count": float(pair_cosine.numel()),
     }
-
-    # 验证分子指纹相异度 (1 - T) 是否与谱图距离 (1 - Cos) 呈正相关
-    if tanimoto_mat is not None and N > 1:
-        fp_diff = (1.0 - tanimoto_mat)[mask_off].cpu().numpy()
-        spec_dist = (1.0 - sim_matrix)[mask_off].cpu().numpy()
-        p_corr, s_corr = compute_pearson_spearman(fp_diff, spec_dist)
-        metrics["repel_fp_spearman"] = float(s_corr)
-        metrics["repel_fp_pearson"] = float(p_corr)
-
-    return metrics
 
 
 def compute_adduct_clustering_metrics(
@@ -305,150 +378,124 @@ def evaluate(
     max_eval_samples: int = 1500,
     desc: str = "验证集全量评测",
 ) -> dict[str, float]:
-    """验证集完整评测 (覆盖五大步骤所有指标与辅助任务)。"""
+    """Evaluate all spectra while keeping one retrieval candidate per molecule."""
     model.eval()
     val_losses: list[float] = []
+    msm_losses: list[float] = []
+    mmm_losses: list[float] = []
+    z_s_all: list[torch.Tensor] = []
+    z_group_all: list[torch.Tensor] = []
+    z_m_all: list[torch.Tensor] = []
+    z_adduct_all: list[torch.Tensor] = []
+    adduct_ids_all: list[torch.Tensor] = []
+    molecule_fp_all: list[torch.Tensor] = []
+    spectrum_keys: list[str] = []
+    molecule_keys: list[str] = []
+    energy_signatures: list[str] = []
+    energy_valid_all: list[torch.Tensor] = []
+    evaluated_molecules = 0
+    adduct_correct = adduct_total = 0
+    energy_correct = energy_total = 0
+    energy_abs_errors: list[float] = []
+    mass_abs_errors: list[float] = []
+    maccs_cosines: list[float] = []
 
-    all_z_S1: list[torch.Tensor] = []
-    all_z_S2: list[torch.Tensor] = []
-    all_z_M: list[torch.Tensor] = []
-    all_z_adduct: list[torch.Tensor] = []
-    all_adducts: list[torch.Tensor] = []
-    all_mol_fps: list[torch.Tensor] = []
-    all_inchikeys: list[str] = []
-
-    correct_adduct = 0
-    total_adduct = 0
-    correct_regime = 0
-    total_regime = 0
-    energy_mae_list: list[float] = []
-    mass_mae_list: list[float] = []
-    maccs_cosine_list: list[float] = []
-
-    pbar = tqdm(val_loader, desc=f">> {desc}", leave=False)
-    msm_loss_list: list[float] = []
-    mmm_loss_list: list[float] = []
-
-    for batch in pbar:
-        batch_gpu: dict[str, Any] = {
-            "S1": batch["S1"].to(device),
-            "peak_mask1": batch["peak_mask1"].to(device),
-            "conditions1": {k: v.to(device) for k, v in batch["conditions1"].items()},
-            "molecule_fp": batch["molecule_fp"].to(device),
-            "maccs_fp": batch["maccs_fp"].to(device),
-            "smiles": batch.get("smiles", []),
-            "inchikeys": batch.get("inchikeys", []),
-        }
-        if "S2" in batch:
-            batch_gpu["S2"] = batch["S2"].to(device)
-            batch_gpu["peak_mask2"] = batch["peak_mask2"].to(device)
-            batch_gpu["conditions2"] = {k: v.to(device) for k, v in batch["conditions2"].items()}
-
+    for batch in tqdm(val_loader, desc=f">> {desc}", leave=False):
+        if evaluated_molecules >= max_eval_samples:
+            break
+        batch_gpu = _move_batch_to_device(batch, device)
         out = model(batch_gpu, compute_loss=True)
         losses = out["losses"]
-
-        # 计算加权总损失
-        total_loss = torch.tensor(0.0, device=device)
-        for k, v in losses.items():
-            short_k = k.replace("loss_", "")
-            w = loss_weights.get(short_k, 1.0)
-            total_loss = total_loss + w * v
-        val_losses.append(total_loss.item())
-
+        total_loss = sum(
+            float(loss_weights.get(key.replace("loss_", ""), 1.0)) * value
+            for key, value in losses.items()
+        )
+        val_losses.append(float(total_loss.item()))
         if "loss_spec_msm" in losses:
-            msm_loss_list.append(losses["loss_spec_msm"].item())
+            msm_losses.append(float(losses["loss_spec_msm"].item()))
         if "loss_mol_mmm" in losses:
-            mmm_loss_list.append(losses["loss_mol_mmm"].item())
+            mmm_losses.append(float(losses["loss_mol_mmm"].item()))
 
-        # 收集表征 (控制最大评估样本数防止超显存)
-        curr_collected = sum(x.shape[0] for x in all_z_S1)
-        if curr_collected < max_eval_samples:
-            all_z_S1.append(out["z_S"].cpu())
-            if "z_adduct" in out:
-                all_z_adduct.append(out["z_adduct"].cpu())
-            if "z_M" in out:
-                all_z_M.append(out["z_M"].cpu())
-            if "z_S2" in out:
-                all_z_S2.append(out["z_S2"].cpu())
-            all_adducts.append(batch_gpu["conditions1"]["adduct_id"].cpu())
-            all_mol_fps.append(batch["molecule_fp"])
-            all_inchikeys.extend(batch.get("inchikeys", []))
+        evaluated_molecules += len(batch["inchikeys"])
+        z_s_all.append(out["z_S"].detach().cpu())
+        z_group_all.append(out["z_group"].detach().cpu())
+        z_m_all.append(out["z_M"].detach().cpu())
+        z_adduct_all.append(out["z_adduct"].detach().cpu())
+        adduct_ids_all.append(batch_gpu["conditions1"]["adduct_id"].detach().cpu())
+        molecule_fp_all.append(batch_gpu["molecule_fp"].detach().cpu())
+        molecule_keys.extend(batch["inchikeys"])
+        spectrum_keys.extend(batch["spectrum_inchikeys"])
+        energy_signatures.extend(batch["energy_signatures"])
+        energy_valid_all.append(batch_gpu["conditions1"]["energy_valid"].detach().cpu())
 
-        # 辅助任务：加合离子分类精度
-        target_adduct = batch_gpu["conditions1"]["adduct_id"]
-        pred_adduct = out["pred_adduct"].argmax(dim=-1)
-        correct_adduct += (pred_adduct == target_adduct).sum().item()
-        total_adduct += target_adduct.size(0)
+        conditions = batch_gpu["conditions1"]
+        adduct_target = conditions["adduct_id"]
+        adduct_correct += int((out["pred_adduct"].argmax(dim=-1) == adduct_target).sum().item())
+        adduct_total += int(adduct_target.numel())
+        valid_energy = conditions["energy_valid"]
+        if valid_energy.any():
+            regime_target = conditions["energy_regime"][valid_energy]
+            energy_correct += int(
+                (out["pred_energy_regime"][valid_energy].argmax(dim=-1) == regime_target).sum().item()
+            )
+            energy_total += int(regime_target.numel())
+            energy_abs_errors.extend(
+                (out["pred_energy_val"][valid_energy] - conditions["energy_norm"][valid_energy])
+                .abs().cpu().tolist()
+            )
+        valid_mass = conditions["exact_mass"] > 0
+        if valid_mass.any():
+            mass_abs_errors.extend(
+                (
+                    (out["pred_exact_mass"][valid_mass] - conditions["exact_mass"][valid_mass] / 1000.0)
+                    .abs() * 1000.0
+                ).cpu().tolist()
+            )
+        spectrum_to_molecule = batch_gpu["spectrum_to_molecule"]
+        target_maccs = batch_gpu["maccs_fp"][spectrum_to_molecule]
+        maccs_cosines.extend(
+            F.cosine_similarity(torch.sigmoid(out["pred_maccs"]), target_maccs + 1e-8, dim=-1)
+            .cpu().tolist()
+        )
 
-        # 辅助任务：能量等级精度与连续回归 MAE
-        target_regime = batch_gpu["conditions1"]["energy_regime"]
-        pred_regime = out["pred_energy_regime"].argmax(dim=-1)
-        correct_regime += (pred_regime == target_regime).sum().item()
-        total_regime += target_regime.size(0)
-
-        target_energy_val = batch_gpu["conditions1"]["energy_norm"]
-        pred_energy_val = out["pred_energy_val"]
-        energy_mae = F.l1_loss(pred_energy_val, target_energy_val).item()
-        energy_mae_list.append(energy_mae)
-
-        # 辅助任务：前体质量预测误差
-        target_mass = batch_gpu["conditions1"]["exact_mass"] / 1000.0
-        pred_mass = out["pred_exact_mass"]
-        mass_mae_list.append(F.l1_loss(pred_mass, target_mass).item() * 1000.0)
-
-        # 辅助任务：MACCS 官能团预测余弦相似度
-        pred_maccs_prob = torch.sigmoid(out["pred_maccs"])
-        target_maccs = batch_gpu["maccs_fp"]
-        cosine_sim = F.cosine_similarity(pred_maccs_prob, target_maccs + 1e-8, dim=-1)
-        maccs_cosine_list.append(cosine_sim.mean().item())
-
-    # 基础汇总指标
     summary: dict[str, float] = {
-        "val_loss": float(np.mean(val_losses)),
-        "loss_spec_msm": float(np.mean(msm_loss_list)) if msm_loss_list else 0.0,
-        "loss_mol_mmm": float(np.mean(mmm_loss_list)) if mmm_loss_list else 0.0,
-        "acc_adduct": float(correct_adduct / max(total_adduct, 1) * 100.0),
-        "acc_energy_regime": float(correct_regime / max(total_regime, 1) * 100.0),
-        "mae_energy_norm": float(np.mean(energy_mae_list)),
-        "mae_exact_mass_da": float(np.mean(mass_mae_list)),
-        "maccs_cosine_sim": float(np.mean(maccs_cosine_list)),
+        "val_loss": float(np.mean(val_losses)) if val_losses else 0.0,
+        "loss_spec_msm": float(np.mean(msm_losses)) if msm_losses else 0.0,
+        "loss_mol_mmm": float(np.mean(mmm_losses)) if mmm_losses else 0.0,
+        "acc_adduct": float(adduct_correct / max(adduct_total, 1) * 100.0),
+        "acc_energy_regime": float(energy_correct / max(energy_total, 1) * 100.0),
+        "mae_energy_norm": float(np.mean(energy_abs_errors)) if energy_abs_errors else 0.0,
+        "mae_exact_mass_da": float(np.mean(mass_abs_errors)) if mass_abs_errors else 0.0,
+        "maccs_cosine_sim": float(np.mean(maccs_cosines)) if maccs_cosines else 0.0,
+        "num_eval_molecules": float(len(molecule_keys)),
+        "num_eval_spectra": float(len(spectrum_keys)),
     }
+    if not molecule_keys:
+        return summary
 
-    # 聚合全局特征张量
-    cat_S1 = torch.cat(all_z_S1, dim=0) if all_z_S1 else None
-    cat_M = torch.cat(all_z_M, dim=0) if all_z_M else None
-    cat_S2 = torch.cat(all_z_S2, dim=0) if all_z_S2 else None
-    cat_adduct = torch.cat(all_adducts, dim=0) if all_adducts else None
-    cat_fp = torch.cat(all_mol_fps, dim=0) if all_mol_fps else None
+    z_s = torch.cat(z_s_all, dim=0)
+    z_group = torch.cat(z_group_all, dim=0)
+    z_m = torch.cat(z_m_all, dim=0)
+    z_adduct = torch.cat(z_adduct_all, dim=0)
+    adduct_ids = torch.cat(adduct_ids_all, dim=0)
+    molecule_fp = torch.cat(molecule_fp_all, dim=0)
+    energy_valid = torch.cat(energy_valid_all, dim=0)
 
-    # 计算批次内分子 Tanimoto 矩阵
-    tanimoto_mat = None
-    if cat_fp is not None:
-        tanimoto_mat = compute_tanimoto_matrix(cat_fp)
-
-    # 步骤 2 指标：双向跨模态零样本检索 (带化学等价真实判定)
-    if cat_S1 is not None and cat_M is not None:
-        ret_metrics = compute_retrieval_metrics(cat_S1, cat_M, inchikeys=all_inchikeys)
-        summary.update(ret_metrics)
-
-    # 步骤 3 指标：同分子跨能量一致性与指纹难负样本排斥
-    if cat_S1 is not None and cat_S2 is not None:
-        cross_metrics = compute_cross_energy_metrics(cat_S1, cat_S2, inchikeys=all_inchikeys, tanimoto_mat=tanimoto_mat)
-        summary.update(cross_metrics)
-
-    # 步骤 4 指标：同加合状态谱图聚类指标 (优先使用加合流形空间表征，若无则使用全局谱表征)
-    cat_adduct_feat = torch.cat(all_z_adduct, dim=0) if all_z_adduct else cat_S1
-    if cat_adduct_feat is not None and cat_adduct is not None:
-        adduct_metrics = compute_adduct_clustering_metrics(cat_adduct_feat, cat_adduct)
-        summary.update(adduct_metrics)
-
-    # 步骤 5 指标：化学指纹连续软对齐相关性
-    if cat_S1 is not None and cat_M is not None and tanimoto_mat is not None:
-        fp_metrics = compute_tanimoto_alignment_metrics(cat_S1, cat_M, tanimoto_mat)
-        summary.update(fp_metrics)
-
+    summary.update(compute_grouped_retrieval_metrics(z_s, z_m, z_group, spectrum_keys, molecule_keys))
+    summary.update(
+        compute_intra_molecule_energy_metrics(z_s, spectrum_keys, energy_signatures, energy_valid)
+    )
+    key_to_group = {key: index for index, key in enumerate(molecule_keys)}
+    spectrum_group_ids = torch.tensor([key_to_group[key] for key in spectrum_keys], dtype=torch.long)
+    group_features_per_spectrum = z_group[spectrum_group_ids]
+    summary["intra_molecule_spectrum_cos"] = float(
+        (z_s * group_features_per_spectrum).sum(dim=-1).mean().item()
+    )
+    summary["mean_spectra_per_molecule"] = float(len(spectrum_keys) / max(len(molecule_keys), 1))
+    summary.update(compute_adduct_clustering_metrics(z_adduct, adduct_ids))
+    tanimoto = compute_tanimoto_matrix(molecule_fp)
+    summary.update(compute_tanimoto_alignment_metrics(z_group, z_m, tanimoto))
     return summary
-
 
 # =============================================================================
 # 独立实验专属日志记录器
@@ -473,6 +520,9 @@ class ExperimentLogger:
         os.makedirs(session_root, exist_ok=True)
         os.makedirs(output_dir, exist_ok=True)
         self.master_log_file = os.path.join(session_root, "train.log")
+        self.spectra_log_file = os.path.join(output_dir, "spectra_encoder_train.log")
+        self.molecule_log_file = os.path.join(output_dir, "molecule_encoder_train.log")
+        self.dual_tower_log_file = os.path.join(output_dir, "dual_tower_train.log")
         self.csv_file = os.path.join(output_dir, "metrics_history.csv")
         self.csv_header_written = os.path.exists(self.csv_file)
 
@@ -482,6 +532,13 @@ class ExperimentLogger:
             f.write(f"实验名称/模式: {mode_title}\n")
             f.write(f"子实验目录: {os.path.abspath(output_dir)}\n")
             f.write(f"{'=' * 85}\n")
+        for log_path, heading in (
+            (self.spectra_log_file, "Spectrum encoder and spectrum-side auxiliary losses"),
+            (self.molecule_log_file, "Molecule encoder self-supervised losses"),
+            (self.dual_tower_log_file, "Dual-tower alignment losses"),
+        ):
+            with open(log_path, "a", encoding="utf-8") as f:
+                f.write(f"\n{heading} | {mode_title}\n")
 
     def info(self, msg: str, echo_console: bool = True) -> None:
         """输出并持久化日志行到最外层总日志 train.log"""
@@ -507,9 +564,14 @@ class ExperimentLogger:
             "recall_m2s@1": round(metrics.get("recall_m2s@1", 0.0), 2),
             "recall_m2s@5": round(metrics.get("recall_m2s@5", 0.0), 2),
             "mrr_m2s": round(metrics.get("mrr_m2s", 0.0), 4),
-            "cross_energy_top1": round(metrics.get("cross_energy_top1", 0.0), 2),
-            "cross_energy_delta_cos": round(float(metrics.get("cross_energy_pos_cos") or 0.0) - float(metrics.get("cross_energy_neg_cos") or 0.0), 4),
-            "repel_fp_spearman": round(metrics.get("repel_fp_spearman", 0.0), 4),
+            "cross_energy_pos_cos": round(metrics.get("cross_energy_pos_cos", 0.0), 4),
+            "cross_energy_pair_count": int(metrics.get("cross_energy_pair_count", 0)),
+            "cross_energy_molecule_coverage": round(metrics.get("cross_energy_molecule_coverage", 0.0), 2),
+            "macro_recall_s2m@1": round(metrics.get("macro_recall_s2m@1", 0.0), 2),
+            "macro_mrr_s2m": round(metrics.get("macro_mrr_s2m", 0.0), 4),
+            "intra_molecule_spectrum_cos": round(metrics.get("intra_molecule_spectrum_cos", 0.0), 4),
+            "num_eval_molecules": int(metrics.get("num_eval_molecules", 0)),
+            "num_eval_spectra": int(metrics.get("num_eval_spectra", 0)),
             "adduct_intra_cos": round(metrics.get("adduct_intra_cos", 0.0), 4),
             "adduct_inter_cos": round(metrics.get("adduct_inter_cos", 0.0), 4),
             "adduct_cluster_ratio": round(metrics.get("adduct_cluster_ratio", 0.0), 2),
@@ -529,10 +591,136 @@ class ExperimentLogger:
                 self.csv_header_written = True
             writer.writerow(row)
 
+    def log_encoder_epoch(self, epoch: int, losses: dict[str, float], metrics: dict[str, float]) -> None:
+        if not self.is_main:
+            return
+        groups = {
+            self.spectra_log_file: {
+                "loss_spec_msm", "loss_adduct", "loss_mode", "loss_energy_regime",
+                "loss_energy_val", "loss_mass", "loss_maccs", "loss_adduct_supcon",
+            },
+            self.molecule_log_file: {"loss_mol_mmm", "loss_mol_mass"},
+            self.dual_tower_log_file: {"loss_clip", "loss_cross_cond", "loss_fp_soft", "total_loss"},
+        }
+        for log_path, keys in groups.items():
+            values = {key: losses.get(key, 0.0) for key in sorted(keys)}
+            if "total_loss" in keys:
+                values["total_loss"] = losses.get("total_loss", 0.0)
+            values["val_loss"] = metrics.get("val_loss", 0.0)
+            values["recall_s2m@1"] = metrics.get("recall_s2m@1", 0.0)
+            values["mrr_s2m"] = metrics.get("mrr_s2m", 0.0)
+            with open(log_path, "a", encoding="utf-8") as f:
+                f.write(f"epoch={epoch:03d} " + " ".join(f"{key}={value:.6f}" for key, value in values.items()) + "\n")
+
 
 # =============================================================================
 # 主训练脚本
 # =============================================================================
+
+def build_ablation_experiments(
+    groups: list[str],
+    arch_modes: list[int] | None,
+    hyperparameter_types: list[str] | None,
+    dims: list[int],
+    spec_depths: list[int],
+    mol_depths: list[int],
+    aux_loss_ablations: list[str] | None,
+    dim_default: int,
+    spec_layers_default: int,
+    mol_layers_default: int,
+    exp_type_names: dict[int, str],
+    mode_descs: dict[int, str],
+    skip_arch_ablations: bool = False,
+) -> list[dict[str, Any]]:
+    """Build a selectable experiment matrix while sharing the Exp 6 reference run."""
+    experiments: list[dict[str, Any]] = []
+    seen: set[str] = set()
+
+    def add_experiment(
+        exp_type: str,
+        title: str,
+        *,
+        ablation_mode: int = 6,
+        hidden_dim: int = dim_default,
+        spec_layers: int = spec_layers_default,
+        mol_layers: int = mol_layers_default,
+        loss_weight_overrides: dict[str, float] | None = None,
+    ) -> None:
+        if exp_type in seen:
+            return
+        seen.add(exp_type)
+        experiments.append({
+            "ablation_mode": ablation_mode,
+            "hidden_dim": hidden_dim,
+            "spec_layers": spec_layers,
+            "mol_layers": mol_layers,
+            "exp_type": exp_type,
+            "title": title,
+            "loss_weight_overrides": loss_weight_overrides or {},
+        })
+
+    if "architecture" in groups:
+        modes = [6] if skip_arch_ablations else (arch_modes or [1, 2, 3, 4, 5, 6])
+        for mode in modes:
+            add_experiment(
+                exp_type_names[mode], mode_descs[mode], ablation_mode=mode,
+            )
+
+    if "hyperparameter" in groups:
+        # Hyperparameter comparisons always include the unmodified Exp 6 reference.
+        add_experiment(exp_type_names[6], mode_descs[6])
+        hp_types = set(
+            ["dim", "spec_depth", "mol_depth"]
+            if hyperparameter_types is None else hyperparameter_types
+        )
+        for dim in dims if "dim" in hp_types else []:
+            if dim != dim_default:
+                add_experiment(
+                    f"dim_{dim}",
+                    f"【维度消融】输出表征向量 {dim} 维 (Full Ours {spec_layers_default}L+{mol_layers_default}L)",
+                    hidden_dim=dim,
+                )
+        for layers in spec_depths if "spec_depth" in hp_types else []:
+            if layers != spec_layers_default:
+                add_experiment(
+                    f"spec_depth_{layers}L",
+                    f"【谱图深度消融】谱图 Transformer {layers} 层 (Spec {layers}L + Mol {mol_layers_default}L, {dim_default}维)",
+                    spec_layers=layers,
+                )
+        for layers in mol_depths if "mol_depth" in hp_types else []:
+            if layers != mol_layers_default:
+                add_experiment(
+                    f"mol_depth_{layers}L",
+                    f"【分子深度消融】分子 Transformer {layers} 层 (Spec {spec_layers_default}L + Mol {layers}L, {dim_default}维)",
+                    mol_layers=layers,
+                )
+
+    if "auxiliary" in groups:
+        # The full-loss baseline is shared with the architecture/hyperparameter groups.
+        add_experiment(exp_type_names[6], mode_descs[6])
+        aux_variants = {
+            "no_adduct_aux": (
+                "【辅助损失消融】关闭加合状态辅助分类 (adduct + mode)",
+                {"adduct": 0.0, "mode": 0.0},
+            ),
+            "no_energy_aux": (
+                "【辅助损失消融】关闭能量辅助预测 (energy_regime + energy_val)",
+                {"energy_regime": 0.0, "energy_val": 0.0},
+            ),
+            "no_auxiliary": (
+                "【辅助损失消融】关闭加合状态与能量辅助预测",
+                {"adduct": 0.0, "mode": 0.0, "energy_regime": 0.0, "energy_val": 0.0},
+            ),
+        }
+        for variant in aux_loss_ablations or list(aux_variants):
+            title, overrides = aux_variants[variant]
+            add_experiment(
+                f"aux_{variant}", title,
+                loss_weight_overrides=overrides,
+            )
+
+    return experiments
+
 
 def main() -> None:
     if sys.platform == "win32":
@@ -557,21 +745,29 @@ def main() -> None:
     parser.add_argument("--spec-depths", type=int, nargs="+", default=[2, 4, 6, 8], help="谱图 Transformer 深度消融待测试列表 (默认: 2 4 6 8)")
     parser.add_argument("--mol-depths", type=int, nargs="+", default=[2, 4, 6, 8], help="分子 Transformer 深度消融待测试列表 (默认: 2 4 6 8)")
     parser.add_argument("--skip-arch-ablations", "--skip-arch", action="store_true",
-                        help="跳过 Exp 1~5 简易基线架构消融，仅以 Exp 6 (Full Ours: MaskSpec+MaskMol+MorganAux) 为全量基线，并继续执行维度与深度的消融矩阵")
+                        help="架构类别中跳过 Exp 1~5，仅保留 Exp 6 完整方案作为基线；其他已选类别仍照常执行")
     parser.add_argument("--all-ablations", "--full-matrix", action="store_true",
-                        help="一键启动全套消融大满贯 (默认架构 6 组 + 维度消融 + 谱图深度 + 分子深度，配合 --skip-arch 可只跑全量模型及其维度/深度矩阵)")
+                        help="运行三类消融的完整矩阵：架构、超参数和辅助损失；可与 --ablation-groups 一起用于筛选类别")
+    parser.add_argument("--ablation-groups", nargs="+", choices=["architecture", "hyperparameter", "auxiliary"], default=None,
+                        help="选择消融类别，可多选：architecture / hyperparameter / auxiliary")
+    parser.add_argument("--arch-modes", nargs="+", type=int, choices=[1, 2, 3, 4, 5, 6], default=None,
+                        help="架构消融中要跑的 Exp 编号子集；不指定时跑 1~6")
+    parser.add_argument("--hyperparameter-types", nargs="+", choices=["dim", "spec_depth", "mol_depth"], default=None,
+                        help="超参数消融轴的子集；不指定时测试维度、谱图层数和分子层数")
+    parser.add_argument("--aux-loss-ablations", nargs="+", choices=["no_adduct_aux", "no_energy_aux", "no_auxiliary"], default=None,
+                        help="辅助损失消融子集：关闭加合状态辅助、关闭能量辅助、或两类都关闭；默认三项全跑")
     parser.add_argument("--debug", action="store_true", help="启用调试模式 (少量数据快速试跑)")
-    parser.add_argument("--batch-size", type=int, default=None, help="覆盖批次大小")
+    parser.add_argument("--batch-size", type=int, default=None, help="覆盖每批分子组数；组内每张谱图都会进入模型")
     parser.add_argument("--epochs", type=int, default=None, help="覆盖训练轮数 (建议 15~20 轮)")
     parser.add_argument("--lr", type=float, default=None, help="覆盖初始/最高峰值学习率 (默认从 config 读取或 5e-4)")
     parser.add_argument("--min-lr", type=float, default=None, help="覆盖最低学习率 (默认从 config 读取或 3e-5)")
-    parser.add_argument("--warmup-ratio", type=float, default=0.05, help="步级预热阶段占总步数比例 (默认 0.05，即前 5% 步数快速升温)")
+    parser.add_argument("--warmup-ratio", type=float, default=0.05, help="步级预热阶段占总步数比例 (默认 0.05，即前 5%% 步数快速升温)")
     parser.add_argument("--scheduler", type=str, choices=["cosine", "onecycle", "linear"], default="cosine",
                         help="学习率动态调度策略: cosine (余弦退火), onecycle (单周期大步探索后退火), linear (线性退火)")
     parser.add_argument("--patience", type=int, default=None, help="早停容忍轮数 (默认从 config 读取或 5)")
     parser.add_argument("--device", type=str, default=None, help="指定设备 (cuda 或 cpu)")
-    parser.add_argument("--all-spectra", action="store_true", help="启用全量 102 万张谱图训练 (读取 all_spectra.jsonl)")
-    parser.add_argument("--use-subsets", action="store_true", help="强制从 80 个核心子集加载 (用于小数据量快速测试)")
+    parser.add_argument("--all-spectra", action="store_true", help="兼容旧参数；当前仍使用指定的 train.json/validation.json")
+    parser.add_argument("--use-subsets", action="store_true", help="兼容旧参数；当前仍使用指定的 train.json/validation.json")
     parser.add_argument("--max-records", type=int, default=None, help="最大抽样加载谱图记录数 (用于快速小规模测试)")
     parser.add_argument("--exp-name", type=str, default=None, help="自定义小实验名称 (创建专属子文件夹并输出独立日志)")
     parser.add_argument("--save-every-epoch", type=int, default=None, help="每隔多少轮保存一次模型检查点与细粒度评测 (默认 2)")
@@ -579,7 +775,7 @@ def main() -> None:
     parser.add_argument("--checkpoint-dir", type=str, default=None, help="指定统一总输出文件夹路径 (默认: checkpoints/pretrain_global_spectra)")
     parser.add_argument("--resume", nargs="?", const="auto", default=None,
                         help="启用断点续训。可指定已存在的检查点目录 (例如 checkpoints/pretrain_global_spectra_xxx)；若仅指定 --resume 则自动寻找最新的检查点目录。支持跳过已跑完的实验，并对被中断的实验无缝从上次的 Epoch 继续。")
-    parser.add_argument("--no-depth", action="store_true", help="若指定，则仅执行架构消融，不执行额外深度消融")
+    parser.add_argument("--no-depth", action="store_true", help="跳过谱图/分子编码器深度这两组超参数消融")
     parser.add_argument("--overwrite", action="store_true", help="若目录已存在，强制覆盖旧实验")
     args = parser.parse_args()
 
@@ -596,17 +792,10 @@ def main() -> None:
     if args.spec_depth is not None:
         cfg.model.spec_layers = args.spec_depth
 
-    if args.all_spectra:
-        cfg.data.spectra_file = "all_spectra.jsonl"
-    elif args.use_subsets:
-        cfg.data.spectra_file = None
-    elif args.debug and not args.all_spectra:
-        cfg.data.spectra_file = None
-
     if args.batch_size is not None:
-        cfg.train.batch_size = args.batch_size
-    elif args.debug and int(cfg.train.batch_size) > 32:
-        cfg.train.batch_size = 16
+        cfg.train.molecules_per_batch = args.batch_size
+    elif args.debug:
+        cfg.train.molecules_per_batch = min(int(cfg.train.get("molecules_per_batch", 16)), 4)
 
     if args.epochs is not None:
         cfg.train.max_epochs = args.epochs
@@ -648,56 +837,30 @@ def main() -> None:
     target_spec_depths = [int(d) for d in args.spec_depths] if args.spec_depths else [2, 4, 6, 8]
     target_mol_depths = [int(d) for d in args.mol_depths] if args.mol_depths else [2, 4, 6, 8]
 
-    # 确定消融执行序列
-    if args.all_ablations:
-        experiments = []
-        # 1. 架构消融组 (若指定 --skip-arch-ablations，则跳过 Exp 1~5，只保留 Exp 6 完整全量模型作为基准)
-        arch_modes = [6] if args.skip_arch_ablations else [1, 2, 3, 4, 5, 6]
-        for m in arch_modes:
-            experiments.append({
-                "ablation_mode": m,
-                "hidden_dim": dim_default,
-                "spec_layers": spec_l_default,
-                "mol_layers": mol_l_default,
-                "exp_type": exp_type_names[m],
-                "title": mode_descs[m],
-            })
-        # 2. 向量维度消融 (以 Exp 6 为基准，测试其余维度)
-        for d in target_dims:
-            if d == dim_default:
-                continue
-            experiments.append({
-                "ablation_mode": 6,
-                "hidden_dim": d,
-                "spec_layers": spec_l_default,
-                "mol_layers": mol_l_default,
-                "exp_type": f"dim_{d}",
-                "title": f"【维度消融 Exp】输出表征向量 {d} 维 (Full Ours {spec_l_default}L+{mol_l_default}L)",
-            })
-        # 3. 谱图 Transformer 深度消融 (以 Exp 6 为基准，测试其余深度)
-        for l in target_spec_depths:
-            if l == spec_l_default:
-                continue
-            experiments.append({
-                "ablation_mode": 6,
-                "hidden_dim": dim_default,
-                "spec_layers": l,
-                "mol_layers": mol_l_default,
-                "exp_type": f"spec_depth_{l}L",
-                "title": f"【谱图深度消融 Exp】谱图 Transformer {l} 层 (Spec {l}L + Mol {mol_l_default}L, {dim_default}维)",
-            })
-        # 4. 分子 Transformer 深度消融 (以 Exp 6 为基准，测试其余深度)
-        for l in target_mol_depths:
-            if l == mol_l_default:
-                continue
-            experiments.append({
-                "ablation_mode": 6,
-                "hidden_dim": dim_default,
-                "spec_layers": spec_l_default,
-                "mol_layers": l,
-                "exp_type": f"mol_depth_{l}L",
-                "title": f"【分子深度消融 Exp】分子 Transformer {l} 层 (Spec {spec_l_default}L + Mol {l}L, {dim_default}维)",
-            })
+    # Select one or more experiment families. The legacy individual matrix flags remain supported.
+    selected_groups: list[str] = []
+    if args.all_ablations or args.ablation_groups:
+        selected_groups = args.ablation_groups or ["architecture", "hyperparameter", "auxiliary"]
+        hp_types = args.hyperparameter_types
+        if args.no_depth:
+            hp_types = [t for t in (hp_types or ["dim", "spec_depth", "mol_depth"]) if t == "dim"]
+        experiments = build_ablation_experiments(
+            groups=selected_groups,
+            arch_modes=args.arch_modes,
+            hyperparameter_types=hp_types,
+            dims=target_dims,
+            spec_depths=target_spec_depths,
+            mol_depths=target_mol_depths,
+            aux_loss_ablations=args.aux_loss_ablations,
+            dim_default=dim_default,
+            spec_layers_default=spec_l_default,
+            mol_layers_default=mol_l_default,
+            exp_type_names=exp_type_names,
+            mode_descs=mode_descs,
+            skip_arch_ablations=args.skip_arch_ablations,
+        )
+        if not experiments:
+            parser.error("根据当前消融选择没有生成任何实验，请检查类别及参数子集。")
     elif args.dim_ablation:
         experiments = [
             {
@@ -834,6 +997,21 @@ def main() -> None:
         # 备份当前运行配置 run_config.yaml
         try:
             cfg_save_path = os.path.join(session_root, "run_config.yaml")
+            cfg.ablation_run = OmegaConf.create({
+                "groups": selected_groups or ["legacy_single_matrix"],
+                "experiments": [
+                    {
+                        "name": exp["exp_type"],
+                        "title": exp["title"],
+                        "ablation_mode": exp["ablation_mode"],
+                        "hidden_dim": exp.get("hidden_dim", dim_default),
+                        "spec_layers": exp.get("spec_layers", spec_l_default),
+                        "mol_layers": exp.get("mol_layers", mol_l_default),
+                        "loss_weight_overrides": exp.get("loss_weight_overrides", {}),
+                    }
+                    for exp in experiments
+                ],
+            })
             with open(cfg_save_path, "w", encoding="utf-8") as f:
                 OmegaConf.save(config=cfg, f=f)
         except Exception:
@@ -854,9 +1032,14 @@ def main() -> None:
 
     if is_main_process:
         master_log(f"\n{'=' * 85}")
-        if args.all_ablations:
-            master_log(">> [全套消融大满贯流水线启动 (共 15 组实验)]")
-            master_log("   - 包含: 架构消融 6 组 + 维度消融 3 组 + 谱图深度 3 组 + 分子深度 3 组")
+        if args.all_ablations or args.ablation_groups:
+            group_names = {
+                "architecture": "编码器结构",
+                "hyperparameter": "超参数",
+                "auxiliary": "辅助预测损失",
+            }
+            master_log(">> [分类消融流水线启动]")
+            master_log(f"   - 选择类别: {[group_names[g] for g in selected_groups]}")
             master_log(f"   - 待执行实验总数: {len(experiments)} 个")
         elif args.spec_depth_ablation:
             master_log(">> [谱图 Transformer 深度消融流水线启动]")
@@ -880,95 +1063,83 @@ def main() -> None:
         master_log(f"   - 总训练日志文件: {os.path.abspath(os.path.join(session_root, 'train.log'))}")
         master_log(f"{'=' * 85}\n")
 
-    # 2. 一次性加载数据集 (在内存中复用，极大避免重复读取大文件造成 I/O 浪费)
-    data_root = str(cfg.data.data_root)
-    top_k = 5 if args.debug else int(cfg.data.top_k_subsets)
+    # 2. Use the supplied molecule-level train/validation split directly.
+    data_root = str(cfg.data.get("split_dir", "data/Processed data/NIST20_json_split_seed42"))
+    if not os.path.isabs(data_root):
+        data_root = os.path.join(_PROJECT_ROOT, data_root)
+    train_split_path = os.path.join(data_root, str(cfg.data.get("train_file", "train.json")))
+    val_split_path = os.path.join(data_root, str(cfg.data.get("validation_file", "validation.json")))
+    sdf_path = str(cfg.data.get(
+        "sdf_file", os.path.join("data", "Raw data", "NIST20 Data", "hr_msms_nist.SDF")
+    ))
+    if not os.path.isabs(sdf_path):
+        sdf_path = os.path.join(_PROJECT_ROOT, sdf_path)
     if args.max_records is not None:
         max_records = int(args.max_records)
     elif args.debug:
         max_records = 1000
     else:
         max_records = cfg.data.get("max_records")
-
-    if is_main_process:
-        master_log(f">> 正在加载规范分子结构库 (molecule_structures.jsonl)...")
-    mol_dict = load_molecule_index(os.path.join(data_root, "molecule_structures.jsonl"))
-    if is_main_process:
-        master_log(f">> 成功解析分子结构库: {len(mol_dict)} 个规范分子")
-
-    spectra_file = cfg.data.get("spectra_file", None)
-    if spectra_file and os.path.exists(os.path.join(data_root, spectra_file)):
-        full_spec_path = os.path.join(data_root, spectra_file)
-        if is_main_process:
-            master_log(f">> [数据源: 全量单文件] 正在加载: {full_spec_path} ...")
-        spectra_records = load_spectra_from_file(full_spec_path, max_records=max_records)
-    else:
-        if is_main_process:
-            master_log(f">> [数据源: 核心子集抽样] 正在从 {data_root} 加载前 {top_k} 个核心加合-能量子集...")
-        spectra_records = load_spectra_from_subsets(
-            data_root=data_root,
-            top_k_subsets=top_k,
-            max_records=max_records,
+    if not os.path.isfile(train_split_path) or not os.path.isfile(val_split_path):
+        raise FileNotFoundError(
+            f"需要已有的分子级划分文件：train={train_split_path}, validation={val_split_path}"
         )
+
     if is_main_process:
-        master_log(f">> 成功抽取实验质谱: {len(spectra_records)} 张")
-
-    # 划分训练集与验证集 (必须使用 sorted 消除 Python 哈希种子随机化，并通过主进程广播保证各卡完全一致)
+        master_log(">> 从 train.json / validation.json 恢复 SDF 规范结构，不再二次随机划分。")
+        master_log(f">> 结构数据来源：{sdf_path}")
+    val_max_records = cfg.data.get("max_val_records")
+    if args.debug and val_max_records is None:
+        val_max_records = 200
     if is_distributed:
+        structure_payload: list[Any] = [None, None]
         if is_main_process:
-            set_seed(int(cfg.data.seed))
-            all_keys = sorted(list(set(r.get("inchikey") for r in spectra_records if r.get("inchikey") in mol_dict)))
-            np.random.shuffle(all_keys)
-            val_size = max(1, int(len(all_keys) * float(cfg.data.val_ratio)))
-            val_keys_list = all_keys[:val_size]
-            train_keys_list = all_keys[val_size:]
-            split_payload = [train_keys_list, val_keys_list]
-        else:
-            split_payload = [None, None]
-
-        dist.broadcast_object_list(split_payload, src=0)
-        train_keys = set(split_payload[0])
-        val_keys = set(split_payload[1])
+            structure_payload = list(load_split_molecule_index(
+                {"train": train_split_path, "validation": val_split_path},
+                sdf_path,
+                max_spectra_by_split={"train": max_records, "validation": val_max_records},
+            ))
+        dist.broadcast_object_list(structure_payload, src=0)
+        mol_dict, split_stats = structure_payload
     else:
-        set_seed(int(cfg.data.seed))
-        all_keys = sorted(list(set(r.get("inchikey") for r in spectra_records if r.get("inchikey") in mol_dict)))
-        np.random.shuffle(all_keys)
-        val_size = max(1, int(len(all_keys) * float(cfg.data.val_ratio)))
-        val_keys = set(all_keys[:val_size])
-        train_keys = set(all_keys[val_size:])
+        mol_dict, split_stats = load_split_molecule_index(
+            {"train": train_split_path, "validation": val_split_path},
+            sdf_path,
+            max_spectra_by_split={"train": max_records, "validation": val_max_records},
+        )
 
-    train_records = [r for r in spectra_records if r.get("inchikey") in train_keys]
-    val_records = [r for r in spectra_records if r.get("inchikey") in val_keys]
-
-    if is_distributed:
-        # 校验所有 Rank 的训练记录数与批次数必须 100% 一致，杜绝末尾死锁
-        cnt_tensor = torch.tensor(len(train_records), device=device)
-        gathered_cnts = [torch.zeros_like(cnt_tensor) for _ in range(world_size)]
-        dist.all_gather(gathered_cnts, cnt_tensor)
-        distinct_cnts = set(int(c.item()) for c in gathered_cnts)
-        if len(distinct_cnts) > 1:
-            raise RuntimeError(f"DDP 各卡训练样本数不一致: {[int(c.item()) for c in gathered_cnts]}")
-        if is_main_process:
-            master_log(f">> [DDP 同步验证] 共 {world_size} 张 GPU 训练样本数 100% 对齐 (每张卡均为 {len(train_records)} 条)")
-
+    train_group_count = split_stats["train"]["valid_molecules"]
+    val_group_count = split_stats["validation"]["valid_molecules"]
+    molecules_per_batch = int(cfg.train.get("molecules_per_batch", 16))
+    train_dataset = MoleculeBatchIterableDataset(
+        split_path=train_split_path,
+        molecule_dict=mol_dict,
+        num_molecules=train_group_count,
+        max_peaks=int(cfg.data.max_peaks),
+        molecules_per_batch=molecules_per_batch,
+        shuffle=True,
+        seed=int(cfg.data.seed),
+        max_records=max_records,
+        shuffle_buffer_size=int(cfg.data.get("shuffle_buffer_size", 128)),
+    )
+    val_dataset = MoleculeBatchIterableDataset(
+        split_path=val_split_path,
+        molecule_dict=mol_dict,
+        num_molecules=val_group_count,
+        max_peaks=int(cfg.data.max_peaks),
+        molecules_per_batch=molecules_per_batch,
+        shuffle=False,
+        seed=int(cfg.data.seed),
+        max_records=val_max_records,
+        shuffle_buffer_size=1,
+    )
     if is_main_process:
-        master_log(f">> 数据划分: 训练集 {len(train_keys)} 个分子 ({len(train_records)} 谱图), 验证集 {len(val_keys)} 个分子 ({len(val_records)} 谱图)\n")
+        master_log(
+            f">> 有效分子/谱图：train {split_stats['train']['valid_molecules']}/{split_stats['train']['valid_spectra']}，"
+            f"validation {split_stats['validation']['valid_molecules']}/{split_stats['validation']['valid_spectra']}；"
+            f"每批 {molecules_per_batch} 个分子组，组内所有谱图同时训练。"
+        )
 
-    train_dataset = PretrainSpectraDataset(
-        spectra_records=train_records,
-        molecule_dict=mol_dict,
-        max_peaks=int(cfg.data.max_peaks),
-        multi_view=bool(cfg.data.multi_view),
-    )
-    val_dataset = PretrainSpectraDataset(
-        spectra_records=val_records,
-        molecule_dict=mol_dict,
-        max_peaks=int(cfg.data.max_peaks),
-        multi_view=bool(cfg.data.multi_view),
-    )
-
-    batch_size = int(cfg.train.batch_size)
-    use_adduct_sampler = bool(cfg.train.get("use_adduct_sampler", True))
     max_epochs = int(cfg.train.max_epochs)
     warmup_epochs = int(cfg.train.warmup_epochs)
     use_amp = bool(cfg.train.amp) and device.type == "cuda"
@@ -984,6 +1155,15 @@ def main() -> None:
         exp_mol_layers = int(exp_cfg.get("mol_layers", cfg.model.get("mol_layers", 4)))
         mode_title = str(exp_cfg["title"])
         exp_type = str(exp_cfg["exp_type"])
+        exp_loss_weights = loss_weights.copy()
+        loss_weight_overrides = {
+            str(key): float(value)
+            for key, value in exp_cfg.get("loss_weight_overrides", {}).items()
+        }
+        unknown_loss_weights = set(loss_weight_overrides) - set(exp_loss_weights)
+        if unknown_loss_weights:
+            raise ValueError(f"实验 {exp_type} 使用了未配置的损失权重: {sorted(unknown_loss_weights)}")
+        exp_loss_weights.update(loss_weight_overrides)
 
         output_dir = os.path.join(session_root, exp_type)
         metrics_file = os.path.join(output_dir, "eval_metrics.json")
@@ -1032,12 +1212,13 @@ def main() -> None:
             if ablation_mode in (3, 4, 5, 6)
             else f"Morgan 指纹编码器 ({exp_dim}维)"
         )
-        aux_desc = "已开启 (Tanimoto软对齐+异质排斥)" if (ablation_mode in (5, 6)) else "未开启 (硬对比)"
+        aux_desc = "已开启 (Tanimoto 指纹相似度软对齐)" if (ablation_mode in (5, 6)) else "未开启"
 
         if is_main_process:
             logger.info(f"\n{'#' * 85}")
             logger.info(f"# [{idx}/{len(experiments)}] 启动实验: {mode_title}")
             logger.info(f"# 实验标识: {exp_type} | 维度: {exp_dim} | 谱图: {spec_arch_desc} | 分子: {mol_arch_desc} | 先验辅助: {aux_desc}")
+            logger.info(f"# 本实验损失权重覆盖: {loss_weight_overrides or '无（使用配置文件权重）'}")
             logger.info(f"# 归档目录: {output_dir}")
             if is_distributed:
                 logger.info(f"# 硬件加速: 启用 DDP 分布式并行 (共 {world_size} 张 GPU)")
@@ -1047,58 +1228,21 @@ def main() -> None:
 
         set_seed(int(cfg.data.seed) + ablation_mode * 10 + exp_spec_layers + exp_mol_layers)
 
+        # Each iterable dataset item is already a variable-spectrum molecule batch.
+        # Keep workers at zero so the large split JSON streams once per process.
+        train_loader = DataLoader(train_dataset, batch_size=None, num_workers=0)
+        val_loader = DataLoader(val_dataset, batch_size=None, num_workers=0)
+        loader_len_t = torch.tensor(len(train_loader), device=device)
         if is_distributed:
-            train_sampler = DistributedSampler(
-                train_dataset,
-                num_replicas=world_size,
-                rank=rank,
-                shuffle=True,
-                drop_last=True,
+            loader_lengths = [torch.zeros_like(loader_len_t) for _ in range(world_size)]
+            dist.all_gather(loader_lengths, loader_len_t)
+            if len({int(value.item()) for value in loader_lengths}) != 1:
+                raise RuntimeError("DDP 各进程的流式分子批次数不一致。")
+        if is_main_process:
+            logger.info(
+                f">> 多谱图批次：每批最多按 {molecules_per_batch} 个分子组打包；"
+                f"每个分子本轮的所有谱图都会进入训练，共 {len(train_loader)} 批/轮。"
             )
-            train_loader = DataLoader(
-                train_dataset,
-                batch_size=batch_size,
-                sampler=train_sampler,
-                collate_fn=pretrain_collate_fn,
-                num_workers=2,
-                pin_memory=True,
-                drop_last=True,
-            )
-            loader_len_t = torch.tensor(len(train_loader), device=device)
-            g_lens = [torch.zeros_like(loader_len_t) for _ in range(world_size)]
-            dist.all_gather(g_lens, loader_len_t)
-            if is_main_process:
-                logger.info(f">> [DDP 批次同步] 共 {world_size} 张 GPU 每轮批次数 100% 对齐 (每张卡均为 {int(loader_len_t.item())} 批次)")
-        elif use_adduct_sampler:
-            sampler = AdductBatchSampler(
-                train_dataset,
-                batch_size=batch_size,
-                samples_per_adduct=int(cfg.train.get("samples_per_adduct", 4)),
-                shuffle=True,
-            )
-            train_loader = DataLoader(
-                train_dataset,
-                batch_sampler=sampler,
-                collate_fn=pretrain_collate_fn,
-            )
-        else:
-            train_loader = DataLoader(
-                train_dataset,
-                batch_size=batch_size,
-                shuffle=True,
-                collate_fn=pretrain_collate_fn,
-                drop_last=True,
-            )
-
-        val_loader = DataLoader(
-            val_dataset,
-            batch_size=batch_size,
-            shuffle=False,
-            collate_fn=pretrain_collate_fn,
-            num_workers=2,
-            pin_memory=True,
-            drop_last=False,
-        )
 
         if is_main_process:
             logger.info(f">> 初始化 PretrainSpectraDualTower (模式: {ablation_mode}, 维度: {exp_dim}, 谱图: {spec_arch_desc}, 分子: {mol_arch_desc})...")
@@ -1228,27 +1372,15 @@ def main() -> None:
 
         # 当前消融模式的 Epoch 训练循环 (支持断点续训)
         for epoch in range(start_epoch, max_epochs + 1):
-            if is_distributed:
-                train_sampler.set_epoch(epoch)
+            train_dataset.set_epoch(epoch)
 
             model.train()
             train_losses: list[float] = []
+            train_loss_components: dict[str, list[float]] = {}
             pbar = tqdm(train_loader, desc=f"[{exp_type}] Epoch {epoch:02d}/{max_epochs:02d}") if is_main_process else train_loader
 
             for batch in pbar:
-                batch_gpu = {
-                    "S1": batch["S1"].to(device),
-                    "peak_mask1": batch["peak_mask1"].to(device),
-                    "conditions1": {k: v.to(device) for k, v in batch["conditions1"].items()},
-                    "molecule_fp": batch["molecule_fp"].to(device),
-                    "maccs_fp": batch["maccs_fp"].to(device),
-                    "smiles": batch.get("smiles", []),
-                    "inchikeys": batch.get("inchikeys", []),
-                }
-                if "S2" in batch:
-                    batch_gpu["S2"] = batch["S2"].to(device)
-                    batch_gpu["peak_mask2"] = batch["peak_mask2"].to(device)
-                    batch_gpu["conditions2"] = {k: v.to(device) for k, v in batch["conditions2"].items()}
+                batch_gpu = _move_batch_to_device(batch, device)
 
                 optimizer.zero_grad()
                 try:
@@ -1263,7 +1395,7 @@ def main() -> None:
                     total_loss = torch.tensor(0.0, device=device)
                     for k, v in losses.items():
                         short_k = k.replace("loss_", "")
-                        w = loss_weights.get(short_k, 1.0)
+                        w = exp_loss_weights.get(short_k, 1.0)
                         total_loss = total_loss + w * v
 
                 scaler.scale(total_loss).backward()
@@ -1274,6 +1406,8 @@ def main() -> None:
                 scheduler.step()
 
                 train_losses.append(total_loss.item())
+                for loss_name, loss_value in losses.items():
+                    train_loss_components.setdefault(loss_name, []).append(float(loss_value.detach().item()))
 
                 if is_main_process and hasattr(pbar, "set_postfix"):
                     current_lr = optimizer.param_groups[0]["lr"]
@@ -1293,7 +1427,13 @@ def main() -> None:
                         pbar_dict["m_mass"] = f"{losses['loss_mol_mass'].item():.3f}"
                     pbar.set_postfix(pbar_dict)
 
+            if not train_losses:
+                raise RuntimeError("训练数据没有产生任何分子批次，请检查 train.json、SMILES 与结构映射。")
             avg_train_loss = float(np.mean(train_losses))
+            avg_component_losses = {
+                key: float(np.mean(values)) for key, values in train_loss_components.items() if values
+            }
+            avg_component_losses["total_loss"] = avg_train_loss
 
             # 验证集评估在主进程统一计算，防止多卡竞争显存与死锁
             raw_model = model.module if hasattr(model, "module") else model
@@ -1302,24 +1442,36 @@ def main() -> None:
                     raw_model,
                     val_loader,
                     device,
-                    loss_weights,
+                    exp_loss_weights,
                     desc=f"[{exp_type}] 验证集评测",
                 )
                 msm_log = f" | MSM重构损失={val_metrics.get('loss_spec_msm', 0.0):.4f}" if val_metrics.get("loss_spec_msm", 0.0) > 0 else ""
                 logger.info(f"\n[Epoch {epoch:02d}/{max_epochs:02d} 评测报告 ({mode_title})]")
                 logger.info(f"  - 总损失: Train={avg_train_loss:.4f} | Val={val_metrics['val_loss']:.4f}{msm_log}")
                 logger.info(f"  - [步骤 2 检索] S->M R@1={val_metrics.get('recall_s2m@1', 0.0):.2f}% | R@5={val_metrics.get('recall_s2m@5', 0.0):.2f}% | MRR={val_metrics.get('mrr_s2m', 0.0):.4f} | M->S R@1={val_metrics.get('recall_m2s@1', 0.0):.2f}%")
-                logger.info(f"  - [步骤 3 跨能量] 同分子跨能量 Top-1={val_metrics.get('cross_energy_top1', 0.0):.2f}%")
+                logger.info(
+                    f"  - [同分子能量一致性] 跨能量组余弦={val_metrics.get('cross_energy_pos_cos', 0.0):.4f} | "
+                    f"覆盖分子={val_metrics.get('cross_energy_molecule_coverage', 0.0):.2f}% | "
+                    f"能量组对={int(val_metrics.get('cross_energy_pair_count', 0))}"
+                )
+                logger.info(
+                    f"  - [新增多谱图指标] 宏平均 S->M R@1={val_metrics.get('macro_recall_s2m@1', 0.0):.2f}% | "
+                    f"分子内谱图余弦={val_metrics.get('intra_molecule_spectrum_cos', 0.0):.4f} | "
+                    f"评测分子/谱图={int(val_metrics.get('num_eval_molecules', 0))}/"
+                    f"{int(val_metrics.get('num_eval_spectra', 0))}"
+                )
                 logger.info(f"  - [步骤 4 同加合] 聚类比率={val_metrics.get('adduct_cluster_ratio', 0.0):.2f} | kNN准确率={val_metrics.get('adduct_knn_acc', 0.0):.2f}%")
                 logger.info(f"  - [步骤 5 指纹对齐] Spearman={val_metrics.get('fp_align_spearman', 0.0):.4f} | 对齐MAE={val_metrics.get('fp_align_mae', 0.0):.4f}")
                 logger.info(f"  - [辅助物理任务] 加合分类={val_metrics['acc_adduct']:.2f}% | 能量等级={val_metrics['acc_energy_regime']:.2f}% | 质量MAE={val_metrics['mae_exact_mass_da']:.2f} Da")
 
                 logger.log_epoch_csv(epoch, avg_train_loss, val_metrics)
+                logger.log_encoder_epoch(epoch, avg_component_losses, val_metrics)
 
                 # 记录本轮指标到专属 json 并加入全流程历史追踪列表
                 epoch_data = {
                     "epoch": epoch,
                     "train_loss": avg_train_loss,
+                    "train_loss_components": avg_component_losses,
                     "val_loss": val_metrics["val_loss"],
                     "metrics": val_metrics,
                 }
@@ -1337,6 +1489,8 @@ def main() -> None:
                         "mode_title": mode_title,
                         "epoch": epoch,
                         "train_loss": avg_train_loss,
+                        "train_loss_components": avg_component_losses,
+                        "loss_weights": exp_loss_weights,
                         "metrics": val_metrics,
                     }, f, indent=2, ensure_ascii=False)
 
@@ -1356,6 +1510,7 @@ def main() -> None:
                         "mol_layers": raw_model.mol_layers,
                         "model_state_dict": raw_model.state_dict(),
                         "optimizer_state_dict": optimizer.state_dict(),
+                        "loss_weights": exp_loss_weights,
                         "train_loss": avg_train_loss,
                         "val_metrics": val_metrics,
                     }, epoch_dual_path)
@@ -1365,6 +1520,7 @@ def main() -> None:
                         "epoch": epoch,
                         "ablation_mode": ablation_mode,
                         "spectra_encoder_state_dict": raw_model.spectra_encoder.state_dict(),
+                        "loss_weights": exp_loss_weights,
                         "val_metrics": val_metrics,
                         "hidden_dim": raw_model.hidden_dim,
                         "spec_layers": raw_model.spec_layers,
@@ -1380,6 +1536,7 @@ def main() -> None:
                     "mol_layers": raw_model.mol_layers,
                     "model_state_dict": raw_model.state_dict(),
                     "optimizer_state_dict": optimizer.state_dict(),
+                    "loss_weights": exp_loss_weights,
                     "val_metrics": val_metrics,
                 }, latest_dual_path)
 
@@ -1403,6 +1560,7 @@ def main() -> None:
                         "mol_layers": raw_model.mol_layers,
                         "model_state_dict": raw_model.state_dict(),
                         "val_metrics": val_metrics,
+                        "loss_weights": exp_loss_weights,
                         "best_metric": "recall_s2m@1",
                         "best_recall_1": best_recall_1,
                     }, dual_tower_path)
@@ -1412,12 +1570,28 @@ def main() -> None:
                         "epoch": epoch,
                         "ablation_mode": ablation_mode,
                         "spectra_encoder_state_dict": raw_model.spectra_encoder.state_dict(),
+                        "spectra_proj_state_dict": raw_model.spectra_proj.state_dict(),
+                        "adduct_proj_state_dict": raw_model.adduct_proj.state_dict(),
+                        "loss_weights": exp_loss_weights,
                         "val_metrics": val_metrics,
                         "hidden_dim": raw_model.hidden_dim,
                         "spec_layers": raw_model.spec_layers,
                         "best_metric": "recall_s2m@1",
                         "best_recall_1": best_recall_1,
                     }, spectra_encoder_path)
+
+                    molecule_encoder_path = os.path.join(output_dir, "best_molecule_encoder.pt")
+                    torch.save({
+                        "epoch": epoch,
+                        "ablation_mode": ablation_mode,
+                        "molecule_encoder_state_dict": raw_model.molecule_encoder.state_dict(),
+                        "loss_weights": exp_loss_weights,
+                        "val_metrics": val_metrics,
+                        "hidden_dim": raw_model.hidden_dim,
+                        "mol_layers": raw_model.mol_layers,
+                        "best_metric": "recall_s2m@1",
+                        "best_recall_1": best_recall_1,
+                    }, molecule_encoder_path)
                 else:
                     patience_counter += 1
                     logger.info(
@@ -1443,7 +1617,10 @@ def main() -> None:
                         "best_recall_1": best_recall_1,
                         "metrics": best_metrics if best_metrics else val_metrics,
                         "latest_epoch": epoch,
+                        "latest_train_loss_components": avg_component_losses,
                         "latest_metrics": val_metrics,
+                        "loss_weights": exp_loss_weights,
+                        "loss_weight_overrides": loss_weight_overrides,
                         "patience_counter": patience_counter,
                         "epoch_history": epoch_history,
                     }, f, indent=2, ensure_ascii=False)
