@@ -193,6 +193,7 @@ def compute_grouped_retrieval_metrics(
     spectrum_keys: list[str],
     molecule_keys: list[str],
     topk: tuple[int, ...] = (1, 5, 10),
+    show_progress: bool = False,
 ) -> dict[str, float]:
     """Evaluate all spectra against unique molecule candidates in bounded memory."""
     if not spectrum_keys or not molecule_keys:
@@ -208,7 +209,19 @@ def compute_grouped_retrieval_metrics(
     spectrum_count = 0
     candidate_positions = torch.arange(len(molecule_keys), device=z_s.device).unsqueeze(0)
 
-    for start in range(0, z_s.shape[0], 256):
+    s2m_starts = range(0, z_s.shape[0], 256)
+    s2m_progress = tqdm(
+        s2m_starts,
+        total=math.ceil(z_s.shape[0] / 256),
+        desc="评测指标 S→M 检索",
+        unit="块",
+        position=0,
+        dynamic_ncols=True,
+        leave=False,
+        mininterval=1.0,
+        disable=not show_progress,
+    )
+    for start in s2m_progress:
         stop = min(start + 256, z_s.shape[0])
         labels_chunk = labels[start:stop]
         similarities = z_s[start:stop] @ z_m.T
@@ -242,7 +255,19 @@ def compute_grouped_retrieval_metrics(
     m2s_reciprocal_total = 0.0
     for k in topk:
         metrics[f"recall_m2s@{k}"] = 0.0
-    for start in range(0, z_m.shape[0], 256):
+    m2s_starts = range(0, z_m.shape[0], 256)
+    m2s_progress = tqdm(
+        m2s_starts,
+        total=math.ceil(z_m.shape[0] / 256),
+        desc="评测指标 M→S 检索",
+        unit="块",
+        position=0,
+        dynamic_ncols=True,
+        leave=False,
+        mininterval=1.0,
+        disable=not show_progress,
+    )
+    for start in m2s_progress:
         stop = min(start + 256, z_m.shape[0])
         labels_chunk = molecule_labels[start:stop]
         similarities = z_m[start:stop] @ z_group.T
@@ -265,6 +290,7 @@ def compute_intra_molecule_energy_metrics(
     spectrum_keys: list[str],
     energy_signatures: list[str],
     energy_valid: torch.Tensor,
+    show_progress: bool = False,
 ) -> dict[str, float]:
     """Compare all observed energy strata within each molecule; this is not an S1/S2 pair metric."""
     by_molecule: dict[str, dict[str, list[int]]] = {}
@@ -276,7 +302,18 @@ def compute_intra_molecule_energy_metrics(
     molecule_similarities: list[float] = []
     pair_count = 0
     covered_molecules = 0
-    for energy_groups in by_molecule.values():
+    energy_groups_iter = tqdm(
+        by_molecule.values(),
+        total=len(by_molecule),
+        desc="评测指标 能量一致性",
+        unit="分子",
+        position=0,
+        dynamic_ncols=True,
+        leave=False,
+        mininterval=1.0,
+        disable=not show_progress,
+    )
+    for energy_groups in energy_groups_iter:
         if len(energy_groups) < 2:
             continue
         covered_molecules += 1
@@ -362,6 +399,7 @@ def compute_adduct_clustering_metrics(
     z_S: torch.Tensor,
     adduct_ids: torch.Tensor,
     k_neighbors: int = 5,
+    show_progress: bool = False,
 ) -> dict[str, float]:
     """步骤 4 评估指标：同一加合离子状态的聚类质量与近邻一致性。"""
     N = z_S.shape[0]
@@ -378,7 +416,19 @@ def compute_adduct_clustering_metrics(
     correct = 0
     k = min(k_neighbors, max(1, N - 1))
     all_indices = torch.arange(N, device=z_S.device)
-    for start in range(0, N, 256):
+    metric_starts = range(0, N, 256)
+    metric_progress = tqdm(
+        metric_starts,
+        total=math.ceil(N / 256),
+        desc="评测指标 加合状态聚类",
+        unit="块",
+        position=0,
+        dynamic_ncols=True,
+        leave=False,
+        mininterval=1.0,
+        disable=not show_progress,
+    )
+    for start in metric_progress:
         stop = min(start + 256, N)
         row_indices = all_indices[start:stop]
         similarities = z_S[start:stop] @ z_S.T
@@ -417,6 +467,7 @@ def compute_tanimoto_alignment_metrics(
     molecule_fp: torch.Tensor,
     max_pairs: int = 1_000_000,
     seed: int = 42,
+    show_progress: bool = False,
 ) -> dict[str, float]:
     """Compare chemical alignment on all pairs when small, else a fixed-seed sample."""
     molecule_count = min(z_S.shape[0], z_M.shape[0], molecule_fp.shape[0])
@@ -439,7 +490,19 @@ def compute_tanimoto_alignment_metrics(
     fingerprint_bits = (molecule_fp[:molecule_count, :2048].detach().cpu().numpy() > 0.5).astype(np.uint8)
     predicted = np.empty(pair_count, dtype=np.float32)
     target = np.empty(pair_count, dtype=np.float32)
-    for start in range(0, pair_count, 4096):
+    pair_starts = range(0, pair_count, 4096)
+    pair_progress = tqdm(
+        pair_starts,
+        total=math.ceil(pair_count / 4096),
+        desc="评测指标 指纹对齐",
+        unit="块",
+        position=0,
+        dynamic_ncols=True,
+        leave=False,
+        mininterval=1.0,
+        disable=not show_progress,
+    )
+    for start in pair_progress:
         stop = min(start + 4096, pair_count)
         left = left_indices[start:stop]
         right = right_indices[start:stop]
@@ -505,6 +568,7 @@ def evaluate(
         position=0,
         dynamic_ncols=True,
         leave=False,
+        mininterval=1.0,
     )
     for batch in eval_pbar:
         if max_eval_samples is not None and evaluated_molecules >= max_eval_samples:
@@ -561,6 +625,7 @@ def evaluate(
             molecules=evaluated_molecules,
             spectra=len(spectrum_keys),
         )
+    eval_pbar.close()
 
     eval_loss_means = {
         name: total / eval_loss_counts[name]
@@ -594,19 +659,42 @@ def evaluate(
     molecule_fp = torch.cat(molecule_fp_all, dim=0)
     energy_valid = torch.cat(energy_valid_all, dim=0)
 
-    summary.update(compute_grouped_retrieval_metrics(z_s, z_m, z_group, spectrum_keys, molecule_keys))
+    # Evaluation embeddings are small compared with model activations. Keep the
+    # exact metrics unchanged, but run their pairwise/chunked math on the active
+    # accelerator so the CPU does not appear idle for a long time after the
+    # validation batch bar reaches 100%.
+    metric_device = device if device.type == "cuda" else z_s.device
+    z_s_metric = z_s.to(device=metric_device, dtype=torch.float32)
+    z_group_metric = z_group.to(device=metric_device, dtype=torch.float32)
+    z_m_metric = z_m.to(device=metric_device, dtype=torch.float32)
+    z_adduct_metric = z_adduct.to(device=metric_device, dtype=torch.float32)
+    adduct_ids_metric = adduct_ids.to(metric_device)
+    molecule_fp_metric = molecule_fp.to(metric_device)
+    energy_valid_metric = energy_valid.to(metric_device)
+
+    summary.update(compute_grouped_retrieval_metrics(
+        z_s_metric, z_m_metric, z_group_metric, spectrum_keys, molecule_keys, show_progress=True
+    ))
     summary.update(
-        compute_intra_molecule_energy_metrics(z_s, spectrum_keys, energy_signatures, energy_valid)
+        compute_intra_molecule_energy_metrics(
+            z_s_metric, spectrum_keys, energy_signatures, energy_valid_metric, show_progress=True
+        )
     )
     key_to_group = {key: index for index, key in enumerate(molecule_keys)}
-    spectrum_group_ids = torch.tensor([key_to_group[key] for key in spectrum_keys], dtype=torch.long)
-    group_features_per_spectrum = z_group[spectrum_group_ids]
+    spectrum_group_ids = torch.tensor(
+        [key_to_group[key] for key in spectrum_keys], dtype=torch.long, device=metric_device
+    )
+    group_features_per_spectrum = z_group_metric[spectrum_group_ids]
     summary["intra_molecule_spectrum_cos"] = float(
-        (z_s * group_features_per_spectrum).sum(dim=-1).mean().item()
+        (z_s_metric * group_features_per_spectrum).sum(dim=-1).mean().item()
     )
     summary["mean_spectra_per_molecule"] = float(len(spectrum_keys) / max(len(molecule_keys), 1))
-    summary.update(compute_adduct_clustering_metrics(z_adduct, adduct_ids))
-    summary.update(compute_tanimoto_alignment_metrics(z_group, z_m, molecule_fp))
+    summary.update(compute_adduct_clustering_metrics(
+        z_adduct_metric, adduct_ids_metric, show_progress=True
+    ))
+    summary.update(compute_tanimoto_alignment_metrics(
+        z_group_metric, z_m_metric, molecule_fp_metric, show_progress=True
+    ))
     return summary
 
 # =============================================================================
@@ -1448,16 +1536,12 @@ def main() -> None:
         aux_desc = "已开启 (Tanimoto 指纹相似度软对齐)" if (ablation_mode in (5, 6)) else "未开启"
 
         if is_main_process:
-            logger.info(f"\n{'#' * 85}")
-            logger.info(f"# [{idx}/{len(experiments)}] 启动实验: {mode_title}")
-            logger.info(f"# 实验标识: {exp_type} | 维度: {exp_dim} | 谱图: {spec_arch_desc} | 分子: {mol_arch_desc} | 先验辅助: {aux_desc}")
-            logger.info(f"# 本实验损失权重覆盖: {loss_weight_overrides or '无（使用配置文件权重）'}")
-            logger.info(f"# 归档目录: {output_dir}")
-            if is_distributed:
-                logger.info(f"# 硬件加速: 启用 DDP 分布式并行 (共 {world_size} 张 GPU)")
-            else:
-                logger.info(f"# 硬件设备: 单设备模式 ({device})")
-            logger.info(f"{'#' * 85}")
+            logger.info(
+                f"[{idx}/{len(experiments)}] {exp_type} | dim={exp_dim} | "
+                f"谱图={spec_arch_desc} | 分子={mol_arch_desc} | "
+                f"辅助={aux_desc} | {world_size} GPU | 输出={output_dir}"
+            )
+            logger.info(f"损失权重覆盖：{loss_weight_overrides or '配置默认值'}", echo_console=False)
 
         set_seed(int(cfg.data.seed) + ablation_mode * 10 + exp_spec_layers + exp_mol_layers)
 
@@ -1502,7 +1586,7 @@ def main() -> None:
                 model,
                 device_ids=[local_rank],
                 output_device=local_rank,
-                find_unused_parameters=True,
+                find_unused_parameters=False,
                 gradient_as_bucket_view=True,
                 broadcast_buffers=False,
             )
@@ -1645,6 +1729,7 @@ def main() -> None:
                     position=0,
                     dynamic_ncols=True,
                     leave=True,
+                    mininterval=1.0,
                 )
                 if is_main_process else train_loader
             )
@@ -1688,35 +1773,13 @@ def main() -> None:
 
                 if is_main_process and hasattr(pbar, "set_postfix"):
                     current_lr = optimizer.param_groups[0]["lr"]
-                    display_losses = [
-                        ("tot", total_loss),
-                        ("clip", losses.get("loss_clip")),
-                        ("xE", losses.get("loss_cross_cond")),
-                        ("xA", losses.get("loss_adduct_supcon")),
-                        ("Ecls", losses.get("loss_energy_regime")),
-                        ("Eval", losses.get("loss_energy_val")),
-                        ("add", losses.get("loss_adduct")),
-                        ("mode", losses.get("loss_mode")),
-                        ("mass", losses.get("loss_mass")),
-                        ("MACCS", losses.get("loss_maccs")),
-                        ("FP", losses.get("loss_fp_soft")),
-                        ("MSM", losses.get("loss_spec_msm")),
-                        ("MMM", losses.get("loss_mol_mmm")),
-                        ("Mmass", losses.get("loss_mol_mass")),
-                    ]
-                    zero_loss = total_loss.detach() * 0.0
-                    display_values = torch.stack([
-                        value.detach().float() if value is not None else zero_loss
-                        for _, value in display_losses
-                    ]).cpu().tolist()
                     pbar_dict = {
                         "lr": f"{current_lr:.1e}",
                         "mol": len(batch["inchikeys"]),
                         "spec": int(batch["S1"].shape[0]),
-                        **{
-                            name: f"{value:.3f}"
-                            for (name, _), value in zip(display_losses, display_values)
-                        },
+                        "loss": f"{float(total_loss.detach().float().item()):.3f}",
+                        "clip": f"{float(losses['loss_clip'].detach().float().item()):.3f}"
+                        if "loss_clip" in losses else "-",
                     }
                     pbar.set_postfix(pbar_dict)
 
@@ -1733,7 +1796,19 @@ def main() -> None:
                 device=device,
             )
             if is_distributed:
+                sync_pbar = tqdm(
+                    total=1,
+                    desc="DDP 汇总训练损失",
+                    unit="步",
+                    position=0,
+                    dynamic_ncols=True,
+                    leave=False,
+                    mininterval=1.0,
+                    disable=not is_main_process,
+                )
                 dist.all_reduce(reduced_values, op=dist.ReduceOp.SUM)
+                sync_pbar.update(1)
+                sync_pbar.close()
             avg_component_losses = {}
             for index, name in enumerate(component_names):
                 total_sum = float(reduced_values[index * 2].item())
@@ -1749,6 +1824,7 @@ def main() -> None:
             # 验证集评估在主进程统一计算，防止多卡竞争显存与死锁
             raw_model = model.module if hasattr(model, "module") else model
             if is_main_process:
+                logger.info(f"Epoch {epoch:02d}/{max_epochs:02d} | 开始验证与指标计算")
                 val_metrics = evaluate(
                     raw_model,
                     val_loader,
@@ -1757,23 +1833,30 @@ def main() -> None:
                     desc=f"[{exp_type}] 验证集评测",
                 )
                 msm_log = f" | MSM重构损失={val_metrics.get('loss_spec_msm', 0.0):.4f}" if val_metrics.get("loss_spec_msm", 0.0) > 0 else ""
-                logger.info(f"\n[Epoch {epoch:02d}/{max_epochs:02d} 评测报告 ({mode_title})]")
-                logger.info(f"  - 总损失: Train={avg_train_loss:.4f} | Val={val_metrics['val_loss']:.4f}{msm_log}")
-                logger.info(f"  - [步骤 2 检索] S->M R@1={val_metrics.get('recall_s2m@1', 0.0):.2f}% | R@5={val_metrics.get('recall_s2m@5', 0.0):.2f}% | MRR={val_metrics.get('mrr_s2m', 0.0):.4f} | M->S R@1={val_metrics.get('recall_m2s@1', 0.0):.2f}%")
+                logger.info(
+                    f"Epoch {epoch:02d}/{max_epochs:02d} | "
+                    f"loss train={avg_train_loss:.4f} val={val_metrics['val_loss']:.4f} | "
+                    f"S→M R@1={val_metrics.get('recall_s2m@1', 0.0):.2f}% "
+                    f"R@5={val_metrics.get('recall_s2m@5', 0.0):.2f}% "
+                    f"MRR={val_metrics.get('mrr_s2m', 0.0):.4f} | "
+                    f"adduct kNN={val_metrics.get('adduct_knn_acc', 0.0):.2f}%"
+                )
+                logger.info(f"  - 总损失: Train={avg_train_loss:.4f} | Val={val_metrics['val_loss']:.4f}{msm_log}", echo_console=False)
+                logger.info(f"  - [步骤 2 检索] S->M R@1={val_metrics.get('recall_s2m@1', 0.0):.2f}% | R@5={val_metrics.get('recall_s2m@5', 0.0):.2f}% | MRR={val_metrics.get('mrr_s2m', 0.0):.4f} | M->S R@1={val_metrics.get('recall_m2s@1', 0.0):.2f}%", echo_console=False)
                 logger.info(
                     f"  - [同分子能量一致性] 跨能量组余弦={val_metrics.get('cross_energy_pos_cos', 0.0):.4f} | "
                     f"覆盖分子={val_metrics.get('cross_energy_molecule_coverage', 0.0):.2f}% | "
-                    f"能量组对={int(val_metrics.get('cross_energy_pair_count', 0))}"
+                    f"能量组对={int(val_metrics.get('cross_energy_pair_count', 0))}", echo_console=False
                 )
                 logger.info(
                     f"  - [新增多谱图指标] 宏平均 S->M R@1={val_metrics.get('macro_recall_s2m@1', 0.0):.2f}% | "
                     f"分子内谱图余弦={val_metrics.get('intra_molecule_spectrum_cos', 0.0):.4f} | "
                     f"评测分子/谱图={int(val_metrics.get('num_eval_molecules', 0))}/"
-                    f"{int(val_metrics.get('num_eval_spectra', 0))}"
+                    f"{int(val_metrics.get('num_eval_spectra', 0))}", echo_console=False
                 )
-                logger.info(f"  - [步骤 4 同加合] 聚类比率={val_metrics.get('adduct_cluster_ratio', 0.0):.2f} | kNN准确率={val_metrics.get('adduct_knn_acc', 0.0):.2f}%")
-                logger.info(f"  - [步骤 5 指纹对齐] Spearman={val_metrics.get('fp_align_spearman', 0.0):.4f} | 对齐MAE={val_metrics.get('fp_align_mae', 0.0):.4f}")
-                logger.info(f"  - [辅助物理任务] 加合分类={val_metrics['acc_adduct']:.2f}% | 能量等级={val_metrics['acc_energy_regime']:.2f}% | 质量MAE={val_metrics['mae_exact_mass_da']:.2f} Da")
+                logger.info(f"  - [步骤 4 同加合] 聚类比率={val_metrics.get('adduct_cluster_ratio', 0.0):.2f} | kNN准确率={val_metrics.get('adduct_knn_acc', 0.0):.2f}%", echo_console=False)
+                logger.info(f"  - [步骤 5 指纹对齐] Spearman={val_metrics.get('fp_align_spearman', 0.0):.4f} | 对齐MAE={val_metrics.get('fp_align_mae', 0.0):.4f}", echo_console=False)
+                logger.info(f"  - [辅助物理任务] 加合分类={val_metrics['acc_adduct']:.2f}% | 能量等级={val_metrics['acc_energy_regime']:.2f}% | 质量MAE={val_metrics['mae_exact_mass_da']:.2f} Da", echo_console=False)
 
                 logger.log_epoch_csv(epoch, avg_train_loss, val_metrics)
                 logger.log_encoder_epoch(epoch, avg_component_losses, val_metrics)
@@ -1940,10 +2023,21 @@ def main() -> None:
             stop_flag = 1 if (is_main_process and patience_counter >= early_stop_patience) else 0
             stop_signal = torch.tensor(stop_flag, device=device)
             if is_distributed:
+                sync_pbar = tqdm(
+                    total=2,
+                    desc="DDP 同步验证结果",
+                    unit="步",
+                    position=0,
+                    dynamic_ncols=True,
+                    leave=False,
+                    mininterval=1.0,
+                    disable=not is_main_process,
+                )
                 dist.broadcast(stop_signal, src=0)
-
-            if is_distributed:
+                sync_pbar.update(1)
                 dist.barrier()
+                sync_pbar.update(1)
+                sync_pbar.close()
 
             if stop_signal.item() == 1:
                 if is_main_process:
