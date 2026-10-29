@@ -72,6 +72,13 @@ from src.datasets.pretrain_dataset import (
     MoleculeBatchIterableDataset,
     load_split_molecule_index,
 )
+from src.datasets.condition_vocab import (
+    ENERGY_FLAG_EV,
+    ENERGY_FLAG_NCE,
+    EV_NORMALIZATION_SCALE,
+    NCE_NORMALIZATION_SCALE,
+    UNK_ADDUCT_ID,
+)
 from src.models.pretrain_heads import (
     PretrainSpectraDualTower,
 )
@@ -83,10 +90,17 @@ from src.utils import get_device, set_seed
 # =============================================================================
 
 def compute_rank(x: np.ndarray) -> np.ndarray:
-    """计算一维数组的秩。"""
-    temp = x.argsort()
-    ranks = np.empty_like(temp, dtype=float)
-    ranks[temp] = np.arange(len(x), dtype=float)
+    """Return average ranks for ties, as required by Spearman correlation."""
+    order = np.argsort(x, kind="mergesort")
+    sorted_values = x[order]
+    ranks = np.empty(len(x), dtype=np.float64)
+    start = 0
+    while start < len(order):
+        stop = start + 1
+        while stop < len(order) and sorted_values[stop] == sorted_values[start]:
+            stop += 1
+        ranks[order[start:stop]] = (start + stop - 1) / 2.0
+        start = stop
     return ranks
 
 
@@ -108,6 +122,36 @@ def compute_pearson_spearman(x: np.ndarray, y: np.ndarray) -> tuple[float, float
     ry_std = float(np.std(ry)) + 1e-8
     spearman = float(np.mean((rx - rx_mean) * (ry - ry_mean)) / (rx_std * ry_std))
     return pearson, spearman
+
+
+def compute_classification_metrics(
+    targets: list[int], predictions: list[int], prefix: str
+) -> dict[str, float]:
+    """Return accuracy, balanced accuracy and macro-F1 over observed target classes."""
+    if not targets:
+        return {f"acc_{prefix}": 0.0, f"balanced_acc_{prefix}": 0.0, f"macro_f1_{prefix}": 0.0}
+    truth = np.asarray(targets, dtype=np.int64)
+    predicted = np.asarray(predictions, dtype=np.int64)
+    if truth.shape != predicted.shape:
+        raise ValueError(f"{prefix} 分类指标的预测和标签数量不一致。")
+    recalls: list[float] = []
+    for label in np.unique(truth):
+        true_positive = int(np.count_nonzero((truth == label) & (predicted == label)))
+        false_negative = int(np.count_nonzero((truth == label) & (predicted != label)))
+        recalls.append(true_positive / max(true_positive + false_negative, 1))
+    f1_scores: list[float] = []
+    for label in np.union1d(truth, predicted):
+        true_positive = int(np.count_nonzero((truth == label) & (predicted == label)))
+        false_positive = int(np.count_nonzero((truth != label) & (predicted == label)))
+        false_negative = int(np.count_nonzero((truth == label) & (predicted != label)))
+        f1_scores.append(
+            2.0 * true_positive / max(2 * true_positive + false_positive + false_negative, 1)
+        )
+    return {
+        f"acc_{prefix}": float(np.mean(truth == predicted) * 100.0),
+        f"balanced_acc_{prefix}": float(np.mean(recalls) * 100.0),
+        f"macro_f1_{prefix}": float(np.mean(f1_scores) * 100.0),
+    }
 
 
 def compute_retrieval_metrics(
@@ -195,13 +239,16 @@ def compute_grouped_retrieval_metrics(
     topk: tuple[int, ...] = (1, 5, 10),
     show_progress: bool = False,
 ) -> dict[str, float]:
-    """Evaluate all spectra against unique molecule candidates in bounded memory."""
+    """Measure spectrum-to-molecule, molecule-to-spectrum-group and molecule-to-spectrum retrieval."""
     if not spectrum_keys or not molecule_keys:
         return {}
     molecule_index = {key: index for index, key in enumerate(molecule_keys)}
     labels_np = np.asarray([molecule_index[key] for key in spectrum_keys], dtype=np.int64)
     labels = torch.as_tensor(labels_np, device=z_s.device)
-    metrics: dict[str, float] = {"retrieval_candidate_molecules": float(len(molecule_keys))}
+    metrics: dict[str, float] = {
+        "retrieval_candidate_molecules": float(len(molecule_keys)),
+        "retrieval_candidate_spectra": float(len(spectrum_keys)),
+    }
     molecule_spectrum_counts = torch.bincount(labels, minlength=len(molecule_keys)).to(torch.float64)
     hit_sums = {k: torch.zeros(len(molecule_keys), dtype=torch.float64, device=z_s.device) for k in topk}
     reciprocal_sums = torch.zeros(len(molecule_keys), dtype=torch.float64, device=z_s.device)
@@ -259,7 +306,7 @@ def compute_grouped_retrieval_metrics(
     m2s_progress = tqdm(
         m2s_starts,
         total=math.ceil(z_m.shape[0] / 256),
-        desc="评测指标 M→S 检索",
+        desc="评测指标 M→谱图组检索",
         unit="块",
         position=0,
         dynamic_ncols=True,
@@ -282,7 +329,111 @@ def compute_grouped_retrieval_metrics(
     for k in topk:
         metrics[f"recall_m2s@{k}"] = metrics[f"recall_m2s@{k}"] / max(len(molecule_keys), 1) * 100.0
     metrics["mrr_m2s"] = m2s_reciprocal_total / max(len(molecule_keys), 1)
+
+    # Exact reverse retrieval over individual spectra. A molecule is a hit if
+    # any spectrum of that molecule appears in the top-k candidates; MRR uses
+    # the rank of its first spectrum.
+    molecule_labels = torch.arange(len(molecule_keys), device=z_m.device)
+    spectrum_positions = torch.arange(len(spectrum_keys), device=z_s.device).unsqueeze(0)
+    m2s_spectrum_reciprocal_total = 0.0
+    for k in topk:
+        metrics[f"recall_m2s_spectrum@{k}"] = 0.0
+    spectrum_starts = range(0, z_m.shape[0], 256)
+    spectrum_progress = tqdm(
+        spectrum_starts,
+        total=math.ceil(z_m.shape[0] / 256),
+        desc="评测指标 M→单谱检索",
+        unit="块",
+        position=0,
+        dynamic_ncols=True,
+        leave=False,
+        mininterval=1.0,
+        disable=not show_progress,
+    )
+    for start in spectrum_progress:
+        stop = min(start + 256, z_m.shape[0])
+        query_labels = molecule_labels[start:stop]
+        similarities = z_m[start:stop] @ z_s.T
+        positive = labels.unsqueeze(0) == query_labels.unsqueeze(1)
+        positive_scores = similarities.masked_fill(~positive, -torch.inf)
+        best_positive = positive_scores.max(dim=1).values
+        first_positive_positions = torch.where(
+            positive & (similarities == best_positive[:, None]),
+            spectrum_positions,
+            len(spectrum_keys),
+        ).min(dim=1).values
+        ranks = (similarities > best_positive[:, None]).sum(dim=1)
+        ranks += (
+            (similarities == best_positive[:, None])
+            & (spectrum_positions < first_positive_positions[:, None])
+        ).sum(dim=1)
+        m2s_spectrum_reciprocal_total += float(
+            (1.0 / (ranks.to(torch.float64) + 1.0)).sum().item()
+        )
+        for k in topk:
+            k_eff = min(k, len(spectrum_keys))
+            metrics[f"recall_m2s_spectrum@{k}"] += float((ranks < k_eff).sum().item())
+    for k in topk:
+        metrics[f"recall_m2s_spectrum@{k}"] *= 100.0 / max(len(molecule_keys), 1)
+    metrics["mrr_m2s_spectrum"] = m2s_spectrum_reciprocal_total / max(len(molecule_keys), 1)
     return metrics
+
+
+def _mean_distinct_pair_cosine(features: torch.Tensor) -> float:
+    """Mean cosine over distinct rows, excluding the diagonal/self-pairs."""
+    if features.shape[0] < 2:
+        return 0.0
+    features = F.normalize(features.float(), dim=-1)
+    n = features.shape[0]
+    ordered_pair_sum = features.sum(dim=0).square().sum() - features.square().sum()
+    return float((ordered_pair_sum / (n * (n - 1))).item())
+
+
+def compute_intra_molecule_spectrum_metrics(
+    z_s: torch.Tensor,
+    spectrum_keys: list[str],
+    molecule_keys: list[str],
+    show_progress: bool = False,
+) -> dict[str, float]:
+    """Measure distinct within-molecule spectrum pairs, with both macro and micro means."""
+    by_molecule: dict[str, list[int]] = {}
+    for index, key in enumerate(spectrum_keys):
+        by_molecule.setdefault(key, []).append(index)
+
+    molecule_pair_means: list[float] = []
+    pair_weighted_sum = 0.0
+    pair_count = 0
+    eligible_molecules = 0
+    groups = tqdm(
+        by_molecule.items(),
+        total=len(by_molecule),
+        desc="评测指标 分子内多谱图一致性",
+        unit="分子",
+        position=0,
+        dynamic_ncols=True,
+        leave=False,
+        mininterval=1.0,
+        disable=not show_progress,
+    )
+    for _, indices in groups:
+        n = len(indices)
+        if n < 2:
+            continue
+        pair_mean = _mean_distinct_pair_cosine(z_s[indices])
+        pairs = n * (n - 1) // 2
+        molecule_pair_means.append(pair_mean)
+        pair_weighted_sum += pair_mean * pairs
+        pair_count += pairs
+        eligible_molecules += 1
+
+    return {
+        "intra_molecule_spectrum_cos": float(np.mean(molecule_pair_means)) if molecule_pair_means else 0.0,
+        "intra_molecule_spectrum_cos_micro": pair_weighted_sum / pair_count if pair_count else 0.0,
+        "intra_molecule_spectrum_pair_count": float(pair_count),
+        "intra_molecule_spectrum_molecule_coverage": (
+            float(eligible_molecules / max(len(molecule_keys), 1) * 100.0)
+        ),
+    }
 
 
 def compute_intra_molecule_energy_metrics(
@@ -302,6 +453,9 @@ def compute_intra_molecule_energy_metrics(
     molecule_similarities: list[float] = []
     pair_count = 0
     covered_molecules = 0
+    same_energy_molecule_similarities: list[float] = []
+    same_energy_pair_count = 0
+    paired_energy_gaps: list[float] = []
     energy_groups_iter = tqdm(
         by_molecule.values(),
         total=len(by_molecule),
@@ -314,6 +468,17 @@ def compute_intra_molecule_energy_metrics(
         disable=not show_progress,
     )
     for energy_groups in energy_groups_iter:
+        within_energy_values: list[float] = []
+        for indices in energy_groups.values():
+            if len(indices) >= 2:
+                within_energy_values.append(_mean_distinct_pair_cosine(z_s[indices]))
+                same_energy_pair_count += len(indices) * (len(indices) - 1) // 2
+        if within_energy_values:
+            same_energy_molecule_cos = float(np.mean(within_energy_values))
+            same_energy_molecule_similarities.append(same_energy_molecule_cos)
+        else:
+            same_energy_molecule_cos = None
+
         if len(energy_groups) < 2:
             continue
         covered_molecules += 1
@@ -321,13 +486,33 @@ def compute_intra_molecule_energy_metrics(
         centroid_tensor = torch.stack(centroids)
         similarities = centroid_tensor @ centroid_tensor.T
         upper = torch.triu(torch.ones_like(similarities, dtype=torch.bool), diagonal=1)
-        molecule_similarities.append(float(similarities[upper].mean().item()))
+        cross_energy_molecule_cos = float(similarities[upper].mean().item())
+        molecule_similarities.append(cross_energy_molecule_cos)
         pair_count += int(upper.sum().item())
+        if same_energy_molecule_cos is not None:
+            paired_energy_gaps.append(abs(cross_energy_molecule_cos - same_energy_molecule_cos))
+
+    cross_energy_cos = float(np.mean(molecule_similarities)) if molecule_similarities else 0.0
+    same_energy_cos = (
+        float(np.mean(same_energy_molecule_similarities))
+        if same_energy_molecule_similarities else 0.0
+    )
 
     return {
-        "cross_energy_pos_cos": float(np.mean(molecule_similarities)) if molecule_similarities else 0.0,
+        "cross_energy_pos_cos": cross_energy_cos,
         "cross_energy_pair_count": float(pair_count),
-        "cross_energy_molecule_coverage": float(covered_molecules / max(len(by_molecule), 1) * 100.0),
+        "cross_energy_molecule_coverage": float(
+            covered_molecules / max(len(set(spectrum_keys)), 1) * 100.0
+        ),
+        "same_energy_intra_cos": same_energy_cos,
+        "same_energy_pair_count": float(same_energy_pair_count),
+        "same_energy_molecule_coverage": float(
+            len(same_energy_molecule_similarities) / max(len(set(spectrum_keys)), 1) * 100.0
+        ),
+        "energy_consistency_abs_gap": float(np.mean(paired_energy_gaps)) if paired_energy_gaps else 0.0,
+        "energy_consistency_pair_coverage": float(
+            len(paired_energy_gaps) / max(len(set(spectrum_keys)), 1) * 100.0
+        ),
     }
 
 
@@ -398,66 +583,83 @@ def compute_cross_energy_metrics(
 def compute_adduct_clustering_metrics(
     z_S: torch.Tensor,
     adduct_ids: torch.Tensor,
+    molecule_keys_per_spectrum: list[str],
     k_neighbors: int = 5,
     show_progress: bool = False,
 ) -> dict[str, float]:
-    """步骤 4 评估指标：同一加合离子状态的聚类质量与近邻一致性。"""
+    """Evaluate same-molecule adduct consistency, excluding unknown adduct labels."""
     N = z_S.shape[0]
-    if N <= 1:
-        return {
-            "adduct_intra_cos": 0.0,
-            "adduct_inter_cos": 0.0,
-            "adduct_cluster_ratio": 1.0,
-            "adduct_knn_acc": 0.0,
-        }
+    if len(adduct_ids) != N or len(molecule_keys_per_spectrum) != N:
+        raise ValueError("加合评测要求每张谱图都有对应的加合标签和 InChIKey。")
+
+    adduct_cpu = adduct_ids.detach().cpu().tolist()
+    by_molecule: dict[str, list[int]] = {}
+    known_spectra = 0
+    for index, (molecule_key, adduct_id) in enumerate(zip(molecule_keys_per_spectrum, adduct_cpu)):
+        if adduct_id == UNK_ADDUCT_ID:
+            continue
+        known_spectra += 1
+        by_molecule.setdefault(molecule_key, []).append(index)
 
     intra_sum = inter_sum = 0.0
     intra_count = inter_count = 0
-    correct = 0
-    k = min(k_neighbors, max(1, N - 1))
-    all_indices = torch.arange(N, device=z_S.device)
-    metric_starts = range(0, N, 256)
-    metric_progress = tqdm(
-        metric_starts,
-        total=math.ceil(N / 256),
-        desc="评测指标 加合状态聚类",
-        unit="块",
+    correct = knn_count = 0
+    molecule_groups = tqdm(
+        by_molecule.items(),
+        total=len(by_molecule),
+        desc="评测指标 同分子加合一致性",
+        unit="分子",
         position=0,
         dynamic_ncols=True,
         leave=False,
         mininterval=1.0,
         disable=not show_progress,
     )
-    for start in metric_progress:
-        stop = min(start + 256, N)
-        row_indices = all_indices[start:stop]
-        similarities = z_S[start:stop] @ z_S.T
-        same_adduct = adduct_ids[start:stop, None] == adduct_ids[None, :]
-        self_mask = row_indices[:, None] == all_indices[None, :]
-        positive_mask = same_adduct & ~self_mask
-        negative_mask = ~same_adduct
-        if positive_mask.any():
-            intra_sum += float(similarities[positive_mask].sum().item())
-            intra_count += int(positive_mask.sum().item())
-        if negative_mask.any():
-            inter_sum += float(similarities[negative_mask].sum().item())
-            inter_count += int(negative_mask.sum().item())
+    for _, indices in molecule_groups:
+        if len(indices) < 2:
+            continue
+        index_tensor = torch.as_tensor(indices, dtype=torch.long, device=z_S.device)
+        group_adducts = adduct_ids[index_tensor]
+        similarities = F.normalize(z_S[index_tensor].float(), dim=-1)
+        similarities = similarities @ similarities.T
+        upper = torch.triu(torch.ones_like(similarities, dtype=torch.bool), diagonal=1)
+        same_adduct = group_adducts[:, None] == group_adducts[None, :]
+        same_pairs = upper & same_adduct
+        different_pairs = upper & ~same_adduct
+        if same_pairs.any():
+            intra_sum += float(similarities[same_pairs].sum().item())
+            intra_count += int(same_pairs.sum().item())
+        if different_pairs.any():
+            inter_sum += float(similarities[different_pairs].sum().item())
+            inter_count += int(different_pairs.sum().item())
 
-        similarities = similarities.masked_fill(self_mask, -1e4)
-        neighbor_indices = similarities.topk(k, dim=-1).indices
-        neighbor_adducts = adduct_ids[neighbor_indices]
-        correct += int((neighbor_adducts.mode(dim=-1).values == adduct_ids[start:stop]).sum().item())
+        if group_adducts.unique().numel() < 2:
+            continue
+        neighbor_count = min(k_neighbors, len(indices) - 1)
+        similarities.fill_diagonal_(-torch.inf)
+        neighbors = similarities.topk(neighbor_count, dim=-1).indices
+        neighbor_adducts = group_adducts[neighbors]
+        correct += int((neighbor_adducts.mode(dim=-1).values == group_adducts).sum().item())
+        knn_count += len(indices)
 
     intra_sim = intra_sum / intra_count if intra_count else 0.0
     inter_sim = inter_sum / inter_count if inter_count else 0.0
-    cluster_ratio = intra_sim / max(inter_sim, 1e-4)
-    knn_acc = correct / N * 100.0
+    cluster_ratio = (
+        (intra_sim + 1.0 + 1e-6) / (inter_sim + 1.0 + 1e-6)
+        if intra_count and inter_count else 0.0
+    )
+    knn_acc = correct / knn_count * 100.0 if knn_count else 0.0
 
     return {
         "adduct_intra_cos": float(intra_sim),
         "adduct_inter_cos": float(inter_sim),
         "adduct_cluster_ratio": float(cluster_ratio),
+        "adduct_cluster_gap": float(intra_sim - inter_sim) if intra_count and inter_count else 0.0,
         "adduct_knn_acc": float(knn_acc),
+        "adduct_intra_pair_count": float(intra_count),
+        "adduct_inter_pair_count": float(inter_count),
+        "adduct_knn_coverage": float(knn_count / max(known_spectra, 1) * 100.0),
+        "adduct_known_coverage": float(known_spectra / max(N, 1) * 100.0),
     }
 
 
@@ -474,16 +676,20 @@ def compute_tanimoto_alignment_metrics(
     if molecule_count == 0:
         return {"fp_align_spearman": 0.0, "fp_align_pearson": 0.0, "fp_align_mae": 0.0, "fp_align_pairs": 0.0}
 
-    total_pairs = molecule_count * molecule_count
+    # Directed, non-self molecule pairs preserve both cross-tower directions
+    # while preventing identical self-pairs from inflating the alignment score.
+    total_pairs = molecule_count * max(molecule_count - 1, 0)
+    if total_pairs == 0:
+        return {"fp_align_spearman": 0.0, "fp_align_pearson": 0.0, "fp_align_mae": 0.0, "fp_align_pairs": 0.0}
     pair_count = min(total_pairs, max_pairs)
     if total_pairs <= max_pairs:
         flat_indices = np.arange(total_pairs, dtype=np.int64)
-        left_indices = flat_indices // molecule_count
-        right_indices = flat_indices % molecule_count
     else:
         rng = np.random.default_rng(seed)
-        left_indices = rng.integers(0, molecule_count, size=pair_count, dtype=np.int64)
-        right_indices = rng.integers(0, molecule_count, size=pair_count, dtype=np.int64)
+        flat_indices = rng.choice(total_pairs, size=pair_count, replace=False)
+    left_indices = flat_indices // (molecule_count - 1)
+    right_offsets = flat_indices % (molecule_count - 1)
+    right_indices = right_offsets + (right_offsets >= left_indices)
 
     z_s_np = z_S[:molecule_count].detach().cpu()
     z_m_np = z_M[:molecule_count].detach().cpu()
@@ -555,11 +761,25 @@ def evaluate(
     energy_signatures: list[str] = []
     energy_valid_all: list[torch.Tensor] = []
     evaluated_molecules = 0
-    adduct_correct = adduct_total = 0
-    energy_correct = energy_total = 0
+    adduct_targets: list[int] = []
+    adduct_predictions: list[int] = []
+    mode_targets: list[int] = []
+    mode_predictions: list[int] = []
+    energy_regime_targets: list[int] = []
+    energy_regime_predictions: list[int] = []
     energy_abs_errors: list[float] = []
+    energy_ev_abs_errors: list[float] = []
+    energy_ev_squared_errors: list[float] = []
+    energy_nce_abs_errors: list[float] = []
+    energy_nce_squared_errors: list[float] = []
     mass_abs_errors: list[float] = []
     maccs_cosines: list[float] = []
+    maccs_tp = torch.zeros(166, dtype=torch.int64)
+    maccs_fp = torch.zeros(166, dtype=torch.int64)
+    maccs_fn = torch.zeros(166, dtype=torch.int64)
+    maccs_hamming_correct = 0
+    maccs_exact_match = 0
+    maccs_spectrum_count = 0
 
     eval_pbar = tqdm(
         val_loader,
@@ -594,19 +814,39 @@ def evaluate(
 
         conditions = batch_gpu["conditions1"]
         adduct_target = conditions["adduct_id"]
-        adduct_correct += int((out["pred_adduct"].argmax(dim=-1) == adduct_target).sum().item())
-        adduct_total += int(adduct_target.numel())
+        adduct_prediction = out["pred_adduct"].argmax(dim=-1)
+        adduct_targets.extend(adduct_target.detach().cpu().tolist())
+        adduct_predictions.extend(adduct_prediction.detach().cpu().tolist())
+
+        valid_mode = conditions["ion_mode"] < 2
+        if valid_mode.any():
+            mode_targets.extend(conditions["ion_mode"][valid_mode].detach().cpu().tolist())
+            mode_predictions.extend(out["pred_mode"][valid_mode].argmax(dim=-1).detach().cpu().tolist())
+
         valid_energy = conditions["energy_valid"]
         if valid_energy.any():
             regime_target = conditions["energy_regime"][valid_energy]
-            energy_correct += int(
-                (out["pred_energy_regime"][valid_energy].argmax(dim=-1) == regime_target).sum().item()
-            )
-            energy_total += int(regime_target.numel())
-            energy_abs_errors.extend(
-                (out["pred_energy_val"][valid_energy] - conditions["energy_norm"][valid_energy])
-                .abs().cpu().tolist()
-            )
+            regime_prediction = out["pred_energy_regime"][valid_energy].argmax(dim=-1)
+            energy_regime_targets.extend(regime_target.detach().cpu().tolist())
+            energy_regime_predictions.extend(regime_prediction.detach().cpu().tolist())
+            predicted_energy_norm = out["pred_energy_val"][valid_energy].float().clamp(0.0, 1.0 - 1e-6)
+            target_energy_norm = conditions["energy_norm"][valid_energy].float().clamp(0.0, 1.0 - 1e-6)
+            energy_flags = conditions["energy_flag"][valid_energy]
+            energy_abs_errors.extend((predicted_energy_norm - target_energy_norm).abs().cpu().tolist())
+            ev_mask = energy_flags == ENERGY_FLAG_EV
+            if ev_mask.any():
+                ev_predicted = EV_NORMALIZATION_SCALE * predicted_energy_norm[ev_mask] / (1.0 - predicted_energy_norm[ev_mask])
+                ev_target = EV_NORMALIZATION_SCALE * target_energy_norm[ev_mask] / (1.0 - target_energy_norm[ev_mask])
+                ev_errors = (ev_predicted - ev_target).abs()
+                energy_ev_abs_errors.extend(ev_errors.cpu().tolist())
+                energy_ev_squared_errors.extend(ev_errors.square().cpu().tolist())
+            nce_mask = energy_flags == ENERGY_FLAG_NCE
+            if nce_mask.any():
+                nce_predicted = NCE_NORMALIZATION_SCALE * predicted_energy_norm[nce_mask] / (1.0 - predicted_energy_norm[nce_mask])
+                nce_target = NCE_NORMALIZATION_SCALE * target_energy_norm[nce_mask] / (1.0 - target_energy_norm[nce_mask])
+                nce_errors = (nce_predicted - nce_target).abs()
+                energy_nce_abs_errors.extend(nce_errors.cpu().tolist())
+                energy_nce_squared_errors.extend(nce_errors.square().cpu().tolist())
         valid_mass = conditions["exact_mass"] > 0
         if valid_mass.any():
             mass_abs_errors.extend(
@@ -617,8 +857,16 @@ def evaluate(
             )
         spectrum_to_molecule = batch_gpu["spectrum_to_molecule"]
         target_maccs = batch_gpu["maccs_fp"][spectrum_to_molecule]
+        predicted_maccs = torch.sigmoid(out["pred_maccs"]) >= 0.5
+        target_maccs_binary = target_maccs >= 0.5
+        maccs_tp += (predicted_maccs & target_maccs_binary).sum(dim=0).detach().cpu()
+        maccs_fp += (predicted_maccs & ~target_maccs_binary).sum(dim=0).detach().cpu()
+        maccs_fn += (~predicted_maccs & target_maccs_binary).sum(dim=0).detach().cpu()
+        maccs_hamming_correct += int((predicted_maccs == target_maccs_binary).sum().item())
+        maccs_exact_match += int((predicted_maccs == target_maccs_binary).all(dim=-1).sum().item())
+        maccs_spectrum_count += int(target_maccs_binary.shape[0])
         maccs_cosines.extend(
-            F.cosine_similarity(torch.sigmoid(out["pred_maccs"]), target_maccs + 1e-8, dim=-1)
+            F.cosine_similarity(torch.sigmoid(out["pred_maccs"]), target_maccs, dim=-1)
             .cpu().tolist()
         )
         eval_pbar.set_postfix(
@@ -632,7 +880,8 @@ def evaluate(
         for name, total in eval_loss_sums.items()
         if eval_loss_counts.get(name, 0.0) > 0.0
     }
-    eval_loss_key = "test_loss" if split_name == "test" else "val_loss"
+    split_prefix = "test" if split_name == "test" else "val"
+    eval_loss_key = f"{split_prefix}_loss"
     summary: dict[str, float] = {
         eval_loss_key: float(sum(
             loss_weights.get(name.replace("loss_", ""), 1.0) * value
@@ -640,14 +889,53 @@ def evaluate(
         )),
         "loss_spec_msm": float(eval_loss_means.get("loss_spec_msm", 0.0)),
         "loss_mol_mmm": float(eval_loss_means.get("loss_mol_mmm", 0.0)),
-        "acc_adduct": float(adduct_correct / max(adduct_total, 1) * 100.0),
-        "acc_energy_regime": float(energy_correct / max(energy_total, 1) * 100.0),
+        "acc_adduct": 0.0,
+        "acc_energy_regime": 0.0,
         "mae_energy_norm": float(np.mean(energy_abs_errors)) if energy_abs_errors else 0.0,
+        "rmse_energy_norm": float(np.sqrt(np.mean(np.square(energy_abs_errors)))) if energy_abs_errors else 0.0,
+        "mae_energy_ev": float(np.mean(energy_ev_abs_errors)) if energy_ev_abs_errors else 0.0,
+        "rmse_energy_ev": float(np.sqrt(np.mean(energy_ev_squared_errors))) if energy_ev_squared_errors else 0.0,
+        "mae_energy_nce": float(np.mean(energy_nce_abs_errors)) if energy_nce_abs_errors else 0.0,
+        "rmse_energy_nce": float(np.sqrt(np.mean(energy_nce_squared_errors))) if energy_nce_squared_errors else 0.0,
         "mae_exact_mass_da": float(np.mean(mass_abs_errors)) if mass_abs_errors else 0.0,
+        "rmse_exact_mass_da": float(np.sqrt(np.mean(np.square(mass_abs_errors)))) if mass_abs_errors else 0.0,
         "maccs_cosine_sim": float(np.mean(maccs_cosines)) if maccs_cosines else 0.0,
+        "maccs_micro_f1": float(2 * maccs_tp.sum() / max(int(2 * maccs_tp.sum() + maccs_fp.sum() + maccs_fn.sum()), 1) * 100.0),
+        "maccs_macro_f1": float((2 * maccs_tp / (2 * maccs_tp + maccs_fp + maccs_fn).clamp_min(1)).float().mean().item() * 100.0),
+        "maccs_hamming_accuracy": float(maccs_hamming_correct / max(maccs_spectrum_count * 166, 1) * 100.0),
+        "maccs_exact_match": float(maccs_exact_match / max(maccs_spectrum_count, 1) * 100.0),
         "num_eval_molecules": float(len(molecule_keys)),
         "num_eval_spectra": float(len(spectrum_keys)),
+        "energy_valid_coverage": float(len(energy_signatures) - energy_signatures.count("unknown")) / max(len(spectrum_keys), 1) * 100.0,
+        "ion_mode_valid_coverage": float(len(mode_targets) / max(len(spectrum_keys), 1) * 100.0),
+        "adduct_known_coverage": float(sum(value != UNK_ADDUCT_ID for value in adduct_targets) / max(len(adduct_targets), 1) * 100.0),
+        "exact_mass_coverage": float(len(mass_abs_errors) / max(len(spectrum_keys), 1) * 100.0),
     }
+    summary.update(compute_classification_metrics(adduct_targets, adduct_predictions, "adduct"))
+    known_adduct_pairs = [
+        (target, prediction)
+        for target, prediction in zip(adduct_targets, adduct_predictions)
+        if target != UNK_ADDUCT_ID
+    ]
+    summary.update(compute_classification_metrics(
+        [pair[0] for pair in known_adduct_pairs],
+        [pair[1] for pair in known_adduct_pairs],
+        "adduct_known",
+    ))
+    unknown_targets = [
+        (target, prediction)
+        for target, prediction in zip(adduct_targets, adduct_predictions)
+        if target == UNK_ADDUCT_ID
+    ]
+    summary["acc_adduct_unknown"] = float(
+        np.mean([target == prediction for target, prediction in unknown_targets]) * 100.0
+    ) if unknown_targets else 0.0
+    summary.update(compute_classification_metrics(mode_targets, mode_predictions, "ion_mode"))
+    summary.update(compute_classification_metrics(
+        energy_regime_targets, energy_regime_predictions, "energy_regime"
+    ))
+    for name, value in eval_loss_means.items():
+        summary[f"{split_prefix}_component_{name.removeprefix('loss_')}"] = float(value)
     if not molecule_keys:
         return summary
 
@@ -680,17 +968,12 @@ def evaluate(
             z_s_metric, spectrum_keys, energy_signatures, energy_valid_metric, show_progress=True
         )
     )
-    key_to_group = {key: index for index, key in enumerate(molecule_keys)}
-    spectrum_group_ids = torch.tensor(
-        [key_to_group[key] for key in spectrum_keys], dtype=torch.long, device=metric_device
-    )
-    group_features_per_spectrum = z_group_metric[spectrum_group_ids]
-    summary["intra_molecule_spectrum_cos"] = float(
-        (z_s_metric * group_features_per_spectrum).sum(dim=-1).mean().item()
-    )
+    summary.update(compute_intra_molecule_spectrum_metrics(
+        z_s_metric, spectrum_keys, molecule_keys, show_progress=True
+    ))
     summary["mean_spectra_per_molecule"] = float(len(spectrum_keys) / max(len(molecule_keys), 1))
     summary.update(compute_adduct_clustering_metrics(
-        z_adduct_metric, adduct_ids_metric, show_progress=True
+        z_adduct_metric, adduct_ids_metric, spectrum_keys, show_progress=True
     ))
     summary.update(compute_tanimoto_alignment_metrics(
         z_group_metric, z_m_metric, molecule_fp_metric, show_progress=True
@@ -754,42 +1037,40 @@ class ExperimentLogger:
         """记录每轮指标到 metrics_history.csv"""
         if not self.is_main:
             return
-        row = {
-            "epoch": epoch,
-            "train_loss": round(train_loss, 4),
-            "val_loss": round(metrics.get("val_loss", 0.0), 4),
-            "recall_s2m@1": round(metrics.get("recall_s2m@1", 0.0), 2),
-            "recall_s2m@5": round(metrics.get("recall_s2m@5", 0.0), 2),
-            "mrr_s2m": round(metrics.get("mrr_s2m", 0.0), 4),
-            "recall_m2s@1": round(metrics.get("recall_m2s@1", 0.0), 2),
-            "recall_m2s@5": round(metrics.get("recall_m2s@5", 0.0), 2),
-            "mrr_m2s": round(metrics.get("mrr_m2s", 0.0), 4),
-            "cross_energy_pos_cos": round(metrics.get("cross_energy_pos_cos", 0.0), 4),
-            "cross_energy_pair_count": int(metrics.get("cross_energy_pair_count", 0)),
-            "cross_energy_molecule_coverage": round(metrics.get("cross_energy_molecule_coverage", 0.0), 2),
-            "macro_recall_s2m@1": round(metrics.get("macro_recall_s2m@1", 0.0), 2),
-            "macro_mrr_s2m": round(metrics.get("macro_mrr_s2m", 0.0), 4),
-            "intra_molecule_spectrum_cos": round(metrics.get("intra_molecule_spectrum_cos", 0.0), 4),
-            "num_eval_molecules": int(metrics.get("num_eval_molecules", 0)),
-            "num_eval_spectra": int(metrics.get("num_eval_spectra", 0)),
-            "adduct_intra_cos": round(metrics.get("adduct_intra_cos", 0.0), 4),
-            "adduct_inter_cos": round(metrics.get("adduct_inter_cos", 0.0), 4),
-            "adduct_cluster_ratio": round(metrics.get("adduct_cluster_ratio", 0.0), 2),
-            "adduct_knn_acc": round(metrics.get("adduct_knn_acc", 0.0), 2),
-            "fp_align_spearman": round(metrics.get("fp_align_spearman", 0.0), 4),
-            "fp_align_pearson": round(metrics.get("fp_align_pearson", 0.0), 4),
-            "fp_align_mae": round(metrics.get("fp_align_mae", 0.0), 4),
-            "acc_adduct": round(metrics.get("acc_adduct", 0.0), 2),
-            "acc_energy_regime": round(metrics.get("acc_energy_regime", 0.0), 2),
-            "mae_energy_norm": round(metrics.get("mae_energy_norm", 0.0), 4),
-            "mae_exact_mass_da": round(metrics.get("mae_exact_mass_da", 0.0), 2),
-        }
+        row: dict[str, int | float] = {"epoch": epoch, "train_loss": round(train_loss, 6)}
+        row.update({
+            key: round(float(value), 6)
+            for key, value in metrics.items()
+            if isinstance(value, (int, float, np.integer, np.floating))
+        })
+        existing_fields: list[str] | None = None
+        existing_rows: list[dict[str, str]] = []
+        if self.csv_header_written:
+            try:
+                with open(self.csv_file, "r", newline="", encoding="utf-8") as source:
+                    reader = csv.DictReader(source)
+                    existing_fields = reader.fieldnames
+                    if existing_fields:
+                        existing_rows = list(reader)
+            except OSError:
+                existing_fields = None
+            if not existing_fields:
+                self.csv_header_written = False
+        fieldnames = existing_fields or list(row.keys())
+        added_fields = [field for field in row if field not in fieldnames]
+        if existing_fields and added_fields:
+            # Resume old runs without silently dropping newly added metrics.
+            fieldnames = [*existing_fields, *added_fields]
+            with open(self.csv_file, "w", newline="", encoding="utf-8") as f:
+                writer = csv.DictWriter(f, fieldnames=fieldnames)
+                writer.writeheader()
+                writer.writerows(existing_rows)
         with open(self.csv_file, "a", newline="", encoding="utf-8") as f:
-            writer = csv.DictWriter(f, fieldnames=list(row.keys()))
+            writer = csv.DictWriter(f, fieldnames=fieldnames)
             if not self.csv_header_written:
                 writer.writeheader()
                 self.csv_header_written = True
-            writer.writerow(row)
+            writer.writerow({field: row.get(field, "") for field in fieldnames})
 
     def log_encoder_epoch(self, epoch: int, losses: dict[str, float], metrics: dict[str, float]) -> None:
         if not self.is_main:
@@ -1842,7 +2123,7 @@ def main() -> None:
                     f"adduct kNN={val_metrics.get('adduct_knn_acc', 0.0):.2f}%"
                 )
                 logger.info(f"  - 总损失: Train={avg_train_loss:.4f} | Val={val_metrics['val_loss']:.4f}{msm_log}", echo_console=False)
-                logger.info(f"  - [步骤 2 检索] S->M R@1={val_metrics.get('recall_s2m@1', 0.0):.2f}% | R@5={val_metrics.get('recall_s2m@5', 0.0):.2f}% | MRR={val_metrics.get('mrr_s2m', 0.0):.4f} | M->S R@1={val_metrics.get('recall_m2s@1', 0.0):.2f}%", echo_console=False)
+                logger.info(f"  - [步骤 2 检索] S->M R@1={val_metrics.get('recall_s2m@1', 0.0):.2f}% | R@5={val_metrics.get('recall_s2m@5', 0.0):.2f}% | MRR={val_metrics.get('mrr_s2m', 0.0):.4f} | M->谱图组 R@1={val_metrics.get('recall_m2s@1', 0.0):.2f}%", echo_console=False)
                 logger.info(
                     f"  - [同分子能量一致性] 跨能量组余弦={val_metrics.get('cross_energy_pos_cos', 0.0):.4f} | "
                     f"覆盖分子={val_metrics.get('cross_energy_molecule_coverage', 0.0):.2f}% | "

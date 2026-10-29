@@ -64,9 +64,14 @@ CORE_METRIC_COLUMNS = [
     "S->M R@1 (%)",
     "S->M R@5 (%)",
     "S->M MRR",
-    "M->S R@1 (%)",
-    "跨能量 R@1 (%)",
-    "同加合比率",
+    "Macro S->M R@1 (%)",
+    "M->组 R@1 (%)",
+    "M->单谱 R@1 (%)",
+    "跨能量余弦",
+    "同分子谱图余弦",
+    "同分子同加合比率",
+    "加合 kNN (%)",
+    "能量等级平衡准确率 (%)",
     "指纹 Spearman",
     "质量 MAE (Da)",
 ]
@@ -78,9 +83,14 @@ DIM_METRIC_COLUMNS = [
     "S->M R@1 (%)",
     "S->M R@5 (%)",
     "S->M MRR",
-    "M->S R@1 (%)",
-    "跨能量 R@1 (%)",
-    "同加合比率",
+    "Macro S->M R@1 (%)",
+    "M->组 R@1 (%)",
+    "M->单谱 R@1 (%)",
+    "跨能量余弦",
+    "同分子谱图余弦",
+    "同分子同加合比率",
+    "加合 kNN (%)",
+    "能量等级平衡准确率 (%)",
     "指纹 Spearman",
     "质量 MAE (Da)",
 ]
@@ -92,9 +102,14 @@ DEPTH_METRIC_COLUMNS = [
     "S->M R@1 (%)",
     "S->M R@5 (%)",
     "S->M MRR",
-    "M->S R@1 (%)",
-    "跨能量 R@1 (%)",
-    "同加合比率",
+    "Macro S->M R@1 (%)",
+    "M->组 R@1 (%)",
+    "M->单谱 R@1 (%)",
+    "跨能量余弦",
+    "同分子谱图余弦",
+    "同分子同加合比率",
+    "加合 kNN (%)",
+    "能量等级平衡准确率 (%)",
     "指纹 Spearman",
     "质量 MAE (Da)",
 ]
@@ -106,12 +121,265 @@ MOL_DEPTH_METRIC_COLUMNS = [
     "S->M R@1 (%)",
     "S->M R@5 (%)",
     "S->M MRR",
-    "M->S R@1 (%)",
-    "跨能量 R@1 (%)",
-    "同加合比率",
+    "Macro S->M R@1 (%)",
+    "M->组 R@1 (%)",
+    "M->单谱 R@1 (%)",
+    "跨能量余弦",
+    "同分子谱图余弦",
+    "同分子同加合比率",
+    "加合 kNN (%)",
+    "能量等级平衡准确率 (%)",
     "指纹 Spearman",
     "质量 MAE (Da)",
 ]
+
+METRIC_EXPLANATIONS: dict[str, tuple[str, str, str, str, str]] = {
+    # key: (Chinese label, category, unit, preferred direction, meaning/calculation)
+    "val_loss": ("验证加权损失", "损失", "加权损失", "↓", "对验证阶段有有效样本的损失分量取均值后按配置权重求和。eval 模式关闭随机掩码，因此不含 MSM/MMM 掩码重构项；不与训练总损失直接比较。"),
+    "test_loss": ("测试加权损失", "损失", "加权损失", "↓", "对测试阶段有有效样本的损失分量取均值后按配置权重求和。eval 模式关闭随机掩码，因此不含 MSM/MMM 掩码重构项。"),
+    "loss_spec_msm": ("谱图 MSM 损失", "损失", "Smooth L1", "↓", "掩码峰的归一化 m/z 与相对丰度重构误差；正式 eval 不启用随机掩码时计数为 0。"),
+    "loss_mol_mmm": ("分子 MMM 损失", "损失", "交叉熵", "↓", "被掩码 SMILES token 的重构交叉熵；正式 eval 不启用随机掩码时计数为 0。"),
+    "recall_s2m@1": ("谱图→分子 R@1", "检索", "%", "↑", "每张谱图对验证/测试集全部唯一分子打分；目标 InChIKey 排名为第 1 即命中。"),
+    "recall_s2m@5": ("谱图→分子 R@5", "检索", "%", "↑", "每张谱图对全部唯一分子检索；目标分子进入前 5 即命中。"),
+    "recall_s2m@10": ("谱图→分子 R@10", "检索", "%", "↑", "每张谱图对全部唯一分子检索；目标分子进入前 10 即命中。"),
+    "macro_recall_s2m@1": ("分子宏平均 S→M R@1", "检索", "%", "↑", "先对每个分子计算其所有谱图的 R@1，再对分子等权平均，减少谱图多的分子主导结果。"),
+    "macro_recall_s2m@5": ("分子宏平均 S→M R@5", "检索", "%", "↑", "先对每个分子计算其所有谱图的 R@5，再对分子等权平均。"),
+    "macro_recall_s2m@10": ("分子宏平均 S→M R@10", "检索", "%", "↑", "先对每个分子计算其所有谱图的 R@10，再对分子等权平均。"),
+    "mrr_s2m": ("谱图→分子 MRR", "检索", "倒数排名均值", "↑", "对每张谱图取目标分子的倒数排名，再对谱图平均；分子候选唯一。"),
+    "macro_mrr_s2m": ("分子宏平均 S→M MRR", "检索", "倒数排名均值", "↑", "先计算每个分子各谱图的 MRR，再对分子等权平均。"),
+    "recall_m2s@1": ("分子→谱图组 R@1", "检索", "%", "↑", "每个分子向量检索每个分子的多谱图平均表征 z_group；这是与对称训练损失一致的组级反向检索。"),
+    "recall_m2s@5": ("分子→谱图组 R@5", "检索", "%", "↑", "分子向量对所有分子级 z_group 候选检索，目标分子组进入前 5 即命中。"),
+    "recall_m2s@10": ("分子→谱图组 R@10", "检索", "%", "↑", "分子向量对所有分子级 z_group 候选检索，目标分子组进入前 10 即命中。"),
+    "mrr_m2s": ("分子→谱图组 MRR", "检索", "倒数排名均值", "↑", "每个分子检索其对应的平均谱图组表征，取目标组倒数排名并对分子平均。"),
+    "recall_m2s_spectrum@1": ("分子→单张谱图 R@1", "检索", "%", "↑", "每个分子向量对验证/测试集全部单张谱图检索；同一分子的任一谱图排第 1 即命中。"),
+    "recall_m2s_spectrum@5": ("分子→单张谱图 R@5", "检索", "%", "↑", "每个分子向量对全部单张谱图检索；同一分子的任一谱图进入前 5 即命中。"),
+    "recall_m2s_spectrum@10": ("分子→单张谱图 R@10", "检索", "%", "↑", "每个分子向量对全部单张谱图检索；同一分子的任一谱图进入前 10 即命中。"),
+    "mrr_m2s_spectrum": ("分子→单张谱图 MRR", "检索", "倒数排名均值", "↑", "对每个分子取其第一张相关谱图的倒数排名，再对分子平均。"),
+    "retrieval_candidate_molecules": ("检索分子候选数", "样本规模", "个分子", "—", "S→M 和组级 M→S 检索使用的唯一分子候选数量。"),
+    "retrieval_candidate_spectra": ("检索谱图候选数", "样本规模", "张谱图", "—", "单谱 M→S 检索使用的单张谱图候选数量。"),
+    "cross_energy_pos_cos": ("跨能量余弦", "能量一致性", "余弦相似度", "↑", "仅在同一分子内，先按不同有效能量签名求谱图中心，再计算不同能量中心的两两余弦；先分子内平均，再对分子宏平均。"),
+    "cross_energy_pair_count": ("跨能量组对数", "能量一致性", "组对", "—", "所有具有至少两种有效能量的分子中，不同能量组中心的组合数。"),
+    "cross_energy_molecule_coverage": ("跨能量分子覆盖率", "能量一致性", "%", "—", "具有至少两种有效能量签名的分子数，占本次评测全部分子数的比例。"),
+    "same_energy_intra_cos": ("同能量分子内余弦", "能量一致性", "余弦相似度", "↑", "只比较同一分子、同一能量签名下的不同谱图；先按分子等权平均其能量组，再对分子平均。"),
+    "same_energy_pair_count": ("同能量谱图对数", "能量一致性", "谱图对", "—", "同一分子且相同能量签名下的无序谱图对总数，不含谱图自身配对。"),
+    "same_energy_molecule_coverage": ("同能量分子覆盖率", "能量一致性", "%", "—", "至少存在一个同分子、同能量签名且含两张以上谱图组的分子数，占评测分子总数的比例。"),
+    "energy_consistency_abs_gap": ("跨/同能量余弦差绝对值", "能量一致性", "绝对余弦差", "↓", "只对同时具备至少两种有效能量签名、且至少一个能量组含两张谱图的分子计算：该分子跨能量中心平均余弦与同能量谱图平均余弦之差的绝对值，再对这些分子平均。"),
+    "energy_consistency_pair_coverage": ("能量一致性差值覆盖率", "能量一致性", "%", "—", "同时满足跨能量比较和同能量重复谱图比较条件的分子数，占评测分子总数的比例；需结合该覆盖率解释差值。"),
+    "intra_molecule_spectrum_cos": ("分子内谱图余弦（宏平均）", "多谱图一致性", "余弦相似度", "↑", "对每个至少有两张谱图的分子，计算所有不同谱图对的平均余弦，再对分子等权平均；排除自配对。"),
+    "intra_molecule_spectrum_cos_micro": ("分子内谱图余弦（谱图对加权）", "多谱图一致性", "余弦相似度", "↑", "汇总所有同分子不同谱图对的余弦后求平均；谱图较多的分子权重较大。"),
+    "intra_molecule_spectrum_pair_count": ("分子内有效谱图对数", "多谱图一致性", "谱图对", "—", "同一分子内无序的不同谱图对总数，不含自配对。"),
+    "intra_molecule_spectrum_molecule_coverage": ("多谱图分子覆盖率", "多谱图一致性", "%", "↑", "至少有两张评测谱图的分子数，占评测分子总数的比例。"),
+    "mean_spectra_per_molecule": ("每分子平均谱图数", "样本规模", "张/分子", "—", "评测谱图总数除以评测分子总数。"),
+    "adduct_intra_cos": ("同分子同加合余弦", "加合一致性", "余弦相似度", "↑", "仅统计同一分子、相同且非未知加合标签的不同谱图对余弦均值。"),
+    "adduct_inter_cos": ("同分子异加合余弦", "加合一致性", "余弦相似度", "↓", "仅统计同一分子、不同且非未知加合标签的不同谱图对余弦均值。"),
+    "adduct_cluster_ratio": ("同/异加合相似度比", "加合一致性", "比值", "↑", "(同分子同加合余弦 + 1) / (同分子异加合余弦 + 1)，带 1e-6 稳定项；只在正负谱图对都存在时计算。"),
+    "adduct_cluster_gap": ("同/异加合余弦差", "加合一致性", "余弦差", "↑", "同分子同加合余弦减去同分子异加合余弦；只在两类谱图对都存在时计算。"),
+    "adduct_knn_acc": ("同分子加合 kNN 准确率", "加合一致性", "%", "↑", "只对含至少两种已知加合标签的分子，在该分子的谱图内取余弦最近邻多数投票预测加合标签。"),
+    "adduct_intra_pair_count": ("同分子同加合谱图对数", "加合一致性", "谱图对", "—", "满足同一分子、相同已知加合标签的无序谱图对数。"),
+    "adduct_inter_pair_count": ("同分子异加合谱图对数", "加合一致性", "谱图对", "—", "满足同一分子、不同已知加合标签的无序谱图对数。"),
+    "adduct_knn_coverage": ("加合 kNN 覆盖率", "加合一致性", "%", "↑", "参与至少含两种已知加合标签分子内 kNN 评测的谱图数，占已知加合谱图数的比例。"),
+    "adduct_known_coverage": ("已知加合覆盖率", "标签覆盖", "%", "—", "具有非 [UNK] 加合标签的谱图数，占评测谱图总数的比例。"),
+    "acc_adduct": ("加合分类准确率", "辅助预测", "%", "↑", "所有谱图上加合分类正确数除以谱图数，包含 [UNK] 类。"),
+    "balanced_acc_adduct": ("加合分类平衡准确率", "辅助预测", "%", "↑", "先按真实标签类别计算召回率，再对本数据中出现的类别等权平均；包含 [UNK] 类。"),
+    "macro_f1_adduct": ("加合分类 Macro-F1", "辅助预测", "%", "↑", "对真实或预测中出现的加合类别并集分别计算 F1，再等权平均；包含 [UNK] 类。"),
+    "acc_adduct_known": ("已知加合分类准确率", "辅助预测", "%", "↑", "只在非 [UNK] 加合谱图上计算分类准确率。"),
+    "balanced_acc_adduct_known": ("已知加合平衡准确率", "辅助预测", "%", "↑", "只在非 [UNK] 加合谱图上按真实类别召回率宏平均。"),
+    "macro_f1_adduct_known": ("已知加合 Macro-F1", "辅助预测", "%", "↑", "只在真实非 [UNK] 标签的谱图上，对真实或预测中出现的类别并集计算宏平均 F1；错误预测为 [UNK] 会计为漏报。"),
+    "acc_adduct_unknown": ("未知加合识别准确率", "辅助预测", "%", "↑", "只在真实标签为 [UNK] 的谱图中，预测为 [UNK] 的比例。"),
+    "acc_ion_mode": ("离子模式准确率", "辅助预测", "%", "↑", "只在正/负模式有效的谱图上计算准确率，排除未知模式。"),
+    "balanced_acc_ion_mode": ("离子模式平衡准确率", "辅助预测", "%", "↑", "正、负模式召回率的宏平均。"),
+    "macro_f1_ion_mode": ("离子模式 Macro-F1", "辅助预测", "%", "↑", "对真实或预测中出现的正、负模式类别并集计算 F1 并等权平均。"),
+    "ion_mode_valid_coverage": ("离子模式标签覆盖率", "标签覆盖", "%", "—", "具有已知正/负模式标签的谱图数占评测谱图总数的比例。"),
+    "acc_energy_regime": ("能量等级准确率", "辅助预测", "%", "↑", "只在能量有效的谱图上计算低/中/高能等级准确率。"),
+    "balanced_acc_energy_regime": ("能量等级平衡准确率", "辅助预测", "%", "↑", "只在能量有效谱图上，对真实数据中出现的能量等级召回率宏平均。"),
+    "macro_f1_energy_regime": ("能量等级 Macro-F1", "辅助预测", "%", "↑", "只在能量有效谱图上，对真实或预测中出现的低/中/高能等级类别并集计算宏平均 F1。"),
+    "energy_valid_coverage": ("能量标签覆盖率", "标签覆盖", "%", "—", "有有效 eV 或 NCE 标签的谱图数占评测谱图总数的比例。"),
+    "mae_energy_norm": ("归一化能量 MAE", "辅助预测", "归一化单位", "↓", "有效能量谱图上，预测值与真实能量归一化值绝对误差的均值。"),
+    "rmse_energy_norm": ("归一化能量 RMSE", "辅助预测", "归一化单位", "↓", "有效能量谱图上，预测值与真实归一化能量误差平方均值的平方根。"),
+    "mae_energy_ev": ("碰撞能量 eV MAE", "辅助预测", "eV", "↓", "仅对 eV 标签，将归一化预测与真实值按反函数还原为 eV 后计算 MAE。"),
+    "rmse_energy_ev": ("碰撞能量 eV RMSE", "辅助预测", "eV", "↓", "仅对 eV 标签，将归一化预测与真实值还原为 eV，计算误差平方均值的平方根。"),
+    "mae_energy_nce": ("碰撞能量 NCE MAE", "辅助预测", "NCE 百分点", "↓", "仅对 NCE 标签，将归一化预测与真实值按反函数还原为 NCE 后计算 MAE。"),
+    "rmse_energy_nce": ("碰撞能量 NCE RMSE", "辅助预测", "NCE 百分点", "↓", "仅对 NCE 标签，将归一化预测与真实值还原为 NCE，计算误差平方均值的平方根。"),
+    "mae_exact_mass_da": ("精确质量 MAE", "辅助预测", "Da", "↓", "有效母离子精确质量谱图上，预测质量与目标质量的绝对误差均值。"),
+    "rmse_exact_mass_da": ("精确质量 RMSE", "辅助预测", "Da", "↓", "有效母离子精确质量谱图上，质量误差平方均值的平方根。"),
+    "exact_mass_coverage": ("精确质量标签覆盖率", "标签覆盖", "%", "—", "具有有效精确质量目标的谱图数占评测谱图总数的比例。"),
+    "maccs_cosine_sim": ("MACCS 概率余弦", "辅助预测", "余弦相似度", "↑", "sigmoid 后的 166 位 MACCS 预测概率与目标二元指纹之间的逐谱图余弦均值。"),
+    "maccs_micro_f1": ("MACCS Micro-F1", "辅助预测", "%", "↑", "阈值 0.5 后汇总所有谱图和 166 个 bit 的 TP/FP/FN 计算 Micro-F1。"),
+    "maccs_macro_f1": ("MACCS Macro-F1", "辅助预测", "%", "↑", "阈值 0.5 后逐个 MACCS bit 计算 F1，再对 166 位等权平均。"),
+    "maccs_hamming_accuracy": ("MACCS 位准确率", "辅助预测", "%", "↑", "阈值 0.5 后，所有谱图的 166 位预测中正确 bit 的比例。"),
+    "maccs_exact_match": ("MACCS 全指纹准确率", "辅助预测", "%", "↑", "阈值 0.5 后，166 个 bit 全部预测正确的谱图比例。"),
+    "fp_align_pearson": ("指纹对齐 Pearson", "化学对齐", "相关系数", "↑", "非自身分子有向对上，跨模态余弦相似度与 Morgan Tanimoto 相似度的 Pearson 相关。"),
+    "fp_align_spearman": ("指纹对齐 Spearman", "化学对齐", "秩相关系数", "↑", "非自身分子有向对上，跨模态余弦与 Morgan Tanimoto 的 Spearman 相关；并列值使用平均秩。"),
+    "fp_align_mae": ("指纹对齐 MAE", "化学对齐", "相似度绝对误差", "↓", "非自身分子有向对上，跨模态余弦相似度与 Morgan Tanimoto 值的绝对误差均值。"),
+    "fp_align_pairs": ("指纹对齐分子对数", "化学对齐", "有向分子对", "—", "参与 Pearson、Spearman 与 MAE 计算的无自身分子有向对数；超过上限时用固定种子无放回抽样。"),
+    "num_eval_molecules": ("评测分子数", "样本规模", "个分子", "—", "本次完整进入评测的唯一 InChIKey 数量。"),
+    "num_eval_spectra": ("评测谱图数", "样本规模", "张谱图", "—", "本次完整进入评测的谱图数量。"),
+}
+
+
+def metric_explanation(metric_key: str) -> tuple[str, str, str, str, str]:
+    if metric_key in METRIC_EXPLANATIONS:
+        return METRIC_EXPLANATIONS[metric_key]
+    for split in ("val", "test"):
+        prefix = f"{split}_component_"
+        if metric_key.startswith(prefix):
+            component = metric_key[len(prefix):]
+            return (
+                f"{split.upper()} 损失分量：{component}",
+                "损失",
+                "该分量原始单位",
+                "↓",
+                "该分量在有有效标签/样本的评测批次中按 loss_count 加权求均值；掩码重构分量在 eval 模式下不产生有效掩码样本。",
+            )
+    return (metric_key, "其他", "见指标值", "—", "该字段由当前评测版本输出；请结合实验配置与原始 metrics JSON 查看。")
+
+
+def _escape_markdown_cell(value: object) -> str:
+    return str(value).replace("|", "\\|").replace("\n", "<br>")
+
+
+def _format_metric_value(key: str, value: object) -> str:
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError):
+        return str(value)
+    label, _, unit, _, _ = metric_explanation(key)
+    if unit == "%":
+        return f"{numeric:.2f}%"
+    if unit in {"个分子", "张谱图", "组对", "谱图对", "有向分子对"}:
+        return f"{numeric:,.0f}"
+    if key == "mean_spectra_per_molecule":
+        return f"{numeric:.2f}"
+    return f"{numeric:.4f}"
+
+
+def render_all_metric_tables(metric_runs: list[dict[str, object]]) -> str:
+    """Render a complete result matrix plus a metric-by-metric method glossary."""
+    if not metric_runs:
+        return ""
+    metric_maps = [run.get("metrics", {}) for run in metric_runs]
+    metric_keys = {str(key) for metrics in metric_maps if isinstance(metrics, dict) for key, value in metrics.items() if isinstance(value, (int, float))}
+    ordered_keys = sorted(metric_keys, key=lambda key: (metric_explanation(key)[1], metric_explanation(key)[0], key))
+    run_labels = [str(run.get("label", f"Run {index + 1}")) for index, run in enumerate(metric_runs)]
+    table_lines = ["## 全量评测指标结果", "", "数值优先取验证集最佳权重在测试集上的结果；旧实验没有测试结果时使用其保存的验证集结果。", ""]
+    headers = ["指标", "类别 / 单位", *run_labels]
+    table_lines.append("| " + " | ".join(_escape_markdown_cell(header) for header in headers) + " |")
+    table_lines.append("| " + " | ".join(["---"] * len(headers)) + " |")
+    for key in ordered_keys:
+        label, category, unit, _, _ = metric_explanation(key)
+        values = []
+        for metrics in metric_maps:
+            value = metrics.get(key) if isinstance(metrics, dict) else None
+            values.append("—" if value is None else _format_metric_value(key, value))
+        row = [label, f"{category} / {unit}", *values]
+        table_lines.append("| " + " | ".join(_escape_markdown_cell(cell) for cell in row) + " |")
+
+    table_lines.extend(["", "## 指标定义与计算方法", "", "↑ 表示越高越好，↓ 表示越低越好，— 表示样本规模或覆盖信息，不用于单独判断模型优劣。", ""])
+    table_lines.append("| 指标 | 优劣方向 | 含义与计算方法 / 处理口径 |")
+    table_lines.append("| --- | --- | --- |")
+    for key in ordered_keys:
+        label, _, unit, direction, explanation = metric_explanation(key)
+        table_lines.append(
+            "| " + " | ".join(_escape_markdown_cell(cell) for cell in (label, f"{direction} ({unit})", explanation)) + " |"
+        )
+    return "\n".join(table_lines)
+
+
+def load_all_metric_runs(
+    base_dir: str,
+    folders: list[str] | None = None,
+    suffix: str = "",
+    best_only: bool = False,
+) -> list[dict[str, object]]:
+    """Read each experiment's final metric payload for the all-metrics Markdown matrix."""
+    json_paths: list[tuple[str, str]] = []
+    if folders:
+        for folder in folders:
+            target_dir = str(folder)
+            if not os.path.isdir(target_dir):
+                target_dir = os.path.join(base_dir, target_dir)
+            json_path = os.path.join(target_dir, "eval_metrics.json")
+            if os.path.isfile(json_path):
+                json_paths.append((os.path.basename(os.path.normpath(target_dir)), json_path))
+                continue
+            if os.path.isdir(target_dir):
+                for child in os.scandir(target_dir):
+                    child_path = os.path.join(child.path, "eval_metrics.json")
+                    if child.is_dir() and os.path.isfile(child_path):
+                        json_paths.append((child.name, child_path))
+    elif os.path.isdir(base_dir):
+        for entry in os.scandir(base_dir):
+            if not entry.is_dir() or (suffix and suffix not in entry.name):
+                continue
+            direct_path = os.path.join(entry.path, "eval_metrics.json")
+            if os.path.isfile(direct_path):
+                json_paths.append((entry.name, direct_path))
+                continue
+            for child in os.scandir(entry.path):
+                child_path = os.path.join(child.path, "eval_metrics.json")
+                if child.is_dir() and os.path.isfile(child_path):
+                    json_paths.append((child.name, child_path))
+
+    json_paths = list(dict.fromkeys(json_paths))
+    runs: list[dict[str, object]] = []
+    for folder_name, json_path in json_paths:
+        try:
+            with open(json_path, "r", encoding="utf-8") as source:
+                payload = json.load(source)
+        except (OSError, json.JSONDecodeError):
+            continue
+        test_metrics = payload.get("test_metrics")
+        validation_metrics = payload.get("metrics", {})
+        metrics = test_metrics if isinstance(test_metrics, dict) and test_metrics else validation_metrics
+        if not isinstance(metrics, dict) or not metrics:
+            continue
+        source_name = "测试集" if test_metrics else "验证集"
+        experiment_name = str(payload.get("mode_title") or payload.get("experiment_type") or folder_name)
+        # If several runs of one ablation are collapsed, select using the
+        # validation score; test metrics are report-only and never select runs.
+        selection_score = payload.get("best_recall_1")
+        if selection_score is None and isinstance(validation_metrics, dict):
+            selection_score = validation_metrics.get("recall_s2m@1", -1.0)
+        runs.append({
+            "label": f"{experiment_name}（{source_name}，{folder_name}）",
+            "experiment_type": str(payload.get("experiment_type") or folder_name),
+            "score": float(selection_score if selection_score is not None else -1.0),
+            "metrics": metrics,
+        })
+
+    if best_only:
+        best_by_experiment: dict[str, dict[str, object]] = {}
+        for run in runs:
+            key = str(run["experiment_type"])
+            if key not in best_by_experiment or float(run["score"]) > float(best_by_experiment[key]["score"]):
+                best_by_experiment[key] = run
+        runs = list(best_by_experiment.values())
+    return sorted(runs, key=lambda run: str(run["label"]))
+
+
+def append_all_metric_glossary(
+    output_md: str,
+    base_dir: str,
+    folders: list[str] | None = None,
+    suffix: str = "",
+    best_only: bool = False,
+) -> None:
+    """Make specialized ablation reports carry the same complete metric appendix."""
+    metric_runs = load_all_metric_runs(base_dir, folders, suffix, best_only)
+    metric_text = render_all_metric_tables(metric_runs)
+    if not metric_text:
+        return
+    existing = ""
+    try:
+        with open(output_md, "r", encoding="utf-8") as source:
+            existing = source.read()
+    except OSError:
+        pass
+    if "## 全量评测指标结果" in existing:
+        return
+    os.makedirs(os.path.dirname(output_md) or ".", exist_ok=True)
+    with open(output_md, "a", encoding="utf-8") as target:
+        target.write("\n\n" + metric_text + "\n")
 
 
 def display_width(text: str) -> int:
@@ -144,9 +412,14 @@ def format_dataframe(df: pd.DataFrame, columns: list[str]) -> pd.DataFrame:
         "S->M R@1 (%)": "{:.2f}",
         "S->M R@5 (%)": "{:.2f}",
         "S->M MRR": "{:.4f}",
-        "M->S R@1 (%)": "{:.2f}",
-        "跨能量 R@1 (%)": "{:.2f}",
-        "同加合比率": "{:.2f}",
+        "Macro S->M R@1 (%)": "{:.2f}",
+        "M->组 R@1 (%)": "{:.2f}",
+        "M->单谱 R@1 (%)": "{:.2f}",
+        "跨能量余弦": "{:.4f}",
+        "同分子谱图余弦": "{:.4f}",
+        "同分子同加合比率": "{:.3f}",
+        "加合 kNN (%)": "{:.2f}",
+        "能量等级平衡准确率 (%)": "{:.2f}",
         "指纹 Spearman": "{:.4f}",
         "质量 MAE (Da)": "{:.2f}",
     }
@@ -226,16 +499,23 @@ def load_ablation_results(
             spec_layers = int(data.get("spec_layers", 4))
             mol_layers = int(data.get("mol_layers", 4))
 
-            m = data.get("test_metrics", data.get("metrics", {}))
+            test_metrics = data.get("test_metrics")
+            m = test_metrics if isinstance(test_metrics, dict) and test_metrics else data.get("metrics", {})
+            validation_metrics = data.get("metrics", {})
             rows.append({
                 "组合情况 (Model Setup)": SETUP_NAMES.get(mode, f"Exp {mode}"),
                 "Test Loss": m.get("test_loss", m.get("val_loss", 0.0)),
                 "S->M R@1 (%)": m.get("recall_s2m@1", 0.0),
                 "S->M R@5 (%)": m.get("recall_s2m@5", 0.0),
                 "S->M MRR": m.get("mrr_s2m", 0.0),
-                "M->S R@1 (%)": m.get("recall_m2s@1", 0.0),
-                "跨能量 R@1 (%)": m.get("cross_energy_top1", 0.0),
-                "同加合比率": m.get("adduct_cluster_ratio", 0.0),
+                "Macro S->M R@1 (%)": m.get("macro_recall_s2m@1", 0.0),
+                "M->组 R@1 (%)": m.get("recall_m2s@1", 0.0),
+                "M->单谱 R@1 (%)": m.get("recall_m2s_spectrum@1", 0.0),
+                "跨能量余弦": m.get("cross_energy_pos_cos", 0.0),
+                "同分子谱图余弦": m.get("intra_molecule_spectrum_cos", 0.0),
+                "同分子同加合比率": m.get("adduct_cluster_ratio", 0.0),
+                "加合 kNN (%)": m.get("adduct_knn_acc", 0.0),
+                "能量等级平衡准确率 (%)": m.get("balanced_acc_energy_regime", 0.0),
                 "指纹 Spearman": m.get("fp_align_spearman", 0.0),
                 "质量 MAE (Da)": m.get("mae_exact_mass_da", 0.0),
                 "_mode": mode,
@@ -244,6 +524,14 @@ def load_ablation_results(
                 "_dim": hidden_dim,
                 "_spec_layers": spec_layers,
                 "_mol_layers": mol_layers,
+                "_validation_recall_1": float(
+                    data.get("best_recall_1", validation_metrics.get("recall_s2m@1", -1.0))
+                    if isinstance(validation_metrics, dict) else data.get("best_recall_1", -1.0)
+                ),
+                "_validation_loss": float(
+                    validation_metrics.get("val_loss", float("inf"))
+                    if isinstance(validation_metrics, dict) else float("inf")
+                ),
             })
         except Exception:
             continue
@@ -253,7 +541,11 @@ def load_ablation_results(
         mode_order = {1: 0, 2: 1, 3: 2, 4: 3, 5: 4, 6: 5}
         df["_rank"] = df["_mode"].map(lambda x: mode_order.get(x, 99))
         if best_only:
-            df = df.sort_values(by=["S->M R@1 (%)", "Test Loss"], ascending=[False, True]).groupby("_mode", as_index=False).first()
+            df = df.sort_values(
+                by=["_validation_recall_1", "_validation_loss"],
+                ascending=[False, True],
+            ).drop_duplicates("_mode", keep="first")
+        df = df.drop(columns=["_validation_recall_1", "_validation_loss"], errors="ignore")
         df = df.sort_values(by=["_rank", "_folder"]).reset_index(drop=True)
         return df
 
@@ -423,9 +715,14 @@ def load_dim_ablation_results(
                 "S->M R@1 (%)": m.get("recall_s2m@1", 0.0),
                 "S->M R@5 (%)": m.get("recall_s2m@5", 0.0),
                 "S->M MRR": m.get("mrr_s2m", 0.0),
-                "M->S R@1 (%)": m.get("recall_m2s@1", 0.0),
-                "跨能量 R@1 (%)": m.get("cross_energy_top1", 0.0),
-                "同加合比率": m.get("adduct_cluster_ratio", 0.0),
+                "Macro S->M R@1 (%)": m.get("macro_recall_s2m@1", 0.0),
+                "M->组 R@1 (%)": m.get("recall_m2s@1", 0.0),
+                "M->单谱 R@1 (%)": m.get("recall_m2s_spectrum@1", 0.0),
+                "跨能量余弦": m.get("cross_energy_pos_cos", 0.0),
+                "同分子谱图余弦": m.get("intra_molecule_spectrum_cos", 0.0),
+                "同分子同加合比率": m.get("adduct_cluster_ratio", 0.0),
+                "加合 kNN (%)": m.get("adduct_knn_acc", 0.0),
+                "能量等级平衡准确率 (%)": m.get("balanced_acc_energy_regime", 0.0),
                 "指纹 Spearman": m.get("fp_align_spearman", 0.0),
                 "质量 MAE (Da)": m.get("mae_exact_mass_da", 0.0),
                 "_dim": dim,
@@ -543,9 +840,14 @@ def load_mol_depth_ablation_results(
                 "S->M R@1 (%)": m.get("recall_s2m@1", 0.0),
                 "S->M R@5 (%)": m.get("recall_s2m@5", 0.0),
                 "S->M MRR": m.get("mrr_s2m", 0.0),
-                "M->S R@1 (%)": m.get("recall_m2s@1", 0.0),
-                "跨能量 R@1 (%)": m.get("cross_energy_top1", 0.0),
-                "同加合比率": m.get("adduct_cluster_ratio", 0.0),
+                "Macro S->M R@1 (%)": m.get("macro_recall_s2m@1", 0.0),
+                "M->组 R@1 (%)": m.get("recall_m2s@1", 0.0),
+                "M->单谱 R@1 (%)": m.get("recall_m2s_spectrum@1", 0.0),
+                "跨能量余弦": m.get("cross_energy_pos_cos", 0.0),
+                "同分子谱图余弦": m.get("intra_molecule_spectrum_cos", 0.0),
+                "同分子同加合比率": m.get("adduct_cluster_ratio", 0.0),
+                "加合 kNN (%)": m.get("adduct_knn_acc", 0.0),
+                "能量等级平衡准确率 (%)": m.get("balanced_acc_energy_regime", 0.0),
                 "指纹 Spearman": m.get("fp_align_spearman", 0.0),
                 "质量 MAE (Da)": m.get("mae_exact_mass_da", 0.0),
                 "_layers": depth,
@@ -669,9 +971,14 @@ def load_depth_ablation_results(
                 "S->M R@1 (%)": m.get("recall_s2m@1", 0.0),
                 "S->M R@5 (%)": m.get("recall_s2m@5", 0.0),
                 "S->M MRR": m.get("mrr_s2m", 0.0),
-                "M->S R@1 (%)": m.get("recall_m2s@1", 0.0),
-                "跨能量 R@1 (%)": m.get("cross_energy_top1", 0.0),
-                "同加合比率": m.get("adduct_cluster_ratio", 0.0),
+                "Macro S->M R@1 (%)": m.get("macro_recall_s2m@1", 0.0),
+                "M->组 R@1 (%)": m.get("recall_m2s@1", 0.0),
+                "M->单谱 R@1 (%)": m.get("recall_m2s_spectrum@1", 0.0),
+                "跨能量余弦": m.get("cross_energy_pos_cos", 0.0),
+                "同分子谱图余弦": m.get("intra_molecule_spectrum_cos", 0.0),
+                "同分子同加合比率": m.get("adduct_cluster_ratio", 0.0),
+                "加合 kNN (%)": m.get("adduct_knn_acc", 0.0),
+                "能量等级平衡准确率 (%)": m.get("balanced_acc_energy_regime", 0.0),
                 "指纹 Spearman": m.get("fp_align_spearman", 0.0),
                 "质量 MAE (Da)": m.get("mae_exact_mass_da", 0.0),
                 "_layers": num_layers,
@@ -843,6 +1150,16 @@ def generate_combined_markdown_report(
         print("\n" + three_line + "\n")
         sections.append(f"# {table_title}\n\n{table_md}")
 
+    all_metric_runs = load_all_metric_runs(
+        base_dir=base_dir,
+        folders=folders,
+        suffix=suffix,
+        best_only=best_only,
+    )
+    all_metric_text = render_all_metric_tables(all_metric_runs)
+    if all_metric_text:
+        sections.append(all_metric_text)
+
     combined_text = "\n\n".join(sections)
     if output_md and combined_text:
         os.makedirs(os.path.dirname(output_md) or ".", exist_ok=True)
@@ -884,6 +1201,7 @@ def main() -> None:
         )
         out_path = args.output if args.output else os.path.join(args.checkpoint_dir, "dim_ablation_summary.md")
         print_dim_markdown_report(df, out_path)
+        append_all_metric_glossary(out_path, args.checkpoint_dir, args.folders, args.suffix, args.best_only)
     elif args.mol_depth_ablation:
         df = load_mol_depth_ablation_results(
             base_dir=args.checkpoint_dir,
@@ -892,6 +1210,7 @@ def main() -> None:
         )
         out_path = args.output if args.output else os.path.join(args.checkpoint_dir, "mol_depth_ablation_summary.md")
         print_mol_depth_markdown_report(df, out_path)
+        append_all_metric_glossary(out_path, args.checkpoint_dir, args.folders, args.suffix, args.best_only)
     elif args.depth_ablation:
         df = load_depth_ablation_results(
             base_dir=args.checkpoint_dir,
@@ -900,6 +1219,7 @@ def main() -> None:
         )
         out_path = args.output if args.output else os.path.join(args.checkpoint_dir, "depth_ablation_summary.md")
         print_depth_markdown_report(df, out_path)
+        append_all_metric_glossary(out_path, args.checkpoint_dir, args.folders, args.suffix, args.best_only)
     else:
         out_path = args.output if args.output else os.path.join(args.checkpoint_dir, "ablation_summary.md")
         generate_combined_markdown_report(
