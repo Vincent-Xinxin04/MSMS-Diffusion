@@ -14,8 +14,9 @@
 3. loss_cross_cond: 只拉近同一分子不同能量组的谱图表征，不构造跨分子能量负样本；
 4. loss_adduct_supcon: 只拉近同一分子、同一加合状态的谱图表征；
 5. loss_fp_soft: 基于分子化学指纹 Tanimoto 连续相似度的谱-分子几何拓扑软对齐蒸馏损失；
-6. loss_mol_mmm & loss_mol_mass: 分子端原子掩码重构与自身精确质量回归；
-7. 实验物理感知辅助预测头 (加合分类、极性分类、能量等级与数值回归、母离子质量回归、MACCS 重建)。
+6. DDP 下双塔检索与 Tanimoto 对齐使用跨卡唯一分子候选，保留可微分的候选侧梯度；
+7. loss_mol_mmm & loss_mol_mass: 分子端原子掩码重构与自身精确质量回归；
+8. 实验物理感知辅助预测头 (加合分类、极性分类、能量等级与数值回归、母离子质量回归、MACCS 重建)。
 """
 from __future__ import annotations
 
@@ -96,13 +97,47 @@ class GatherLayer(torch.autograd.Function):
 
 def ddp_gather_tensor(x: torch.Tensor) -> torch.Tensor:
     if dist.is_available() and dist.is_initialized() and torch.is_grad_enabled():
+        x = x.contiguous()
         try:
             import torch.distributed.nn as dist_nn
-            out_list = dist_nn.all_gather(x)
-            return torch.cat(out_list, dim=0)
-        except Exception:
+        except ImportError:
             return GatherLayer.apply(x)
+        all_gather = getattr(dist_nn, "all_gather", None)
+        if all_gather is None:
+            return GatherLayer.apply(x)
+        return torch.cat(all_gather(x), dim=0)
     return x
+
+
+def ddp_gather_tensor_no_grad(x: torch.Tensor) -> torch.Tensor:
+    """Gather equal-sized tensors for targets while avoiding collectives in evaluation."""
+    if not (dist.is_available() and dist.is_initialized() and torch.is_grad_enabled()):
+        return x
+    x = x.contiguous()
+    world_size = dist.get_world_size()
+    local_count = torch.tensor([x.shape[0]], dtype=torch.long, device=x.device)
+    counts = [torch.zeros_like(local_count) for _ in range(world_size)]
+    dist.all_gather(counts, local_count)
+    count_values = [int(count.item()) for count in counts]
+    if len(set(count_values)) != 1:
+        raise RuntimeError(f"跨卡 Tanimoto 对齐要求各 rank 分子数一致，当前为 {count_values}。")
+    gathered = [torch.empty_like(x) for _ in range(world_size)]
+    dist.all_gather(gathered, x)
+    return torch.cat(gathered, dim=0)
+
+
+def ddp_candidate_offset(local_count: int, device: torch.device) -> int:
+    """Return this rank's label offset after confirming fixed-size global candidates."""
+    if not (dist.is_available() and dist.is_initialized() and torch.is_grad_enabled()):
+        return 0
+    world_size = dist.get_world_size()
+    local_size = torch.tensor([local_count], dtype=torch.long, device=device)
+    sizes = [torch.zeros_like(local_size) for _ in range(world_size)]
+    dist.all_gather(sizes, local_size)
+    size_values = [int(size.item()) for size in sizes]
+    if len(set(size_values)) != 1:
+        raise RuntimeError(f"跨卡对比学习要求各 rank 分子组数量一致，当前为 {size_values}。")
+    return dist.get_rank() * local_count
 
 
 def symmetric_infonce_loss(
@@ -462,13 +497,18 @@ class PretrainSpectraDualTower(nn.Module):
             else:
                 losses["loss_spec_msm"] = msm["pred_peaks"].sum() * 0.0
 
-        # Spectrum -> unique molecule uses every spectrum as a query. Each
-        # molecule contributes equal weight regardless of its spectrum count.
-        logits_s2m = (z_s @ z_m.T) / temperature
-        s2m_per_spectrum = F.cross_entropy(logits_s2m, group_ids, reduction="none")
+        # Each local spectrum queries the global unique-molecule candidate pool.
+        # Molecule groups have fixed per-rank counts, while spectra are variable
+        # length, so only molecule-level representations are gathered.
+        candidate_offset = ddp_candidate_offset(num_molecules, device)
+        z_m_candidates = ddp_gather_tensor(z_m)
+        z_group_candidates = ddp_gather_tensor(z_group)
+        global_group_ids = group_ids + candidate_offset
+        logits_s2m = (z_s @ z_m_candidates.T) / temperature
+        s2m_per_spectrum = F.cross_entropy(logits_s2m, global_group_ids, reduction="none")
         loss_s2m = _mean_per_molecule(s2m_per_spectrum, group_ids, num_molecules)
-        logits_m2s = (z_m @ z_group.T) / temperature
-        molecule_labels = torch.arange(num_molecules, device=device)
+        logits_m2s = (z_m @ z_group_candidates.T) / temperature
+        molecule_labels = torch.arange(num_molecules, device=device) + candidate_offset
         loss_m2s = F.cross_entropy(logits_m2s, molecule_labels)
         losses["loss_clip"] = 0.5 * (loss_s2m + loss_m2s)
 
@@ -552,10 +592,16 @@ class PretrainSpectraDualTower(nn.Module):
         losses["loss_adduct_supcon"] = torch.stack(adduct_losses).mean() if adduct_losses else z_adduct.sum() * 0.0
 
         if self.use_morgan_aux:
-            tanimoto = compute_tanimoto_matrix(batch["molecule_fp"].to(device))
+            molecule_fp = batch["molecule_fp"].to(device)
+            molecule_fp_candidates = ddp_gather_tensor_no_grad(molecule_fp)
+            tanimoto = compute_tanimoto_matrix(molecule_fp_candidates)
             out["tanimoto_matrix"] = tanimoto
             losses["loss_fp_soft"] = tanimoto_soft_alignment_loss(
-                z_group, z_m, tanimoto_sim=tanimoto, temp_pred=temperature, temp_target=0.1
+                z_group_candidates,
+                z_m_candidates,
+                tanimoto_sim=tanimoto,
+                temp_pred=temperature,
+                temp_target=0.1,
             )
 
         out["losses"] = losses

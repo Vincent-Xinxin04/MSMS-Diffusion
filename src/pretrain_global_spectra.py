@@ -1149,6 +1149,10 @@ def main() -> None:
                 f"共 {len(train_dataset)} 批；每轮随机略过 {train_dataset.distributed_drop_count} 个余数分子组，"
                 "以保证各卡批次数一致。"
             )
+            master_log(
+                f">> DDP 检索候选池：每次更新最多汇集 {molecules_per_batch * world_size} 个唯一分子，"
+                "双塔检索与 Tanimoto 对齐使用跨卡候选。"
+            )
 
     max_epochs = int(cfg.train.max_epochs)
     warmup_epochs = int(cfg.train.warmup_epochs)
@@ -1443,6 +1447,20 @@ def main() -> None:
             avg_component_losses = {
                 key: float(np.mean(values)) for key, values in train_loss_components.items() if values
             }
+            if is_distributed:
+                component_names = sorted(avg_component_losses)
+                reduced_values = torch.tensor(
+                    [avg_train_loss] + [avg_component_losses[name] for name in component_names],
+                    dtype=torch.float64,
+                    device=device,
+                )
+                dist.all_reduce(reduced_values, op=dist.ReduceOp.SUM)
+                reduced_values /= world_size
+                avg_train_loss = float(reduced_values[0].item())
+                avg_component_losses = {
+                    name: float(reduced_values[index + 1].item())
+                    for index, name in enumerate(component_names)
+                }
             avg_component_losses["total_loss"] = avg_train_loss
 
             # 验证集评估在主进程统一计算，防止多卡竞争显存与死锁
