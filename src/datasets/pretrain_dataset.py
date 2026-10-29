@@ -301,7 +301,7 @@ def _process_spectrum_peaks(peaks_raw: Sequence[Any], max_peaks: int) -> tuple[n
 
 
 class MoleculeBatchIterableDataset(IterableDataset):
-    """Stream split JSON as molecule groups and include every spectrum in each group."""
+    """Stream molecule groups, retaining all spectra and optionally sharding by DDP rank."""
 
     def __init__(
         self,
@@ -314,6 +314,8 @@ class MoleculeBatchIterableDataset(IterableDataset):
         seed: int = 42,
         max_records: int | None = None,
         shuffle_buffer_size: int = 128,
+        rank: int = 0,
+        world_size: int = 1,
     ):
         super().__init__()
         self.split_path = split_path
@@ -326,29 +328,55 @@ class MoleculeBatchIterableDataset(IterableDataset):
         self.epoch = 0
         self.max_records = max_records
         self.shuffle_buffer_size = max(1, int(shuffle_buffer_size))
+        self.rank = int(rank)
+        self.world_size = int(world_size)
+        if self.world_size < 1 or not 0 <= self.rank < self.world_size:
+            raise ValueError(f"无效的分布式数据分片参数：rank={self.rank}, world_size={self.world_size}")
+        if self.world_size > 1 and self.num_molecules < self.world_size:
+            raise ValueError(
+                f"训练分子数 {self.num_molecules} 少于 DDP 进程数 {self.world_size}，无法为每个进程分配数据。"
+            )
+        self.molecules_per_rank = self.num_molecules // self.world_size
+        self.distributed_drop_count = self.num_molecules % self.world_size
         self._fingerprint_cache: dict[str, tuple[np.ndarray, np.ndarray]] = {}
 
     def set_epoch(self, epoch: int) -> None:
         self.epoch = int(epoch)
 
     def __len__(self) -> int:
-        return max(1, (self.num_molecules + self.molecules_per_batch - 1) // self.molecules_per_batch)
+        return (self.molecules_per_rank + self.molecules_per_batch - 1) // self.molecules_per_batch
 
-    def _iter_groups(self):
+    def _iter_groups(self, dropped_local_positions: dict[int, int] | None = None):
         from data_processing.prepare_nist20 import iter_json_object
 
         seen_spectra = 0
+        valid_molecule_index = 0
+        dropped_local_positions = dropped_local_positions or {}
         for inchikey, molecule in iter_json_object(Path(self.split_path)):
-            structure = self.molecule_dict.get(inchikey)
-            if structure is None or not structure.get("smiles"):
-                continue
             spectra = molecule.get("spectra") or []
             if self.max_records is not None:
                 remaining = int(self.max_records) - seen_spectra
                 if remaining <= 0:
                     break
                 spectra = spectra[:remaining]
+            seen_spectra += len(spectra)
             if not spectra:
+                continue
+
+            structure = self.molecule_dict.get(inchikey)
+            if structure is None or not structure.get("smiles"):
+                continue
+
+            current_molecule_index = valid_molecule_index
+            valid_molecule_index += 1
+            assigned_rank = current_molecule_index % self.world_size
+            local_position = current_molecule_index // self.world_size
+            if (
+                assigned_rank in dropped_local_positions
+                and dropped_local_positions[assigned_rank] == local_position
+            ):
+                continue
+            if assigned_rank != self.rank:
                 continue
 
             exact_mass = float(structure.get("exact_mass", 0.0) or 0.0)
@@ -362,8 +390,6 @@ class MoleculeBatchIterableDataset(IterableDataset):
                 if condition.exact_mass <= 0.0:
                     condition.exact_mass = exact_mass
                 prepared_spectra.append({"S": S, "peak_mask": mask, "condition": condition})
-            seen_spectra += len(spectra)
-
             if inchikey not in self._fingerprint_cache:
                 fp, maccs = compute_molecular_fingerprints(str(structure["smiles"]))
                 self._fingerprint_cache[inchikey] = (fp.astype(np.uint8), maccs.astype(np.uint8))
@@ -377,8 +403,14 @@ class MoleculeBatchIterableDataset(IterableDataset):
                 "maccs_fp": maccs,
             }
 
-    def _shuffled_groups(self):
-        groups = iter(self._iter_groups())
+        if valid_molecule_index != self.num_molecules:
+            raise RuntimeError(
+                f"数据分片计数与索引统计不一致：预期 {self.num_molecules} 个有效分子，"
+                f"实际读取到 {valid_molecule_index} 个；请检查 max_records 与结构映射。"
+            )
+
+    def _shuffled_groups(self, dropped_local_positions: dict[int, int] | None = None):
+        groups = iter(self._iter_groups(dropped_local_positions))
         if not self.shuffle:
             yield from groups
             return
@@ -399,7 +431,16 @@ class MoleculeBatchIterableDataset(IterableDataset):
 
     def __iter__(self):
         batch: list[dict[str, Any]] = []
-        for group in self._shuffled_groups():
+        dropped_local_positions: dict[int, int] = {}
+        if self.distributed_drop_count:
+            rng = random.Random(self.seed + self.epoch)
+            extra_rank_count = self.distributed_drop_count
+            extra_rank_size = self.molecules_per_rank + 1
+            dropped_local_positions = {
+                rank: rng.randrange(extra_rank_size)
+                for rank in range(extra_rank_count)
+            }
+        for group in self._shuffled_groups(dropped_local_positions):
             batch.append(group)
             if len(batch) >= self.molecules_per_batch:
                 yield pretrain_collate_molecule_groups(batch)

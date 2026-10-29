@@ -1121,6 +1121,8 @@ def main() -> None:
         seed=int(cfg.data.seed),
         max_records=max_records,
         shuffle_buffer_size=int(cfg.data.get("shuffle_buffer_size", 128)),
+        rank=rank if is_distributed else 0,
+        world_size=world_size if is_distributed else 1,
     )
     val_dataset = MoleculeBatchIterableDataset(
         split_path=val_split_path,
@@ -1132,6 +1134,8 @@ def main() -> None:
         seed=int(cfg.data.seed),
         max_records=val_max_records,
         shuffle_buffer_size=1,
+        rank=0,
+        world_size=1,
     )
     if is_main_process:
         master_log(
@@ -1139,6 +1143,12 @@ def main() -> None:
             f"validation {split_stats['validation']['valid_molecules']}/{split_stats['validation']['valid_spectra']}；"
             f"每批 {molecules_per_batch} 个分子组，组内所有谱图同时训练。"
         )
+        if is_distributed:
+            master_log(
+                f">> DDP 分子分片：每卡每轮 {train_dataset.molecules_per_rank} 个分子组，"
+                f"共 {len(train_dataset)} 批；每轮随机略过 {train_dataset.distributed_drop_count} 个余数分子组，"
+                "以保证各卡批次数一致。"
+            )
 
     max_epochs = int(cfg.train.max_epochs)
     warmup_epochs = int(cfg.train.warmup_epochs)
