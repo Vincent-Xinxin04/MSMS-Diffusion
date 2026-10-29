@@ -257,13 +257,30 @@ def _group_mean_normalized(
     return F.normalize(means, p=2, dim=-1), counts.squeeze(-1)
 
 
-def _mean_per_molecule(values: torch.Tensor, group_ids: torch.Tensor, num_groups: int) -> torch.Tensor:
+def _per_molecule_means(values: torch.Tensor, group_ids: torch.Tensor, num_groups: int) -> torch.Tensor:
     sums = values.new_zeros(num_groups)
     counts = values.new_zeros(num_groups)
     sums.index_add_(0, group_ids, values)
     counts.index_add_(0, group_ids, values.new_ones(values.shape))
     valid = counts > 0
-    return (sums[valid] / counts[valid]).mean() if valid.any() else values.sum() * 0.0
+    return sums[valid] / counts[valid]
+
+
+def _record_loss(
+    losses: dict[str, torch.Tensor],
+    loss_sums: dict[str, torch.Tensor],
+    loss_counts: dict[str, torch.Tensor],
+    name: str,
+    loss_sum: torch.Tensor,
+    count: int | torch.Tensor,
+) -> None:
+    """Store a local mean plus its numerator/count for exact DDP weighting."""
+    loss_sum = loss_sum.reshape(())
+    count_tensor = torch.as_tensor(count, dtype=torch.int64, device=loss_sum.device).reshape(())
+    denominator = count_tensor.to(dtype=torch.float32).clamp_min(1.0)
+    losses[name] = torch.where(count_tensor > 0, loss_sum / denominator, loss_sum * 0.0)
+    loss_sums[name] = loss_sum
+    loss_counts[name] = count_tensor
 
 
 # =============================================================================
@@ -435,6 +452,8 @@ class PretrainSpectraDualTower(nn.Module):
     ) -> dict[str, Any]:
         """Train all spectra of each molecule together; molecule ids define positives."""
         device = next(self.parameters()).device
+        # Legacy key S1 carries the complete flattened multi-spectrum batch;
+        # no paired S1/S2 sampling is used by the active grouped trainer.
         spectra = batch["S1"]
         peak_mask = batch["peak_mask1"]
         conditions = batch["conditions1"]
@@ -488,14 +507,19 @@ class PretrainSpectraDualTower(nn.Module):
             return out
 
         losses: dict[str, torch.Tensor] = {}
+        loss_sums: dict[str, torch.Tensor] = {}
+        loss_counts: dict[str, torch.Tensor] = {}
         if msm is not None and msm.get("mask_indices") is not None:
             mask_indices = msm["mask_indices"]
-            if mask_indices.any():
-                losses["loss_spec_msm"] = F.smooth_l1_loss(
-                    msm["pred_peaks"][mask_indices], msm["target_peaks"][mask_indices]
-                )
-            else:
-                losses["loss_spec_msm"] = msm["pred_peaks"].sum() * 0.0
+            msm_values = F.smooth_l1_loss(
+                msm["pred_peaks"][mask_indices],
+                msm["target_peaks"][mask_indices],
+                reduction="sum",
+            )
+            _record_loss(
+                losses, loss_sums, loss_counts, "loss_spec_msm",
+                msm_values, msm["pred_peaks"][mask_indices].numel(),
+            )
 
         # Each local spectrum queries the global unique-molecule candidate pool.
         # Molecule groups have fixed per-rank counts, while spectra are variable
@@ -506,105 +530,155 @@ class PretrainSpectraDualTower(nn.Module):
         global_group_ids = group_ids + candidate_offset
         logits_s2m = (z_s @ z_m_candidates.T) / temperature
         s2m_per_spectrum = F.cross_entropy(logits_s2m, global_group_ids, reduction="none")
-        loss_s2m = _mean_per_molecule(s2m_per_spectrum, group_ids, num_molecules)
+        s2m_per_molecule = _per_molecule_means(s2m_per_spectrum, group_ids, num_molecules)
         logits_m2s = (z_m @ z_group_candidates.T) / temperature
         molecule_labels = torch.arange(num_molecules, device=device) + candidate_offset
-        loss_m2s = F.cross_entropy(logits_m2s, molecule_labels)
-        losses["loss_clip"] = 0.5 * (loss_s2m + loss_m2s)
+        loss_m2s_per_molecule = F.cross_entropy(logits_m2s, molecule_labels, reduction="none")
+        clip_sum = 0.5 * (s2m_per_molecule.sum() + loss_m2s_per_molecule.sum())
+        _record_loss(losses, loss_sums, loss_counts, "loss_clip", clip_sum, num_molecules)
 
         # Physical labels are learned from every spectrum. Unknown energy is
         # explicitly masked and never treated as a fabricated 25 eV target.
         adduct_target = conditions["adduct_id"]
-        losses["loss_adduct"] = F.cross_entropy(pred_adduct, adduct_target)
+        _record_loss(
+            losses, loss_sums, loss_counts, "loss_adduct",
+            F.cross_entropy(pred_adduct, adduct_target, reduction="sum"), adduct_target.numel(),
+        )
         mode_target = conditions["ion_mode"]
         valid_mode = mode_target < 2
-        losses["loss_mode"] = (
-            F.cross_entropy(pred_mode[valid_mode], mode_target[valid_mode])
-            if valid_mode.any() else pred_mode.sum() * 0.0
+        _record_loss(
+            losses, loss_sums, loss_counts, "loss_mode",
+            F.cross_entropy(pred_mode[valid_mode], mode_target[valid_mode], reduction="sum"),
+            valid_mode.sum(),
         )
         valid_energy = conditions.get("energy_valid", conditions["energy_flag"] != 2).bool()
-        if valid_energy.any():
-            losses["loss_energy_regime"] = F.cross_entropy(
-                pred_energy_regime[valid_energy], conditions["energy_regime"][valid_energy]
-            )
-            losses["loss_energy_val"] = F.smooth_l1_loss(
-                pred_energy_val[valid_energy], conditions["energy_norm"][valid_energy]
-            )
-        else:
-            losses["loss_energy_regime"] = pred_energy_regime.sum() * 0.0
-            losses["loss_energy_val"] = pred_energy_val.sum() * 0.0
+        _record_loss(
+            losses, loss_sums, loss_counts, "loss_energy_regime",
+            F.cross_entropy(
+                pred_energy_regime[valid_energy], conditions["energy_regime"][valid_energy], reduction="sum"
+            ),
+            valid_energy.sum(),
+        )
+        _record_loss(
+            losses, loss_sums, loss_counts, "loss_energy_val",
+            F.smooth_l1_loss(
+                pred_energy_val[valid_energy], conditions["energy_norm"][valid_energy], reduction="sum"
+            ),
+            valid_energy.sum(),
+        )
 
         # Per-spectrum mass and MACCS labels; molecule fingerprints are indexed
         # by the unique molecule group rather than duplicated candidates.
         target_mass_spectrum = conditions["exact_mass"] / 1000.0
         valid_mass = target_mass_spectrum > 0
-        losses["loss_mass"] = (
-            F.smooth_l1_loss(pred_exact_mass[valid_mass], target_mass_spectrum[valid_mass])
-            if valid_mass.any() else pred_exact_mass.sum() * 0.0
+        _record_loss(
+            losses, loss_sums, loss_counts, "loss_mass",
+            F.smooth_l1_loss(
+                pred_exact_mass[valid_mass], target_mass_spectrum[valid_mass], reduction="sum"
+            ),
+            valid_mass.sum(),
         )
         target_maccs = batch["maccs_fp"].to(device)[group_ids]
-        losses["loss_maccs"] = F.binary_cross_entropy_with_logits(pred_maccs, target_maccs.float())
+        _record_loss(
+            losses, loss_sums, loss_counts, "loss_maccs",
+            F.binary_cross_entropy_with_logits(pred_maccs, target_maccs.float(), reduction="sum"),
+            pred_maccs.numel(),
+        )
 
         if mol_out is not None:
             mask_indices = mol_out.get("mask_indices")
             if mol_out.get("pred_tokens") is not None:
-                if mask_indices is not None and mask_indices.any():
-                    losses["loss_mol_mmm"] = F.cross_entropy(
-                        mol_out["pred_tokens"][mask_indices], mol_out["target_tokens"][mask_indices]
+                if mask_indices is not None:
+                    _record_loss(
+                        losses, loss_sums, loss_counts, "loss_mol_mmm",
+                        F.cross_entropy(
+                            mol_out["pred_tokens"][mask_indices],
+                            mol_out["target_tokens"][mask_indices],
+                            reduction="sum",
+                        ),
+                        mask_indices.sum(),
                     )
                 else:
-                    losses["loss_mol_mmm"] = mol_out["pred_tokens"].sum() * 0.0
+                    _record_loss(losses, loss_sums, loss_counts, "loss_mol_mmm", mol_out["pred_tokens"].sum() * 0.0, 0)
             molecule_mass = batch["molecule_mass"].to(device) / 1000.0
             valid_molecule_mass = molecule_mass > 0
-            losses["loss_mol_mass"] = (
-                F.smooth_l1_loss(mol_out["pred_mass"][valid_molecule_mass], molecule_mass[valid_molecule_mass])
-                if valid_molecule_mass.any() else mol_out["pred_mass"].sum() * 0.0
+            _record_loss(
+                losses, loss_sums, loss_counts, "loss_mol_mass",
+                F.smooth_l1_loss(
+                    mol_out["pred_mass"][valid_molecule_mass],
+                    molecule_mass[valid_molecule_mass],
+                    reduction="sum",
+                ),
+                valid_molecule_mass.sum(),
             )
 
         # Energy consistency is computed only between distinct energy strata
         # belonging to the same InChIKey. No cross-molecule spectrum pairs enter.
         energy_signatures = batch.get("energy_signatures", ["unknown"] * len(group_ids))
-        energy_valid_cpu = valid_energy.detach().cpu().tolist()
+        condition_metadata_cpu = torch.stack(
+            (group_ids, valid_energy.to(dtype=torch.long), adduct_target), dim=1
+        ).detach().cpu().tolist()
+        molecule_spectrum_indices: list[list[int]] = [[] for _ in range(num_molecules)]
+        molecule_energy_indices: list[dict[str, list[int]]] = [dict() for _ in range(num_molecules)]
+        molecule_adduct_counts: list[dict[int, int]] = [dict() for _ in range(num_molecules)]
+        for spectrum_id, (molecule_id, energy_is_valid, adduct_id) in enumerate(condition_metadata_cpu):
+            molecule_spectrum_indices[molecule_id].append(spectrum_id)
+            if energy_is_valid:
+                signature = str(energy_signatures[spectrum_id])
+                molecule_energy_indices[molecule_id].setdefault(signature, []).append(spectrum_id)
+            if adduct_id != UNK_ADDUCT_ID:
+                counts = molecule_adduct_counts[molecule_id]
+                counts[adduct_id] = counts.get(adduct_id, 0) + 1
+
         energy_losses: list[torch.Tensor] = []
         adduct_losses: list[torch.Tensor] = []
         for molecule_id in range(num_molecules):
-            spectrum_indices = (group_ids == molecule_id).nonzero(as_tuple=False).flatten()
-            by_energy: dict[str, list[int]] = {}
-            for spectrum_id in spectrum_indices.detach().cpu().tolist():
-                if energy_valid_cpu[spectrum_id]:
-                    signature = str(energy_signatures[spectrum_id])
-                    by_energy.setdefault(signature, []).append(spectrum_id)
+            spectrum_indices = torch.as_tensor(molecule_spectrum_indices[molecule_id], dtype=torch.long, device=device)
+            by_energy = molecule_energy_indices[molecule_id]
             if len(by_energy) > 1:
-                energy_centroids = [F.normalize(z_s[ids].mean(dim=0), dim=0) for ids in by_energy.values()]
+                energy_centroids = [
+                    F.normalize(z_s[torch.as_tensor(ids, dtype=torch.long, device=device)].mean(dim=0), dim=0)
+                    for ids in by_energy.values()
+                ]
                 centroids = torch.stack(energy_centroids)
                 pair_mask = torch.triu(torch.ones_like(centroids @ centroids.T, dtype=torch.bool), diagonal=1)
                 energy_losses.append((1.0 - (centroids @ centroids.T)[pair_mask]).mean())
 
-            molecule_adduct = adduct_target[spectrum_indices]
-            molecule_z_adduct = z_adduct[spectrum_indices]
-            valid_adduct = molecule_adduct != UNK_ADDUCT_ID
-            same_adduct = (molecule_adduct[:, None] == molecule_adduct[None, :]) & valid_adduct[:, None] & valid_adduct[None, :]
-            same_adduct &= ~torch.eye(len(spectrum_indices), dtype=torch.bool, device=device)
-            if same_adduct.any():
+            adduct_pair_count = sum(count * (count - 1) for count in molecule_adduct_counts[molecule_id].values())
+            if adduct_pair_count > 0:
+                molecule_adduct = adduct_target[spectrum_indices]
+                molecule_z_adduct = z_adduct[spectrum_indices]
+                valid_adduct = molecule_adduct != UNK_ADDUCT_ID
+                same_adduct = (molecule_adduct[:, None] == molecule_adduct[None, :]) & valid_adduct[:, None] & valid_adduct[None, :]
+                same_adduct &= ~torch.eye(len(spectrum_indices), dtype=torch.bool, device=device)
                 adduct_losses.append((1.0 - (molecule_z_adduct @ molecule_z_adduct.T)[same_adduct]).mean())
 
-        losses["loss_cross_cond"] = torch.stack(energy_losses).mean() if energy_losses else z_s.sum() * 0.0
-        losses["loss_adduct_supcon"] = torch.stack(adduct_losses).mean() if adduct_losses else z_adduct.sum() * 0.0
+        energy_loss_sum = torch.stack(energy_losses).sum() if energy_losses else z_s.sum() * 0.0
+        adduct_loss_sum = torch.stack(adduct_losses).sum() if adduct_losses else z_adduct.sum() * 0.0
+        _record_loss(losses, loss_sums, loss_counts, "loss_cross_cond", energy_loss_sum, len(energy_losses))
+        _record_loss(losses, loss_sums, loss_counts, "loss_adduct_supcon", adduct_loss_sum, len(adduct_losses))
 
         if self.use_morgan_aux:
             molecule_fp = batch["molecule_fp"].to(device)
             molecule_fp_candidates = ddp_gather_tensor_no_grad(molecule_fp)
             tanimoto = compute_tanimoto_matrix(molecule_fp_candidates)
             out["tanimoto_matrix"] = tanimoto
-            losses["loss_fp_soft"] = tanimoto_soft_alignment_loss(
+            fp_soft_loss = tanimoto_soft_alignment_loss(
                 z_group_candidates,
                 z_m_candidates,
                 tanimoto_sim=tanimoto,
                 temp_pred=temperature,
                 temp_target=0.1,
             )
+            candidate_count = int(z_m_candidates.shape[0])
+            _record_loss(
+                losses, loss_sums, loss_counts, "loss_fp_soft",
+                fp_soft_loss * candidate_count, candidate_count,
+            )
 
         out["losses"] = losses
+        out["loss_sums"] = loss_sums
+        out["loss_counts"] = loss_counts
         return out
 
     def forward(

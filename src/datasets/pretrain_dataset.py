@@ -38,12 +38,13 @@ def compute_molecular_fingerprints(smiles: str) -> tuple[np.ndarray, np.ndarray]
     :return: (fp_combined: (2214,), maccs: (166,))
     """
     if not HAS_RDKIT:
-        # 若无 RDKit 则返回全零
-        return np.zeros(2048 + 166, dtype=np.float32), np.zeros(166, dtype=np.float32)
+        raise RuntimeError("计算分子指纹需要 RDKit；请安装项目依赖后重新运行。")
+    if not isinstance(smiles, str) or not smiles.strip():
+        raise ValueError("无法为缺失或非字符串 SMILES 计算分子指纹。")
 
     mol = Chem.MolFromSmiles(smiles)
     if mol is None:
-        return np.zeros(2048 + 166, dtype=np.float32), np.zeros(166, dtype=np.float32)
+        raise ValueError(f"RDKit 无法解析 SMILES，拒绝生成全零指纹：{smiles!r}")
 
     # 1. Morgan ECFP4 (半径 2, 2048 位)
     ecfp = AllChem.GetMorganFingerprintAsBitVect(mol, 2, nBits=2048)
@@ -60,6 +61,35 @@ def compute_molecular_fingerprints(smiles: str) -> tuple[np.ndarray, np.ndarray]
 
     combined = np.concatenate([ecfp_arr, maccs_arr], axis=0)
     return combined, maccs_arr
+
+
+def _balance_molecule_indices_by_spectra(
+    spectrum_counts: Sequence[int], world_size: int
+) -> list[tuple[int, int]]:
+    """Assign equal molecule counts per rank while balancing total spectra."""
+    molecule_count = len(spectrum_counts)
+    if world_size < 1 or molecule_count < world_size:
+        raise ValueError("按谱图数平衡分片要求 molecule_count >= world_size >= 1。")
+
+    base_count, remainder = divmod(molecule_count, world_size)
+    capacities = [base_count + int(rank < remainder) for rank in range(world_size)]
+    assigned_indices: list[list[int]] = [[] for _ in range(world_size)]
+    assigned_spectra = [0] * world_size
+    # Longest-processing-time-first reduces stragglers; index stabilizes ties.
+    ordered_indices = sorted(range(molecule_count), key=lambda index: (-int(spectrum_counts[index]), index))
+    for molecule_index in ordered_indices:
+        candidates = [rank for rank in range(world_size) if len(assigned_indices[rank]) < capacities[rank]]
+        rank = min(candidates, key=lambda item: (assigned_spectra[item], len(assigned_indices[item]), item))
+        assigned_indices[rank].append(molecule_index)
+        assigned_spectra[rank] += int(spectrum_counts[molecule_index])
+
+    assignments: list[tuple[int, int] | None] = [None] * molecule_count
+    for rank, indices in enumerate(assigned_indices):
+        for local_position, molecule_index in enumerate(indices):
+            assignments[molecule_index] = (rank, local_position)
+    if any(assignment is None for assignment in assignments):
+        raise RuntimeError("分子谱图负载平衡分片未能分配全部分子。")
+    return [assignment for assignment in assignments if assignment is not None]
 
 
 class PretrainSpectraDataset(Dataset):
@@ -339,6 +369,36 @@ class MoleculeBatchIterableDataset(IterableDataset):
         self.molecules_per_rank = self.num_molecules // self.world_size
         self.distributed_drop_count = self.num_molecules % self.world_size
         self._fingerprint_cache: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+        self._rank_assignment = self._build_rank_assignment() if self.world_size > 1 else None
+
+    def _build_rank_assignment(self) -> list[tuple[int, int]]:
+        """Pre-count valid groups once, then balance rank loads by spectrum count."""
+        from data_processing.prepare_nist20 import iter_json_object
+
+        spectrum_counts: list[int] = []
+        seen_spectra = 0
+        for inchikey, molecule in iter_json_object(Path(self.split_path)):
+            spectra = molecule.get("spectra") or []
+            if self.max_records is not None:
+                remaining = int(self.max_records) - seen_spectra
+                if remaining <= 0:
+                    break
+                spectra = spectra[:remaining]
+            seen_spectra += len(spectra)
+            structure = self.molecule_dict.get(inchikey)
+            if spectra and structure is not None and structure.get("smiles"):
+                spectrum_counts.append(len(spectra))
+
+        if len(spectrum_counts) != self.num_molecules:
+            raise RuntimeError(
+                f"分布式分片预统计与结构索引不一致：预期 {self.num_molecules} 个有效分子，"
+                f"实际读取 {len(spectrum_counts)} 个。"
+            )
+        assignments = _balance_molecule_indices_by_spectra(spectrum_counts, self.world_size)
+        self.rank_spectrum_counts = [0] * self.world_size
+        for (assigned_rank, _), count in zip(assignments, spectrum_counts):
+            self.rank_spectrum_counts[assigned_rank] += int(count)
+        return assignments
 
     def set_epoch(self, epoch: int) -> None:
         self.epoch = int(epoch)
@@ -369,8 +429,11 @@ class MoleculeBatchIterableDataset(IterableDataset):
 
             current_molecule_index = valid_molecule_index
             valid_molecule_index += 1
-            assigned_rank = current_molecule_index % self.world_size
-            local_position = current_molecule_index // self.world_size
+            if self._rank_assignment is None:
+                assigned_rank = current_molecule_index % self.world_size
+                local_position = current_molecule_index // self.world_size
+            else:
+                assigned_rank, local_position = self._rank_assignment[current_molecule_index]
             if (
                 assigned_rank in dropped_local_positions
                 and dropped_local_positions[assigned_rank] == local_position
@@ -457,6 +520,8 @@ def pretrain_collate_molecule_groups(groups: list[dict[str, Any]]) -> dict[str, 
         dtype=torch.long,
     )
     conditions = [spectrum["condition"] for spectrum in spectra]
+    # S1 is a legacy batch key: it contains every spectrum from these molecule
+    # groups. This active grouped path does not construct paired S1/S2 views.
     return {
         "S1": torch.from_numpy(np.stack([spectrum["S"] for spectrum in spectra])),
         "peak_mask1": torch.from_numpy(np.stack([spectrum["peak_mask"] for spectrum in spectra])),
@@ -669,6 +734,21 @@ def load_split_molecule_index(
         split_stats[split_name] = {"molecules": molecules, "spectra": spectra_count}
         split_key_spectrum_counts[split_name] = key_spectrum_counts
 
+    split_key_sets = {
+        name: set(key_counts)
+        for name, key_counts in split_key_spectrum_counts.items()
+    }
+    split_names = list(split_key_sets)
+    for left_index, left_name in enumerate(split_names):
+        for right_name in split_names[left_index + 1:]:
+            overlap = split_key_sets[left_name].intersection(split_key_sets[right_name])
+            if overlap:
+                examples = sorted(overlap)[:5]
+                raise ValueError(
+                    f"分子级数据划分存在 InChIKey 交叉：{left_name}/{right_name}，"
+                    f"共 {len(overlap)} 个；示例={examples}。请先修复 split，避免数据泄漏。"
+                )
+
     if not os.path.isfile(sdf_path):
         raise FileNotFoundError(f"找不到用于恢复 SMILES 的 NIST SDF：{sdf_path}")
     smiles_map, invalid_reasons = recover_target_smiles(
@@ -681,36 +761,49 @@ def load_split_molecule_index(
         raise RuntimeError("训练分子 Transformer 需要 RDKit 以从 NIST SDF 恢复分子结构。") from exc
 
     molecule_dict: dict[str, dict[str, Any]] = {}
+    invalid_smiles_keys: set[str] = set()
     for inchikey, smiles in smiles_map.items():
+        if not isinstance(smiles, str) or not smiles.strip():
+            invalid_smiles_keys.add(inchikey)
+            continue
         molecule = Chem.MolFromSmiles(smiles)
         if molecule is None:
+            invalid_smiles_keys.add(inchikey)
             continue
         molecule_dict[inchikey] = {
             "inchikey": inchikey,
-            "smiles": smiles,
+            "smiles": Chem.MolToSmiles(molecule, canonical=True),
             "exact_mass": float(Descriptors.ExactMolWt(molecule)),
             "structure_source": "NIST20 SDF",
         }
 
     for split_name, split_path in split_paths.items():
         valid_keys = set(split_key_spectrum_counts[split_name]).intersection(molecule_dict)
+        invalid_keys = set(split_key_spectrum_counts[split_name]).intersection(invalid_smiles_keys)
         valid_molecules = len(valid_keys)
         valid_spectra = sum(split_key_spectrum_counts[split_name][key] for key in valid_keys)
         split_stats[split_name]["valid_molecules"] = valid_molecules
         split_stats[split_name]["valid_spectra"] = valid_spectra
+        split_stats[split_name]["invalid_smiles"] = len(invalid_keys)
         split_stats[split_name]["missing_structures"] = (
-            split_stats[split_name]["molecules"] - valid_molecules
+            split_stats[split_name]["molecules"] - valid_molecules - len(invalid_keys)
         )
 
     missing_count = len(wanted_keys.difference(molecule_dict))
     if missing_count:
         examples = list(sorted(wanted_keys.difference(molecule_dict)))[:5]
         print(
-            f"警告：{missing_count} 个 train/validation 分子无法从 SDF 恢复结构，将跳过；示例={examples}",
+            f"警告：{missing_count} 个划分分子无法从 SDF 恢复有效结构，将跳过；示例={examples}",
             flush=True,
         )
     if invalid_reasons:
         print(f"SDF 结构恢复未通过校验的分子数：{len(invalid_reasons)}", flush=True)
+    if invalid_smiles_keys:
+        examples = sorted(invalid_smiles_keys)[:5]
+        print(
+            f"RDKit 无法解析 {len(invalid_smiles_keys)} 个恢复出的 SMILES；这些分子已排除。示例={examples}",
+            flush=True,
+        )
     return molecule_dict, split_stats
 
 

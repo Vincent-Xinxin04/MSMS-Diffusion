@@ -5,6 +5,7 @@ data:
   split_dir: "data/Processed data/NIST20_json_split_seed42"
   train_file: "train.json"
   validation_file: "validation.json"
+  test_file: "test.json"
   sdf_file: "data/Raw data/NIST20 Data/hr_msms_nist.SDF"
   max_records: null      # 调试时可限制训练谱图数；默认使用 train.json 全量
   max_val_records: null  # 验证集谱图限制；默认使用 validation.json 全量
@@ -24,7 +25,7 @@ model:
 
 train:
   batch_size: 64         # 旧配置兼容项；新训练按 molecules_per_batch 组织分子组
-  molecules_per_batch: 8  # 每批分子数；批内每个分子的全部谱图都会参与训练
+  molecules_per_batch: 32 # A800 80G 每卡起始打包 32 个分子组；组内所有谱图同时训练，显存不足可用 --batch-size 下调
   use_adduct_sampler: false # 多谱图分子组采样不再按单张谱图加合状态重采样
   samples_per_adduct: 4  # 旧配置兼容项
   lr: 5.0e-4             # 初始峰值学习率 (升温后最高学习率，提供充分更新动能)

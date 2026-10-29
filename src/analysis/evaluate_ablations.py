@@ -60,7 +60,7 @@ SPEC_DEPTH_SETUP_NAMES = {
 
 CORE_METRIC_COLUMNS = [
     "组合情况 (Model Setup)",
-    "Val Loss",
+    "Test Loss",
     "S->M R@1 (%)",
     "S->M R@5 (%)",
     "S->M MRR",
@@ -74,7 +74,7 @@ CORE_METRIC_COLUMNS = [
 DIM_METRIC_COLUMNS = [
     "输出表征维度 (Dimension)",
     "参数量 (Params)",
-    "Val Loss",
+    "Test Loss",
     "S->M R@1 (%)",
     "S->M R@5 (%)",
     "S->M MRR",
@@ -88,7 +88,7 @@ DIM_METRIC_COLUMNS = [
 DEPTH_METRIC_COLUMNS = [
     "Transformer 深度 (Layers)",
     "参数量 (Params)",
-    "Val Loss",
+    "Test Loss",
     "S->M R@1 (%)",
     "S->M R@5 (%)",
     "S->M MRR",
@@ -102,7 +102,7 @@ DEPTH_METRIC_COLUMNS = [
 MOL_DEPTH_METRIC_COLUMNS = [
     "分子 Transformer 深度 (Layers)",
     "参数量 (Params)",
-    "Val Loss",
+    "Test Loss",
     "S->M R@1 (%)",
     "S->M R@5 (%)",
     "S->M MRR",
@@ -140,7 +140,7 @@ def format_dataframe(df: pd.DataFrame, columns: list[str]) -> pd.DataFrame:
     formatted = df[valid_cols].copy()
 
     precision_map = {
-        "Val Loss": "{:.3f}",
+        "Test Loss": "{:.3f}",
         "S->M R@1 (%)": "{:.2f}",
         "S->M R@5 (%)": "{:.2f}",
         "S->M MRR": "{:.4f}",
@@ -226,10 +226,10 @@ def load_ablation_results(
             spec_layers = int(data.get("spec_layers", 4))
             mol_layers = int(data.get("mol_layers", 4))
 
-            m = data.get("metrics", {})
+            m = data.get("test_metrics", data.get("metrics", {}))
             rows.append({
                 "组合情况 (Model Setup)": SETUP_NAMES.get(mode, f"Exp {mode}"),
-                "Val Loss": m.get("val_loss", 0.0),
+                "Test Loss": m.get("test_loss", m.get("val_loss", 0.0)),
                 "S->M R@1 (%)": m.get("recall_s2m@1", 0.0),
                 "S->M R@5 (%)": m.get("recall_s2m@5", 0.0),
                 "S->M MRR": m.get("mrr_s2m", 0.0),
@@ -253,7 +253,7 @@ def load_ablation_results(
         mode_order = {1: 0, 2: 1, 3: 2, 4: 3, 5: 4, 6: 5}
         df["_rank"] = df["_mode"].map(lambda x: mode_order.get(x, 99))
         if best_only:
-            df = df.sort_values(by=["S->M R@1 (%)", "Val Loss"], ascending=[False, True]).groupby("_mode", as_index=False).first()
+            df = df.sort_values(by=["S->M R@1 (%)", "Test Loss"], ascending=[False, True]).groupby("_mode", as_index=False).first()
         df = df.sort_values(by=["_rank", "_folder"]).reset_index(drop=True)
         return df
 
@@ -302,7 +302,7 @@ def render_three_line_table(
     spec_str = f"{spec_ls[0]} 层" if len(spec_ls) == 1 else f"{spec_ls} 层"
     mol_ls = sorted(list(df["_mol_layers"].unique())) if "_mol_layers" in df.columns and len(df) > 0 else [4]
     mol_str = f"{mol_ls[0]} 层" if len(mol_ls) == 1 else f"{mol_ls} 层"
-    note_str = f"注：各实验模式基准隐藏维度为 {dim_str}，谱图 Transformer 为 {spec_str}，分子 Transformer 为 {mol_str}，在相同训练/验证划分下对齐。"
+    note_str = f"注：各实验模式基准隐藏维度为 {dim_str}，谱图 Transformer 为 {spec_str}，分子 Transformer 为 {mol_str}；指标优先采用验证集选出的最佳权重在测试集上的最终结果。"
 
     content = [
         f"{title}\n",
@@ -414,12 +414,12 @@ def load_dim_ablation_results(
 
             params = data.get("total_params", 0)
             params_str = f"{params / 1e6:.2f} M" if params > 0 else "-"
-            m = data.get("metrics", {})
+            m = data.get("test_metrics", data.get("metrics", {}))
 
             rows.append({
                 "输出表征维度 (Dimension)": DIM_SETUP_NAMES.get(dim, f"{dim} 维"),
                 "参数量 (Params)": params_str,
-                "Val Loss": m.get("val_loss", 0.0),
+                "Test Loss": m.get("test_loss", m.get("val_loss", 0.0)),
                 "S->M R@1 (%)": m.get("recall_s2m@1", 0.0),
                 "S->M R@5 (%)": m.get("recall_s2m@5", 0.0),
                 "S->M MRR": m.get("mrr_s2m", 0.0),
@@ -534,12 +534,12 @@ def load_mol_depth_ablation_results(
 
             params = data.get("total_params", 0)
             params_str = f"{params / 1e6:.2f} M" if params > 0 else "-"
-            m = data.get("metrics", {})
+            m = data.get("test_metrics", data.get("metrics", {}))
 
             rows.append({
                 "分子 Transformer 深度 (Layers)": MOL_DEPTH_SETUP_NAMES.get(depth, f"{depth} 层"),
                 "参数量 (Params)": params_str,
-                "Val Loss": m.get("val_loss", 0.0),
+                "Test Loss": m.get("test_loss", m.get("val_loss", 0.0)),
                 "S->M R@1 (%)": m.get("recall_s2m@1", 0.0),
                 "S->M R@5 (%)": m.get("recall_s2m@5", 0.0),
                 "S->M MRR": m.get("mrr_s2m", 0.0),
@@ -661,11 +661,11 @@ def load_depth_ablation_results(
             params = data.get("total_params", 0)
             params_str = f"{params / 1e6:.2f} M" if params > 0 else "-"
 
-            m = data.get("metrics", {})
+            m = data.get("test_metrics", data.get("metrics", {}))
             rows.append({
                 "Transformer 深度 (Layers)": SPEC_DEPTH_SETUP_NAMES.get(num_layers, f"{num_layers} 层"),
                 "参数量 (Params)": params_str,
-                "Val Loss": m.get("val_loss", 0.0),
+                "Test Loss": m.get("test_loss", m.get("val_loss", 0.0)),
                 "S->M R@1 (%)": m.get("recall_s2m@1", 0.0),
                 "S->M R@5 (%)": m.get("recall_s2m@5", 0.0),
                 "S->M MRR": m.get("mrr_s2m", 0.0),
@@ -685,7 +685,7 @@ def load_depth_ablation_results(
 
     if rows:
         df = pd.DataFrame(rows)
-        df = df.sort_values(by=["_layers", "S->M R@1 (%)", "Val Loss"], ascending=[True, False, True]).groupby("_layers", as_index=False).first()
+        df = df.sort_values(by=["_layers", "S->M R@1 (%)", "Test Loss"], ascending=[True, False, True]).groupby("_layers", as_index=False).first()
         df = df.sort_values(by="_layers").reset_index(drop=True)
         return df
 

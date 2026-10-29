@@ -126,6 +126,43 @@ NUM_ENERGY_REGIMES: int = 3
 EV_REGEX = re.compile(r"([0-9]+(?:\.[0-9]+)?)\s*eV\b", re.I)
 NCE_REGEX = re.compile(r"NCE\s*[:=]?\s*([0-9]+(?:\.[0-9]+)?)\s*%?", re.I)
 NUMERIC_REGEX = re.compile(r"^\s*([0-9]+(?:\.[0-9]+)?)\s*$")
+EV_NORMALIZATION_SCALE: float = 100.0
+NCE_NORMALIZATION_SCALE: float = 130.0
+
+
+def _extract_energy_values(
+    energy_raw: Any = None,
+    energy_ev: float | None = None,
+    energy_nce: float | None = None,
+    energy_group: str | None = None,
+) -> tuple[float | None, float | None]:
+    """Return validated raw eV and NCE values without clipping their identities."""
+    def valid_number(value: Any) -> float | None:
+        try:
+            number = float(value)
+        except (ValueError, TypeError):
+            return None
+        return number if np.isfinite(number) and number >= 0.0 else None
+
+    ev_val = valid_number(energy_ev)
+    nce_val = valid_number(energy_nce)
+    text = f"{energy_group or ''} {energy_raw or ''}".strip()
+
+    if ev_val is None and text:
+        match = EV_REGEX.search(text)
+        if match:
+            ev_val = valid_number(match.group(1))
+    if nce_val is None and text:
+        match = NCE_REGEX.search(text)
+        if match:
+            nce_val = valid_number(match.group(1))
+
+    # A bare numeric collision-energy value has historically meant eV.
+    if ev_val is None and nce_val is None and text:
+        match = NUMERIC_REGEX.search(text)
+        if match:
+            ev_val = valid_number(match.group(1))
+    return ev_val, nce_val
 
 
 def parse_energy(
@@ -141,42 +178,16 @@ def parse_energy(
         - regime: 离散等级 (0: Low, 1: Mid, 2: High)
         - flag: 模式标识 (0: eV, 1: NCE, 2: other)
     """
-    ev_val: float | None = None
-    nce_val: float | None = None
-
-    if energy_ev is not None:
-        try:
-            ev_val = float(energy_ev)
-        except (ValueError, TypeError):
-            pass
-
-    if energy_nce is not None:
-        try:
-            nce_val = float(energy_nce)
-        except (ValueError, TypeError):
-            pass
-
-    # 若未直接给出数值，从 raw 或 group 文本正则匹配
-    text = f"{energy_group or ''} {energy_raw or ''}".strip()
-    if ev_val is None and text:
-        m = EV_REGEX.search(text)
-        if m:
-            ev_val = float(m.group(1))
-
-    if nce_val is None and text:
-        m = NCE_REGEX.search(text)
-        if m:
-            nce_val = float(m.group(1))
-
-    # 纯数字默认当做 eV
-    if ev_val is None and nce_val is None and text:
-        m = NUMERIC_REGEX.search(text)
-        if m:
-            ev_val = float(m.group(1))
+    ev_val, nce_val = _extract_energy_values(
+        energy_raw=energy_raw,
+        energy_ev=energy_ev,
+        energy_nce=energy_nce,
+        energy_group=energy_group,
+    )
 
     if ev_val is not None:
-        # eV 范围通常为 [0, 100]，归一化除以 100
-        norm_val = float(np.clip(ev_val / 100.0, 0.0, 1.0))
+        # A bounded monotonic transform preserves values above the typical range.
+        norm_val = float(ev_val / (ev_val + EV_NORMALIZATION_SCALE))
         flag = ENERGY_FLAG_EV
         if ev_val < 15.0:
             regime = ENERGY_REGIME_LOW
@@ -187,8 +198,9 @@ def parse_energy(
         return norm_val, regime, flag
 
     if nce_val is not None:
-        # NCE 范围通常为 [0, 100]%，个别达到 130%
-        norm_val = float(np.clip(nce_val / 100.0, 0.0, 1.0))
+        # NCE can reach 130%; this transform keeps 100 and 130 distinct and
+        # remains non-saturating for finite values above that range.
+        norm_val = float(nce_val / (nce_val + NCE_NORMALIZATION_SCALE))
         flag = ENERGY_FLAG_NCE
         if nce_val < 20.0:
             regime = ENERGY_REGIME_LOW
@@ -235,29 +247,18 @@ class SpectrumCondition:
         # Keep the physical energy condition explicit. If both NCE and eV are
         # present, retain both in the grouping key rather than treating their
         # numeric values as interchangeable.
-        energy_text = " ".join(
-            str(value) for value in (
-                record.get("energy_group"),
-                record.get("collision_energy_raw"),
-                record.get("collision_energy"),
-            ) if value is not None
+        ev_value, nce_value = _extract_energy_values(
+            energy_raw=record.get("collision_energy_raw") or record.get("collision_energy"),
+            energy_ev=record.get("collision_energy_ev"),
+            energy_nce=record.get("collision_energy_nce"),
+            energy_group=record.get("energy_group"),
         )
-        ev_match = EV_REGEX.search(energy_text)
-        nce_match = NCE_REGEX.search(energy_text)
-        try:
-            direct_ev = float(record.get("collision_energy_ev")) if record.get("collision_energy_ev") is not None else None
-        except (ValueError, TypeError):
-            direct_ev = None
-        try:
-            direct_nce = float(record.get("collision_energy_nce")) if record.get("collision_energy_nce") is not None else None
-        except (ValueError, TypeError):
-            direct_nce = None
-        ev_value = direct_ev if direct_ev is not None else (float(ev_match.group(1)) if ev_match else None)
-        nce_value = direct_nce if direct_nce is not None else (float(nce_match.group(1)) if nce_match else None)
         if ev_value is not None and nce_value is not None:
             energy_signature = f"ev:{ev_value:.4f}|nce:{nce_value:.4f}"
-        elif energy_flag != ENERGY_FLAG_OTHER:
-            energy_signature = f"{energy_flag}:{energy_norm:.4f}"
+        elif ev_value is not None:
+            energy_signature = f"ev:{ev_value:.4f}"
+        elif nce_value is not None:
+            energy_signature = f"nce:{nce_value:.4f}"
         else:
             energy_signature = "unknown"
 

@@ -74,7 +74,6 @@ from src.datasets.pretrain_dataset import (
 )
 from src.models.pretrain_heads import (
     PretrainSpectraDualTower,
-    compute_tanimoto_matrix,
 )
 from src.utils import get_device, set_seed
 
@@ -195,46 +194,69 @@ def compute_grouped_retrieval_metrics(
     molecule_keys: list[str],
     topk: tuple[int, ...] = (1, 5, 10),
 ) -> dict[str, float]:
-    """Evaluate retrieval with one candidate per molecule and all spectra as queries."""
+    """Evaluate all spectra against unique molecule candidates in bounded memory."""
     if not spectrum_keys or not molecule_keys:
         return {}
     molecule_index = {key: index for index, key in enumerate(molecule_keys)}
     labels_np = np.asarray([molecule_index[key] for key in spectrum_keys], dtype=np.int64)
     labels = torch.as_tensor(labels_np, device=z_s.device)
-    sim_s2m = z_s @ z_m.T
-    rank_s2m = sim_s2m.argsort(dim=-1, descending=True)
     metrics: dict[str, float] = {"retrieval_candidate_molecules": float(len(molecule_keys))}
-    for k in topk:
-        k_eff = min(k, len(molecule_keys))
-        if k_eff:
-            hits = (rank_s2m[:, :k_eff] == labels[:, None]).any(dim=-1).float()
-            metrics[f"recall_s2m@{k}"] = float(hits.mean().item() * 100.0)
-            per_molecule = []
-            for molecule_id in range(len(molecule_keys)):
-                molecule_hits = hits[labels == molecule_id]
-                if molecule_hits.numel():
-                    per_molecule.append(molecule_hits.mean().item())
-            metrics[f"macro_recall_s2m@{k}"] = float(np.mean(per_molecule) * 100.0) if per_molecule else 0.0
-    match_ranks = (rank_s2m == labels[:, None]).float().argmax(dim=-1)
-    reciprocal = 1.0 / (match_ranks.float() + 1.0)
-    metrics["mrr_s2m"] = float(reciprocal.mean().item())
-    per_molecule_mrr = []
-    for molecule_id in range(len(molecule_keys)):
-        values = reciprocal[labels == molecule_id]
-        if values.numel():
-            per_molecule_mrr.append(values.mean().item())
-    metrics["macro_mrr_s2m"] = float(np.mean(per_molecule_mrr)) if per_molecule_mrr else 0.0
+    molecule_spectrum_counts = torch.bincount(labels, minlength=len(molecule_keys)).to(torch.float64)
+    hit_sums = {k: torch.zeros(len(molecule_keys), dtype=torch.float64, device=z_s.device) for k in topk}
+    reciprocal_sums = torch.zeros(len(molecule_keys), dtype=torch.float64, device=z_s.device)
+    reciprocal_total = 0.0
+    spectrum_count = 0
+    candidate_positions = torch.arange(len(molecule_keys), device=z_s.device).unsqueeze(0)
 
-    sim_m2s = z_m @ z_group.T
-    rank_m2s = sim_m2s.argsort(dim=-1, descending=True)
-    molecule_labels = torch.arange(len(molecule_keys), device=z_m.device)
+    for start in range(0, z_s.shape[0], 256):
+        stop = min(start + 256, z_s.shape[0])
+        labels_chunk = labels[start:stop]
+        similarities = z_s[start:stop] @ z_m.T
+        positive_scores = similarities.gather(1, labels_chunk[:, None])
+        # Deterministic tie rule: equal scores rank by ascending candidate index.
+        ranks = (similarities > positive_scores).sum(dim=1)
+        ranks += ((similarities == positive_scores) & (candidate_positions < labels_chunk[:, None])).sum(dim=1)
+        reciprocal = 1.0 / (ranks.to(torch.float64) + 1.0)
+        reciprocal_total += float(reciprocal.sum().item())
+        reciprocal_sums.index_add_(0, labels_chunk, reciprocal)
+        spectrum_count += stop - start
+
+        for k in topk:
+            k_eff = min(k, len(molecule_keys))
+            hits = ranks < k_eff
+            metrics.setdefault(f"recall_s2m@{k}", 0.0)
+            metrics[f"recall_s2m@{k}"] += float(hits.sum().item())
+            hit_sums[k].index_add_(0, labels_chunk, hits.to(torch.float64))
+
     for k in topk:
-        k_eff = min(k, len(molecule_keys))
-        if k_eff:
-            hits = (rank_m2s[:, :k_eff] == molecule_labels[:, None]).any(dim=-1).float()
-            metrics[f"recall_m2s@{k}"] = float(hits.mean().item() * 100.0)
-    ranks_m2s = (rank_m2s == molecule_labels[:, None]).float().argmax(dim=-1)
-    metrics["mrr_m2s"] = float((1.0 / (ranks_m2s.float() + 1.0)).mean().item())
+        metrics[f"recall_s2m@{k}"] = metrics[f"recall_s2m@{k}"] / max(spectrum_count, 1) * 100.0
+        valid_molecules = molecule_spectrum_counts > 0
+        per_molecule = hit_sums[k][valid_molecules] / molecule_spectrum_counts[valid_molecules]
+        metrics[f"macro_recall_s2m@{k}"] = float(per_molecule.mean().item() * 100.0) if per_molecule.numel() else 0.0
+    metrics["mrr_s2m"] = reciprocal_total / max(spectrum_count, 1)
+    valid_molecules = molecule_spectrum_counts > 0
+    molecule_mrr = reciprocal_sums[valid_molecules] / molecule_spectrum_counts[valid_molecules]
+    metrics["macro_mrr_s2m"] = float(molecule_mrr.mean().item()) if molecule_mrr.numel() else 0.0
+
+    molecule_labels = torch.arange(len(molecule_keys), device=z_m.device)
+    m2s_reciprocal_total = 0.0
+    for k in topk:
+        metrics[f"recall_m2s@{k}"] = 0.0
+    for start in range(0, z_m.shape[0], 256):
+        stop = min(start + 256, z_m.shape[0])
+        labels_chunk = molecule_labels[start:stop]
+        similarities = z_m[start:stop] @ z_group.T
+        positive_scores = similarities.gather(1, labels_chunk[:, None])
+        ranks = (similarities > positive_scores).sum(dim=1)
+        ranks += ((similarities == positive_scores) & (candidate_positions < labels_chunk[:, None])).sum(dim=1)
+        m2s_reciprocal_total += float((1.0 / (ranks.to(torch.float64) + 1.0)).sum().item())
+        for k in topk:
+            k_eff = min(k, len(molecule_keys))
+            hits = ranks < k_eff
+            metrics[f"recall_m2s@{k}"] += float(hits.sum().item())
+    for k in topk:
+        metrics[f"recall_m2s@{k}"] = metrics[f"recall_m2s@{k}"] / max(len(molecule_keys), 1) * 100.0
+    metrics["mrr_m2s"] = m2s_reciprocal_total / max(len(molecule_keys), 1)
     return metrics
 
 
@@ -244,7 +266,7 @@ def compute_intra_molecule_energy_metrics(
     energy_signatures: list[str],
     energy_valid: torch.Tensor,
 ) -> dict[str, float]:
-    """Compare energy strata only within each molecule; no cross-molecule negatives."""
+    """Compare all observed energy strata within each molecule; this is not an S1/S2 pair metric."""
     by_molecule: dict[str, dict[str, list[int]]] = {}
     valid_cpu = energy_valid.detach().cpu().tolist()
     for index, key in enumerate(spectrum_keys):
@@ -287,13 +309,45 @@ def _move_batch_to_device(batch: dict[str, Any], device: torch.device) -> dict[s
     return moved
 
 
+def scale_ddp_loss_sums(
+    loss_sums: dict[str, torch.Tensor],
+    loss_counts: dict[str, torch.Tensor],
+    loss_weights: dict[str, float],
+    device: torch.device,
+) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
+    """Scale local loss sums so DDP's gradient average equals each global mean."""
+    names = sorted(loss_sums)
+    counts = torch.stack([
+        torch.as_tensor(loss_counts[name], dtype=torch.int64, device=device).reshape(())
+        for name in names
+    ])
+    distributed = dist.is_available() and dist.is_initialized()
+    world_size = dist.get_world_size() if distributed else 1
+    if distributed:
+        dist.all_reduce(counts, op=dist.ReduceOp.SUM)
+
+    total_loss = torch.zeros((), device=device)
+    global_counts = {}
+    for index, name in enumerate(names):
+        global_count = counts[index]
+        global_counts[name] = global_count
+        denominator = global_count.to(dtype=torch.float32)
+        scaled_sum = torch.where(
+            denominator > 0,
+            loss_sums[name] * (world_size / denominator.clamp_min(1.0)),
+            loss_sums[name] * 0.0,
+        )
+        total_loss = total_loss + loss_weights.get(name.replace("loss_", ""), 1.0) * scaled_sum
+    return total_loss, global_counts
+
+
 def compute_cross_energy_metrics(
     z_S1: torch.Tensor,
     z_S2: torch.Tensor,
     inchikeys: list[str] | None = None,
     tanimoto_mat: torch.Tensor | None = None,
 ) -> dict[str, float]:
-    """Legacy paired-view metric; only compare the aligned same-molecule rows."""
+    """Legacy S1/S2 helper; the active grouped evaluator does not call this function."""
     del inchikeys, tanimoto_mat
     if z_S1.shape != z_S2.shape or z_S1.shape[0] == 0:
         return {"cross_energy_pos_cos": 0.0, "cross_energy_pair_count": 0.0}
@@ -319,24 +373,35 @@ def compute_adduct_clustering_metrics(
             "adduct_knn_acc": 0.0,
         }
 
-    sim = z_S @ z_S.T  # (N, N)
-    diag_mask = torch.eye(N, dtype=torch.bool, device=z_S.device)
-    pos_mask = (adduct_ids.unsqueeze(1) == adduct_ids.unsqueeze(0)) & (~diag_mask)
-    neg_mask = (adduct_ids.unsqueeze(1) != adduct_ids.unsqueeze(0))
-
-    intra_sim = sim[pos_mask].mean().item() if pos_mask.any() else 0.0
-    inter_sim = sim[neg_mask].mean().item() if neg_mask.any() else 0.0
-    cluster_ratio = intra_sim / max(inter_sim, 1e-4)
-
-    # k-NN 预测加合类别准确率
-    sim_no_self = sim.masked_fill(diag_mask, -1e4)
+    intra_sum = inter_sum = 0.0
+    intra_count = inter_count = 0
+    correct = 0
     k = min(k_neighbors, max(1, N - 1))
-    _, topk_indices = sim_no_self.topk(k, dim=-1)  # (N, k)
-    neighbor_adducts = adduct_ids[topk_indices]    # (N, k)
+    all_indices = torch.arange(N, device=z_S.device)
+    for start in range(0, N, 256):
+        stop = min(start + 256, N)
+        row_indices = all_indices[start:stop]
+        similarities = z_S[start:stop] @ z_S.T
+        same_adduct = adduct_ids[start:stop, None] == adduct_ids[None, :]
+        self_mask = row_indices[:, None] == all_indices[None, :]
+        positive_mask = same_adduct & ~self_mask
+        negative_mask = ~same_adduct
+        if positive_mask.any():
+            intra_sum += float(similarities[positive_mask].sum().item())
+            intra_count += int(positive_mask.sum().item())
+        if negative_mask.any():
+            inter_sum += float(similarities[negative_mask].sum().item())
+            inter_count += int(negative_mask.sum().item())
 
-    # 多数表决
-    mode_adducts = neighbor_adducts.mode(dim=-1).values
-    knn_acc = (mode_adducts == adduct_ids).float().mean().item() * 100.0
+        similarities = similarities.masked_fill(self_mask, -1e4)
+        neighbor_indices = similarities.topk(k, dim=-1).indices
+        neighbor_adducts = adduct_ids[neighbor_indices]
+        correct += int((neighbor_adducts.mode(dim=-1).values == adduct_ids[start:stop]).sum().item())
+
+    intra_sim = intra_sum / intra_count if intra_count else 0.0
+    inter_sim = inter_sum / inter_count if inter_count else 0.0
+    cluster_ratio = intra_sim / max(inter_sim, 1e-4)
+    knn_acc = correct / N * 100.0
 
     return {
         "adduct_intra_cos": float(intra_sim),
@@ -349,19 +414,52 @@ def compute_adduct_clustering_metrics(
 def compute_tanimoto_alignment_metrics(
     z_S: torch.Tensor,
     z_M: torch.Tensor,
-    tanimoto_mat: torch.Tensor,
+    molecule_fp: torch.Tensor,
+    max_pairs: int = 1_000_000,
+    seed: int = 42,
 ) -> dict[str, float]:
-    """步骤 5 评估指标：谱-分子相似度与分子化学指纹 Tanimoto 的秩相关与误差。"""
-    sim_pred = (z_S @ z_M.T).cpu().numpy().flatten()
-    tanimoto_flat = tanimoto_mat.cpu().numpy().flatten()
+    """Compare chemical alignment on all pairs when small, else a fixed-seed sample."""
+    molecule_count = min(z_S.shape[0], z_M.shape[0], molecule_fp.shape[0])
+    if molecule_count == 0:
+        return {"fp_align_spearman": 0.0, "fp_align_pearson": 0.0, "fp_align_mae": 0.0, "fp_align_pairs": 0.0}
 
-    p_corr, s_corr = compute_pearson_spearman(sim_pred, tanimoto_flat)
-    mae = float(np.mean(np.abs(sim_pred - tanimoto_flat)))
+    total_pairs = molecule_count * molecule_count
+    pair_count = min(total_pairs, max_pairs)
+    if total_pairs <= max_pairs:
+        flat_indices = np.arange(total_pairs, dtype=np.int64)
+        left_indices = flat_indices // molecule_count
+        right_indices = flat_indices % molecule_count
+    else:
+        rng = np.random.default_rng(seed)
+        left_indices = rng.integers(0, molecule_count, size=pair_count, dtype=np.int64)
+        right_indices = rng.integers(0, molecule_count, size=pair_count, dtype=np.int64)
+
+    z_s_np = z_S[:molecule_count].detach().cpu()
+    z_m_np = z_M[:molecule_count].detach().cpu()
+    fingerprint_bits = (molecule_fp[:molecule_count, :2048].detach().cpu().numpy() > 0.5).astype(np.uint8)
+    predicted = np.empty(pair_count, dtype=np.float32)
+    target = np.empty(pair_count, dtype=np.float32)
+    for start in range(0, pair_count, 4096):
+        stop = min(start + 4096, pair_count)
+        left = left_indices[start:stop]
+        right = right_indices[start:stop]
+        predicted[start:stop] = (z_s_np[left] * z_m_np[right]).sum(dim=-1).numpy()
+        left_bits = fingerprint_bits[left]
+        right_bits = fingerprint_bits[right]
+        intersection = np.einsum("ij,ij->i", left_bits, right_bits, dtype=np.int32)
+        left_count = left_bits.sum(axis=-1, dtype=np.int32)
+        right_count = right_bits.sum(axis=-1, dtype=np.int32)
+        union = left_count + right_count - intersection
+        target[start:stop] = intersection / np.maximum(union, 1)
+
+    p_corr, s_corr = compute_pearson_spearman(predicted, target)
+    mae = float(np.mean(np.abs(predicted - target)))
 
     return {
         "fp_align_spearman": float(s_corr),
         "fp_align_pearson": float(p_corr),
         "fp_align_mae": float(mae),
+        "fp_align_pairs": float(pair_count),
     }
 
 
@@ -375,14 +473,14 @@ def evaluate(
     val_loader: DataLoader,
     device: torch.device,
     loss_weights: dict[str, float],
-    max_eval_samples: int = 1500,
-    desc: str = "验证集全量评测",
+    max_eval_samples: int | None = None,
+    desc: str = "全量评测",
+    split_name: str = "validation",
 ) -> dict[str, float]:
-    """Evaluate all spectra while keeping one retrieval candidate per molecule."""
+    """Evaluate complete molecule groups; optional cap is reserved for debug runs."""
     model.eval()
-    val_losses: list[float] = []
-    msm_losses: list[float] = []
-    mmm_losses: list[float] = []
+    eval_loss_sums: dict[str, float] = {}
+    eval_loss_counts: dict[str, float] = {}
     z_s_all: list[torch.Tensor] = []
     z_group_all: list[torch.Tensor] = []
     z_m_all: list[torch.Tensor] = []
@@ -401,20 +499,14 @@ def evaluate(
     maccs_cosines: list[float] = []
 
     for batch in tqdm(val_loader, desc=f">> {desc}", leave=False):
-        if evaluated_molecules >= max_eval_samples:
+        if max_eval_samples is not None and evaluated_molecules >= max_eval_samples:
             break
         batch_gpu = _move_batch_to_device(batch, device)
         out = model(batch_gpu, compute_loss=True)
-        losses = out["losses"]
-        total_loss = sum(
-            float(loss_weights.get(key.replace("loss_", ""), 1.0)) * value
-            for key, value in losses.items()
-        )
-        val_losses.append(float(total_loss.item()))
-        if "loss_spec_msm" in losses:
-            msm_losses.append(float(losses["loss_spec_msm"].item()))
-        if "loss_mol_mmm" in losses:
-            mmm_losses.append(float(losses["loss_mol_mmm"].item()))
+        for name, value in out.get("loss_sums", {}).items():
+            eval_loss_sums[name] = eval_loss_sums.get(name, 0.0) + float(value.detach().item())
+            count = out.get("loss_counts", {}).get(name)
+            eval_loss_counts[name] = eval_loss_counts.get(name, 0.0) + (float(count.item()) if count is not None else 0.0)
 
         evaluated_molecules += len(batch["inchikeys"])
         z_s_all.append(out["z_S"].detach().cpu())
@@ -458,10 +550,19 @@ def evaluate(
             .cpu().tolist()
         )
 
+    eval_loss_means = {
+        name: total / eval_loss_counts[name]
+        for name, total in eval_loss_sums.items()
+        if eval_loss_counts.get(name, 0.0) > 0.0
+    }
+    eval_loss_key = "test_loss" if split_name == "test" else "val_loss"
     summary: dict[str, float] = {
-        "val_loss": float(np.mean(val_losses)) if val_losses else 0.0,
-        "loss_spec_msm": float(np.mean(msm_losses)) if msm_losses else 0.0,
-        "loss_mol_mmm": float(np.mean(mmm_losses)) if mmm_losses else 0.0,
+        eval_loss_key: float(sum(
+            loss_weights.get(name.replace("loss_", ""), 1.0) * value
+            for name, value in eval_loss_means.items()
+        )),
+        "loss_spec_msm": float(eval_loss_means.get("loss_spec_msm", 0.0)),
+        "loss_mol_mmm": float(eval_loss_means.get("loss_mol_mmm", 0.0)),
         "acc_adduct": float(adduct_correct / max(adduct_total, 1) * 100.0),
         "acc_energy_regime": float(energy_correct / max(energy_total, 1) * 100.0),
         "mae_energy_norm": float(np.mean(energy_abs_errors)) if energy_abs_errors else 0.0,
@@ -493,8 +594,7 @@ def evaluate(
     )
     summary["mean_spectra_per_molecule"] = float(len(spectrum_keys) / max(len(molecule_keys), 1))
     summary.update(compute_adduct_clustering_metrics(z_adduct, adduct_ids))
-    tanimoto = compute_tanimoto_matrix(molecule_fp)
-    summary.update(compute_tanimoto_alignment_metrics(z_group, z_m, tanimoto))
+    summary.update(compute_tanimoto_alignment_metrics(z_group, z_m, molecule_fp))
     return summary
 
 # =============================================================================
@@ -699,20 +799,35 @@ def build_ablation_experiments(
         # The full-loss baseline is shared with the architecture/hyperparameter groups.
         add_experiment(exp_type_names[6], mode_descs[6])
         aux_variants = {
-            "no_adduct_aux": (
-                "【辅助损失消融】关闭加合状态辅助分类 (adduct + mode)",
-                {"adduct": 0.0, "mode": 0.0},
+            "no_adduct_family": (
+                "【条件损失消融】关闭加合家族 (加合/极性预测 + 同加合一致性)",
+                {"adduct": 0.0, "mode": 0.0, "adduct_supcon": 0.0},
             ),
-            "no_energy_aux": (
-                "【辅助损失消融】关闭能量辅助预测 (energy_regime + energy_val)",
-                {"energy_regime": 0.0, "energy_val": 0.0},
+            "no_energy_family": (
+                "【条件损失消融】关闭能量家族 (能量分级/回归 + 跨能量一致性)",
+                {"energy_regime": 0.0, "energy_val": 0.0, "cross_cond": 0.0},
             ),
-            "no_auxiliary": (
-                "【辅助损失消融】关闭加合状态与能量辅助预测",
-                {"adduct": 0.0, "mode": 0.0, "energy_regime": 0.0, "energy_val": 0.0},
+            "no_condition_families": (
+                "【条件损失消融】同时关闭加合家族与能量家族",
+                {
+                    "adduct": 0.0,
+                    "mode": 0.0,
+                    "adduct_supcon": 0.0,
+                    "energy_regime": 0.0,
+                    "energy_val": 0.0,
+                    "cross_cond": 0.0,
+                },
             ),
         }
-        for variant in aux_loss_ablations or list(aux_variants):
+        aliases = {
+            "no_adduct_aux": "no_adduct_family",
+            "no_energy_aux": "no_energy_family",
+            "no_auxiliary": "no_condition_families",
+        }
+        for requested_variant in aux_loss_ablations or list(aux_variants):
+            variant = aliases.get(requested_variant, requested_variant)
+            if variant not in aux_variants:
+                raise ValueError(f"未知的条件损失消融名称：{requested_variant}")
             title, overrides = aux_variants[variant]
             add_experiment(
                 f"aux_{variant}", title,
@@ -754,8 +869,16 @@ def main() -> None:
                         help="架构消融中要跑的 Exp 编号子集；不指定时跑 1~6")
     parser.add_argument("--hyperparameter-types", nargs="+", choices=["dim", "spec_depth", "mol_depth"], default=None,
                         help="超参数消融轴的子集；不指定时测试维度、谱图层数和分子层数")
-    parser.add_argument("--aux-loss-ablations", nargs="+", choices=["no_adduct_aux", "no_energy_aux", "no_auxiliary"], default=None,
-                        help="辅助损失消融子集：关闭加合状态辅助、关闭能量辅助、或两类都关闭；默认三项全跑")
+    parser.add_argument(
+        "--aux-loss-ablations",
+        nargs="+",
+        choices=[
+            "no_adduct_family", "no_energy_family", "no_condition_families",
+            "no_adduct_aux", "no_energy_aux", "no_auxiliary",
+        ],
+        default=None,
+        help="条件损失族消融：关闭加合/极性预测及同加合一致性、关闭能量预测及跨能量一致性、或两族都关闭；默认三项全跑。旧名称 no_adduct_aux/no_energy_aux/no_auxiliary 仍可用。",
+    )
     parser.add_argument("--debug", action="store_true", help="启用调试模式 (少量数据快速试跑)")
     parser.add_argument("--batch-size", type=int, default=None, help="覆盖每批分子组数；组内每张谱图都会进入模型")
     parser.add_argument("--epochs", type=int, default=None, help="覆盖训练轮数 (建议 15~20 轮)")
@@ -766,8 +889,8 @@ def main() -> None:
                         help="学习率动态调度策略: cosine (余弦退火), onecycle (单周期大步探索后退火), linear (线性退火)")
     parser.add_argument("--patience", type=int, default=None, help="早停容忍轮数 (默认从 config 读取或 5)")
     parser.add_argument("--device", type=str, default=None, help="指定设备 (cuda 或 cpu)")
-    parser.add_argument("--all-spectra", action="store_true", help="兼容旧参数；当前仍使用指定的 train.json/validation.json")
-    parser.add_argument("--use-subsets", action="store_true", help="兼容旧参数；当前仍使用指定的 train.json/validation.json")
+    parser.add_argument("--all-spectra", action="store_true", help="兼容旧参数；当前使用配置指定的 train/validation/test 划分")
+    parser.add_argument("--use-subsets", action="store_true", help="兼容旧参数；当前使用配置指定的 train/validation/test 划分")
     parser.add_argument("--max-records", type=int, default=None, help="最大抽样加载谱图记录数 (用于快速小规模测试)")
     parser.add_argument("--exp-name", type=str, default=None, help="自定义小实验名称 (创建专属子文件夹并输出独立日志)")
     parser.add_argument("--save-every-epoch", type=int, default=None, help="每隔多少轮保存一次模型检查点与细粒度评测 (默认 2)")
@@ -795,7 +918,7 @@ def main() -> None:
     if args.batch_size is not None:
         cfg.train.molecules_per_batch = args.batch_size
     elif args.debug:
-        cfg.train.molecules_per_batch = min(int(cfg.train.get("molecules_per_batch", 16)), 4)
+        cfg.train.molecules_per_batch = min(int(cfg.train.get("molecules_per_batch", 32)), 4)
 
     if args.epochs is not None:
         cfg.train.max_epochs = args.epochs
@@ -935,6 +1058,16 @@ def main() -> None:
         rank = int(os.environ["RANK"])
         local_rank = int(os.environ["LOCAL_RANK"])
         world_size = int(os.environ["WORLD_SIZE"])
+        local_world_size = int(os.environ.get("LOCAL_WORLD_SIZE", world_size))
+        visible_gpu_count = torch.cuda.device_count()
+        if not torch.cuda.is_available() or visible_gpu_count < 1:
+            raise RuntimeError("检测到 torchrun 多进程启动，但当前进程没有可见 CUDA GPU。")
+        if local_world_size > visible_gpu_count or local_rank >= visible_gpu_count:
+            raise RuntimeError(
+                "DDP 进程数与当前进程可见 GPU 数不匹配："
+                f"本机进程数={local_world_size}，可见 GPU 数={visible_gpu_count}，LOCAL_RANK={local_rank}。"
+                "请用 CUDA_VISIBLE_DEVICES 选择要用的卡，并让 torchrun --nproc_per_node 等于可见卡数。"
+            )
         torch.cuda.set_device(local_rank)
         dist.init_process_group(backend="nccl")
         device = torch.device(f"cuda:{local_rank}")
@@ -1032,6 +1165,12 @@ def main() -> None:
 
     if is_main_process:
         master_log(f"\n{'=' * 85}")
+        if is_distributed:
+            master_log(
+                f">> DDP 使用当前可见的 {torch.cuda.device_count()} 张 GPU；"
+                f"本机进程数={int(os.environ.get('LOCAL_WORLD_SIZE', world_size))}，"
+                f"全局进程数={world_size}。可通过 CUDA_VISIBLE_DEVICES 选择卡号。"
+            )
         if args.all_ablations or args.ablation_groups:
             group_names = {
                 "architecture": "编码器结构",
@@ -1063,12 +1202,13 @@ def main() -> None:
         master_log(f"   - 总训练日志文件: {os.path.abspath(os.path.join(session_root, 'train.log'))}")
         master_log(f"{'=' * 85}\n")
 
-    # 2. Use the supplied molecule-level train/validation split directly.
+    # 2. Use the supplied molecule-level train/validation/test splits directly.
     data_root = str(cfg.data.get("split_dir", "data/Processed data/NIST20_json_split_seed42"))
     if not os.path.isabs(data_root):
         data_root = os.path.join(_PROJECT_ROOT, data_root)
     train_split_path = os.path.join(data_root, str(cfg.data.get("train_file", "train.json")))
     val_split_path = os.path.join(data_root, str(cfg.data.get("validation_file", "validation.json")))
+    test_split_path = os.path.join(data_root, str(cfg.data.get("test_file", "test.json")))
     sdf_path = str(cfg.data.get(
         "sdf_file", os.path.join("data", "Raw data", "NIST20 Data", "hr_msms_nist.SDF")
     ))
@@ -1080,37 +1220,61 @@ def main() -> None:
         max_records = 1000
     else:
         max_records = cfg.data.get("max_records")
-    if not os.path.isfile(train_split_path) or not os.path.isfile(val_split_path):
+    missing_split_paths = [
+        path for path in (train_split_path, val_split_path, test_split_path)
+        if not os.path.isfile(path)
+    ]
+    if missing_split_paths:
         raise FileNotFoundError(
-            f"需要已有的分子级划分文件：train={train_split_path}, validation={val_split_path}"
+            "需要已有的分子级 train/validation/test 划分文件；缺失："
+            + ", ".join(missing_split_paths)
         )
 
     if is_main_process:
-        master_log(">> 从 train.json / validation.json 恢复 SDF 规范结构，不再二次随机划分。")
+        master_log(">> 从 train.json / validation.json / test.json 恢复 SDF 规范结构，不再二次随机划分。")
         master_log(f">> 结构数据来源：{sdf_path}")
     val_max_records = cfg.data.get("max_val_records")
     if args.debug and val_max_records is None:
         val_max_records = 200
+    test_max_records = cfg.data.get("max_test_records")
+    if args.debug and test_max_records is None:
+        test_max_records = 200
+    split_paths = {
+        "train": train_split_path,
+        "validation": val_split_path,
+        "test": test_split_path,
+    }
+    split_record_limits = {
+        "train": max_records,
+        "validation": val_max_records,
+        "test": test_max_records,
+    }
     if is_distributed:
         structure_payload: list[Any] = [None, None]
         if is_main_process:
             structure_payload = list(load_split_molecule_index(
-                {"train": train_split_path, "validation": val_split_path},
+                split_paths,
                 sdf_path,
-                max_spectra_by_split={"train": max_records, "validation": val_max_records},
+                max_spectra_by_split=split_record_limits,
             ))
         dist.broadcast_object_list(structure_payload, src=0)
         mol_dict, split_stats = structure_payload
     else:
         mol_dict, split_stats = load_split_molecule_index(
-            {"train": train_split_path, "validation": val_split_path},
+            split_paths,
             sdf_path,
-            max_spectra_by_split={"train": max_records, "validation": val_max_records},
+            max_spectra_by_split=split_record_limits,
         )
 
     train_group_count = split_stats["train"]["valid_molecules"]
     val_group_count = split_stats["validation"]["valid_molecules"]
-    molecules_per_batch = int(cfg.train.get("molecules_per_batch", 16))
+    test_group_count = split_stats["test"]["valid_molecules"]
+    if train_group_count < 1 or val_group_count < 1 or test_group_count < 1:
+        raise RuntimeError(
+            "train/validation/test 至少一个划分没有可用的有效分子结构："
+            f"train={train_group_count}, validation={val_group_count}, test={test_group_count}。"
+        )
+    molecules_per_batch = int(cfg.train.get("molecules_per_batch", 32))
     train_dataset = MoleculeBatchIterableDataset(
         split_path=train_split_path,
         molecule_dict=mol_dict,
@@ -1137,17 +1301,44 @@ def main() -> None:
         rank=0,
         world_size=1,
     )
+    test_dataset = MoleculeBatchIterableDataset(
+        split_path=test_split_path,
+        molecule_dict=mol_dict,
+        num_molecules=test_group_count,
+        max_peaks=int(cfg.data.max_peaks),
+        molecules_per_batch=molecules_per_batch,
+        shuffle=False,
+        seed=int(cfg.data.seed),
+        max_records=test_max_records,
+        shuffle_buffer_size=1,
+        rank=0,
+        world_size=1,
+    )
     if is_main_process:
         master_log(
             f">> 有效分子/谱图：train {split_stats['train']['valid_molecules']}/{split_stats['train']['valid_spectra']}，"
-            f"validation {split_stats['validation']['valid_molecules']}/{split_stats['validation']['valid_spectra']}；"
+            f"validation {split_stats['validation']['valid_molecules']}/{split_stats['validation']['valid_spectra']}，"
+            f"test {split_stats['test']['valid_molecules']}/{split_stats['test']['valid_spectra']}；"
             f"每批 {molecules_per_batch} 个分子组，组内所有谱图同时训练。"
         )
+        for split_name in ("train", "validation", "test"):
+            stats = split_stats[split_name]
+            if stats.get("invalid_smiles", 0) or stats.get("missing_structures", 0):
+                master_log(
+                    f">> {split_name} 结构过滤：无效 SMILES={stats.get('invalid_smiles', 0)}，"
+                    f"无法恢复结构={stats.get('missing_structures', 0)}。"
+                )
+        if args.debug:
+            master_log(
+                f">> 调试评测上限：validation={val_max_records} 条谱图，test={test_max_records} 条谱图；"
+                "调试集指标不作为正式结果。"
+            )
         if is_distributed:
             master_log(
                 f">> DDP 分子分片：每卡每轮 {train_dataset.molecules_per_rank} 个分子组，"
                 f"共 {len(train_dataset)} 批；每轮随机略过 {train_dataset.distributed_drop_count} 个余数分子组，"
-                "以保证各卡批次数一致。"
+                f"按各分子谱图数平衡后的每卡谱图负载={train_dataset.rank_spectrum_counts}，"
+                "以保证各卡批次数一致并降低计算负载差异。"
             )
             master_log(
                 f">> DDP 检索候选池：每次更新最多汇集 {molecules_per_batch * world_size} 个唯一分子，"
@@ -1185,6 +1376,7 @@ def main() -> None:
 
         # 检查是否已完成训练 (断点续训时跳过已跑完的实验)
         is_completed = False
+        test_only_resume = False
         latest_ep_done = 0
         if not args.overwrite and os.path.exists(metrics_file):
             try:
@@ -1193,14 +1385,24 @@ def main() -> None:
                 latest_ep_done = int(old_m.get("latest_epoch", 0))
                 old_patience = int(old_m.get("patience_counter", 0))
                 if latest_ep_done >= max_epochs or old_patience >= int(cfg.train.get("early_stop_patience", 3)):
-                    is_completed = True
+                    same_eval_scope = bool(old_m.get("test_is_debug_subset", False)) == bool(args.debug)
+                    if isinstance(old_m.get("test_metrics"), dict) and same_eval_scope:
+                        is_completed = True
+                    elif not isinstance(old_m.get("test_metrics"), dict):
+                        test_only_resume = True
             except Exception:
                 is_completed = False
 
         if is_distributed:
-            comp_tensor = torch.tensor(1 if is_completed else 0, device=device)
-            dist.all_reduce(comp_tensor, op=dist.ReduceOp.MAX)
-            is_completed = bool(comp_tensor.item() > 0)
+            status_tensor = torch.tensor(
+                [int(is_completed), int(test_only_resume)], dtype=torch.int64, device=device
+            )
+            completed_tensor = status_tensor[:1].clone()
+            dist.all_reduce(completed_tensor, op=dist.ReduceOp.MIN)
+            test_only_tensor = status_tensor[1:].clone()
+            dist.all_reduce(test_only_tensor, op=dist.ReduceOp.MAX)
+            is_completed = bool(completed_tensor.item() > 0)
+            test_only_resume = bool(test_only_tensor.item() > 0) and not is_completed
 
         if is_completed:
             if is_main_process:
@@ -1244,8 +1446,16 @@ def main() -> None:
 
         # Each iterable dataset item is already a variable-spectrum molecule batch.
         # Keep workers at zero so the large split JSON streams once per process.
-        train_loader = DataLoader(train_dataset, batch_size=None, num_workers=0)
-        val_loader = DataLoader(val_dataset, batch_size=None, num_workers=0)
+        use_pinned_memory = device.type == "cuda"
+        train_loader = DataLoader(
+            train_dataset, batch_size=None, num_workers=0, pin_memory=use_pinned_memory
+        )
+        val_loader = DataLoader(
+            val_dataset, batch_size=None, num_workers=0, pin_memory=use_pinned_memory
+        )
+        test_loader = DataLoader(
+            test_dataset, batch_size=None, num_workers=0, pin_memory=use_pinned_memory
+        )
         loader_len_t = torch.tensor(len(train_loader), device=device)
         if is_distributed:
             loader_lengths = [torch.zeros_like(loader_len_t) for _ in range(world_size)]
@@ -1276,6 +1486,8 @@ def main() -> None:
                 device_ids=[local_rank],
                 output_device=local_rank,
                 find_unused_parameters=True,
+                gradient_as_bucket_view=True,
+                broadcast_buffers=False,
             )
 
         raw_model = model.module if hasattr(model, "module") else model
@@ -1340,7 +1552,7 @@ def main() -> None:
 
         # 断点续训：检查是否有中途被杀/中断的未完成检查点
         can_resume = False
-        if not args.overwrite and os.path.exists(latest_dual_path):
+        if not args.overwrite and not test_only_resume and os.path.exists(latest_dual_path):
             can_resume = True
 
         if is_distributed:
@@ -1384,13 +1596,30 @@ def main() -> None:
                     logger.info(f">> [断点续训提示] 检查点加载异常 ({e})，将从第 1 轮重新开始训练。")
                 start_epoch = 1
 
+        if test_only_resume:
+            try:
+                with open(metrics_file, "r", encoding="utf-8") as f:
+                    old_m = json.load(f)
+                best_recall_1 = float(old_m.get("best_recall_1", -1.0))
+                best_epoch = int(old_m.get("best_epoch", 1))
+                best_metrics = old_m.get("metrics", {})
+                epoch_history = old_m.get("epoch_history", [])
+                best_checkpoint_path = os.path.join(output_dir, "best_pretrain_dual_tower.pt")
+                best_checkpoint = torch.load(best_checkpoint_path, map_location=device)
+                raw_model.load_state_dict(best_checkpoint["model_state_dict"])
+                start_epoch = max_epochs + 1
+                if is_main_process:
+                    logger.info(">> 已完成历史训练但缺少测试集指标；载入验证集最佳权重，仅补做测试集评估。")
+            except Exception as exc:
+                raise RuntimeError(f"无法从已完成的实验恢复最佳权重并补做测试集评估：{exc}") from exc
+
         # 当前消融模式的 Epoch 训练循环 (支持断点续训)
         for epoch in range(start_epoch, max_epochs + 1):
             train_dataset.set_epoch(epoch)
 
             model.train()
-            train_losses: list[float] = []
-            train_loss_components: dict[str, list[float]] = {}
+            epoch_loss_sums: dict[str, float] = {}
+            epoch_loss_counts: dict[str, float] = {}
             pbar = tqdm(train_loader, desc=f"[{exp_type}] Epoch {epoch:02d}/{max_epochs:02d}") if is_main_process else train_loader
 
             for batch in pbar:
@@ -1405,12 +1634,17 @@ def main() -> None:
                 with autocast_ctx:
                     out = model(batch_gpu, compute_loss=True)
                     losses = out["losses"]
-
-                    total_loss = torch.tensor(0.0, device=device)
-                    for k, v in losses.items():
-                        short_k = k.replace("loss_", "")
-                        w = exp_loss_weights.get(short_k, 1.0)
-                        total_loss = total_loss + w * v
+                    local_loss_sums = out.get("loss_sums", losses)
+                    local_loss_counts = out.get("loss_counts") or {
+                        name: torch.ones((), dtype=torch.int64, device=device)
+                        for name in local_loss_sums
+                    }
+                    total_loss, _ = scale_ddp_loss_sums(
+                        local_loss_sums,
+                        local_loss_counts,
+                        exp_loss_weights,
+                        device,
+                    )
 
                 scaler.scale(total_loss).backward()
                 scaler.unscale_(optimizer)
@@ -1419,9 +1653,11 @@ def main() -> None:
                 scaler.update()
                 scheduler.step()
 
-                train_losses.append(total_loss.item())
-                for loss_name, loss_value in losses.items():
-                    train_loss_components.setdefault(loss_name, []).append(float(loss_value.detach().item()))
+                for loss_name, loss_sum in local_loss_sums.items():
+                    epoch_loss_sums[loss_name] = epoch_loss_sums.get(loss_name, 0.0) + float(loss_sum.detach().item())
+                    epoch_loss_counts[loss_name] = epoch_loss_counts.get(loss_name, 0.0) + float(
+                        torch.as_tensor(local_loss_counts[loss_name]).item()
+                    )
 
                 if is_main_process and hasattr(pbar, "set_postfix"):
                     current_lr = optimizer.param_groups[0]["lr"]
@@ -1441,26 +1677,30 @@ def main() -> None:
                         pbar_dict["m_mass"] = f"{losses['loss_mol_mass'].item():.3f}"
                     pbar.set_postfix(pbar_dict)
 
-            if not train_losses:
+            if not epoch_loss_sums:
                 raise RuntimeError("训练数据没有产生任何分子批次，请检查 train.json、SMILES 与结构映射。")
-            avg_train_loss = float(np.mean(train_losses))
-            avg_component_losses = {
-                key: float(np.mean(values)) for key, values in train_loss_components.items() if values
-            }
+            component_names = sorted(epoch_loss_sums)
+            reduced_values = torch.tensor(
+                [
+                    value
+                    for name in component_names
+                    for value in (epoch_loss_sums[name], epoch_loss_counts[name])
+                ],
+                dtype=torch.float64,
+                device=device,
+            )
             if is_distributed:
-                component_names = sorted(avg_component_losses)
-                reduced_values = torch.tensor(
-                    [avg_train_loss] + [avg_component_losses[name] for name in component_names],
-                    dtype=torch.float64,
-                    device=device,
-                )
                 dist.all_reduce(reduced_values, op=dist.ReduceOp.SUM)
-                reduced_values /= world_size
-                avg_train_loss = float(reduced_values[0].item())
-                avg_component_losses = {
-                    name: float(reduced_values[index + 1].item())
-                    for index, name in enumerate(component_names)
-                }
+            avg_component_losses = {}
+            for index, name in enumerate(component_names):
+                total_sum = float(reduced_values[index * 2].item())
+                total_count = float(reduced_values[index * 2 + 1].item())
+                if total_count > 0.0:
+                    avg_component_losses[name] = total_sum / total_count
+            avg_train_loss = float(sum(
+                exp_loss_weights.get(name.replace("loss_", ""), 1.0) * value
+                for name, value in avg_component_losses.items()
+            ))
             avg_component_losses["total_loss"] = avg_train_loss
 
             # 验证集评估在主进程统一计算，防止多卡竞争显存与死锁
@@ -1669,12 +1909,52 @@ def main() -> None:
                 break
 
         if is_main_process:
+            best_checkpoint_path = os.path.join(output_dir, "best_pretrain_dual_tower.pt")
+            if not os.path.isfile(best_checkpoint_path):
+                raise RuntimeError(
+                    f"实验 {exp_type} 没有保存验证集最优权重，无法进行测试集最终评测：{best_checkpoint_path}"
+                )
+            best_checkpoint = torch.load(best_checkpoint_path, map_location=device)
+            raw_model.load_state_dict(best_checkpoint["model_state_dict"])
+            test_metrics = evaluate(
+                raw_model,
+                test_loader,
+                device,
+                exp_loss_weights,
+                max_eval_samples=None,
+                desc=f"[{exp_type}] 测试集最终评测",
+                split_name="test",
+            )
+            logger.info(
+                f">> 测试集最终结果（验证集最佳 Epoch {best_epoch:02d}）："
+                f"S->M R@1={test_metrics.get('recall_s2m@1', 0.0):.2f}% | "
+                f"R@5={test_metrics.get('recall_s2m@5', 0.0):.2f}% | "
+                f"MRR={test_metrics.get('mrr_s2m', 0.0):.4f} | "
+                f"候选分子={int(test_metrics.get('retrieval_candidate_molecules', 0))} | "
+                f"测试谱图={int(test_metrics.get('num_eval_spectra', 0))}"
+            )
+            try:
+                with open(metrics_file, "r", encoding="utf-8") as f:
+                    result_payload = json.load(f)
+            except (OSError, json.JSONDecodeError):
+                result_payload = {}
+            result_payload["test_metrics"] = test_metrics
+            result_payload["test_metrics_checkpoint_epoch"] = best_epoch
+            result_payload["test_split"] = os.path.basename(test_split_path)
+            result_payload["test_is_debug_subset"] = bool(args.debug)
+            with open(metrics_file, "w", encoding="utf-8") as f:
+                json.dump(result_payload, f, indent=2, ensure_ascii=False)
+
+        if is_distributed:
+            dist.barrier()
+
+        if is_main_process:
             logger.info(f"\n================== 预训练完成: {mode_title} =================")
             logger.info(f">> 最优评测指标已归档: {metrics_file}")
             completed_folders.append(exp_type)
 
         # 释放显存与对象
-        del model, optimizer, scheduler, train_loader, val_loader
+        del model, optimizer, scheduler, train_loader, val_loader, test_loader
         if device.type == "cuda":
             torch.cuda.empty_cache()
         gc.collect()
