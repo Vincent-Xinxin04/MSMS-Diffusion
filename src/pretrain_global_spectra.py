@@ -498,7 +498,15 @@ def evaluate(
     mass_abs_errors: list[float] = []
     maccs_cosines: list[float] = []
 
-    for batch in tqdm(val_loader, desc=f">> {desc}", leave=False):
+    eval_pbar = tqdm(
+        val_loader,
+        desc=f">> {desc}",
+        unit="batch",
+        position=0,
+        dynamic_ncols=True,
+        leave=False,
+    )
+    for batch in eval_pbar:
         if max_eval_samples is not None and evaluated_molecules >= max_eval_samples:
             break
         batch_gpu = _move_batch_to_device(batch, device)
@@ -548,6 +556,10 @@ def evaluate(
         maccs_cosines.extend(
             F.cosine_similarity(torch.sigmoid(out["pred_maccs"]), target_maccs + 1e-8, dim=-1)
             .cpu().tolist()
+        )
+        eval_pbar.set_postfix(
+            molecules=evaluated_molecules,
+            spectra=len(spectrum_keys),
         )
 
     eval_loss_means = {
@@ -1256,6 +1268,7 @@ def main() -> None:
                 split_paths,
                 sdf_path,
                 max_spectra_by_split=split_record_limits,
+                show_progress=True,
             ))
         dist.broadcast_object_list(structure_payload, src=0)
         mol_dict, split_stats = structure_payload
@@ -1264,6 +1277,7 @@ def main() -> None:
             split_paths,
             sdf_path,
             max_spectra_by_split=split_record_limits,
+            show_progress=True,
         )
 
     train_group_count = split_stats["train"]["valid_molecules"]
@@ -1287,6 +1301,7 @@ def main() -> None:
         shuffle_buffer_size=int(cfg.data.get("shuffle_buffer_size", 128)),
         rank=rank if is_distributed else 0,
         world_size=world_size if is_distributed else 1,
+        progress_label="训练集流式读取" if is_main_process else None,
     )
     val_dataset = MoleculeBatchIterableDataset(
         split_path=val_split_path,
@@ -1300,6 +1315,7 @@ def main() -> None:
         shuffle_buffer_size=1,
         rank=0,
         world_size=1,
+        progress_label="验证集流式读取" if is_main_process else None,
     )
     test_dataset = MoleculeBatchIterableDataset(
         split_path=test_split_path,
@@ -1313,6 +1329,7 @@ def main() -> None:
         shuffle_buffer_size=1,
         rank=0,
         world_size=1,
+        progress_label="测试集流式读取" if is_main_process else None,
     )
     if is_main_process:
         master_log(
@@ -1620,7 +1637,17 @@ def main() -> None:
             model.train()
             epoch_loss_sums: dict[str, float] = {}
             epoch_loss_counts: dict[str, float] = {}
-            pbar = tqdm(train_loader, desc=f"[{exp_type}] Epoch {epoch:02d}/{max_epochs:02d}") if is_main_process else train_loader
+            pbar = (
+                tqdm(
+                    train_loader,
+                    desc=f"实验 {idx}/{len(experiments)} [{exp_type}] Epoch {epoch:02d}/{max_epochs:02d}",
+                    unit="batch",
+                    position=0,
+                    dynamic_ncols=True,
+                    leave=True,
+                )
+                if is_main_process else train_loader
+            )
 
             for batch in pbar:
                 batch_gpu = _move_batch_to_device(batch, device)
@@ -1661,20 +1688,36 @@ def main() -> None:
 
                 if is_main_process and hasattr(pbar, "set_postfix"):
                     current_lr = optimizer.param_groups[0]["lr"]
+                    display_losses = [
+                        ("tot", total_loss),
+                        ("clip", losses.get("loss_clip")),
+                        ("xE", losses.get("loss_cross_cond")),
+                        ("xA", losses.get("loss_adduct_supcon")),
+                        ("Ecls", losses.get("loss_energy_regime")),
+                        ("Eval", losses.get("loss_energy_val")),
+                        ("add", losses.get("loss_adduct")),
+                        ("mode", losses.get("loss_mode")),
+                        ("mass", losses.get("loss_mass")),
+                        ("MACCS", losses.get("loss_maccs")),
+                        ("FP", losses.get("loss_fp_soft")),
+                        ("MSM", losses.get("loss_spec_msm")),
+                        ("MMM", losses.get("loss_mol_mmm")),
+                        ("Mmass", losses.get("loss_mol_mass")),
+                    ]
+                    zero_loss = total_loss.detach() * 0.0
+                    display_values = torch.stack([
+                        value.detach().float() if value is not None else zero_loss
+                        for _, value in display_losses
+                    ]).cpu().tolist()
                     pbar_dict = {
                         "lr": f"{current_lr:.1e}",
-                        "loss": f"{total_loss.item():.3f}",
-                        "clip": f"{losses.get('loss_clip', torch.tensor(0.0)).item():.3f}",
-                        "cross": f"{losses.get('loss_cross_cond', torch.tensor(0.0)).item():.3f}",
-                        "ad_sup": f"{losses.get('loss_adduct_supcon', torch.tensor(0.0)).item():.3f}",
-                        "fp_soft": f"{losses.get('loss_fp_soft', torch.tensor(0.0)).item():.3f}",
+                        "mol": len(batch["inchikeys"]),
+                        "spec": int(batch["S1"].shape[0]),
+                        **{
+                            name: f"{value:.3f}"
+                            for (name, _), value in zip(display_losses, display_values)
+                        },
                     }
-                    if "loss_spec_msm" in losses:
-                        pbar_dict["msm"] = f"{losses['loss_spec_msm'].item():.3f}"
-                    if "loss_mol_mmm" in losses:
-                        pbar_dict["mmm"] = f"{losses['loss_mol_mmm'].item():.3f}"
-                    if "loss_mol_mass" in losses:
-                        pbar_dict["m_mass"] = f"{losses['loss_mol_mass'].item():.3f}"
                     pbar.set_postfix(pbar_dict)
 
             if not epoch_loss_sums:

@@ -346,6 +346,7 @@ class MoleculeBatchIterableDataset(IterableDataset):
         shuffle_buffer_size: int = 128,
         rank: int = 0,
         world_size: int = 1,
+        progress_label: str | None = None,
     ):
         super().__init__()
         self.split_path = split_path
@@ -360,6 +361,7 @@ class MoleculeBatchIterableDataset(IterableDataset):
         self.shuffle_buffer_size = max(1, int(shuffle_buffer_size))
         self.rank = int(rank)
         self.world_size = int(world_size)
+        self.progress_label = progress_label
         if self.world_size < 1 or not 0 <= self.rank < self.world_size:
             raise ValueError(f"无效的分布式数据分片参数：rank={self.rank}, world_size={self.world_size}")
         if self.world_size > 1 and self.num_molecules < self.world_size:
@@ -377,7 +379,13 @@ class MoleculeBatchIterableDataset(IterableDataset):
 
         spectrum_counts: list[int] = []
         seen_spectra = 0
-        for inchikey, molecule in iter_json_object(Path(self.split_path)):
+        progress_desc = (
+            f"DDP 分片预统计 {Path(self.split_path).name}"
+            if self.rank == 0 else None
+        )
+        for inchikey, molecule in iter_json_object(
+            Path(self.split_path), progress_desc=progress_desc, progress_position=0
+        ):
             spectra = molecule.get("spectra") or []
             if self.max_records is not None:
                 remaining = int(self.max_records) - seen_spectra
@@ -412,7 +420,13 @@ class MoleculeBatchIterableDataset(IterableDataset):
         seen_spectra = 0
         valid_molecule_index = 0
         dropped_local_positions = dropped_local_positions or {}
-        for inchikey, molecule in iter_json_object(Path(self.split_path)):
+        progress_desc = (
+            f"{self.progress_label} Epoch {self.epoch:02d}"
+            if self.progress_label else None
+        )
+        for inchikey, molecule in iter_json_object(
+            Path(self.split_path), progress_desc=progress_desc, progress_position=1
+        ):
             spectra = molecule.get("spectra") or []
             if self.max_records is not None:
                 remaining = int(self.max_records) - seen_spectra
@@ -688,6 +702,8 @@ def load_split_molecule_index(
     split_paths: Mapping[str, str],
     sdf_path: str,
     max_spectra_by_split: Mapping[str, int | None] | None = None,
+    show_progress: bool = False,
+    progress_position: int = 0,
 ) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, int]]]:
     """Recover canonical structures for the existing split JSON files via NIST SDF IDs."""
     from data_processing.prepare_nist20 import iter_json_object, recover_target_smiles
@@ -703,7 +719,12 @@ def load_split_molecule_index(
         molecules = 0
         spectra_count = 0
         key_spectrum_counts: dict[str, int] = {}
-        for inchikey, molecule in iter_json_object(Path(split_path)):
+        progress_desc = f"扫描 {split_name}.json" if show_progress else None
+        for inchikey, molecule in iter_json_object(
+            Path(split_path),
+            progress_desc=progress_desc,
+            progress_position=progress_position,
+        ):
             molecule_spectra = molecule.get("spectra", [])
             limit = (max_spectra_by_split or {}).get(split_name)
             if limit is not None:
@@ -752,7 +773,12 @@ def load_split_molecule_index(
     if not os.path.isfile(sdf_path):
         raise FileNotFoundError(f"找不到用于恢复 SMILES 的 NIST SDF：{sdf_path}")
     smiles_map, invalid_reasons = recover_target_smiles(
-        Path(sdf_path), nistno_to_key, id_to_key, wanted_inchikeys=wanted_keys
+        Path(sdf_path),
+        nistno_to_key,
+        id_to_key,
+        wanted_inchikeys=wanted_keys,
+        progress_desc="扫描 NIST SDF 并恢复结构" if show_progress else None,
+        progress_position=progress_position,
     )
     try:
         from rdkit import Chem
@@ -762,7 +788,18 @@ def load_split_molecule_index(
 
     molecule_dict: dict[str, dict[str, Any]] = {}
     invalid_smiles_keys: set[str] = set()
-    for inchikey, smiles in smiles_map.items():
+    smiles_items = smiles_map.items()
+    if show_progress:
+        smiles_items = tqdm(
+            smiles_items,
+            total=len(smiles_map),
+            desc="RDKit 校验并规范化 SMILES",
+            unit="分子",
+            position=progress_position,
+            dynamic_ncols=True,
+            leave=False,
+        )
+    for inchikey, smiles in smiles_items:
         if not isinstance(smiles, str) or not smiles.strip():
             invalid_smiles_keys.add(inchikey)
             continue

@@ -23,90 +23,146 @@ SDF_PROPERTY = re.compile(rb"^\s*>\s*<([^>]+)>")
 CHUNK_SIZE = 1024 * 1024
 
 
-def iter_json_object(path: Path) -> Iterator[tuple[str, dict]]:
-    """流式读取以 InChIKey 为键的 JSON 对象，一次只解码一个分子。"""
-    decoder = json.JSONDecoder()
-    with path.open("r", encoding="utf-8") as source:
-        buffer = source.read(CHUNK_SIZE)
-        position = 0
-        eof = False
+def iter_json_object(
+    path: Path,
+    progress_desc: str | None = None,
+    progress_position: int = 0,
+) -> Iterator[tuple[str, dict]]:
+    """Stream a JSON object; optionally show bytes read for large data files."""
+    progress = None
+    if progress_desc:
+        from tqdm import tqdm
 
-        def refill() -> None:
-            nonlocal buffer, position, eof
-            buffer = buffer[position:] + source.read(CHUNK_SIZE)
+        progress = tqdm(
+            total=path.stat().st_size,
+            desc=progress_desc,
+            unit="B",
+            unit_scale=True,
+            unit_divisor=1024,
+            position=progress_position,
+            dynamic_ncols=True,
+            leave=False,
+            mininterval=0.5,
+        )
+
+    try:
+        decoder = json.JSONDecoder()
+        with path.open("r", encoding="utf-8", newline="") as source:
+            def read_chunk() -> str:
+                chunk = source.read(CHUNK_SIZE)
+                if progress is not None and chunk:
+                    progress.update(len(chunk.encode("utf-8")))
+                return chunk
+
+            buffer = read_chunk()
             position = 0
-            eof = not bool(buffer)
+            eof = False
 
-        def skip_space() -> None:
-            nonlocal position
-            while True:
-                while position < len(buffer) and buffer[position].isspace():
-                    position += 1
-                if position < len(buffer) or eof:
-                    return
-                refill()
+            def refill() -> None:
+                nonlocal buffer, position, eof
+                buffer = buffer[position:] + read_chunk()
+                position = 0
+                eof = not bool(buffer)
 
-        def decode_value():
-            nonlocal position
-            while True:
-                try:
-                    value, position = decoder.raw_decode(buffer, position)
-                    return value
-                except json.JSONDecodeError:
-                    if eof:
-                        raise
+            def skip_space() -> None:
+                nonlocal position
+                while True:
+                    while position < len(buffer) and buffer[position].isspace():
+                        position += 1
+                    if position < len(buffer) or eof:
+                        return
                     refill()
 
-        skip_space()
-        if position >= len(buffer) or buffer[position] != "{":
-            raise ValueError(f"测试集顶层必须是 JSON 对象：{path}")
-        position += 1
-        first = True
+            def decode_value():
+                nonlocal position
+                while True:
+                    try:
+                        value, position = decoder.raw_decode(buffer, position)
+                        return value
+                    except json.JSONDecodeError:
+                        if eof:
+                            raise
+                        refill()
 
-        while True:
             skip_space()
-            if position >= len(buffer):
-                raise ValueError(f"JSON 对象没有闭合：{path}")
-            if buffer[position] == "}":
-                position += 1
-                skip_space()
-                if position < len(buffer):
-                    raise ValueError(f"JSON 结束符后存在多余内容：{path}")
-                return
-            if not first:
-                if buffer[position] != ",":
-                    raise ValueError(f"JSON 对象的键之间缺少逗号：{path}")
-                position += 1
-                skip_space()
-
-            inchikey = decode_value()
-            if not isinstance(inchikey, str):
-                raise ValueError("测试集分子键不是字符串 InChIKey")
-            skip_space()
-            if position >= len(buffer) or buffer[position] != ":":
-                raise ValueError(f"InChIKey 后缺少冒号：{inchikey}")
+            if position >= len(buffer) or buffer[position] != "{":
+                raise ValueError(f"测试集顶层必须是 JSON 对象：{path}")
             position += 1
-            skip_space()
-            molecule = decode_value()
-            if not isinstance(molecule, dict):
-                raise ValueError(f"分子值不是 JSON 对象：{inchikey}")
-            yield inchikey, molecule
-            first = False
-            if position > CHUNK_SIZE:
-                buffer = buffer[position:]
-                position = 0
+            first = True
+
+            while True:
+                skip_space()
+                if position >= len(buffer):
+                    raise ValueError(f"JSON 对象没有闭合：{path}")
+                if buffer[position] == "}":
+                    position += 1
+                    skip_space()
+                    if position < len(buffer):
+                        raise ValueError(f"JSON 结束符后存在多余内容：{path}")
+                    return
+                if not first:
+                    if buffer[position] != ",":
+                        raise ValueError(f"JSON 对象的键之间缺少逗号：{path}")
+                    position += 1
+                    skip_space()
+
+                inchikey = decode_value()
+                if not isinstance(inchikey, str):
+                    raise ValueError("测试集分子键不是字符串 InChIKey")
+                skip_space()
+                if position >= len(buffer) or buffer[position] != ":":
+                    raise ValueError(f"InChIKey 后缺少冒号：{inchikey}")
+                position += 1
+                skip_space()
+                molecule = decode_value()
+                if not isinstance(molecule, dict):
+                    raise ValueError(f"分子值不是 JSON 对象：{inchikey}")
+                yield inchikey, molecule
+                first = False
+                if position > CHUNK_SIZE:
+                    buffer = buffer[position:]
+                    position = 0
+    finally:
+        if progress is not None:
+            progress.close()
 
 
-def iter_sdf_records(path: Path) -> Iterator[bytes]:
-    record = bytearray()
-    with path.open("rb") as source:
-        for line in source:
-            record.extend(line)
-            if line.strip() == b"$$$$":
-                yield bytes(record)
-                record.clear()
-    if record.strip():
-        yield bytes(record)
+def iter_sdf_records(
+    path: Path,
+    progress_desc: str | None = None,
+    progress_position: int = 0,
+) -> Iterator[bytes]:
+    progress = None
+    if progress_desc:
+        from tqdm import tqdm
+
+        progress = tqdm(
+            total=path.stat().st_size,
+            desc=progress_desc,
+            unit="B",
+            unit_scale=True,
+            unit_divisor=1024,
+            position=progress_position,
+            dynamic_ncols=True,
+            leave=False,
+            mininterval=0.5,
+        )
+
+    try:
+        record = bytearray()
+        with path.open("rb") as source:
+            for line in source:
+                if progress is not None:
+                    progress.update(len(line))
+                record.extend(line)
+                if line.strip() == b"$$$$":
+                    yield bytes(record)
+                    record.clear()
+        if record.strip():
+            yield bytes(record)
+    finally:
+        if progress is not None:
+            progress.close()
 
 
 def parse_sdf_record(record: bytes) -> tuple[dict[str, str], str]:
@@ -164,6 +220,8 @@ def recover_target_smiles(
     nistno_to_key: dict[str, str],
     id_to_key: dict[str, str],
     wanted_inchikeys: set[str] | None = None,
+    progress_desc: str | None = None,
+    progress_position: int = 0,
 ) -> tuple[dict[str, str], dict[str, str]]:
     try:
         from rdkit import Chem, RDLogger
@@ -177,7 +235,14 @@ def recover_target_smiles(
     wanted_ids = set(id_to_key)
     wanted_keys = set(nistno_to_key.values()) | set(id_to_key.values()) | set(wanted_inchikeys or ())
 
-    for index, record in enumerate(iter_sdf_records(sdf_path), start=1):
+    for index, record in enumerate(
+        iter_sdf_records(
+            sdf_path,
+            progress_desc=progress_desc,
+            progress_position=progress_position,
+        ),
+        start=1,
+    ):
         properties, mol_block = parse_sdf_record(record)
         nistno = properties.get("NISTNO", "").strip()
         spectrum_id = properties.get("ID", "").strip()
@@ -230,7 +295,7 @@ def recover_target_smiles(
             smiles_map[expected_key] = smiles
             invalid_reasons.pop(expected_key, None)
 
-        if index % 100_000 == 0:
+        if index % 100_000 == 0 and progress_desc is None:
             print(f"  SDF 已扫描 {index:,} 条结构记录", flush=True)
         if len(smiles_map) == len(wanted_keys):
             break
