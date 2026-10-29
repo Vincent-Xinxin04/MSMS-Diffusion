@@ -502,8 +502,12 @@ def load_ablation_results(
             test_metrics = data.get("test_metrics")
             m = test_metrics if isinstance(test_metrics, dict) and test_metrics else data.get("metrics", {})
             validation_metrics = data.get("metrics", {})
+            experiment_type = str(data.get("experiment_type", folder_name))
+            setup_name = SETUP_NAMES.get(mode, f"Exp {mode}")
+            if experiment_type.startswith("aux_"):
+                setup_name = str(data.get("mode_title") or experiment_type)
             rows.append({
-                "组合情况 (Model Setup)": SETUP_NAMES.get(mode, f"Exp {mode}"),
+                "组合情况 (Model Setup)": setup_name,
                 "Test Loss": m.get("test_loss", m.get("val_loss", 0.0)),
                 "S->M R@1 (%)": m.get("recall_s2m@1", 0.0),
                 "S->M R@5 (%)": m.get("recall_s2m@5", 0.0),

@@ -531,6 +531,26 @@ def _move_batch_to_device(batch: dict[str, Any], device: torch.device) -> dict[s
     return moved
 
 
+def freeze_inactive_pretrain_branches(model: torch.nn.Module) -> int:
+    """Freeze input branches that the grouped pretraining path never calls."""
+    frozen_parameters = 0
+    inactive_modules = (
+        (getattr(model, "spectra_encoder", None), ("adduct_embed", "mode_embed", "energy_mlp", "cond_proj")),
+        # Grouped pretraining always provides SMILES strings to the molecular
+        # Transformer; its floating-point fingerprint fallback is not on-path.
+        (getattr(model, "molecule_encoder", None), ("fp_fallback",)),
+    )
+    for parent_module, module_names in inactive_modules:
+        for module_name in module_names:
+            inactive_module = getattr(parent_module, module_name, None)
+            if isinstance(inactive_module, torch.nn.Module):
+                for parameter in inactive_module.parameters():
+                    if parameter.requires_grad:
+                        parameter.requires_grad_(False)
+                        frozen_parameters += parameter.numel()
+    return frozen_parameters
+
+
 def scale_ddp_loss_sums(
     loss_sums: dict[str, torch.Tensor],
     loss_counts: dict[str, torch.Tensor],
@@ -1861,6 +1881,10 @@ def main() -> None:
             temperature=float(cfg.model.temperature),
             ablation_mode=ablation_mode,
         ).to(device)
+
+        # The active molecule-group path passes conditions=None by design.
+        # Freeze the disconnected condition-input branch before DDP wrapping.
+        freeze_inactive_pretrain_branches(model)
 
         if is_distributed:
             model = DDP(

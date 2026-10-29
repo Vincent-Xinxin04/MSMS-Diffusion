@@ -371,7 +371,21 @@ class MoleculeBatchIterableDataset(IterableDataset):
         self.molecules_per_rank = self.num_molecules // self.world_size
         self.distributed_drop_count = self.num_molecules % self.world_size
         self._fingerprint_cache: dict[str, tuple[np.ndarray, np.ndarray]] = {}
-        self._rank_assignment = self._build_rank_assignment() if self.world_size > 1 else None
+        self.rank_spectrum_counts: list[int] = []
+        self._rank_assignment: list[tuple[int, int]] | None = None
+        if self.world_size > 1:
+            if torch.distributed.is_available() and torch.distributed.is_initialized():
+                assignment_payload: list[Any] = [None]
+                if self.rank == 0:
+                    assignment_payload[0] = (
+                        self._build_rank_assignment(),
+                        self.rank_spectrum_counts,
+                    )
+                torch.distributed.broadcast_object_list(assignment_payload, src=0)
+                self._rank_assignment, self.rank_spectrum_counts = assignment_payload[0]
+            else:
+                # Keep direct construction usable in isolated sampler tests.
+                self._rank_assignment = self._build_rank_assignment()
 
     def _build_rank_assignment(self) -> list[tuple[int, int]]:
         """Pre-count valid groups once, then balance rank loads by spectrum count."""
