@@ -3977,10 +3977,10 @@ def export_split_annotation(db, args):
                 stream.write(',\n')
             first_molecule = False
             stream.write('  ' + json.dumps(inchikey, ensure_ascii=False) + ': ')
-            stream.write(json.dumps(
-                molecule_out, ensure_ascii=False, separators=(',', ':'),
-                default=json_default,
-            ))
+            molecule_json = json.dumps(
+                molecule_out, ensure_ascii=False, indent=2, default=json_default,
+            )
+            stream.write(molecule_json.replace('\n', '\n  '))
         stream.write('\n}\n')
 
     print(
