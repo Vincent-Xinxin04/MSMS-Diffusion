@@ -1,8 +1,14 @@
 # FEG-Diff 数据集配置
 name: fegdif
 
-# 预处理数据集目录（含 train/val/test 的分子-质谱对）
+# 兼容预处理 pickle 数据集目录（含 train.pkl/val.pkl，可选 test.pkl）
 data_path: null
+
+# 直接读取 annotate_icicle_msms.py 输出的分 split JSONL，无需构建稠密标签文件。
+# 路径应分别指向 icicle_train/validation/test/annotations.jsonl.gz。
+train_annotations: null
+val_annotations: null
+test_annotations: null
 
 # 化学元素词表（与节点 One-hot 编码顺序一致）
 atom_types: [C, N, O, S, P, F, Cl, Br]
@@ -14,3 +20,6 @@ num_bond_types: 5
 # 谱峰处理
 max_peaks: 64          # 每个质谱保留的峰数上限（按强度排序截断）
 peak_norm: true        # 是否将强度归一化到 [0, 1]
+max_candidates_per_peak: 16
+max_mappings_per_candidate: 16
+shuffle_buffer_size: 256

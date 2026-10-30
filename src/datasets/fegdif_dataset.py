@@ -1,21 +1,29 @@
 """FEG-Diff 具体数据集：从预处理文件加载分子-质谱样本。"""
 from __future__ import annotations
 
+import gzip
+import json
+import random
+from collections import OrderedDict
+from pathlib import Path
 import pickle
 from typing import Any
 
 import numpy as np
+import torch
+from torch.utils.data import IterableDataset
 
 from src.datasets.abstract_dataset import AbstractDataset
+from src.analysis.rdkit_functions import mol_to_graph, smiles_to_mol
 
 
 class FEGDiffDataset(AbstractDataset):
-    """加载由 data_processing/build_dataset.py 生成的预处理样本。
+    """加载兼容旧版稠密标签 pickle/JSON 的样本。
 
     每个样本为 dict，至少包含：
     - X: (n, dx) 原子类型 One-hot
     - A: (n, n, de) 干净键邻接 One-hot
-    - S: (K, 2) 质谱峰 (归一化 m/z, 归一化强度)
+    - S: (K, 2) 质谱峰 (原始 m/z/Da, 归一化强度)
     - M_valid: (K,) 谱峰有效性掩码
     - M_co: (K, n, n) 真实成对共属张量 M*
     - B_cleave: (K, n, n) 真实边界断裂张量 B*
@@ -48,3 +56,212 @@ class FEGDiffDataset(AbstractDataset):
                 }
             )
         return cls(samples)
+
+
+class FEGDiffAnnotationDataset(IterableDataset):
+    """Stream V1 samples from annotate_icicle_msms JSONL output.
+
+    Successful annotation rows contain the parent SMILES and the candidate
+    fragment masks. Candidate/mapping alternatives stay sparse until loss
+    calculation, avoiding dense per-peak target tensors on disk and in batches.
+    """
+
+    def __init__(
+        self,
+        annotation_path: str,
+        atom_types: list[str],
+        num_bond_types: int = 5,
+        max_peaks: int = 64,
+        max_candidates_per_peak: int = 16,
+        max_mappings_per_candidate: int = 16,
+        rank: int = 0,
+        world_size: int = 1,
+        shuffle: bool = False,
+        shuffle_buffer_size: int = 256,
+        seed: int = 0,
+    ):
+        super().__init__()
+        self.annotation_path = Path(annotation_path)
+        if not self.annotation_path.is_file():
+            raise FileNotFoundError(f"找不到碎片注释文件: {self.annotation_path}")
+        self.atom_types = list(atom_types)
+        self.num_bond_types = int(num_bond_types)
+        self.max_peaks = max(1, int(max_peaks))
+        self.max_candidates_per_peak = max(1, int(max_candidates_per_peak))
+        self.max_mappings_per_candidate = max(1, int(max_mappings_per_candidate))
+        self.rank = int(rank)
+        self.world_size = int(world_size)
+        self.shuffle = bool(shuffle)
+        self.shuffle_buffer_size = max(1, int(shuffle_buffer_size))
+        self.seed = int(seed)
+        self.epoch = 0
+        if self.world_size < 1 or not 0 <= self.rank < self.world_size:
+            raise ValueError(f"无效的数据分片参数: rank={rank}, world_size={world_size}")
+        self._graph_cache: OrderedDict[str, tuple[np.ndarray, np.ndarray]] = OrderedDict()
+        self._num_records = self._read_manifest_count()
+
+    def _read_manifest_count(self) -> int:
+        manifest_path = self.annotation_path.parent / "manifest.json"
+        if not manifest_path.is_file():
+            return 0
+        try:
+            with manifest_path.open("r", encoding="utf-8") as stream:
+                manifest = json.load(stream)
+            return int(manifest.get("counts", {}).get("spectra", {}).get("ok", 0))
+        except (OSError, ValueError, TypeError):
+            return 0
+
+    def __len__(self) -> int:
+        if self._num_records <= 0:
+            raise TypeError("注释输出缺少可用的 manifest.json，无法报告数据集长度")
+        return (self._num_records + self.world_size - 1) // self.world_size
+
+    def set_epoch(self, epoch: int) -> None:
+        self.epoch = int(epoch)
+
+    def _open_annotations(self):
+        if self.annotation_path.suffix.lower() == ".gz":
+            return gzip.open(self.annotation_path, "rt", encoding="utf-8")
+        return self.annotation_path.open("r", encoding="utf-8")
+
+    def _iter_records(self, shard: bool):
+        with self._open_annotations() as stream:
+            for line_number, line in enumerate(stream):
+                if not line.strip():
+                    continue
+                if shard and line_number % self.world_size != self.rank:
+                    continue
+                try:
+                    row = json.loads(line)
+                except json.JSONDecodeError as exc:
+                    raise ValueError(
+                        f"注释 JSONL 第 {line_number + 1} 行无法解析: {self.annotation_path}"
+                    ) from exc
+                if row.get("status") == "ok" and row.get("original_record"):
+                    yield row
+
+    def _parent_graph(self, smiles: str) -> tuple[np.ndarray, np.ndarray] | None:
+        cached = self._graph_cache.get(smiles)
+        if cached is not None:
+            self._graph_cache.move_to_end(smiles)
+            return cached
+        mol = smiles_to_mol(smiles)
+        if mol is None:
+            return None
+        if any(atom.GetSymbol() not in self.atom_types for atom in mol.GetAtoms()):
+            return None
+        X, A = mol_to_graph(mol, self.atom_types, self.num_bond_types)
+        graph = (X.numpy().astype(np.float32), A.numpy().astype(np.float32))
+        self._graph_cache[smiles] = graph
+        while len(self._graph_cache) > 512:
+            self._graph_cache.popitem(last=False)
+        return graph
+
+    def _mapping_groups(self, peak: dict[str, Any], num_atoms: int) -> list[list[list[int]]]:
+        groups: list[list[list[int]]] = []
+        candidates = peak.get("candidates") or []
+        for candidate in candidates:
+            if len(groups) >= self.max_candidates_per_peak:
+                break
+            raw_occurrences = candidate.get("candidate_occurrences") or []
+            mappings: list[list[int]] = []
+            seen: set[tuple[int, ...]] = set()
+            for occurrence in raw_occurrences:
+                indices = occurrence.get("atom_indices_original_smiles")
+                if not isinstance(indices, list):
+                    continue
+                normalized = tuple(sorted({int(i) for i in indices if 0 <= int(i) < num_atoms}))
+                if not normalized or normalized in seen:
+                    continue
+                seen.add(normalized)
+                mappings.append(list(normalized))
+                if len(mappings) >= self.max_mappings_per_candidate:
+                    break
+            if not mappings:
+                indices = candidate.get("atom_indices_original_smiles")
+                if isinstance(indices, list):
+                    normalized = tuple(sorted({int(i) for i in indices if 0 <= int(i) < num_atoms}))
+                    if normalized:
+                        mappings.append(list(normalized))
+            if mappings:
+                groups.append(mappings)
+        return groups
+
+    def _to_sample(self, row: dict[str, Any]) -> dict[str, Any] | None:
+        record = row.get("original_record") or {}
+        smiles = record.get("smiles") or row.get("smiles")
+        if not isinstance(smiles, str) or not smiles:
+            return None
+        graph = self._parent_graph(smiles)
+        if graph is None:
+            return None
+        X, A = graph
+        peaks = row.get("peak_annotations") or []
+        selected = [
+            peak for peak in peaks
+            if peak.get("status") != "excluded_by_max_peaks"
+            and peak.get("mz") is not None
+            and peak.get("normalized_intensity") is not None
+        ]
+        selected.sort(key=lambda peak: (-float(peak["normalized_intensity"]), int(peak["peak_index"])))
+        selected = selected[: self.max_peaks]
+        if not selected:
+            return None
+
+        S = np.asarray(
+            [[float(peak["mz"]), float(peak["normalized_intensity"])] for peak in selected],
+            dtype=np.float32,
+        )
+        candidate_mappings = [self._mapping_groups(peak, X.shape[0]) for peak in selected]
+        M_valid = np.asarray([bool(groups) for groups in candidate_mappings], dtype=np.float32)
+        return {
+            "X": X,
+            "A": A,
+            "S": S,
+            "M_valid": M_valid,
+            "candidate_mappings": candidate_mappings,
+            "sample_id": record.get("sample_id", row.get("spectrum_index")),
+        }
+
+    def _iter_samples(self, shard: bool, shuffle: bool):
+        records = self._iter_records(shard=shard)
+        if shuffle:
+            worker = torch.utils.data.get_worker_info()
+            worker_id = worker.id if worker else 0
+            rng = random.Random(self.seed + self.epoch * 1_000_003 + self.rank * 97 + worker_id)
+            buffer: list[dict[str, Any]] = []
+            for record in records:
+                buffer.append(record)
+                if len(buffer) >= self.shuffle_buffer_size:
+                    sample = self._to_sample(buffer.pop(rng.randrange(len(buffer))))
+                    if sample is not None:
+                        yield sample
+            while buffer:
+                sample = self._to_sample(buffer.pop(rng.randrange(len(buffer))))
+                if sample is not None:
+                    yield sample
+            return
+        for record in records:
+            sample = self._to_sample(record)
+            if sample is not None:
+                yield sample
+
+    def __iter__(self):
+        yield from self._iter_samples(shard=True, shuffle=self.shuffle)
+
+    def iter_all(self):
+        """Iterate the whole split once, used to compute the training edge prior."""
+        yield from self._iter_samples(shard=False, shuffle=False)
+
+    def compute_edge_marginals(self) -> torch.Tensor:
+        counts = np.zeros(self.num_bond_types, dtype=np.float64)
+        total = 0
+        for sample in self.iter_all():
+            edge_ids = sample["A"].argmax(axis=-1)
+            upper = edge_ids[np.triu_indices(edge_ids.shape[0], k=1)]
+            counts += np.bincount(upper, minlength=self.num_bond_types)
+            total += len(upper)
+        if total == 0:
+            raise ValueError(f"没有可用的已标注分子: {self.annotation_path}")
+        counts = np.maximum(counts / total, 1e-6)
+        return torch.tensor(counts / counts.sum(), dtype=torch.float32)

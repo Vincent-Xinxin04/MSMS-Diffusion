@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""把 NIST20 测试集整理成模型输入和独立的真值 JSONL。
+"""准备 NIST20 MS/MS 数据及分子结构解析所需的派生输入。
 
-模型输入中不包含目标 InChIKey、名称或目标 SMILES。目标结构从原始 SDF
-按 NISTNO/ID 关联，只写入 ground_truth.jsonl，供统一评测器使用。
+默认模式生成不含目标结构的测试输入与独立真值；使用
+--export-annotation-inputs 时，为训练监督生成包含目标 SMILES 的注释器输入。
 """
 
 from __future__ import annotations
@@ -15,7 +15,8 @@ from pathlib import Path
 from typing import Iterator
 
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_SPLIT_DIR = ROOT / "data" / "Processed data" / "NIST20_json_split_seed42"
 DEFAULT_TEST = ROOT / "data" / "Processed data" / "NIST20_json_split_seed42" / "test.json"
 DEFAULT_SDF = ROOT / "data" / "Raw data" / "NIST20 Data" / "hr_msms_nist.SDF"
 DEFAULT_OUTPUT = ROOT / "data" / "Processed data" / "NIST20_reproduction"
@@ -215,6 +216,131 @@ def collect_targets(test_path: Path) -> tuple[dict[str, str], dict[str, str], in
     return nistno_to_key, id_to_key, samples
 
 
+def collect_split_targets(
+    split_paths: dict[str, Path],
+) -> tuple[dict[str, str], dict[str, str], set[str], dict[str, int]]:
+    """Collect unambiguous SDF keys from the existing molecule-grouped splits."""
+    nistno_to_key: dict[str, str] = {}
+    id_to_key: dict[str, str] = {}
+    ambiguous_ids: set[str] = set()
+    wanted_keys: set[str] = set()
+    counts: dict[str, int] = {}
+    for split_name, split_path in split_paths.items():
+        count = 0
+        for inchikey, molecule in iter_json_object(split_path):
+            wanted_keys.add(inchikey)
+            for spectrum in molecule.get("spectra", []):
+                count += 1
+                nistno = str(spectrum.get("nistno") or "").strip()
+                spectrum_id = str(spectrum.get("id") or "").strip()
+                if nistno:
+                    previous = nistno_to_key.setdefault(nistno, inchikey)
+                    if previous != inchikey:
+                        raise ValueError(f"NISTNO 对应多个目标分子：{nistno}")
+                if spectrum_id:
+                    previous = id_to_key.get(spectrum_id)
+                    if previous is None and spectrum_id not in ambiguous_ids:
+                        id_to_key[spectrum_id] = inchikey
+                    elif previous != inchikey:
+                        id_to_key.pop(spectrum_id, None)
+                        ambiguous_ids.add(spectrum_id)
+        counts[split_name] = count
+    return nistno_to_key, id_to_key, wanted_keys, counts
+
+
+def _annotation_peak(peak: object) -> dict[str, object]:
+    if isinstance(peak, dict):
+        mz, intensity = peak.get("mz"), peak.get("intensity")
+        raw_mz = peak.get("mz_raw")
+    elif isinstance(peak, (list, tuple)) and len(peak) >= 2:
+        mz, intensity = peak[0], peak[1]
+        raw_mz = None
+    else:
+        return {"invalid_peak": peak}
+    try:
+        mz_value = float(mz)
+        intensity_value = float(intensity)
+    except (TypeError, ValueError, OverflowError):
+        return {"invalid_peak": peak}
+    result: dict[str, object] = {"mz": mz_value, "intensity": intensity_value}
+    if isinstance(raw_mz, str):
+        result["mz_raw"] = raw_mz
+    return result
+
+
+def write_annotation_inputs(
+    split_name: str,
+    split_path: Path,
+    output_dir: Path,
+    smiles_map: dict[str, str],
+    overwrite: bool = False,
+) -> tuple[int, int]:
+    """Flatten one NIST split for the fragment annotator, retaining target SMILES."""
+    output_dir.mkdir(parents=True, exist_ok=True)
+    allowed = {"spectra.jsonl", "smiles.json", "manifest.json"}
+    existing = {path.name for path in output_dir.iterdir()}
+    if existing and (not overwrite or not existing <= allowed):
+        raise FileExistsError(
+            f"输出目录非空或含有非派生文件：{output_dir}；可用 --overwrite 重建派生文件"
+        )
+    spectra_tmp = output_dir / "spectra.jsonl.tmp"
+    smiles_tmp = output_dir / "smiles.json.tmp"
+    manifest_tmp = output_dir / "manifest.json.tmp"
+    smiles_order: list[str] = []
+    seen_smiles: set[str] = set()
+    written = 0
+    skipped = 0
+    try:
+        with spectra_tmp.open("w", encoding="utf-8", newline="\n") as stream:
+            for inchikey, molecule in iter_json_object(split_path):
+                smiles = smiles_map.get(inchikey)
+                if not smiles:
+                    skipped += len(molecule.get("spectra", []))
+                    continue
+                if smiles not in seen_smiles:
+                    seen_smiles.add(smiles)
+                    smiles_order.append(smiles)
+                for spectrum in molecule.get("spectra", []):
+                    written += 1
+                    record = dict(spectrum)
+                    record.update(
+                        sample_id=f"{split_name}-{written:08d}",
+                        spectrum_index=written,
+                        molecule_key=inchikey,
+                        formula=molecule.get("formula"),
+                        smiles=smiles,
+                        peaks=[_annotation_peak(peak) for peak in (spectrum.get("peaks") or [])],
+                    )
+                    stream.write(json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n")
+        smiles_tmp.write_text(
+            json.dumps(smiles_order, ensure_ascii=False, separators=(",", ":")) + "\n",
+            encoding="utf-8",
+        )
+        manifest_tmp.write_text(
+            json.dumps(
+                {
+                    "split": split_name,
+                    "source": str(split_path.resolve()),
+                    "spectra_written": written,
+                    "spectra_without_structure": skipped,
+                    "unique_smiles": len(smiles_order),
+                },
+                ensure_ascii=False,
+                indent=2,
+            ) + "\n",
+            encoding="utf-8",
+        )
+        spectra_tmp.replace(output_dir / "spectra.jsonl")
+        smiles_tmp.replace(output_dir / "smiles.json")
+        manifest_tmp.replace(output_dir / "manifest.json")
+    except Exception:
+        spectra_tmp.unlink(missing_ok=True)
+        smiles_tmp.unlink(missing_ok=True)
+        manifest_tmp.unlink(missing_ok=True)
+        raise
+    return written, skipped
+
+
 def recover_target_smiles(
     sdf_path: Path,
     nistno_to_key: dict[str, str],
@@ -269,6 +395,10 @@ def recover_target_smiles(
             if molecule is None or molecule.GetNumAtoms() == 0:
                 invalid_reasons.setdefault(expected_key, "non_molecular_sdf_record")
                 continue
+            # Diffusion nodes represent heavy atoms only. Canonicalize the
+            # annotation source after removing explicit SDF hydrogen atoms so
+            # fragment atom indices match the generated graph slot indices.
+            molecule = Chem.RemoveHs(molecule)
             actual_key = Chem.MolToInchiKey(molecule).upper()
             if actual_key != expected_key:
                 # MSP may omit stereochemistry while the paired SDF encodes it.
@@ -385,13 +515,57 @@ def write_jsonl_pair(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="准备 NIST20 测试输入和评测真值")
+    parser = argparse.ArgumentParser(description="准备 NIST20 评测输入或碎片注释训练输入")
     parser.add_argument("--test-json", type=Path, default=DEFAULT_TEST)
     parser.add_argument("--sdf", type=Path, default=DEFAULT_SDF)
     parser.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT)
+    parser.add_argument(
+        "--export-annotation-inputs",
+        action="store_true",
+        help="将 train/validation/test 分子级 JSON 展平为 Icicle 碎片注释器输入",
+    )
+    parser.add_argument("--train-json", type=Path, default=DEFAULT_SPLIT_DIR / "train.json")
+    parser.add_argument("--validation-json", type=Path, default=DEFAULT_SPLIT_DIR / "validation.json")
+    parser.add_argument("--test-split-json", type=Path, default=DEFAULT_SPLIT_DIR / "test.json")
     parser.add_argument("--overwrite", action="store_true",
-                        help="重新生成已有的三份派生文件；原始测试集不受影响")
+                        help="重新生成已有的派生文件；原始数据划分不受影响")
     args = parser.parse_args()
+
+    if args.export_annotation_inputs:
+        split_paths = {
+            "train": args.train_json,
+            "validation": args.validation_json,
+            "test": args.test_split_json,
+        }
+        missing = [path for path in split_paths.values() if not path.is_file()]
+        if missing:
+            raise FileNotFoundError(f"找不到数据划分文件: {missing}")
+        if not args.sdf.is_file():
+            raise FileNotFoundError(f"找不到 NIST20 SDF：{args.sdf}")
+        nistno_to_key, id_to_key, wanted_keys, counts = collect_split_targets(split_paths)
+        print(
+            "正在从 NIST SDF 恢复 train/validation/test 目标结构 "
+            f"（{len(wanted_keys):,} 个分子，{sum(counts.values()):,} 条谱图）……",
+            flush=True,
+        )
+        smiles_map, invalid_reasons = recover_target_smiles(
+            args.sdf, nistno_to_key, id_to_key, wanted_inchikeys=wanted_keys
+        )
+        if invalid_reasons:
+            print(f"无法恢复目标结构的分子数：{len(invalid_reasons):,}", flush=True)
+        for split_name, split_path in split_paths.items():
+            written, skipped = write_annotation_inputs(
+                split_name,
+                split_path,
+                args.output_dir / split_name,
+                smiles_map,
+                overwrite=args.overwrite,
+            )
+            print(
+                f"{split_name}: 写入 {written:,} 条谱图，跳过 {skipped:,} 条无结构谱图",
+                flush=True,
+            )
+        return 0
 
     if not args.test_json.is_file():
         raise FileNotFoundError(f"找不到测试集 JSON：{args.test_json}")

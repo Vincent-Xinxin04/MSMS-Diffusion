@@ -124,7 +124,7 @@ class SpectraEncoder(nn.Module):
     ) -> tuple[torch.Tensor, torch.Tensor] | tuple[torch.Tensor, torch.Tensor, dict[str, Any]]:
         """前向传播。
 
-        :param S: (bs, K, 2)，第 0 维为归一化或原始 m/z，第 1 维为归一化强度 [0, 1]。
+        :param S: (bs, K, 2)，第 0 维为原始 m/z (Da)，第 1 维为归一化强度 [0, 1]。
         :param peak_mask: (bs, K) 的 bool 掩码，True 表示有效真实峰。
         :param conditions: 可选的条件字典 (包含 adduct_id, ion_mode, energy_feat, precursor_mz 等)。
         :param precursor_mz: 可选的 (bs,) 前体荷质比。

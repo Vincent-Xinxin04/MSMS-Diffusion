@@ -43,7 +43,7 @@ def featurize_spectrum(
 ) -> tuple[np.ndarray, np.ndarray]:
     """构造模型输入谱特征 S = (K, 2)。
 
-    第 0 维：log(m/z) 归一化；第 1 维：归一化强度。
+    第 0 维：原始 m/z（Da）；第 1 维：归一化强度。
     :return: (S (K,2), peak_mask (K,))
     """
     mz, intensity = normalize_spectrum(mz, intensity, max_peaks=max_peaks)
@@ -51,10 +51,6 @@ def featurize_spectrum(
     if K == 0:
         return np.zeros((0, 2), dtype=np.float32), np.zeros((0,), dtype=bool)
 
-    mz_log = np.log(np.maximum(mz, 1.0))
-    mz_max = mz_log.max() if mz_log.size else 1.0
-    mz_norm = mz_log / (mz_max + 1e-8)
-
-    S = np.stack([mz_norm, intensity], axis=-1).astype(np.float32)
+    S = np.stack([mz, intensity], axis=-1).astype(np.float32)
     peak_mask = np.ones(K, dtype=bool)
     return S, peak_mask

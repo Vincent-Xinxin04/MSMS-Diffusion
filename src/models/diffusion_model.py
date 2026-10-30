@@ -39,12 +39,27 @@ class FEGDiffModel(nn.Module):
         self.de = de
         self.register_buffer("marginals", e_marginals.to(device))  # (de,)
 
+        spec_heads_cfg = self.cfg.get("spectra_num_heads")
+        spec_heads = int(spec_heads_cfg) if spec_heads_cfg is not None else max(4, hidden // 64)
         self.spectra_encoder = SpectraEncoder(
             hidden_dim=hidden,
-            num_layers=3,
-            num_heads=max(1, num_heads // 2),
+            num_layers=int(self.cfg.get("spectra_layers", 4)),
+            num_heads=spec_heads,
             dropout=dropout,
         )
+        # V1 consumes spectra without acquisition metadata and does not use the
+        # spectrum-pretraining reconstruction head. Keep those unused branches
+        # frozen so DDP sees a fully connected trainable graph.
+        self.spectra_encoder.mask_peak_embed.requires_grad_(False)
+        for module_name in (
+            "msm_head",
+            "adduct_embed",
+            "mode_embed",
+            "energy_mlp",
+            "cond_proj",
+        ):
+            for parameter in getattr(self.spectra_encoder, module_name).parameters():
+                parameter.requires_grad_(False)
         self.backbone = GraphTransformer(
             num_layers=num_layers,
             input_dims={"X": dx, "E": de},
@@ -54,6 +69,11 @@ class FEGDiffModel(nn.Module):
             dropout=dropout,
             use_global_cond=True,
         )
+        # The V1 diffusion task predicts edge types while atom identities stay
+        # fixed, so the unused node reconstruction head is kept for checkpoint
+        # compatibility but is not part of optimization.
+        for parameter in self.backbone.mlp_out_X.parameters():
+            parameter.requires_grad_(False)
         self.evidence_estimator = EvidenceEstimator(
             hidden_dim=hidden,
             num_bond_types=de,
@@ -74,25 +94,29 @@ class FEGDiffModel(nn.Module):
         """
         :param X: (bs, n, dx) 固定节点 One-hot
         :param E: (bs, n, n, de) 当前（加噪）边 One-hot
-        :param S: (bs, K, 2) 质谱峰 (m/z, 强度)
+        :param S: (bs, K, 2) 质谱峰 (原始 m/z/Da, 归一化强度)
         :param peak_mask: (bs, K)
         :param node_mask: (bs, n)
         :param t: (bs,) 归一化时间
-        :param M_valid: (bs, K) 谱峰注释有效性掩码，默认全 1
+        :param M_valid: (bs, K) 谱峰证据掩码，默认等于 peak_mask
         :return: 前向结果字典
         """
         bs, K, _ = S.shape
 
         # 1) 谱编码 + 图骨干特征提取
+        # V1 does not require adduct/energy metadata at inference. Raw m/z and
+        # normalized intensity match the spectrum pretraining input contract.
         h_k, g_S = self.spectra_encoder(S, peak_mask)
         h_i, h_ij, base_logits = self.backbone(X, E, node_mask, t, global_cond=g_S)
 
         # 2) 物理证据估计
         intensity = S[..., 1]  # (bs, K)
-        evidence = self.evidence_estimator(h_ij, h_k, intensity, t, node_mask)
+        evidence = self.evidence_estimator(
+            h_ij, h_k, intensity, t, node_mask, peak_mask=peak_mask
+        )
 
         if M_valid is None:
-            M_valid = torch.ones(bs, K, device=S.device)
+            M_valid = peak_mask.to(dtype=torch.float32, device=S.device)
         M_valid = M_valid.to(S.device)
 
         # 3) 双轨拓扑偏置
@@ -113,6 +137,40 @@ class FEGDiffModel(nn.Module):
             "bias": bias,
             "evidence": evidence,
         }
+
+    def load_pretrained_spectra_encoder(self, checkpoint_path: str) -> None:
+        """Load the spectrum tower saved by src.pretrain_global_spectra."""
+        payload = torch.load(checkpoint_path, map_location="cpu")
+        state = payload.get("spectra_encoder_state_dict")
+        if state is None:
+            model_state = payload.get("model_state_dict", payload.get("model", payload))
+            normalized_state = {
+                key.removeprefix("module."): value for key, value in model_state.items()
+            }
+            prefixed = {
+                key.removeprefix("spectra_encoder."): value
+                for key, value in normalized_state.items()
+                if key.startswith("spectra_encoder.")
+            }
+            state = prefixed or normalized_state
+        if not state:
+            raise ValueError(
+                f"检查点中没有找到谱图编码器权重: {checkpoint_path}"
+            )
+        saved_dim = payload.get("hidden_dim")
+        saved_layers = payload.get("spec_layers")
+        expected_layers = int(self.cfg.get("spectra_layers", 4))
+        if saved_dim is not None and int(saved_dim) != self.spectra_encoder.hidden_dim:
+            raise ValueError(
+                f"预训练 hidden_dim={saved_dim} 与扩散模型 "
+                f"hidden_dim={self.spectra_encoder.hidden_dim} 不一致"
+            )
+        if saved_layers is not None and int(saved_layers) != expected_layers:
+            raise ValueError(
+                f"预训练谱图编码器层数={saved_layers} 与配置 spectra_layers="
+                f"{expected_layers} 不一致"
+            )
+        self.spectra_encoder.load_state_dict(state, strict=True)
 
     def compute_dual_track_bias(
         self,

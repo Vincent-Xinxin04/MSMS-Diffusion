@@ -21,7 +21,7 @@ class AbstractDataset(Dataset):
         return self.samples[idx]
 
     @staticmethod
-    def collate_fn(batch: list[dict[str, Any]]) -> dict[str, torch.Tensor]:
+    def collate_fn(batch: list[dict[str, Any]]) -> dict[str, Any]:
         """将一批样本填充为规整张量。
 
         填充规则：
@@ -30,7 +30,7 @@ class AbstractDataset(Dataset):
         """
         bs = len(batch)
         max_n = max(s["X"].shape[0] for s in batch)
-        max_K = max(s["S"].shape[0] for s in batch)
+        max_K = max(1, max(s["S"].shape[0] for s in batch))
         dx = batch[0]["X"].shape[1]
         de = batch[0]["A"].shape[2]
 
@@ -41,9 +41,14 @@ class AbstractDataset(Dataset):
         peak_mask = torch.zeros(bs, max_K, dtype=torch.bool)
 
         M_valid = torch.zeros(bs, max_K)
-        M_co = torch.zeros(bs, max_K, max_n, max_n)
-        B_cleave = torch.zeros(bs, max_K, max_n, max_n)
-        A_frag = torch.zeros(bs, max_K, max_n, max_n, de)
+        has_dense_targets = all(
+            all(key in sample for key in ("M_co", "B_cleave", "A_frag"))
+            for sample in batch
+        )
+        if has_dense_targets:
+            M_co = torch.zeros(bs, max_K, max_n, max_n)
+            B_cleave = torch.zeros(bs, max_K, max_n, max_n)
+            A_frag = torch.zeros(bs, max_K, max_n, max_n, de)
 
         for b, s in enumerate(batch):
             n = s["X"].shape[0]
@@ -55,22 +60,29 @@ class AbstractDataset(Dataset):
             node_mask[b, :n] = True
             peak_mask[b, :K] = True
 
-            M_valid[b, :K] = torch.as_tensor(s["M_valid"], dtype=torch.float32)
-            M_co[b, :K, :n, :n] = torch.as_tensor(s["M_co"], dtype=torch.float32)
-            B_cleave[b, :K, :n, :n] = torch.as_tensor(s["B_cleave"], dtype=torch.float32)
-            A_frag[b, :K, :n, :n] = torch.as_tensor(s["A_frag"], dtype=torch.float32)
+            M_valid[b, :K] = torch.as_tensor(
+                s.get("M_valid", np.zeros(K, dtype=np.float32)), dtype=torch.float32
+            )
+            if has_dense_targets:
+                M_co[b, :K, :n, :n] = torch.as_tensor(s["M_co"], dtype=torch.float32)
+                B_cleave[b, :K, :n, :n] = torch.as_tensor(s["B_cleave"], dtype=torch.float32)
+                A_frag[b, :K, :n, :n] = torch.as_tensor(s["A_frag"], dtype=torch.float32)
 
-        return {
+        result = {
             "X": X,
             "A": A,
             "S": S,
             "node_mask": node_mask,
             "peak_mask": peak_mask,
             "M_valid": M_valid,
-            "M_co": M_co,
-            "B_cleave": B_cleave,
-            "A_frag": A_frag,
         }
+        if has_dense_targets:
+            result.update(M_co=M_co, B_cleave=B_cleave, A_frag=A_frag)
+        if all("candidate_mappings" in sample for sample in batch):
+            # Candidate masks stay sparse on CPU and are expanded only while
+            # calculating the supervision loss for annotated peaks.
+            result["candidate_mappings"] = [sample["candidate_mappings"] for sample in batch]
+        return result
 
 
 def compute_edge_marginals(

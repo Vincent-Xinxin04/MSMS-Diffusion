@@ -1,12 +1,14 @@
 """RDKit 化学工具：分子图 <-> RDKit Mol 转换与价态校验。"""
 from __future__ import annotations
 
+import re
 from typing import Optional
 
 import numpy as np
 import torch
 from rdkit import Chem
 from rdkit.Chem import AllChem
+from rdkit.Chem import rdMolDescriptors
 
 # 与配置中 atom_types 顺序一致
 DEFAULT_ATOM_TYPES = ["C", "N", "O", "S", "P", "F", "Cl", "Br"]
@@ -172,13 +174,16 @@ def formula_to_X(
 
     忽略氢原子（氢不属于重原子表征空间），重原子按 atom_types 顺序排列。
     """
-    import re
-
     if not formula:
         return None
+    tokens = re.findall(r"([A-Z][a-z]?)(\d*)", formula)
+    if not tokens or "".join(sym + num for sym, num in tokens) != formula:
+        return None
     counts = {}
-    for sym, num in re.findall(r"([A-Z][a-z]?)(\d*)", formula):
+    for sym, num in tokens:
         counts[sym] = counts.get(sym, 0) + (int(num) if num else 1)
+    if set(counts) - set(atom_types) - {"H"}:
+        return None
 
     rows = []
     for sym in atom_types:
@@ -191,6 +196,33 @@ def formula_to_X(
     if not rows:
         return None
     return torch.stack(rows, dim=0)
+
+
+def parse_formula_counts(formula: str) -> dict[str, int] | None:
+    """Parse a simple neutral molecular formula into element counts."""
+    if not isinstance(formula, str) or not formula:
+        return None
+    tokens = re.findall(r"([A-Z][a-z]?)(\d*)", formula)
+    if not tokens or "".join(sym + num for sym, num in tokens) != formula:
+        return None
+    counts: dict[str, int] = {}
+    for symbol, number in tokens:
+        counts[symbol] = counts.get(symbol, 0) + (int(number) if number else 1)
+    return counts
+
+
+def molecule_formula(mol: Chem.Mol) -> str:
+    """Return the RDKit molecular formula, including implicit hydrogen counts."""
+    return rdMolDescriptors.CalcMolFormula(mol)
+
+
+def matches_formula(mol: Chem.Mol | None, formula: str) -> bool:
+    """Check all element counts, including the implicit hydrogens in a graph."""
+    if mol is None:
+        return False
+    target = parse_formula_counts(formula)
+    generated = parse_formula_counts(molecule_formula(mol))
+    return target is not None and target == generated
 
 
 def mol_to_formula(mol: Chem.Mol) -> str:

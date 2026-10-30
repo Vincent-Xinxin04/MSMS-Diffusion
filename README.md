@@ -590,3 +590,84 @@ $$f(PX,PA^tP^\top,S)=P f(X,A^t,S)P^\top$$
 | [MAST (2026 预印本)](https://arxiv.org/abs/2610.12067) | 从多模态光谱预测 motif 先验，将其注入联合 2D–3D 去噪，并通过 MCTS 搜索扩散轨迹。 | 是“中间证据进入去噪过程”的重要近邻，不能声称该一般思想首次提出。本文拟区分于其 motif 存在性先验，重点研究 MS/MS 单峰到候选分子子图的对应监督及 2D 图扩散。 |
 
 ---
+
+---
+
+## 7. Version 1.0 代码运行流程
+
+当前仓库的训练代码实现 Version 1.0。Version 2.0 的级联证据 DAG、链级损失和尺度—时间共振调度仍是研究设计，不属于当前训练模型。
+
+### 7.1 从现有 NIST20 划分生成碎片注释输入
+
+仓库的 NIST20 划分是按 InChIKey 分组的 JSON 对象，谱峰保存在每个分子的 `spectra` 数组中。先从 SDF 恢复目标 SMILES，再展平成注释器需要的 JSONL：
+
+```bash
+python data_processing/prepare_nist20.py --export-annotation-inputs \
+  --output-dir "data/Processed data/NIST20_fegdif_inputs"
+```
+
+该命令为 train、validation、test 分别写出 `spectra.jsonl` 和 `smiles.json`。SMILES 仅用于训练期的分子图与碎片监督构造；推理输入仍不包含目标结构。
+
+### 7.2 生成 V1 碎片候选注释
+
+分别运行注释器，输出目录要与训练配置指向的文件对应：
+
+```bash
+python data_processing/annotate_icicle_msms.py \
+  --smiles "data/Processed data/NIST20_fegdif_inputs/train/smiles.json" \
+  --spectra "data/Processed data/NIST20_fegdif_inputs/train/spectra.jsonl" \
+  --output "data/Processed data/NIST20_fegdif_annotations/train"
+
+python data_processing/annotate_icicle_msms.py \
+  --smiles "data/Processed data/NIST20_fegdif_inputs/validation/smiles.json" \
+  --spectra "data/Processed data/NIST20_fegdif_inputs/validation/spectra.jsonl" \
+  --output "data/Processed data/NIST20_fegdif_annotations/validation"
+
+python data_processing/annotate_icicle_msms.py \
+  --smiles "data/Processed data/NIST20_fegdif_inputs/test/smiles.json" \
+  --spectra "data/Processed data/NIST20_fegdif_inputs/test/spectra.jsonl" \
+  --output "data/Processed data/NIST20_fegdif_annotations/test"
+```
+
+训练器直接流式读取每个输出目录中的 `annotations.jsonl.gz`。候选与候选的不同母体原子映射采用等先验，并以 Soft-Min 边缘化；高强度、低不确定度谱峰通过 V1 的双轨 LLR 偏置参与反向去噪。
+
+### 7.3 预训练与扩散训练
+
+先运行全局谱图预训练，并将生成的 `best_global_spectra_encoder.pt` 路径传给扩散训练。预训练与扩散模型使用相同的谱图编码器维度、层数、注意力头数及原始 m/z 输入约定。
+
+例如，先以完整双塔配置运行谱图预训练：
+
+```bash
+CUDA_VISIBLE_DEVICES=0,2,3 torchrun --nproc_per_node=3 \
+  -m src.pretrain_global_spectra \
+  --config configs/pretrain_global_spectra.yaml \
+  --ablation 6
+```
+
+训练完成后，在对应实验目录中找到 `best_global_spectra_encoder.pt`。扩散模型会严格加载谱图编码器权重；隐藏维度或层数不匹配时会明确报错。
+
+再启动扩散训练。将 `CUDA_VISIBLE_DEVICES` 和 `--nproc_per_node` 改成当前分配到的卡：
+
+```bash
+CUDA_VISIBLE_DEVICES=0,2,3 torchrun --nproc_per_node=3 -m src.train \
+  --config configs/config.yaml \
+  --train-annotations "data/Processed data/NIST20_fegdif_annotations/train/annotations.jsonl.gz" \
+  --val-annotations "data/Processed data/NIST20_fegdif_annotations/validation/annotations.jsonl.gz" \
+  --test-annotations "data/Processed data/NIST20_fegdif_annotations/test/annotations.jsonl.gz" \
+  --pretrained-encoder "checkpoints/pretrain_global_spectra_<时间戳>/<实验目录>/best_global_spectra_encoder.pt"
+```
+
+扩散训练会根据 torchrun 的 `WORLD_SIZE`、`LOCAL_RANK` 和进程可见 GPU 动态初始化 DDP；未通过 torchrun 启动时运行单卡。每卡默认 batch size 为 64，CUDA 默认采用 BF16 autocast。日志、运行配置、最优检查点和周期检查点写入 `outputs/fegdif_v1_<时间戳>/`。
+
+### 7.4 推理与化学检查
+
+推理输入可使用 `prepare_nist20.py` 生成的 `model_input.jsonl`。输入谱峰会按强度归一化，m/z 保留原始 Da 数值，与预训练编码器保持一致。反向采样完成后会运行 RDKit 化学消毒，并比较生成结构的完整分子式（含隐式氢数）；不匹配的结构返回空 SMILES。
+
+```bash
+python data_processing/prepare_nist20.py
+python -m src.sample \
+  --config configs/config.yaml \
+  --checkpoint "outputs/fegdif_v1_<时间戳>/best.pt" \
+  --samples "data/Processed data/NIST20_reproduction/model_input.jsonl" \
+  --output "outputs/nist20_predictions.json"
+```
