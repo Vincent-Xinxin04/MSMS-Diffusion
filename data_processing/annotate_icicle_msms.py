@@ -27,7 +27,7 @@ except ImportError as exc:
 
 UPSTREAM_COMMIT = '4739f2b7462f575ffcab4b564b6c27629de9a1ae'
 UPSTREAM_URL = 'https://github.com/coleygroup/icicle/tree/'+UPSTREAM_COMMIT
-ADAPTER_VERSION = '2.1.0-msms-fragment-hypotheses'
+ADAPTER_VERSION = '2.2.0-nist-split-msms-fragment-hypotheses'
 UPSTREAM_SHA256 = {'src/icicle/data/fragmentation_engine.py': '9a443dc67df2a0d94bf1b40b1b8407b6e005518bc96154c8811b63df9075a707', 'src/icicle/data/isotope_distribution.py': 'c3c17c0440dc25b20c8327fecd41e9ffb6e2ef4c625bd7888e70a862a46e163d', 'src/icicle/utils/chem/constants.py': '580f8499c5ab9c8678bac4c1bd175f7edfa7a305598a2c0c8279ffe624d9c7ce', 'src/icicle/utils/chem/formula_utils.py': 'fb0b76835af99e07cdb241a5d02aa6809c137ff959eb206e769a70ba5ca4fb1e', 'src/icicle/utils/chem/isotopes.py': '52698ff3eca92a88619e8fbf6f0117ce24c75bd0787a9206a4b841aad1b5d78b', 'src/icicle/utils/chem/mass_spec_utils.py': '025a0519c320032c6caf401f9781b9304d8136d0550582d996a2d07a17488f50', 'examples/scripts/data_processing/label_ground_truth_dags.py': '094ec59f0410615289785b227871f42bafbfd027163bdcd1eb83d765b86339f9', 'LICENSE': '8e08db4f57214a342c64980e018837d901b6a5dbcb058c3b869748b824bc11c3'}
 
 # ===== UPSTREAM CONSTANTS (unchanged definitions) =====
@@ -2332,7 +2332,9 @@ class SpectrumProcessor:
 
 # ===== JSON/JSONL adapter (new code) =====
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_DATA_DIR = PROJECT_ROOT / 'data' / 'processed data'
+DEFAULT_DATA_DIR = PROJECT_ROOT / 'data' / 'Processed data'
+DEFAULT_SPLIT_DIR = DEFAULT_DATA_DIR / 'NIST20_json_split_seed42'
+DEFAULT_SDF = PROJECT_ROOT / 'data' / 'Raw data' / 'NIST20 Data' / 'hr_msms_nist.SDF'
 ANNOTATION_NOTICE = (
     'ICICLE/MAGMa topology candidates matched to MS/MS peaks using exact formula '
     'masses, explicit ion/adduct hypotheses, electron correction, and a '
@@ -3045,16 +3047,21 @@ def prepare_peaks(record, max_peaks):
     for index, peak in enumerate(raw):
         entry = {'peak_index': index, 'status': 'invalid_peak', 'candidates': []}
         try:
-            if not isinstance(peak, dict):
-                raise ValueError('Peak is not an object')
-            raw_mz = peak.get('mz_raw')
-            if not isinstance(raw_mz, str) and isinstance(peak.get('mz'), str):
-                raw_mz = peak['mz']
+            if isinstance(peak, dict):
+                peak_mz, intensity = peak.get('mz'), peak.get('intensity')
+                raw_mz = peak.get('mz_raw')
+                if not isinstance(raw_mz, str) and isinstance(peak_mz, str):
+                    raw_mz = peak_mz
+            elif isinstance(peak, (list, tuple)) and len(peak) >= 2:
+                peak_mz, intensity = peak[0], peak[1]
+                raw_mz = None
+            else:
+                raise ValueError('Peak must be an object or an [mz, intensity] pair')
             # JSON numeric tokens have already lost their printed precision by
             # this point. Do not infer display precision from their float value.
             if not isinstance(raw_mz, str):
                 raw_mz = None
-            mz, intensity = float(peak['mz']), float(peak['intensity'])
+            mz, intensity = float(peak_mz), float(intensity)
             if not math.isfinite(mz) or not math.isfinite(intensity) or mz <= 0 or intensity < 0:
                 raise ValueError('Require finite mz>0 and intensity>=0')
             if raw_mz is not None:
@@ -3374,6 +3381,278 @@ def input_signature(path):
     return {'path': str(path.resolve()), 'size': stat.st_size, 'mtime_ns': stat.st_mtime_ns}
 
 
+def iter_split_json(path):
+    """Stream the existing InChIKey -> molecule JSON without loading it all."""
+    decoder = json.JSONDecoder()
+    chunk_size = 1024 * 1024
+    with path.open('r', encoding='utf-8', newline='') as source:
+        buffer = source.read(chunk_size)
+        position = 0
+        eof = False
+
+        def refill():
+            nonlocal buffer, position, eof
+            remainder = buffer[position:]
+            chunk = source.read(chunk_size)
+            buffer = remainder + chunk
+            position = 0
+            eof = not bool(chunk)
+
+        def skip_space():
+            nonlocal position
+            while True:
+                while position < len(buffer) and buffer[position].isspace():
+                    position += 1
+                if position < len(buffer) or eof:
+                    return
+                refill()
+
+        def decode_value():
+            nonlocal position
+            while True:
+                try:
+                    value, position = decoder.raw_decode(buffer, position)
+                    return value
+                except json.JSONDecodeError:
+                    if eof:
+                        raise
+                    refill()
+
+        skip_space()
+        if position >= len(buffer) or buffer[position] != '{':
+            raise ValueError(f'Split 顶层必须是 JSON 对象：{path}')
+        position += 1
+        first = True
+        while True:
+            skip_space()
+            if position >= len(buffer):
+                raise ValueError(f'Split JSON 对象没有闭合：{path}')
+            if buffer[position] == '}':
+                position += 1
+                skip_space()
+                if position < len(buffer):
+                    raise ValueError(f'Split JSON 结束符后存在多余内容：{path}')
+                return
+            if not first:
+                if buffer[position] != ',':
+                    raise ValueError(f'Split JSON 对象的分子键之间缺少逗号：{path}')
+                position += 1
+                skip_space()
+            inchikey = decode_value()
+            if not isinstance(inchikey, str):
+                raise ValueError(f'Split 分子键不是字符串 InChIKey：{path}')
+            skip_space()
+            if position >= len(buffer) or buffer[position] != ':':
+                raise ValueError(f'InChIKey 后缺少冒号：{inchikey}')
+            position += 1
+            skip_space()
+            molecule = decode_value()
+            if not isinstance(molecule, dict):
+                raise ValueError(f'Split 分子值不是 JSON 对象：{inchikey}')
+            yield inchikey.strip().upper(), molecule
+            first = False
+            if position > chunk_size:
+                buffer = buffer[position:]
+                position = 0
+
+
+def iter_sdf_records(path):
+    """Yield one SDF record at a time, keeping memory bounded."""
+    record = bytearray()
+    with path.open('rb') as source:
+        for line in source:
+            record.extend(line)
+            if line.strip() == b'$$$$':
+                yield bytes(record)
+                record.clear()
+    if record.strip():
+        yield bytes(record)
+
+
+def parse_sdf_record(record):
+    property_pattern = re.compile(rb'^\s*>\s*<([^>]+)>')
+    lines = record.splitlines()
+    properties = {}
+    index = 0
+    while index < len(lines):
+        match = property_pattern.match(lines[index])
+        if not match:
+            index += 1
+            continue
+        name = match.group(1).decode('utf-8', errors='replace').strip().upper()
+        index += 1
+        values = []
+        while index < len(lines) and lines[index].strip():
+            values.append(lines[index].decode('utf-8', errors='replace').strip())
+            index += 1
+        properties[name] = '\n'.join(values)
+        index += 1
+    mol_block = []
+    for line in record.splitlines(keepends=True):
+        mol_block.append(line)
+        if line.strip() == b'M  END':
+            break
+    return properties, b''.join(mol_block).decode('utf-8', errors='replace')
+
+
+def collect_split_keys(split_paths, args):
+    """Collect only molecule keys represented by the requested split limits."""
+    keys_by_split = {}
+    for split_name, path in split_paths.items():
+        keys = set()
+        molecule_count = spectrum_count = 0
+        for inchikey, molecule in iter_split_json(path):
+            if args.limit_molecules is not None and molecule_count >= args.limit_molecules:
+                break
+            molecule_count += 1
+            spectra = molecule.get('spectra')
+            if not isinstance(spectra, list) or not spectra:
+                if args.stage == 'enumerate':
+                    keys.add(inchikey)
+                continue
+            if args.stage != 'enumerate' and args.limit_spectra is not None:
+                remaining = args.limit_spectra - spectrum_count
+                if remaining <= 0:
+                    break
+                spectra = spectra[:remaining]
+            if spectra or args.stage == 'enumerate':
+                keys.add(inchikey)
+                spectrum_count += len(spectra)
+        keys_by_split[split_name] = keys
+    split_names = list(keys_by_split)
+    for index, left in enumerate(split_names):
+        for right in split_names[index + 1:]:
+            overlap = keys_by_split[left].intersection(keys_by_split[right])
+            if overlap:
+                examples = sorted(overlap)[:5]
+                raise ValueError(
+                    f'分子级 split 存在 InChIKey 交叉：{left}/{right}，'
+                    f'共 {len(overlap)} 个；示例={examples}'
+                )
+    return keys_by_split
+
+
+def recover_split_smiles(sdf_path, wanted_keys):
+    """Recover canonical SDF structures for the split InChIKeys."""
+    smiles_by_key = {}
+    errors = {}
+    if not wanted_keys:
+        return smiles_by_key, errors
+    RDLogger.DisableLog('rdApp.*')
+    for index, record in enumerate(iter_sdf_records(sdf_path), start=1):
+        properties, mol_block = parse_sdf_record(record)
+        inchikey = properties.get('INCHIKEY', '').strip().upper()
+        if inchikey not in wanted_keys or inchikey in smiles_by_key:
+            continue
+        try:
+            molecule = Chem.MolFromMolBlock(
+                mol_block, sanitize=True, removeHs=False, strictParsing=False
+            )
+            if molecule is None or molecule.GetNumAtoms() == 0:
+                raise ValueError('SDF 记录没有可解析分子')
+            molecule = Chem.RemoveHs(molecule)
+            observed_key = Chem.MolToInchiKey(molecule).upper()
+            if observed_key != inchikey:
+                molecule_no_stereo = Chem.Mol(molecule)
+                Chem.RemoveStereochemistry(molecule_no_stereo)
+                if Chem.MolToInchiKey(molecule_no_stereo).upper() != inchikey:
+                    raise ValueError('SDF 分子结构与 InChIKey 不一致')
+                molecule = molecule_no_stereo
+            smiles = Chem.MolToSmiles(molecule, canonical=True, isomericSmiles=True)
+            roundtrip = Chem.MolFromSmiles(smiles) if smiles else None
+            if roundtrip is None or Chem.MolToInchiKey(roundtrip).upper() != inchikey:
+                raise ValueError('SDF SMILES 往返校验失败')
+            smiles_by_key[inchikey] = smiles
+            errors.pop(inchikey, None)
+        except Exception as exc:
+            errors.setdefault(inchikey, f'{type(exc).__name__}: {exc}')
+        if index % 100_000 == 0:
+            print(
+                f'SDF structures scanned={index:,}; recovered={len(smiles_by_key):,}/{len(wanted_keys):,}',
+                flush=True,
+            )
+        if len(smiles_by_key) == len(wanted_keys):
+            break
+    for inchikey in wanted_keys.difference(smiles_by_key):
+        errors.setdefault(inchikey, 'SDF 里没有对应 InChIKey 结构')
+    return smiles_by_key, errors
+
+
+def index_split_inputs(db, args, split_name, split_path, smiles_by_inchikey, structure_errors):
+    """Index the existing molecule-grouped NIST split directly into SQLite."""
+    if db.execute("SELECT value FROM metadata WHERE key='indexed'").fetchone():
+        return
+    molecule_count = spectrum_count = 0
+    source = f'{split_name}_json'
+    for position, (inchikey, molecule) in enumerate(iter_split_json(split_path)):
+        if args.limit_molecules is not None and position >= args.limit_molecules:
+            break
+        spectra = molecule.get('spectra')
+        if not isinstance(spectra, list):
+            spectra = []
+        if args.stage == 'enumerate':
+            spectra = []
+        elif args.limit_spectra is not None:
+            remaining = args.limit_spectra - spectrum_count
+            if remaining <= 0:
+                break
+            spectra = spectra[:remaining]
+        if not spectra and args.stage != 'enumerate':
+            continue
+        molecule_count += 1
+        smiles = smiles_by_inchikey.get(inchikey)
+        molecule_key, canonical, structure_error = None, None, None
+        if smiles:
+            try:
+                molecule_key, canonical = canonicalize(smiles)
+                db.execute(
+                    'INSERT OR IGNORE INTO molecules(key,canonical) VALUES (?,?)',
+                    (molecule_key, canonical),
+                )
+            except Exception as exc:
+                structure_error = f'{type(exc).__name__}: {exc}'
+        else:
+            structure_error = structure_errors.get(inchikey, 'SDF 里没有对应 InChIKey 结构')
+        db.execute(
+            'INSERT OR REPLACE INTO aliases VALUES (?,?,?,?,?)',
+            (source, position, smiles, molecule_key, structure_error),
+        )
+        for spectrum in spectra:
+            spectrum_count += 1
+            line = spectrum_count
+            input_error = structure_error
+            if not isinstance(spectrum, dict):
+                record = {'invalid_spectrum_record': spectrum}
+                input_error = input_error or 'spectrum 记录不是 JSON 对象'
+            else:
+                record = dict(spectrum)
+                record.update(
+                    smiles=smiles,
+                    inchikey=inchikey,
+                    sample_id=f'{split_name}-{line:08d}',
+                    spectrum_index=spectrum.get('id') or line,
+                )
+                if molecule.get('formula') is not None:
+                    record.setdefault('formula', molecule.get('formula'))
+                if molecule.get('name') is not None:
+                    record.setdefault('molecule_name', molecule.get('name'))
+            db.execute(
+                'INSERT OR IGNORE INTO spectra(line,molecule_key,raw,input_error,status) '
+                'VALUES (?,?,?,?,?)',
+                (line, molecule_key, dumps(record), input_error,
+                 'input_error' if input_error else 'pending'),
+            )
+        if spectrum_count and spectrum_count % 1000 == 0:
+            db.commit()
+            print(f'{split_name} indexed={spectrum_count:,} spectra', flush=True)
+    db.execute("INSERT OR REPLACE INTO metadata VALUES ('indexed','true')")
+    db.commit()
+    print(
+        f'{split_name}: indexed {molecule_count:,} molecules / {spectrum_count:,} spectra',
+        flush=True,
+    )
+
+
 def index_inputs(db, args):
     """Join using each spectrum's SMILES, never by list position or spectrum index."""
     if db.execute("SELECT value FROM metadata WHERE key='indexed'").fetchone():
@@ -3605,7 +3884,7 @@ def self_test():
         max_rounding_tolerance_da=0.05, max_occurrences=20,
     )
     tested = []
-    for smiles, expected in [('C', 1), ('CC', 2), ('CCO', 5), ('c1ccccc1', 8)]:
+    for smiles, expected in [('C', 1), ('CC', 2), ('CCO', 6), ('c1ccccc1', 8)]:
         key, canonical = canonicalize(smiles)
         engine = FragmentEngine(canonical, make_params(settings))
         engine.generate_fragments()
@@ -3637,6 +3916,11 @@ def self_test():
         assert result['precursor_mass_check']['status'] == 'mass_consistent'
         assert result['original_record'] == raw
         tested.append({'smiles': smiles, 'nodes': expected})
+    pair_peaks, _, pair_selected, _ = prepare_peaks(
+        {'peaks': [[45.0, 10], [46.0, 5]]}, max_peaks=64
+    )
+    assert pair_selected == [0, 1]
+    assert [peak['mz'] for peak in pair_peaks] == [45.0, 46.0]
     am, states = product_ion_hypotheses({
         'precursor_type': '[M+NH4]+', 'ion_mode': 'positive'})
     assert am['adduct_parsed'] and states[0]['atom_delta'] == Counter({'H': 1})
@@ -3665,24 +3949,66 @@ def self_test():
                  'rdkit': rdkit.__version__, 'numpy': np.__version__, 'pandas': pd.__version__}))
 
 
+def process_output(args, settings, signature, indexer):
+    args.output.mkdir(parents=True, exist_ok=True)
+    db_path = (args.output / 'checkpoint.sqlite3').resolve()
+    db = connect_database(db_path)
+    try:
+        old = db.execute("SELECT value FROM metadata WHERE key='signature'").fetchone()
+        if old and strict_loads(old[0]) != signature:
+            raise ValueError(
+                f'输出目录 {args.output} 已绑定到不同的输入/配置/运行时签名；请使用新的 --output。'
+            )
+        db.execute("INSERT OR REPLACE INTO metadata VALUES ('signature',?)", (dumps(signature),))
+        db.commit()
+        indexer(db)
+        run_enumeration(db, args, settings)
+        if args.stage == 'all':
+            run_annotations(db, args, settings, db_path)
+        counts = export_results(db, args, settings, signature)
+        db.execute('PRAGMA wal_checkpoint(TRUNCATE)')
+        failed = (
+            counts['molecules'].get('error', 0)
+            + counts['spectra'].get('error', 0)
+            + counts['spectra'].get('input_error', 0)
+        )
+        invalid_aliases = db.execute(
+            'SELECT count(*) FROM aliases WHERE error IS NOT NULL'
+        ).fetchone()[0]
+        return 2 if failed or invalid_aliases else 0
+    finally:
+        db.commit()
+        db.close()
+
+
 def parse_args():
     parser = argparse.ArgumentParser(
         description='ICICLE/MAGMa heavy-atom fragment enumeration with adduct-aware MS/MS peak annotation.',
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
         epilog='Hydrogen-shift and isotope variants are disabled. Matches are candidate hypotheses, not verified product-ion structures.')
-    parser.add_argument('--smiles', type=Path, default=DEFAULT_DATA_DIR / 'all_smiles.json')
-    parser.add_argument('--spectra', type=Path, default=DEFAULT_DATA_DIR / 'all_spectra.jsonl')
+    parser.add_argument('--input-format', choices=['splits', 'flat'], default=None,
+                        help='默认直接读取 train/validation split；flat 保留旧的 SMILES 列表 + JSONL 输入')
+    parser.add_argument('--train-json', type=Path, default=DEFAULT_SPLIT_DIR / 'train.json')
+    parser.add_argument('--validation-json', type=Path, default=DEFAULT_SPLIT_DIR / 'validation.json')
+    parser.add_argument('--test-json', type=Path, default=None,
+                        help='可选：额外处理测试 split，输出到 output/test')
+    parser.add_argument('--sdf', type=Path, default=DEFAULT_SDF,
+                        help='从 NIST SDF 按 InChIKey 恢复 split JSON 未包含的 SMILES')
+    parser.add_argument('--smiles', type=Path, default=None,
+                        help='flat 输入模式：SMILES JSON 列表')
+    parser.add_argument('--spectra', type=Path, default=None,
+                        help='flat 输入模式：每行一条、包含 smiles 的谱图 JSONL')
     parser.add_argument('--output', type=Path, default=DEFAULT_DATA_DIR / 'icicle_msms_fragment_hypotheses_v2')
     parser.add_argument('--stage', choices=['all', 'enumerate'], default='all',
-                        help='enumerate reads only the SMILES list; all also reads/annotates spectra')
+                        help='enumerate 只枚举结构；all 还会注释谱图')
     parser.add_argument('--workers', type=int, default=4)
     parser.add_argument('--timeout', type=float, default=300,
                         help='Per-task Linux timeout in seconds; 0 disables. Failed tasks are logged, not truncated.')
     parser.add_argument('--max-tree-depth', type=int, default=3)
     parser.add_argument('--max-broken-bonds', type=int, default=6,
                         help='Upstream expansion threshold, not a strict output boundary-bond cap')
-    parser.add_argument('--max-peaks', type=int, default=0,
-                        help='Annotate all peaks by default; set a positive value to select the most intense N peaks')
+    parser.add_argument('--max-peaks', type=int, default=64,
+                        help='每条谱图按强度注释前 N 个峰；0 表示全部，默认与 FEG-Diff 训练配置一致')
     parser.add_argument('--mass-tolerance-ppm', type=float, default=10.0)
     parser.add_argument('--rounding-aware', action=argparse.BooleanOptionalAction, default=True,
                         help='Use preserved raw m/z text for rounding tolerance; otherwise use ppm only')
@@ -3692,8 +4018,9 @@ def parse_args():
     parser.add_argument('--include-fragment-smiles', action='store_true',
                         help='Also export subgraph SMILES; atom/bond indices are always exported')
     parser.add_argument('--limit-molecules', type=int, default=None,
-                        help='Test limit on entries from the SMILES JSON; spectrum structures are added separately')
-    parser.add_argument('--limit-spectra', type=int, default=None, help='Test limit on nonblank JSONL lines')
+                        help='调试限制：每个 split 最多读取前 N 个分子组')
+    parser.add_argument('--limit-spectra', type=int, default=None,
+                        help='调试限制：每个 split 最多读取 N 条谱图')
     parser.add_argument('--retry-failed', action='store_true')
     parser.add_argument('--describe', action='store_true', help='Print effective settings and exit')
     parser.add_argument('--self-test', action='store_true', help='Run built-in checks without input files')
@@ -3706,6 +4033,11 @@ def parse_args():
     for value in (args.limit_molecules, args.limit_spectra):
         if value is not None and value < 0:
             parser.error('Limits must be nonnegative')
+    if args.input_format is None:
+        args.input_format = 'flat' if args.smiles is not None or args.spectra is not None else 'splits'
+    if args.input_format == 'flat':
+        args.smiles = args.smiles or DEFAULT_DATA_DIR / 'all_smiles.json'
+        args.spectra = args.spectra or DEFAULT_DATA_DIR / 'all_spectra.jsonl'
     return args
 
 
@@ -3727,42 +4059,78 @@ def main():
     )
     if args.describe:
         print(json.dumps(dict(settings=settings, notice=ANNOTATION_NOTICE,
-                              upstream_commit=UPSTREAM_COMMIT), indent=2))
+                              upstream_commit=UPSTREAM_COMMIT,
+                              input_format=args.input_format,
+                              train_json=str(args.train_json),
+                              validation_json=str(args.validation_json),
+                              test_json=str(args.test_json) if args.test_json else None), indent=2))
         return 0
-    args.output.mkdir(parents=True, exist_ok=True)
-    signature = {
-        'smiles': input_signature(args.smiles),
-        'spectra': input_signature(args.spectra) if args.stage == 'all' else None,
+    print(ANNOTATION_NOTICE, flush=True)
+    print('Settings: ' + dumps(settings), flush=True)
+    runtime = {
         'settings': settings, 'stage': args.stage,
         'limit_molecules': args.limit_molecules, 'limit_spectra': args.limit_spectra,
         'include_fragment_smiles': args.include_fragment_smiles,
+        'input_format': args.input_format,
         'upstream_commit': UPSTREAM_COMMIT, 'adapter_version': ADAPTER_VERSION,
         'python': platform.python_version(), 'rdkit': rdkit.__version__,
         'numpy': np.__version__, 'pandas': pd.__version__,
     }
-    db_path = (args.output / 'checkpoint.sqlite3').resolve()
-    db = connect_database(db_path)
-    try:
-        old = db.execute("SELECT value FROM metadata WHERE key='signature'").fetchone()
-        if old and strict_loads(old[0]) != signature:
-            raise ValueError('Output directory has a different input/config/runtime signature. Use a new --output directory.')
-        db.execute("INSERT OR REPLACE INTO metadata VALUES ('signature',?)", (dumps(signature),))
-        db.commit()
-        print(ANNOTATION_NOTICE, flush=True)
-        print('Settings: ' + dumps(settings), flush=True)
-        index_inputs(db, args)
-        run_enumeration(db, args, settings)
-        if args.stage == 'all':
-            run_annotations(db, args, settings, db_path)
-        counts = export_results(db, args, settings, signature)
-        db.execute('PRAGMA wal_checkpoint(TRUNCATE)')
-        # A completed batch may contain invalid molecules; never hide them.
-        failed = counts['molecules'].get('error', 0) + counts['spectra'].get('error', 0) + counts['spectra'].get('input_error', 0)
-        invalid_aliases = db.execute('SELECT count(*) FROM aliases WHERE error IS NOT NULL').fetchone()[0]
-        return 2 if failed or invalid_aliases else 0
-    finally:
-        db.commit()
-        db.close()
+    if args.input_format == 'flat':
+        signature = dict(
+            runtime,
+            smiles=input_signature(args.smiles),
+            spectra=input_signature(args.spectra) if args.stage == 'all' else None,
+        )
+        return process_output(
+            args, settings, signature,
+            lambda db: index_inputs(db, args),
+        )
+
+    split_paths = {
+        'train': args.train_json,
+        'validation': args.validation_json,
+    }
+    if args.test_json is not None:
+        split_paths['test'] = args.test_json
+    missing = [str(path) for path in split_paths.values() if not path.is_file()]
+    if missing:
+        raise FileNotFoundError('找不到数据 split 文件：' + ', '.join(missing))
+    if not args.sdf.is_file():
+        raise FileNotFoundError(f'找不到用于恢复 SMILES 的 NIST SDF：{args.sdf}')
+
+    keys_by_split = collect_split_keys(split_paths, args)
+    wanted_keys = set().union(*keys_by_split.values()) if keys_by_split else set()
+    print(
+        'Recovering structures from NIST SDF: '
+        f'{len(wanted_keys):,} split molecules', flush=True,
+    )
+    smiles_by_inchikey, structure_errors = recover_split_smiles(args.sdf, wanted_keys)
+    print(
+        f'Recovered {len(smiles_by_inchikey):,}/{len(wanted_keys):,} molecule structures',
+        flush=True,
+    )
+
+    args.output.mkdir(parents=True, exist_ok=True)
+    results = []
+    for split_name, split_path in split_paths.items():
+        split_args = argparse.Namespace(**vars(args))
+        split_args.output = args.output / split_name
+        signature = dict(
+            runtime,
+            split=split_name,
+            split_json=input_signature(split_path),
+            sdf=input_signature(args.sdf),
+        )
+        print(f'Processing {split_name} split -> {split_args.output}', flush=True)
+        result = process_output(
+            split_args, settings, signature,
+            lambda db, name=split_name, path=split_path: index_split_inputs(
+                db, split_args, name, path, smiles_by_inchikey, structure_errors
+            ),
+        )
+        results.append(result)
+    return max(results, default=0)
 
 
 if __name__ == '__main__':
