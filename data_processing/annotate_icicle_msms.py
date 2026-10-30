@@ -29,7 +29,7 @@ except ImportError as exc:
 
 UPSTREAM_COMMIT = '4739f2b7462f575ffcab4b564b6c27629de9a1ae'
 UPSTREAM_URL = 'https://github.com/coleygroup/icicle/tree/'+UPSTREAM_COMMIT
-ADAPTER_VERSION = '2.4.0-nist-split-json-annotations'
+ADAPTER_VERSION = '2.5.0-nist-split-json-annotations'
 UPSTREAM_SHA256 = {'src/icicle/data/fragmentation_engine.py': '9a443dc67df2a0d94bf1b40b1b8407b6e005518bc96154c8811b63df9075a707', 'src/icicle/data/isotope_distribution.py': 'c3c17c0440dc25b20c8327fecd41e9ffb6e2ef4c625bd7888e70a862a46e163d', 'src/icicle/utils/chem/constants.py': '580f8499c5ab9c8678bac4c1bd175f7edfa7a305598a2c0c8279ffe624d9c7ce', 'src/icicle/utils/chem/formula_utils.py': 'fb0b76835af99e07cdb241a5d02aa6809c137ff959eb206e769a70ba5ca4fb1e', 'src/icicle/utils/chem/isotopes.py': '52698ff3eca92a88619e8fbf6f0117ce24c75bd0787a9206a4b841aad1b5d78b', 'src/icicle/utils/chem/mass_spec_utils.py': '025a0519c320032c6caf401f9781b9304d8136d0550582d996a2d07a17488f50', 'examples/scripts/data_processing/label_ground_truth_dags.py': '094ec59f0410615289785b227871f42bafbfd027163bdcd1eb83d765b86339f9', 'LICENSE': '8e08db4f57214a342c64980e018837d901b6a5dbcb058c3b869748b824bc11c3'}
 
 # ===== UPSTREAM CONSTANTS (unchanged definitions) =====
@@ -2420,13 +2420,22 @@ def parse_precursor_ion(record):
     raw = str(record.get('precursor_type') or '').strip()
     suffix = re.search(r'(\d*)([+-])(?:[.+•]*)\s*$', raw)
     mode_text = str(record.get('ion_mode') or '').strip().lower()
+    normalized_mode = re.sub(r'[^a-z+-]', '', mode_text)
+    metadata_sign = (
+        -1 if normalized_mode in {'n', 'neg', 'negative', 'negativeion', '-'}
+        or normalized_mode.startswith('neg') else
+        1 if normalized_mode in {'p', 'pos', 'positive', 'positiveion', '+'}
+        or normalized_mode.startswith('pos') else None
+    )
     if suffix:
         magnitude = int(suffix.group(1) or 1)
         sign = 1 if suffix.group(2) == '+' else -1
         charge = sign * magnitude
+        mode_source = 'precursor_type_charge_suffix'
     else:
-        sign = -1 if mode_text.startswith('neg') else 1
+        sign = metadata_sign if metadata_sign is not None else 1
         charge = sign
+        mode_source = 'ion_mode' if metadata_sign is not None else 'default_positive_assumption'
     body_match = re.search(r'\[\s*M([^\]]*)\]', raw, flags=re.IGNORECASE)
     body = body_match.group(1).replace(' ', '') if body_match else ''
     delta = Counter()
@@ -2446,20 +2455,18 @@ def parse_precursor_ion(record):
                 parsed = False
                 delta = Counter()
     mode = 'negative' if charge < 0 else 'positive'
-    if mode_text.startswith('neg'):
-        mode = 'negative'
-        if charge > 0 and not suffix:
-            charge = -abs(charge)
-    elif mode_text.startswith('pos'):
-        mode = 'positive'
-        if charge < 0 and not suffix:
-            charge = abs(charge)
+    ion_mode_consistent = (
+        None if metadata_sign is None else metadata_sign == (1 if charge > 0 else -1)
+    )
     return {
         'raw_precursor_type': raw or None,
         'mode': mode,
         'charge': int(charge),
         'adduct_delta': dict(delta),
         'adduct_parsed': bool(parsed),
+        'ion_mode_text': record.get('ion_mode'),
+        'ion_mode_consistent_with_charge': ion_mode_consistent,
+        'mode_source': mode_source,
     }
 
 
@@ -2627,18 +2634,8 @@ def source_atom_mapping_options(engine, smiles, max_matches=SOURCE_ATOM_MAPPING_
                 != rdMolDescriptors.CalcMolFormula(target)):
             result = ((), 'unavailable', 'atom_bond_or_formula_mismatch')
         else:
-            exact_queries = [source]
-            if any(bond.GetIsAromatic() for bond in source.GetBonds()):
-                kekule_source = Chem.Mol(source)
-                try:
-                    Chem.Kekulize(kekule_source, clearAromaticFlags=True)
-                    exact_queries.append(kekule_source)
-                except Exception:
-                    pass
-
-            mappings = []
             truncated = False
-            method = 'bond_order_aware'
+            method = 'connectivity_only'
 
             def collect_matches(query):
                 nonlocal truncated
@@ -2663,32 +2660,26 @@ def source_atom_mapping_options(engine, smiles, max_matches=SOURCE_ATOM_MAPPING_
                     valid = valid[:max_matches]
                 return valid
 
-            for query in exact_queries:
-                mappings = collect_matches(query)
-                if mappings:
+            query_rw = Chem.RWMol()
+            for atom in source.GetAtoms():
+                isotope = atom.GetIsotope()
+                atom_smarts = (
+                    f'[{isotope}#{atom.GetAtomicNum()}]'
+                    if isotope else f'[#{atom.GetAtomicNum()}]'
+                )
+                query_atom = Chem.AtomFromSmarts(atom_smarts)
+                if query_atom is None:
+                    query_rw = None
                     break
-
-            if not mappings:
-                method = 'connectivity_only'
-                query_rw = Chem.RWMol()
-                for atom in source.GetAtoms():
-                    isotope = atom.GetIsotope()
-                    atom_smarts = (
-                        f'[{isotope}#{atom.GetAtomicNum()}]'
-                        if isotope else f'[#{atom.GetAtomicNum()}]'
+                query_rw.AddAtom(query_atom)
+            mappings = []
+            if query_rw is not None:
+                for bond in source.GetBonds():
+                    query_rw.AddBond(
+                        bond.GetBeginAtomIdx(), bond.GetEndAtomIdx(),
+                        Chem.BondType.UNSPECIFIED,
                     )
-                    query_atom = Chem.AtomFromSmarts(atom_smarts)
-                    if query_atom is None:
-                        query_rw = None
-                        break
-                    query_rw.AddAtom(query_atom)
-                if query_rw is not None:
-                    for bond in source.GetBonds():
-                        query_rw.AddBond(
-                            bond.GetBeginAtomIdx(), bond.GetEndAtomIdx(),
-                            Chem.BondType.UNSPECIFIED,
-                        )
-                    mappings = collect_matches(query_rw.GetMol())
+                mappings = collect_matches(query_rw.GetMol())
 
             if not mappings:
                 result = ((), 'unavailable', method)
@@ -2767,38 +2758,68 @@ def map_engine_bonds_to_source(bonds, engine_to_source_maps, mapping_status):
 
 def fragment_occurrences(engine, atom_indices, source_mapping_options=(),
                          source_mapping_status='unavailable', max_occurrences=200):
-    """Find distinct parent locations and occurrence-specific bond indices."""
+    """Find induced connectivity matches and their occurrence-specific bonds."""
     atom_indices = [int(i) for i in atom_indices]
     local = {source_index: i for i, source_index in enumerate(atom_indices)}
     query_rw = Chem.RWMol()
     for source_index in atom_indices:
         source_atom = engine.mol.GetAtomWithIdx(source_index)
-        atom = Chem.Atom(source_atom.GetAtomicNum())
-        atom.SetFormalCharge(source_atom.GetFormalCharge())
-        atom.SetIsotope(source_atom.GetIsotope())
-        atom.SetIsAromatic(source_atom.GetIsAromatic())
-        atom.SetNoImplicit(True)
-        query_rw.AddAtom(atom)
+        isotope = source_atom.GetIsotope()
+        atom_smarts = (
+            f'[{isotope}#{source_atom.GetAtomicNum()}]'
+            if isotope else f'[#{source_atom.GetAtomicNum()}]'
+        )
+        query_atom = Chem.AtomFromSmarts(atom_smarts)
+        if query_atom is None:
+            query_rw = None
+            break
+        query_rw.AddAtom(query_atom)
+    expected_edges = set()
     for bond in engine.mol.GetBonds():
         left, right = bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()
         if left in local and right in local:
-            query_rw.AddBond(local[left], local[right], bond.GetBondType())
-    query = query_rw.GetMol()
+            edge = tuple(sorted((local[left], local[right])))
+            expected_edges.add(edge)
+            if query_rw is not None:
+                query_rw.AddBond(edge[0], edge[1], Chem.BondType.UNSPECIFIED)
     cap = max(1, int(max_occurrences))
     occurrence_search_error = None
-    try:
-        matches = engine.mol.GetSubstructMatches(
-            query, uniquify=True, useChirality=False, maxMatches=cap + 1)
-    except Exception as exc:
-        matches = ()
-        occurrence_search_error = f'{type(exc).__name__}: {exc}'
+    raw_matches = ()
+    if query_rw is not None:
+        try:
+            raw_matches = engine.mol.GetSubstructMatches(
+                query_rw.GetMol(), uniquify=True, useChirality=False,
+                maxMatches=cap + 1,
+            )
+        except Exception as exc:
+            occurrence_search_error = f'{type(exc).__name__}: {exc}'
+    raw_search_truncated = len(raw_matches) > cap
+    matches = []
+    for match in raw_matches:
+        if len(match) != len(atom_indices):
+            continue
+        target_to_query = {int(target): query for query, target in enumerate(match)}
+        actual_edges = set()
+        inside = set(target_to_query)
+        for bond in engine.mol.GetBonds():
+            begin, end = bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()
+            if begin in inside and end in inside:
+                actual_edges.add(tuple(sorted((target_to_query[begin], target_to_query[end]))))
+        if actual_edges == expected_edges:
+            matches.append(tuple(int(index) for index in match))
+        if len(matches) > cap:
+            raw_search_truncated = True
+            break
+    if len(matches) > cap:
+        matches = matches[:cap]
     if not matches:
         matches = [tuple(atom_indices)]
         occurrence_search_status = (
             'representative_only_fallback_after_search_error'
-            if occurrence_search_error else 'representative_only_fallback_no_match'
+            if occurrence_search_error or query_rw is None
+            else 'representative_only_fallback_no_induced_match'
         )
-    elif len(matches) > cap:
+    elif raw_search_truncated:
         occurrence_search_status = 'truncated'
     else:
         occurrence_search_status = 'complete'
@@ -2859,11 +2880,12 @@ def fragment_occurrences(engine, atom_indices, source_mapping_options=(),
         'candidate_occurrences': occurrences,
         'occurrence_count_found': len(matches),
         'occurrence_count_is_lower_bound': (
-            len(matches) > cap or occurrence_search_status.startswith('representative_only_')
+            raw_search_truncated or occurrence_search_status.startswith('representative_only_')
         ),
-        'occurrences_truncated': len(matches) > cap,
+        'occurrences_truncated': raw_search_truncated,
         'occurrence_search_status': occurrence_search_status,
         'occurrence_search_error': occurrence_search_error,
+        'occurrence_search_basis': 'induced_element_isotope_connectivity_ignoring_bond_order',
     }
 
 
@@ -2985,6 +3007,14 @@ class RawJSONFloat(float):
         return value
 
 
+class RawJSONInt(int):
+    """Integer that retains the exact numeric token read from JSON."""
+    def __new__(cls, token):
+        value = super().__new__(cls, token)
+        value.raw_text = token
+        return value
+
+
 def raw_peak_mz(peak):
     if isinstance(peak, dict):
         explicit = peak.get('mz_raw')
@@ -3010,6 +3040,7 @@ def strict_loads(text):
         raise ValueError(f'Non-standard JSON number: {value}')
     return json.loads(
         text, parse_constant=reject_constant, parse_float=RawJSONFloat,
+        parse_int=RawJSONInt,
     )
 
 
@@ -3200,13 +3231,15 @@ def restore_engine(db_path, key, settings):
 
 def domain_assessment(record):
     ionization = str(record.get('ionization') or '').strip().upper()
-    spec_type = str(record.get('spectrum_type') or '').strip().upper().replace(' ', '')
     spec = parse_precursor_ion(record)
     return {
         'task': 'MS/MS peak-to-parent-subgraph candidate annotation',
         'ionization': record.get('ionization'),
         'spectrum_type': record.get('spectrum_type'),
+        'spectrum_type_status': spectrum_type_status(record),
         'ion_mode': spec['mode'],
+        'ion_mode_consistent_with_charge': spec['ion_mode_consistent_with_charge'],
+        'ion_mode_source': spec['mode_source'],
         'precursor_type': spec['raw_precursor_type'],
         'precursor_adduct_parsed': spec['adduct_parsed'],
         'upstream_algorithm_origin': 'ICICLE FragmentEngine / MAGMa-style atom-removal topology enumeration',
@@ -3217,6 +3250,91 @@ def domain_assessment(record):
         'hydrogen_shift_variants_used': False,
         'isotope_variants_used': False,
         'notice': ANNOTATION_NOTICE,
+    }
+
+
+def spectrum_type_status(record):
+    """Classify explicit spectrum types before applying the MS/MS annotator."""
+    raw = str(record.get('spectrum_type') or '').strip()
+    if not raw:
+        return 'missing_assumed_msms'
+    normalized = re.sub(r'[^A-Z0-9]+', '', raw.upper())
+    if normalized.startswith(('MS2', 'MSMS', 'TANDEM')):
+        return 'supported_msms'
+    return 'unsupported_non_msms'
+
+
+def unsupported_spectrum_result(record, engine, graph, settings, line_number,
+                                peak_annotations, selected, domain):
+    """Return explicit per-peak statuses without applying MS/MS rules to MS1/MS3."""
+    for peak in peak_annotations:
+        peak['status'] = 'unsupported_spectrum_type'
+        peak['annotation_search_status'] = 'not_run_unsupported_spectrum_type'
+    precursor, ion_states = product_ion_hypotheses(record)
+    original = dict(record)
+    original.pop('_adapter_peak_mz_raw', None)
+    selected_count = len(selected)
+    return {
+        'schema': 'icicle_msms_fragment_hypothesis_annotation_v4',
+        'input_line_number': line_number,
+        'spectrum_index': record.get('spectrum_index'),
+        'molecule_key': graph['molecule_key'],
+        'status': 'unsupported_spectrum_type',
+        'domain': domain,
+        'molecule_flags': graph['flags'],
+        'precursor_ion_hypothesis': precursor,
+        'product_ion_hypotheses': [{
+            'ion_hypothesis': state['ion_hypothesis'],
+            'atom_delta_formula': format_formula_counts(state['atom_delta']),
+            'charge': state['charge'],
+            'origin': state['origin'],
+            'priority': state['priority'],
+        } for state in ion_states],
+        'source_smiles_atom_mapping_available': False,
+        'source_smiles_atom_mapping_status': 'not_run_unsupported_spectrum_type',
+        'source_smiles_atom_mapping_method': None,
+        'source_atom_index_note': 'No fragment matching was run for this non-MS/MS spectrum.',
+        'run_parameters': settings,
+        'original_record': original,
+        'peak_annotations': peak_annotations,
+        'coverage': {
+            'n_input_peaks': len(peak_annotations),
+            'n_selected_peaks': selected_count,
+            'n_matched_peaks': 0,
+            'n_fragment_matched_peaks': 0,
+            'n_precursor_matched_peaks': 0,
+            'n_peaks_with_any_candidate': 0,
+            'selected_peak_coverage': None,
+            'selected_fragment_peak_coverage': None,
+            'selected_precursor_peak_coverage': None,
+            'selected_any_candidate_peak_coverage': None,
+            'selected_intensity_coverage': None,
+            'all_valid_intensity_coverage': None,
+            'any_candidate_selected_intensity_coverage': None,
+            'n_peak_fragment_ion_hypotheses': 0,
+            'n_precursor_ion_hypotheses': 0,
+            'n_peak_candidate_hypotheses_total': 0,
+            'n_strict_ppm_matched_peaks': 0,
+            'n_rounding_only_matched_peaks': 0,
+            'n_precursor_strict_ppm_matched_peaks': 0,
+            'n_precursor_rounding_only_matched_peaks': 0,
+            'n_rounding_only_candidate_hypotheses': 0,
+            'n_peaks_with_truncated_occurrence_search': 0,
+            'n_peaks_with_incomplete_occurrence_search': 0,
+            'n_selected_peaks_without_preserved_mz_precision': sum(
+                peak_annotations[index].get('mz_raw') is None for index in selected
+            ),
+            'coverage_is_not_annotation_accuracy_or_verified_chemistry': True,
+            'candidate_rank_is_not_a_probability': True,
+        },
+        'fragment_generation': {
+            'max_tree_depth': settings['max_tree_depth'],
+            'max_broken_bonds_parameter': settings['max_broken_bonds'],
+            'upstream_max_broken_is_weighted_expansion_budget': True,
+            'hydrogen_shifts': 0,
+            'isotope_expansion': False,
+            'enumerated_candidate_nodes': len(engine.frag_to_entry),
+        },
     }
 
 
@@ -3301,6 +3419,12 @@ def prepare_peaks(record, max_peaks):
 
 def analyze_record(record, engine, graph, settings, line_number):
     peak_annotations, array, selected, selected_local = prepare_peaks(record, settings['max_peaks'])
+    domain = domain_assessment(record)
+    if domain['spectrum_type_status'] == 'unsupported_non_msms':
+        return unsupported_spectrum_result(
+            record, engine, graph, settings, line_number,
+            peak_annotations, selected, domain,
+        )
     original = dict(record)
     original.pop('_adapter_peak_mz_raw', None)
     precursor_spec, ion_states, mass_index = build_msms_mass_index(engine, record, settings)
@@ -3522,10 +3646,10 @@ def analyze_record(record, engine, graph, settings, line_number):
         for p in peak_annotations for candidate in p['candidates']
     )
     return {
-        'schema': 'icicle_msms_fragment_hypothesis_annotation_v3',
+        'schema': 'icicle_msms_fragment_hypothesis_annotation_v4',
         'input_line_number': line_number, 'spectrum_index': record.get('spectrum_index'),
         'molecule_key': graph['molecule_key'], 'status': 'ok',
-        'domain': domain_assessment(record),
+        'domain': domain,
         'molecule_flags': graph['flags'],
         'precursor_ion_hypothesis': precursor_spec,
         'product_ion_hypotheses': [{
@@ -3654,7 +3778,7 @@ def input_signature(path):
 
 def iter_split_json(path):
     """Stream the existing InChIKey -> molecule JSON without loading it all."""
-    decoder = json.JSONDecoder(parse_float=RawJSONFloat)
+    decoder = json.JSONDecoder(parse_float=RawJSONFloat, parse_int=RawJSONInt)
     chunk_size = 1024 * 1024
     with path.open('r', encoding='utf-8', newline='') as source:
         buffer = source.read(chunk_size)
@@ -4331,6 +4455,7 @@ def self_test():
             ],
         }
         result = analyze_record(raw, engine, graph, settings, 1)
+        assert result['schema'] == 'icicle_msms_fragment_hypothesis_annotation_v4'
         assert result['coverage']['n_selected_peaks'] == 3
         assert result['peak_annotations'][0]['status'] == 'precursor_match_only'
         assert result['peak_annotations'][0]['candidates'][0]['fragment_is_precursor_graph']
@@ -4341,6 +4466,13 @@ def self_test():
         assert result['peak_annotations'][2]['status'] == 'unmatched_within_search_budget'
         assert result['precursor_mass_check']['status'] == 'mass_consistent'
         assert result['original_record'] == raw
+        unsupported = analyze_record(
+            dict(raw, spectrum_type='MS1'), engine, graph, settings, 2,
+        )
+        assert unsupported['status'] == 'unsupported_spectrum_type'
+        assert all(not peak['candidates'] for peak in unsupported['peak_annotations'])
+        assert all(peak['status'] == 'unsupported_spectrum_type'
+                   for peak in unsupported['peak_annotations'])
         tested.append({'smiles': smiles, 'nodes': expected})
     pair_peaks, _, pair_selected, _ = prepare_peaks(
         {'peaks': [[45.0, 10], [46.0, 5]]}, max_peaks=64
@@ -4354,6 +4486,12 @@ def self_test():
     negative, neg_states = product_ion_hypotheses({
         'precursor_type': '[M-H]-', 'ion_mode': 'negative'})
     assert negative['charge'] == -1 and neg_states[0]['atom_delta'] == Counter({'H': -1})
+    negative_short = parse_precursor_ion({'ion_mode': 'N'})
+    positive_short = parse_precursor_ion({'ion_mode': 'P'})
+    assert negative_short['mode'] == 'negative' and negative_short['charge'] == -1
+    assert positive_short['mode'] == 'positive' and positive_short['charge'] == 1
+    conflict = parse_precursor_ion({'precursor_type': '[M+H]+', 'ion_mode': 'N'})
+    assert conflict['mode'] == 'positive' and not conflict['ion_mode_consistent_with_charge']
     sodium, na_states = product_ion_hypotheses({
         'precursor_type': '[M+Na]+', 'ion_mode': 'positive'})
     assert sodium['adduct_parsed'] and na_states[0]['atom_delta'] == Counter({'Na': 1})
@@ -4372,6 +4510,13 @@ def self_test():
     raw_peak_record = strict_loads('{"peaks":[[45.9600,10.0]]}')
     raw_peak_annotation, _, _, _ = prepare_peaks(raw_peak_record, max_peaks=0)
     assert raw_peak_annotation[0]['mz_raw'] == '45.9600'
+    integer_mz_record = strict_loads('{"peaks":[[45,10]]}')
+    integer_mz_annotation, _, _, _ = prepare_peaks(integer_mz_record, max_peaks=0)
+    assert integer_mz_annotation[0]['mz_raw'] == '45'
+    assert peak_rounding_tolerance(integer_mz_annotation[0]['mz_raw'], 0.05) == 0.05
+    assert spectrum_type_status({'spectrum_type': 'MS2'}) == 'supported_msms'
+    assert spectrum_type_status({'spectrum_type': 'MS/MS'}) == 'supported_msms'
+    assert spectrum_type_status({'spectrum_type': 'MS1'}) == 'unsupported_non_msms'
     tautomer_source = Chem.MolFromSmiles('CCNC(=O)C')
     tautomer_target = Chem.MolFromSmiles('CCN=C(O)C')
     tautomer_engine = SimpleNamespace(
@@ -4382,6 +4527,27 @@ def self_test():
     )
     assert tautomer_maps and tautomer_method == 'connectivity_only'
     assert tautomer_status in ('unique', 'ambiguous_symmetry')
+    kekule_target = Chem.MolFromSmiles('C1=CC=CC=C1')
+    Chem.Kekulize(kekule_target, clearAromaticFlags=True)
+    kekule_engine = SimpleNamespace(
+        inchi=Chem.MolToInchi(kekule_target), mol=kekule_target,
+    )
+    aromatic_maps, aromatic_status, aromatic_method = source_atom_mapping_options(
+        kekule_engine, 'c1ccccc1',
+    )
+    assert len(aromatic_maps) > 1
+    assert aromatic_status == 'ambiguous_symmetry'
+    assert aromatic_method == 'connectivity_only'
+    induced_engine = SimpleNamespace(mol=Chem.MolFromSmiles('CCC.C1CC1'))
+    induced_occurrences = fragment_occurrences(induced_engine, [0, 1, 2], max_occurrences=20)
+    assert induced_occurrences['occurrence_search_status'] == 'complete'
+    assert [row['atom_indices_upstream'] for row in induced_occurrences['candidate_occurrences']] == [[0, 1, 2]]
+    biphenyl = Chem.MolFromSmiles('c1ccccc1-c1ccccc1')
+    Chem.Kekulize(biphenyl, clearAromaticFlags=True)
+    phenyl_occurrences = fragment_occurrences(
+        SimpleNamespace(mol=biphenyl), list(range(6)), max_occurrences=20,
+    )
+    assert len(phenyl_occurrences['candidate_occurrences']) == 2
     assert canonicalize('CCO')[0] == canonicalize('OCC')[0]
     assert canonicalize('C[C@H](O)F')[0] == canonicalize('C[C@@H](O)F')[0]
     print(dumps({'self_test': 'passed', 'examples': tested,
