@@ -3457,16 +3457,9 @@ def iter_split_json(path):
 
 
 def default_split_annotation_dir(train_json):
-    """Place annotations beside the split folder, named for its split seed."""
+    """Place annotations in a sibling folder named after the complete split folder."""
     split_dir = train_json.parent
-    prefix = 'NIST20_json_split_'
-    dataset_tag = (
-        split_dir.name[len(prefix):]
-        if split_dir.name.startswith(prefix) else split_dir.name
-    )
-    if not dataset_tag:
-        dataset_tag = split_dir.name
-    return split_dir.parent / f'{dataset_tag}_annotation'
+    return split_dir.parent / f'{split_dir.name}_annotation'
 
 
 def iter_sdf_records(path):
@@ -4152,8 +4145,8 @@ def parse_args():
     parser.add_argument('--max-tree-depth', type=int, default=3)
     parser.add_argument('--max-broken-bonds', type=int, default=6,
                         help='Upstream expansion threshold, not a strict output boundary-bond cap')
-    parser.add_argument('--max-peaks', type=int, default=64,
-                        help='每条谱图按强度注释前 N 个峰；0 表示全部，默认与 FEG-Diff 训练配置一致')
+    parser.add_argument('--max-peaks', type=int, default=0,
+                        help='每条谱图按强度注释前 N 个峰；0 表示全部（默认）')
     parser.add_argument('--mass-tolerance-ppm', type=float, default=10.0)
     parser.add_argument('--rounding-aware', action=argparse.BooleanOptionalAction, default=True,
                         help='Use preserved raw m/z text for rounding tolerance; otherwise use ppm only')
