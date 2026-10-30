@@ -57,6 +57,7 @@ class EvidenceEstimator(nn.Module):
         intensity: torch.Tensor,
         t: torch.Tensor,
         node_mask: torch.Tensor,
+        peak_mask: torch.Tensor | None = None,
     ) -> dict[str, torch.Tensor]:
         """
         :param h_ij: 边表征 (bs, n, n, d)
@@ -103,17 +104,17 @@ class EvidenceEstimator(nn.Module):
 
         # ---- 认知不确定性与动态峰权重 ----
         u_k = self._compute_uncertainty(m_hat, pair_mask)  # (bs, K)
-        w_k = self._compute_weights(u_k, intensity)        # (bs, K)
+        w_k = self._compute_weights(u_k, intensity, peak_mask)  # (bs, K)
 
         return {"m": m_hat, "b": b_hat, "c": c_hat, "u": u_k, "w": w_k}
 
     @staticmethod
     def _pair_mask(node_mask: torch.Tensor) -> torch.Tensor:
-        """返回 (bs, n, n) 的无序有效原子对掩码（上三角）。"""
+        """Return a symmetric mask of valid off-diagonal atom pairs."""
         bs, n = node_mask.shape
         valid = node_mask.unsqueeze(1) * node_mask.unsqueeze(2)  # (bs,n,n)
-        triu = torch.triu(torch.ones(n, n, device=node_mask.device), diagonal=1).bool()
-        return valid * triu.unsqueeze(0)
+        off_diagonal = ~torch.eye(n, device=node_mask.device, dtype=torch.bool)
+        return valid * off_diagonal.unsqueeze(0)
 
     def _compute_uncertainty(
         self, m_hat: torch.Tensor, pair_mask: torch.Tensor
@@ -126,10 +127,16 @@ class EvidenceEstimator(nn.Module):
         return u_k
 
     def _compute_weights(
-        self, u_k: torch.Tensor, intensity: torch.Tensor
+        self,
+        u_k: torch.Tensor,
+        intensity: torch.Tensor,
+        peak_mask: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """计算动态峰权重 w_k = softmax(κ1 I_k - κ2 u_k)。"""
         score = self.kappa1 * intensity - self.kappa2 * u_k
+        if peak_mask is not None:
+            score = score.masked_fill(~peak_mask.bool(), float("-inf"))
         score = score - score.max(dim=-1, keepdim=True).values  # 数值稳定
         w = torch.exp(score)
+        w = torch.nan_to_num(w, nan=0.0, posinf=0.0, neginf=0.0)
         return w / w.sum(dim=-1, keepdim=True).clamp(min=1e-8)

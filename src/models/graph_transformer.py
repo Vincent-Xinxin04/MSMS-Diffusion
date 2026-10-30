@@ -89,7 +89,6 @@ class GraphTransformer(nn.Module):
         for layer in self.layers:
             h, e = layer(h, e, node_mask, cond)
 
-        node_out = self.mlp_out_X(h) * node_mask.unsqueeze(-1).float()
         edge_out = self.mlp_out_E(e)
 
         return h, e, edge_out

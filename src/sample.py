@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import argparse
+import gzip
 import json
 import os
 import pickle
@@ -13,7 +14,14 @@ import pickle
 import numpy as np
 import torch
 
-from src.analysis.rdkit_functions import DEFAULT_ATOM_TYPES, formula_to_X, graph_to_smiles
+from src.analysis.rdkit_functions import (
+    DEFAULT_ATOM_TYPES,
+    formula_to_X,
+    graph_to_mol,
+    matches_formula,
+    molecule_formula,
+)
+from rdkit import Chem
 from src.diffusion.diffusion_utils import (
     reverse_posterior_given_clean,
     sample_edges_from_distribution,
@@ -25,23 +33,52 @@ from src.models.diffusion_model import FEGDiffModel
 from src.utils import get_device, load_checkpoint, load_config, set_seed
 
 
-def load_inference_samples(path: str) -> list[dict]:
-    """加载推理样本：每个样本含 "S" (K,2)、"formula"，可选 "smiles"。"""
+def load_inference_samples(path: str, max_peaks: int = 64) -> list[dict]:
+    """加载推理样本：每个样本含 raw m/z/intensity 的 "S" 与分子式。"""
     if path.endswith(".pkl"):
         with open(path, "rb") as f:
             samples = pickle.load(f)
     elif path.endswith(".json"):
         with open(path, "r", encoding="utf-8") as f:
             samples = json.load(f)
+    elif path.endswith(".jsonl") or path.endswith(".jsonl.gz"):
+        opener = gzip.open if path.endswith(".gz") else open
+        with opener(path, "rt", encoding="utf-8") as f:
+            samples = [json.loads(line) for line in f if line.strip()]
     else:
-        raise ValueError("推理样本需为 .pkl 或 .json")
-    return samples
+        raise ValueError("推理样本需为 .pkl、.json 或 .jsonl[.gz]")
+
+    prepared = []
+    for sample in samples:
+        if "S" in sample:
+            prepared.append(sample)
+            continue
+        peaks = []
+        for peak in sample.get("peaks", []):
+            try:
+                if isinstance(peak, dict):
+                    mz, intensity = float(peak["mz"]), float(peak["intensity"])
+                else:
+                    mz, intensity = float(peak[0]), float(peak[1])
+                if mz > 0.0 and intensity >= 0.0:
+                    peaks.append((mz, intensity))
+            except (KeyError, IndexError, TypeError, ValueError, OverflowError):
+                continue
+        peaks.sort(key=lambda item: item[1], reverse=True)
+        peaks = peaks[:max_peaks]
+        maximum = max((intensity for _, intensity in peaks), default=0.0)
+        normalized = [
+            [mz, intensity / maximum if maximum > 0 else 0.0]
+            for mz, intensity in peaks
+        ]
+        prepared.append({**sample, "S": normalized})
+    return prepared
 
 
 def collate_inference(
     samples: list[dict], atom_types: list[str], device: torch.device
-) -> tuple[dict, list[str]]:
-    """将推理样本填充为批次，返回 (batch, reference_smiles)。"""
+) -> tuple[dict, list[str], list[str]]:
+    """将推理样本填充为批次，返回批次、参考结构和分子式。"""
     X_list = []
     for s in samples:
         X = formula_to_X(s["formula"], atom_types)
@@ -51,7 +88,7 @@ def collate_inference(
 
     bs = len(samples)
     max_n = max(X.shape[0] for X in X_list)
-    max_K = max(len(s["S"]) for s in samples)
+    max_K = max(1, max(len(s["S"]) for s in samples))
     dx = len(atom_types)
 
     X = torch.zeros(bs, max_n, dx)
@@ -77,7 +114,8 @@ def collate_inference(
         "n_per_sample": n_per_sample,
     }
     ref_smiles = [s.get("smiles") for s in samples]
-    return batch, ref_smiles
+    formulas = [str(s["formula"]) for s in samples]
+    return batch, ref_smiles, formulas
 
 
 def sample_molecules(
@@ -131,8 +169,8 @@ def main():
     device = get_device(args.device or str(cfg.general.device))
 
     atom_types = list(cfg.dataset.atom_types)
-    samples = load_inference_samples(args.samples)
-    batch, ref_smiles = collate_inference(samples, atom_types, device)
+    samples = load_inference_samples(args.samples, int(cfg.dataset.max_peaks))
+    batch, ref_smiles, formulas = collate_inference(samples, atom_types, device)
 
     # 以占位边缘分布构造模型，随后由检查点恢复真实 marginal
     de = int(cfg.dataset.num_bond_types)
@@ -154,29 +192,42 @@ def main():
 
     # 转换为 SMILES
     gen_smiles = []
+    generated_formulas = []
+    formula_matches = []
     for b, n in enumerate(batch["n_per_sample"]):
-        smi = graph_to_smiles(batch["X"][b, :n], E0[b, :n, :n], atom_types)
+        mol = graph_to_mol(batch["X"][b, :n], E0[b, :n, :n], atom_types)
+        generated_formula = molecule_formula(mol) if mol is not None else None
+        formula_match = matches_formula(mol, formulas[b])
+        smi = Chem.MolToSmiles(mol, canonical=True) if formula_match else None
         gen_smiles.append(smi)
+        generated_formulas.append(generated_formula)
+        formula_matches.append(formula_match)
 
     results = []
-    for i, (smi, ref) in enumerate(zip(gen_smiles, ref_smiles)):
-        results.append({"id": i, "smiles": smi, "reference": ref})
+    for i, (smi, ref, formula) in enumerate(zip(gen_smiles, ref_smiles, formulas)):
+        results.append({
+            "id": i,
+            "formula": formula,
+            "generated_formula": generated_formulas[i],
+            "formula_match": formula_matches[i],
+            "smiles": smi,
+            "reference": ref,
+        })
 
     metrics = {
         "validity": compute_validity(gen_smiles),
         "uniqueness": compute_uniqueness(gen_smiles),
+        "formula_match": sum(formula_matches) / max(len(formula_matches), 1),
         "exact_match": compute_exact_match(gen_smiles, ref_smiles) if any(ref_smiles) else None,
     }
 
-    os.makedirs(os.path.dirname(args.output), exist_ok=True)
+    output_dir = os.path.dirname(args.output) or "."
+    os.makedirs(output_dir, exist_ok=True)
     with open(args.output, "w", encoding="utf-8") as f:
         json.dump({"results": results, "metrics": metrics}, f, ensure_ascii=False, indent=2)
 
-    print("生成结果:")
-    for r in results:
-        print(f"  [{r['id']}] ref={r['reference']} -> gen={r['smiles']}")
-    print("指标:", metrics)
-    print(f"结果已保存至 {args.output}")
+    print("采样指标:", json.dumps(metrics, ensure_ascii=False))
+    print(f"生成 {len(results)} 条结果，已保存至 {args.output}")
 
 
 if __name__ == "__main__":

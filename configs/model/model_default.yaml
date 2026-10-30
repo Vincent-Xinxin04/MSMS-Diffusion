@@ -7,6 +7,11 @@ num_layers: 6
 num_heads: 8
 dropout: 0.0
 
+# V1 谱图编码器与全局谱预训练保持相同结构；预训练检查点可选。
+spectra_layers: 4
+spectra_num_heads: null
+pretrained_spectra_encoder: null
+
 # 离散扩散
 timesteps: 500
 noise_schedule: cosine   # cosine | custom
