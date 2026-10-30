@@ -27,7 +27,7 @@ except ImportError as exc:
 
 UPSTREAM_COMMIT = '4739f2b7462f575ffcab4b564b6c27629de9a1ae'
 UPSTREAM_URL = 'https://github.com/coleygroup/icicle/tree/'+UPSTREAM_COMMIT
-ADAPTER_VERSION = '2.2.0-nist-split-msms-fragment-hypotheses'
+ADAPTER_VERSION = '2.3.0-nist-split-json-annotations'
 UPSTREAM_SHA256 = {'src/icicle/data/fragmentation_engine.py': '9a443dc67df2a0d94bf1b40b1b8407b6e005518bc96154c8811b63df9075a707', 'src/icicle/data/isotope_distribution.py': 'c3c17c0440dc25b20c8327fecd41e9ffb6e2ef4c625bd7888e70a862a46e163d', 'src/icicle/utils/chem/constants.py': '580f8499c5ab9c8678bac4c1bd175f7edfa7a305598a2c0c8279ffe624d9c7ce', 'src/icicle/utils/chem/formula_utils.py': 'fb0b76835af99e07cdb241a5d02aa6809c137ff959eb206e769a70ba5ca4fb1e', 'src/icicle/utils/chem/isotopes.py': '52698ff3eca92a88619e8fbf6f0117ce24c75bd0787a9206a4b841aad1b5d78b', 'src/icicle/utils/chem/mass_spec_utils.py': '025a0519c320032c6caf401f9781b9304d8136d0550582d996a2d07a17488f50', 'examples/scripts/data_processing/label_ground_truth_dags.py': '094ec59f0410615289785b227871f42bafbfd027163bdcd1eb83d765b86339f9', 'LICENSE': '8e08db4f57214a342c64980e018837d901b6a5dbcb058c3b869748b824bc11c3'}
 
 # ===== UPSTREAM CONSTANTS (unchanged definitions) =====
@@ -3875,6 +3875,132 @@ def export_results(db, args, settings, signature):
     return counts
 
 
+def export_split_annotation(db, args):
+    """Write one grouped JSON annotation file, preserving the input split shape."""
+    output_path = args.output / f'{args.split_name}_annotation.json'
+    source = f'{args.split_name}_json'
+    molecule_limit = args.limit_molecules
+    spectrum_limit = args.limit_spectra
+    molecule_position = spectrum_count = annotated_count = error_count = 0
+
+    with atomic_text(output_path) as stream:
+        stream.write('{\n')
+        first_molecule = True
+        for inchikey, molecule in iter_split_json(args.split_path):
+            if molecule_limit is not None and molecule_position >= molecule_limit:
+                break
+            position = molecule_position
+            molecule_position += 1
+            spectra = molecule.get('spectra')
+            if not isinstance(spectra, list):
+                spectra = []
+            if spectrum_limit is not None:
+                remaining = spectrum_limit - spectrum_count
+                if remaining <= 0:
+                    break
+                spectra = spectra[:remaining]
+            if not spectra and args.stage != 'enumerate':
+                continue
+
+            alias = db.execute(
+                'SELECT smiles,error FROM aliases WHERE source=? AND position=?',
+                (source, position),
+            ).fetchone()
+            smiles = alias[0] if alias else None
+            molecule_out = dict(molecule)
+            molecule_out['inchikey'] = molecule_out.get('inchikey') or inchikey
+            molecule_out['smiles'] = smiles
+            annotated_spectra = []
+
+            if args.stage == 'enumerate':
+                for spectrum in spectra:
+                    spectrum_count += 1
+                    spectrum_out = dict(spectrum) if isinstance(spectrum, dict) else {
+                        'source_spectrum': spectrum,
+                    }
+                    spectrum_out['annotation'] = {'status': 'not_run_enumerate_only'}
+                    annotated_spectra.append(spectrum_out)
+            else:
+                for spectrum in spectra:
+                    spectrum_count += 1
+                    row = db.execute(
+                        'SELECT status,result,error,input_error FROM spectra WHERE line=?',
+                        (spectrum_count,),
+                    ).fetchone()
+                    if row is None:
+                        status, blob, error, input_error = (
+                            'error', None, 'missing indexed spectrum row', None
+                        )
+                    else:
+                        status, blob, error, input_error = row
+
+                    if blob:
+                        result = unpack(blob)
+                        spectrum_out = dict(result.get('original_record') or {})
+                        annotation = {
+                            key: value for key, value in result.items()
+                            if key not in {
+                                'original_record', 'input_line_number',
+                                'spectrum_index', 'molecule_key',
+                            }
+                        }
+                        annotated_count += 1
+                    else:
+                        spectrum_out = dict(spectrum) if isinstance(spectrum, dict) else {
+                            'source_spectrum': spectrum,
+                        }
+                        spectrum_out.update(
+                            smiles=smiles,
+                            inchikey=inchikey,
+                            sample_id=f'{args.split_name}-{spectrum_count:08d}',
+                            spectrum_index=(
+                                spectrum.get('id') or spectrum_count
+                                if isinstance(spectrum, dict) else spectrum_count
+                            ),
+                        )
+                        annotation = {
+                            'status': status,
+                            'error': input_error or error or (alias[1] if alias else None),
+                        }
+                        error_count += 1
+                    spectrum_out['annotation'] = annotation
+                    annotated_spectra.append(spectrum_out)
+
+            molecule_out['spectra'] = annotated_spectra
+            if not first_molecule:
+                stream.write(',\n')
+            first_molecule = False
+            stream.write('  ' + json.dumps(inchikey, ensure_ascii=False) + ': ')
+            stream.write(json.dumps(
+                molecule_out, ensure_ascii=False, separators=(',', ':'),
+                default=json_default,
+            ))
+        stream.write('\n}\n')
+
+    print(
+        f'{args.split_name}: JSON={output_path.resolve()}; '
+        f'annotated={annotated_count:,}; errors={error_count:,}',
+        flush=True,
+    )
+    return {'spectra': {'ok': annotated_count, 'error': error_count}}
+
+
+def cleanup_split_work(work_root, split_names):
+    """Remove only this script's known SQLite files after successful exports."""
+    for split_name in split_names:
+        work_dir = work_root / split_name
+        for name in ('checkpoint.sqlite3', 'checkpoint.sqlite3-wal', 'checkpoint.sqlite3-shm'):
+            (work_dir / name).unlink(missing_ok=True)
+        try:
+            work_dir.rmdir()
+        except OSError:
+            pass
+    try:
+        work_root.rmdir()
+    except OSError:
+        pass
+
+
 def self_test():
     """Check heavy-atom enumeration, adduct masses, and all-peak annotation."""
     settings = dict(
@@ -3951,7 +4077,9 @@ def self_test():
 
 def process_output(args, settings, signature, indexer):
     args.output.mkdir(parents=True, exist_ok=True)
-    db_path = (args.output / 'checkpoint.sqlite3').resolve()
+    work_dir = getattr(args, 'work_dir', args.output)
+    work_dir.mkdir(parents=True, exist_ok=True)
+    db_path = (work_dir / 'checkpoint.sqlite3').resolve()
     db = connect_database(db_path)
     try:
         old = db.execute("SELECT value FROM metadata WHERE key='signature'").fetchone()
@@ -3965,12 +4093,15 @@ def process_output(args, settings, signature, indexer):
         run_enumeration(db, args, settings)
         if args.stage == 'all':
             run_annotations(db, args, settings, db_path)
-        counts = export_results(db, args, settings, signature)
+        if args.input_format == 'splits':
+            counts = export_split_annotation(db, args)
+        else:
+            counts = export_results(db, args, settings, signature)
         db.execute('PRAGMA wal_checkpoint(TRUNCATE)')
         failed = (
-            counts['molecules'].get('error', 0)
-            + counts['spectra'].get('error', 0)
-            + counts['spectra'].get('input_error', 0)
+            counts.get('molecules', {}).get('error', 0)
+            + counts.get('spectra', {}).get('error', 0)
+            + counts.get('spectra', {}).get('input_error', 0)
         )
         invalid_aliases = db.execute(
             'SELECT count(*) FROM aliases WHERE error IS NOT NULL'
@@ -3991,14 +4122,14 @@ def parse_args():
     parser.add_argument('--train-json', type=Path, default=DEFAULT_SPLIT_DIR / 'train.json')
     parser.add_argument('--validation-json', type=Path, default=DEFAULT_SPLIT_DIR / 'validation.json')
     parser.add_argument('--test-json', type=Path, default=None,
-                        help='可选：额外处理测试 split，输出到 output/test')
+                        help='可选：额外处理测试 split，输出 test_annotation.json')
     parser.add_argument('--sdf', type=Path, default=DEFAULT_SDF,
                         help='从 NIST SDF 按 InChIKey 恢复 split JSON 未包含的 SMILES')
     parser.add_argument('--smiles', type=Path, default=None,
                         help='flat 输入模式：SMILES JSON 列表')
     parser.add_argument('--spectra', type=Path, default=None,
                         help='flat 输入模式：每行一条、包含 smiles 的谱图 JSONL')
-    parser.add_argument('--output', type=Path, default=DEFAULT_DATA_DIR / 'icicle_msms_fragment_hypotheses_v2')
+    parser.add_argument('--output', type=Path, default=DEFAULT_DATA_DIR / 'icicle_msms_fragment_annotations')
     parser.add_argument('--stage', choices=['all', 'enumerate'], default='all',
                         help='enumerate 只枚举结构；all 还会注释谱图')
     parser.add_argument('--workers', type=int, default=4)
@@ -4113,9 +4244,13 @@ def main():
 
     args.output.mkdir(parents=True, exist_ok=True)
     results = []
+    work_root = args.output / '.work'
     for split_name, split_path in split_paths.items():
         split_args = argparse.Namespace(**vars(args))
-        split_args.output = args.output / split_name
+        split_args.output = args.output
+        split_args.work_dir = work_root / split_name
+        split_args.split_name = split_name
+        split_args.split_path = split_path
         signature = dict(
             runtime,
             split=split_name,
@@ -4130,6 +4265,7 @@ def main():
             ),
         )
         results.append(result)
+    cleanup_split_work(work_root, split_paths)
     return max(results, default=0)
 
 
