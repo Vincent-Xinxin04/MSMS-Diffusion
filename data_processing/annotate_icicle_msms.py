@@ -29,7 +29,7 @@ except ImportError as exc:
 
 UPSTREAM_COMMIT = '4739f2b7462f575ffcab4b564b6c27629de9a1ae'
 UPSTREAM_URL = 'https://github.com/coleygroup/icicle/tree/'+UPSTREAM_COMMIT
-ADAPTER_VERSION = '2.5.0-nist-split-json-annotations'
+ADAPTER_VERSION = '2.6.0-nist-split-json-annotations'
 UPSTREAM_SHA256 = {'src/icicle/data/fragmentation_engine.py': '9a443dc67df2a0d94bf1b40b1b8407b6e005518bc96154c8811b63df9075a707', 'src/icicle/data/isotope_distribution.py': 'c3c17c0440dc25b20c8327fecd41e9ffb6e2ef4c625bd7888e70a862a46e163d', 'src/icicle/utils/chem/constants.py': '580f8499c5ab9c8678bac4c1bd175f7edfa7a305598a2c0c8279ffe624d9c7ce', 'src/icicle/utils/chem/formula_utils.py': 'fb0b76835af99e07cdb241a5d02aa6809c137ff959eb206e769a70ba5ca4fb1e', 'src/icicle/utils/chem/isotopes.py': '52698ff3eca92a88619e8fbf6f0117ce24c75bd0787a9206a4b841aad1b5d78b', 'src/icicle/utils/chem/mass_spec_utils.py': '025a0519c320032c6caf401f9781b9304d8136d0550582d996a2d07a17488f50', 'examples/scripts/data_processing/label_ground_truth_dags.py': '094ec59f0410615289785b227871f42bafbfd027163bdcd1eb83d765b86339f9', 'LICENSE': '8e08db4f57214a342c64980e018837d901b6a5dbcb058c3b869748b824bc11c3'}
 
 # ===== UPSTREAM CONSTANTS (unchanged definitions) =====
@@ -2346,8 +2346,10 @@ ANNOTATION_NOTICE = (
 _ENGINE_CACHE = OrderedDict()
 _MSMS_INDEX_CACHE = OrderedDict()
 _SOURCE_ATOM_MAPPING_CACHE = OrderedDict()
+_AROMATIC_MOL_CACHE = OrderedDict()
 SOURCE_ATOM_MAPPING_CACHE_SIZE = 128
 SOURCE_ATOM_MAPPING_MAX_MATCHES = 256
+AROMATIC_MOL_CACHE_SIZE = 8
 ELECTRON_MASS = 0.000548579909065
 
 
@@ -2585,6 +2587,16 @@ def peak_rounding_tolerance(mz, cap_da):
         return 0.0
 
 
+def effective_peak_tolerance(mz, raw_mz, ppm_tolerance, rounding_cap, rounding_aware=True):
+    """Combine instrument ppm tolerance with the independent display-rounding error."""
+    ppm_da = float(mz) * float(ppm_tolerance) / 1e6
+    rounding_da = (
+        peak_rounding_tolerance(raw_mz, rounding_cap)
+        if rounding_aware and raw_mz is not None else 0.0
+    )
+    return ppm_da + rounding_da, rounding_da
+
+
 def validate_full_atom_mapping(source, target, mapping):
     """Verify a complete element/isotope-preserving connectivity isomorphism."""
     if (source.GetNumAtoms() != target.GetNumAtoms()
@@ -2756,56 +2768,94 @@ def map_engine_bonds_to_source(bonds, engine_to_source_maps, mapping_status):
     return mapped_options[0], status
 
 
+def aromatic_normalized_molecule(engine):
+    """Restore aromatic flags on a copy while keeping engine atom indices stable."""
+    cache_key = engine.inchi
+    if cache_key in _AROMATIC_MOL_CACHE:
+        _AROMATIC_MOL_CACHE.move_to_end(cache_key)
+        return _AROMATIC_MOL_CACHE[cache_key]
+    molecule = Chem.Mol(engine.mol)
+    try:
+        Chem.SanitizeMol(molecule)
+        result = (molecule, True)
+    except Exception:
+        result = (Chem.Mol(engine.mol), False)
+    _AROMATIC_MOL_CACHE[cache_key] = result
+    while len(_AROMATIC_MOL_CACHE) > AROMATIC_MOL_CACHE_SIZE:
+        _AROMATIC_MOL_CACHE.popitem(last=False)
+    return result
+
+
+def fragment_formula_signature(engine, atom_indices):
+    """Reproduce the upstream atom-retention formula for an atom mask."""
+    counts = Counter()
+    atom_hs = getattr(engine, 'atom_hs', None)
+    for index in atom_indices:
+        index = int(index)
+        atom = engine.mol.GetAtomWithIdx(index)
+        counts[atom.GetSymbol()] += 1
+        hydrogen_count = (
+            int(atom_hs[index]) if atom_hs is not None
+            else int(atom.GetNumImplicitHs() + atom.GetNumExplicitHs())
+        )
+        counts['H'] += hydrogen_count
+    return tuple(sorted((element, int(amount)) for element, amount in counts.items() if amount))
+
+
+def occurrence_bond_signature(bond):
+    if bond.GetIsAromatic():
+        return ('aromatic',)
+    return (str(bond.GetBondType()), float(bond.GetBondTypeAsDouble()))
+
+
 def fragment_occurrences(engine, atom_indices, source_mapping_options=(),
                          source_mapping_status='unavailable', max_occurrences=200):
     """Find induced connectivity matches and their occurrence-specific bonds."""
     atom_indices = [int(i) for i in atom_indices]
     local = {source_index: i for i, source_index in enumerate(atom_indices)}
+    matching_mol, aromatic_normalized = aromatic_normalized_molecule(engine)
     query_rw = Chem.RWMol()
     for source_index in atom_indices:
-        source_atom = engine.mol.GetAtomWithIdx(source_index)
-        isotope = source_atom.GetIsotope()
-        atom_smarts = (
-            f'[{isotope}#{source_atom.GetAtomicNum()}]'
-            if isotope else f'[#{source_atom.GetAtomicNum()}]'
-        )
-        query_atom = Chem.AtomFromSmarts(atom_smarts)
-        if query_atom is None:
-            query_rw = None
-            break
+        source_atom = matching_mol.GetAtomWithIdx(source_index)
+        query_atom = Chem.Atom(source_atom.GetAtomicNum())
+        query_atom.SetFormalCharge(source_atom.GetFormalCharge())
+        query_atom.SetIsotope(source_atom.GetIsotope())
+        query_atom.SetIsAromatic(source_atom.GetIsAromatic())
+        query_atom.SetNoImplicit(True)
         query_rw.AddAtom(query_atom)
-    expected_edges = set()
-    for bond in engine.mol.GetBonds():
+    expected_edges = {}
+    for bond in matching_mol.GetBonds():
         left, right = bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()
         if left in local and right in local:
             edge = tuple(sorted((local[left], local[right])))
-            expected_edges.add(edge)
-            if query_rw is not None:
-                query_rw.AddBond(edge[0], edge[1], Chem.BondType.UNSPECIFIED)
+            expected_edges[edge] = occurrence_bond_signature(bond)
+            query_rw.AddBond(edge[0], edge[1], bond.GetBondType())
     cap = max(1, int(max_occurrences))
     occurrence_search_error = None
     raw_matches = ()
-    if query_rw is not None:
-        try:
-            raw_matches = engine.mol.GetSubstructMatches(
-                query_rw.GetMol(), uniquify=True, useChirality=False,
-                maxMatches=cap + 1,
-            )
-        except Exception as exc:
-            occurrence_search_error = f'{type(exc).__name__}: {exc}'
+    try:
+        raw_matches = matching_mol.GetSubstructMatches(
+            query_rw.GetMol(), uniquify=True, useChirality=False,
+            maxMatches=cap + 1,
+        )
+    except Exception as exc:
+        occurrence_search_error = f'{type(exc).__name__}: {exc}'
     raw_search_truncated = len(raw_matches) > cap
     matches = []
+    expected_formula = fragment_formula_signature(engine, atom_indices)
     for match in raw_matches:
         if len(match) != len(atom_indices):
             continue
         target_to_query = {int(target): query for query, target in enumerate(match)}
-        actual_edges = set()
+        actual_edges = {}
         inside = set(target_to_query)
-        for bond in engine.mol.GetBonds():
+        for bond in matching_mol.GetBonds():
             begin, end = bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()
             if begin in inside and end in inside:
-                actual_edges.add(tuple(sorted((target_to_query[begin], target_to_query[end]))))
-        if actual_edges == expected_edges:
+                edge = tuple(sorted((target_to_query[begin], target_to_query[end])))
+                actual_edges[edge] = occurrence_bond_signature(bond)
+        if (actual_edges == expected_edges
+                and fragment_formula_signature(engine, match) == expected_formula):
             matches.append(tuple(int(index) for index in match))
         if len(matches) > cap:
             raw_search_truncated = True
@@ -2816,8 +2866,8 @@ def fragment_occurrences(engine, atom_indices, source_mapping_options=(),
         matches = [tuple(atom_indices)]
         occurrence_search_status = (
             'representative_only_fallback_after_search_error'
-            if occurrence_search_error or query_rw is None
-            else 'representative_only_fallback_no_induced_match'
+            if occurrence_search_error
+            else 'representative_only_fallback_no_compatible_match'
         )
     elif raw_search_truncated:
         occurrence_search_status = 'truncated'
@@ -2885,7 +2935,12 @@ def fragment_occurrences(engine, atom_indices, source_mapping_options=(),
         'occurrences_truncated': raw_search_truncated,
         'occurrence_search_status': occurrence_search_status,
         'occurrence_search_error': occurrence_search_error,
-        'occurrence_search_basis': 'induced_element_isotope_connectivity_ignoring_bond_order',
+        'occurrence_search_basis': (
+            'induced_element_isotope_charge_bond_order_and_formula'
+            if not aromatic_normalized else
+            'induced_element_isotope_charge_formula_with_aromatic_bond_normalization'
+        ),
+        'aromatic_normalization_applied': aromatic_normalized,
     }
 
 
@@ -3257,7 +3312,7 @@ def spectrum_type_status(record):
     """Classify explicit spectrum types before applying the MS/MS annotator."""
     raw = str(record.get('spectrum_type') or '').strip()
     if not raw:
-        return 'missing_assumed_msms'
+        return 'missing_spectrum_type'
     normalized = re.sub(r'[^A-Z0-9]+', '', raw.upper())
     if normalized.startswith(('MS2', 'MSMS', 'TANDEM')):
         return 'supported_msms'
@@ -3266,20 +3321,25 @@ def spectrum_type_status(record):
 
 def unsupported_spectrum_result(record, engine, graph, settings, line_number,
                                 peak_annotations, selected, domain):
-    """Return explicit per-peak statuses without applying MS/MS rules to MS1/MS3."""
+    """Return explicit per-peak statuses when MS/MS type is unsupported or missing."""
+    result_status = (
+        'missing_spectrum_type'
+        if domain['spectrum_type_status'] == 'missing_spectrum_type'
+        else 'unsupported_spectrum_type'
+    )
     for peak in peak_annotations:
-        peak['status'] = 'unsupported_spectrum_type'
-        peak['annotation_search_status'] = 'not_run_unsupported_spectrum_type'
+        peak['status'] = result_status
+        peak['annotation_search_status'] = f'not_run_{result_status}'
     precursor, ion_states = product_ion_hypotheses(record)
     original = dict(record)
     original.pop('_adapter_peak_mz_raw', None)
     selected_count = len(selected)
     return {
-        'schema': 'icicle_msms_fragment_hypothesis_annotation_v4',
+        'schema': 'icicle_msms_fragment_hypothesis_annotation_v5',
         'input_line_number': line_number,
         'spectrum_index': record.get('spectrum_index'),
         'molecule_key': graph['molecule_key'],
-        'status': 'unsupported_spectrum_type',
+        'status': result_status,
         'domain': domain,
         'molecule_flags': graph['flags'],
         'precursor_ion_hypothesis': precursor,
@@ -3291,9 +3351,9 @@ def unsupported_spectrum_result(record, engine, graph, settings, line_number,
             'priority': state['priority'],
         } for state in ion_states],
         'source_smiles_atom_mapping_available': False,
-        'source_smiles_atom_mapping_status': 'not_run_unsupported_spectrum_type',
+        'source_smiles_atom_mapping_status': f'not_run_{result_status}',
         'source_smiles_atom_mapping_method': None,
-        'source_atom_index_note': 'No fragment matching was run for this non-MS/MS spectrum.',
+        'source_atom_index_note': 'No fragment matching was run because MS/MS spectrum type was not confirmed.',
         'run_parameters': settings,
         'original_record': original,
         'peak_annotations': peak_annotations,
@@ -3420,7 +3480,7 @@ def prepare_peaks(record, max_peaks):
 def analyze_record(record, engine, graph, settings, line_number):
     peak_annotations, array, selected, selected_local = prepare_peaks(record, settings['max_peaks'])
     domain = domain_assessment(record)
-    if domain['spectrum_type_status'] == 'unsupported_non_msms':
+    if domain['spectrum_type_status'] != 'supported_msms':
         return unsupported_spectrum_result(
             record, engine, graph, settings, line_number,
             peak_annotations, selected, domain,
@@ -3441,13 +3501,10 @@ def analyze_record(record, engine, graph, settings, line_number):
     for peak_index in selected:
         peak = peak_annotations[peak_index]
         mz = float(peak['mz'])
-        ppm_da = mz * ppm_tolerance / 1e6
         raw_mz_text = peak.get('mz_raw')
-        rounding_da = (
-            peak_rounding_tolerance(raw_mz_text, rounding_cap)
-            if rounding_aware and raw_mz_text is not None else 0.0
+        tolerance_da, rounding_da = effective_peak_tolerance(
+            mz, raw_mz_text, ppm_tolerance, rounding_cap, rounding_aware,
         )
-        tolerance_da = max(ppm_da, rounding_da)
         lower = bisect_left(mz_index, mz - tolerance_da)
         upper = bisect_right(mz_index, mz + tolerance_da)
         candidates = []
@@ -3646,7 +3703,7 @@ def analyze_record(record, engine, graph, settings, line_number):
         for p in peak_annotations for candidate in p['candidates']
     )
     return {
-        'schema': 'icicle_msms_fragment_hypothesis_annotation_v4',
+        'schema': 'icicle_msms_fragment_hypothesis_annotation_v5',
         'input_line_number': line_number, 'spectrum_index': record.get('spectrum_index'),
         'molecule_key': graph['molecule_key'], 'status': 'ok',
         'domain': domain,
@@ -3720,7 +3777,12 @@ def annotation_job(job):
             record = strict_loads(raw)
             engine, graph = restore_engine(db_path, key, settings)
             result = analyze_record(record, engine, graph, settings, line)
-            return line, 'ok', pack(result), None, time.monotonic() - started
+            storage_status = (
+                'unsupported'
+                if result['status'] in ('unsupported_spectrum_type', 'missing_spectrum_type')
+                else 'ok'
+            )
+            return line, storage_status, pack(result), None, time.monotonic() - started
     except Exception as exc:
         return line, 'error', None, f'{type(exc).__name__}: {exc}', time.monotonic() - started
 
@@ -3771,9 +3833,48 @@ def connect_database(path):
     return db
 
 
-def input_signature(path):
+def signature_text(value):
+    """Canonical, type-aware text that preserves original JSON number tokens."""
+    def frame(tag, text):
+        return f'{tag}{len(text)}:{text}'
+
+    if isinstance(value, RawJSONFloat):
+        return frame('f', value.raw_text)
+    if isinstance(value, RawJSONInt):
+        return frame('i', value.raw_text)
+    if value is None:
+        return 'n'
+    if isinstance(value, bool):
+        return 't' if value else 'b'
+    if isinstance(value, str):
+        return frame('s', value)
+    if isinstance(value, int):
+        return frame('i', str(value))
+    if isinstance(value, float):
+        return frame('d', repr(value))
+    if isinstance(value, (list, tuple)):
+        return frame('l', ''.join(signature_text(item) for item in value))
+    if isinstance(value, dict):
+        entries = sorted(value.items(), key=lambda item: str(item[0]))
+        return frame('o', ''.join(
+            signature_text(str(key)) + signature_text(item) for key, item in entries
+        ))
+    raise TypeError(f'Unsupported input-signature value: {type(value).__name__}')
+
+
+def input_signature(path, include_content_hash=True):
     stat = path.stat()
-    return {'path': str(path.resolve()), 'size': stat.st_size, 'mtime_ns': stat.st_mtime_ns}
+    signature = {
+        'path': str(path.resolve()), 'size': stat.st_size,
+        'mtime_ns': stat.st_mtime_ns,
+    }
+    if include_content_hash:
+        digest = blake2b(digest_size=32)
+        with path.open('rb') as source:
+            for chunk in iter(lambda: source.read(1024 * 1024), b''):
+                digest.update(chunk)
+        signature['content_blake2b'] = digest.hexdigest()
+    return signature
 
 
 def iter_split_json(path):
@@ -3897,10 +3998,12 @@ def parse_sdf_record(record):
 
 
 def collect_split_keys(split_paths, args):
-    """Collect only molecule keys represented by the requested split limits."""
+    """Collect requested keys and hash exactly the split content selected for output."""
     keys_by_split = {}
+    content_signatures = {}
     for split_name, path in split_paths.items():
         keys = set()
+        digest = blake2b(digest_size=32)
         molecule_count = spectrum_count = 0
         for inchikey, molecule in iter_split_json(path):
             if args.limit_molecules is not None and molecule_count >= args.limit_molecules:
@@ -3910,6 +4013,9 @@ def collect_split_keys(split_paths, args):
             if not isinstance(spectra, list) or not spectra:
                 if args.stage == 'enumerate':
                     keys.add(inchikey)
+                    selected_molecule = dict(molecule)
+                    selected_molecule['spectra'] = []
+                    digest.update(signature_text((inchikey, selected_molecule)).encode('utf-8'))
                 continue
             if args.stage != 'enumerate' and args.limit_spectra is not None:
                 remaining = args.limit_spectra - spectrum_count
@@ -3919,7 +4025,11 @@ def collect_split_keys(split_paths, args):
             if spectra or args.stage == 'enumerate':
                 keys.add(inchikey)
                 spectrum_count += len(spectra)
+                selected_molecule = dict(molecule)
+                selected_molecule['spectra'] = spectra
+                digest.update(signature_text((inchikey, selected_molecule)).encode('utf-8'))
         keys_by_split[split_name] = keys
+        content_signatures[split_name] = digest.hexdigest()
     split_names = list(keys_by_split)
     for index, left in enumerate(split_names):
         for right in split_names[index + 1:]:
@@ -3930,7 +4040,7 @@ def collect_split_keys(split_paths, args):
                     f'分子级 split 存在 InChIKey 交叉：{left}/{right}，'
                     f'共 {len(overlap)} 个；示例={examples}'
                 )
-    return keys_by_split
+    return keys_by_split, content_signatures
 
 
 def recover_split_smiles(sdf_path, wanted_keys):
@@ -4120,7 +4230,7 @@ def run_enumeration(db, args, settings):
         db.execute('UPDATE molecules SET status=?,graph=?,error=?,seconds=? WHERE key=?',
                    (status, blob, error, seconds, key))
         done += 1
-        failures += status != 'ok'
+        failures += status == 'error'
         if done % 20 == 0 or done == total or time.monotonic() - last > 10:
             db.commit()
             print(f'Enumeration {done}/{total}; failed={failures}', flush=True)
@@ -4147,7 +4257,7 @@ def run_annotations(db, args, settings, db_path):
         db.execute('UPDATE spectra SET status=?,result=?,error=?,seconds=? WHERE line=?',
                    (status, blob, error, seconds, line))
         done += 1
-        failures += status != 'ok'
+        failures += status == 'error'
         if done % 20 == 0 or done == total or time.monotonic() - last > 10:
             db.commit()
             print(f'Annotation {done}/{total}; failed={failures}', flush=True)
@@ -4183,6 +4293,7 @@ def export_results(db, args, settings, signature):
     n_rounding_only_candidates = n_truncated_occurrence_peaks = 0
     n_incomplete_occurrence_peaks = 0
     n_peaks_without_preserved_mz_precision = 0
+    n_unsupported_spectra = n_unsupported_input_peaks = 0
     columns = ['input_line_number', 'spectrum_index', 'molecule_key', 'peak_index',
                'mz', 'mz_raw', 'mz_precision_source', 'intensity', 'normalized_intensity',
                'status', 'mass_match_precision_status', 'annotation_search_status',
@@ -4213,21 +4324,25 @@ def export_results(db, args, settings, signature):
             if blob:
                 result = unpack(blob)
                 coverage = result['coverage']
-                n_selected += coverage['n_selected_peaks']
-                n_matched += coverage['n_matched_peaks']
-                n_input += coverage['n_input_peaks']
-                n_matches += coverage['n_peak_fragment_ion_hypotheses']
-                n_any_candidate_peaks += coverage['n_peaks_with_any_candidate']
-                n_precursor_matched_peaks += coverage['n_precursor_matched_peaks']
-                n_precursor_matches += coverage['n_precursor_ion_hypotheses']
-                n_strict_ppm_matched += coverage['n_strict_ppm_matched_peaks']
-                n_rounding_only_matched += coverage['n_rounding_only_matched_peaks']
-                n_rounding_only_candidates += coverage['n_rounding_only_candidate_hypotheses']
-                n_truncated_occurrence_peaks += coverage['n_peaks_with_truncated_occurrence_search']
-                n_incomplete_occurrence_peaks += coverage['n_peaks_with_incomplete_occurrence_search']
-                n_peaks_without_preserved_mz_precision += coverage[
-                    'n_selected_peaks_without_preserved_mz_precision'
-                ]
+                if result.get('status') == 'ok':
+                    n_selected += coverage['n_selected_peaks']
+                    n_matched += coverage['n_matched_peaks']
+                    n_input += coverage['n_input_peaks']
+                    n_matches += coverage['n_peak_fragment_ion_hypotheses']
+                    n_any_candidate_peaks += coverage['n_peaks_with_any_candidate']
+                    n_precursor_matched_peaks += coverage['n_precursor_matched_peaks']
+                    n_precursor_matches += coverage['n_precursor_ion_hypotheses']
+                    n_strict_ppm_matched += coverage['n_strict_ppm_matched_peaks']
+                    n_rounding_only_matched += coverage['n_rounding_only_matched_peaks']
+                    n_rounding_only_candidates += coverage['n_rounding_only_candidate_hypotheses']
+                    n_truncated_occurrence_peaks += coverage['n_peaks_with_truncated_occurrence_search']
+                    n_incomplete_occurrence_peaks += coverage['n_peaks_with_incomplete_occurrence_search']
+                    n_peaks_without_preserved_mz_precision += coverage[
+                        'n_selected_peaks_without_preserved_mz_precision'
+                    ]
+                else:
+                    n_unsupported_spectra += 1
+                    n_unsupported_input_peaks += coverage['n_input_peaks']
                 for peak in result['peak_annotations']:
                     base = {'input_line_number': line, 'spectrum_index': result['spectrum_index'],
                             'molecule_key': key, **peak}
@@ -4259,6 +4374,8 @@ def export_results(db, args, settings, signature):
         'upstream_url': UPSTREAM_URL, 'upstream_source_sha256': UPSTREAM_SHA256,
         'settings': settings, 'input_and_runtime_signature': signature,
         'counts': counts, 'n_input_peaks_in_successful_spectra': n_input,
+        'n_unsupported_spectra': n_unsupported_spectra,
+        'n_unsupported_input_peaks': n_unsupported_input_peaks,
         'n_selected_peaks': n_selected, 'n_matched_effective_tolerance_peaks': n_matched,
         'n_peaks_with_any_candidate': n_any_candidate_peaks,
         'n_precursor_matched_peaks': n_precursor_matched_peaks,
@@ -4281,7 +4398,7 @@ def export_results(db, args, settings, signature):
         'upstream_nominal_EI_peak_matching_used': False,
         'upstream_adduct_ion_matching_used': False,
         'custom_msms_adduct_exact_mass_matching_used': True,
-        'all_valid_peaks_annotated_unless_max_peaks_set': True,
+        'all_valid_peaks_in_supported_msms_annotated_unless_max_peaks_set': True,
     }
     with atomic_text(out / 'manifest.json') as stream:
         json.dump(manifest, stream, ensure_ascii=False, indent=2, default=json_default)
@@ -4296,7 +4413,7 @@ def export_split_annotation(db, args):
     source = f'{args.split_name}_json'
     molecule_limit = args.limit_molecules
     spectrum_limit = args.limit_spectra
-    molecule_position = spectrum_count = annotated_count = error_count = 0
+    molecule_position = spectrum_count = annotated_count = unsupported_count = error_count = 0
 
     with atomic_text(output_path) as stream:
         stream.write('{\n')
@@ -4359,7 +4476,13 @@ def export_split_annotation(db, args):
                                 'spectrum_index', 'molecule_key',
                             }
                         }
-                        annotated_count += 1
+                        if result.get('status') == 'ok':
+                            annotated_count += 1
+                        elif result.get('status') in (
+                                'unsupported_spectrum_type', 'missing_spectrum_type'):
+                            unsupported_count += 1
+                        else:
+                            error_count += 1
                     else:
                         spectrum_out = dict(spectrum) if isinstance(spectrum, dict) else {
                             'source_spectrum': spectrum,
@@ -4394,10 +4517,13 @@ def export_split_annotation(db, args):
 
     print(
         f'{args.split_name}: JSON={output_path.resolve()}; '
-        f'annotated={annotated_count:,}; errors={error_count:,}',
+        f'annotated={annotated_count:,}; unsupported={unsupported_count:,}; '
+        f'errors={error_count:,}',
         flush=True,
     )
-    return {'spectra': {'ok': annotated_count, 'error': error_count}}
+    return {'spectra': {
+        'ok': annotated_count, 'unsupported': unsupported_count, 'error': error_count,
+    }}
 
 
 def cleanup_split_work(work_root, split_names):
@@ -4455,7 +4581,7 @@ def self_test():
             ],
         }
         result = analyze_record(raw, engine, graph, settings, 1)
-        assert result['schema'] == 'icicle_msms_fragment_hypothesis_annotation_v4'
+        assert result['schema'] == 'icicle_msms_fragment_hypothesis_annotation_v5'
         assert result['coverage']['n_selected_peaks'] == 3
         assert result['peak_annotations'][0]['status'] == 'precursor_match_only'
         assert result['peak_annotations'][0]['candidates'][0]['fragment_is_precursor_graph']
@@ -4473,6 +4599,11 @@ def self_test():
         assert all(not peak['candidates'] for peak in unsupported['peak_annotations'])
         assert all(peak['status'] == 'unsupported_spectrum_type'
                    for peak in unsupported['peak_annotations'])
+        missing_type = analyze_record(
+            dict(raw, spectrum_type=None), engine, graph, settings, 3,
+        )
+        assert missing_type['status'] == 'missing_spectrum_type'
+        assert all(not peak['candidates'] for peak in missing_type['peak_annotations'])
         tested.append({'smiles': smiles, 'nodes': expected})
     pair_peaks, _, pair_selected, _ = prepare_peaks(
         {'peaks': [[45.0, 10], [46.0, 5]]}, max_peaks=64
@@ -4514,9 +4645,18 @@ def self_test():
     integer_mz_annotation, _, _, _ = prepare_peaks(integer_mz_record, max_peaks=0)
     assert integer_mz_annotation[0]['mz_raw'] == '45'
     assert peak_rounding_tolerance(integer_mz_annotation[0]['mz_raw'], 0.05) == 0.05
+    combined_tolerance, rounding_component = effective_peak_tolerance(
+        1000.0, '1000.0', 10.0, 0.05,
+    )
+    assert rounding_component == 0.05
+    assert abs(combined_tolerance - 0.06) < 1e-12
+    assert signature_text(strict_loads('{"mz":45.9600}')) != signature_text(
+        strict_loads('{"mz":45.96}')
+    )
     assert spectrum_type_status({'spectrum_type': 'MS2'}) == 'supported_msms'
     assert spectrum_type_status({'spectrum_type': 'MS/MS'}) == 'supported_msms'
     assert spectrum_type_status({'spectrum_type': 'MS1'}) == 'unsupported_non_msms'
+    assert spectrum_type_status({}) == 'missing_spectrum_type'
     tautomer_source = Chem.MolFromSmiles('CCNC(=O)C')
     tautomer_target = Chem.MolFromSmiles('CCN=C(O)C')
     tautomer_engine = SimpleNamespace(
@@ -4538,16 +4678,37 @@ def self_test():
     assert len(aromatic_maps) > 1
     assert aromatic_status == 'ambiguous_symmetry'
     assert aromatic_method == 'connectivity_only'
-    induced_engine = SimpleNamespace(mol=Chem.MolFromSmiles('CCC.C1CC1'))
+    induced_mol = Chem.MolFromSmiles('CCC.C1CC1')
+    induced_engine = SimpleNamespace(inchi=Chem.MolToInchi(induced_mol), mol=induced_mol)
     induced_occurrences = fragment_occurrences(induced_engine, [0, 1, 2], max_occurrences=20)
     assert induced_occurrences['occurrence_search_status'] == 'complete'
     assert [row['atom_indices_upstream'] for row in induced_occurrences['candidate_occurrences']] == [[0, 1, 2]]
     biphenyl = Chem.MolFromSmiles('c1ccccc1-c1ccccc1')
     Chem.Kekulize(biphenyl, clearAromaticFlags=True)
-    phenyl_occurrences = fragment_occurrences(
-        SimpleNamespace(mol=biphenyl), list(range(6)), max_occurrences=20,
-    )
+    phenyl_engine = SimpleNamespace(inchi=Chem.MolToInchi(biphenyl), mol=biphenyl)
+    phenyl_occurrences = fragment_occurrences(phenyl_engine, list(range(6)), max_occurrences=20)
     assert len(phenyl_occurrences['candidate_occurrences']) == 2
+    aromatic_and_saturated_rings = Chem.MolFromSmiles('c1ccccc1.C1CCCCC1')
+    Chem.Kekulize(aromatic_and_saturated_rings, clearAromaticFlags=True)
+    mixed_ring_engine = SimpleNamespace(
+        inchi=Chem.MolToInchi(aromatic_and_saturated_rings),
+        mol=aromatic_and_saturated_rings,
+    )
+    mixed_ring_occurrences = fragment_occurrences(
+        mixed_ring_engine, list(range(6)), max_occurrences=20,
+    )
+    assert [row['atom_indices_upstream'] for row in
+            mixed_ring_occurrences['candidate_occurrences']] == [list(range(6))]
+    different_hydrogen_counts = Chem.MolFromSmiles('C.CC')
+    hydrogen_engine = SimpleNamespace(
+        inchi=Chem.MolToInchi(different_hydrogen_counts),
+        mol=different_hydrogen_counts,
+    )
+    methane_occurrences = fragment_occurrences(
+        hydrogen_engine, [0], max_occurrences=20,
+    )
+    assert [row['atom_indices_upstream'] for row in
+            methane_occurrences['candidate_occurrences']] == [[0]]
     assert canonicalize('CCO')[0] == canonicalize('OCC')[0]
     assert canonicalize('C[C@H](O)F')[0] == canonicalize('C[C@@H](O)F')[0]
     print(dumps({'self_test': 'passed', 'examples': tested,
@@ -4724,13 +4885,20 @@ def main():
     if not args.sdf.is_file():
         raise FileNotFoundError(f'找不到用于恢复 SMILES 的 NIST SDF：{args.sdf}')
 
-    keys_by_split = collect_split_keys(split_paths, args)
+    keys_by_split, split_content_signatures = collect_split_keys(split_paths, args)
     wanted_keys = set().union(*keys_by_split.values()) if keys_by_split else set()
     print(
         'Recovering structures from NIST SDF: '
         f'{len(wanted_keys):,} split molecules', flush=True,
     )
     smiles_by_inchikey, structure_errors = recover_split_smiles(args.sdf, wanted_keys)
+    effective_structure_signature = blake2b(
+        signature_text({
+            'smiles': sorted(smiles_by_inchikey.items()),
+            'errors': sorted(structure_errors.items()),
+        }).encode('utf-8'),
+        digest_size=32,
+    ).hexdigest()
     print(
         f'Recovered {len(smiles_by_inchikey):,}/{len(wanted_keys):,} molecule structures',
         flush=True,
@@ -4759,8 +4927,10 @@ def main():
         signature = dict(
             runtime,
             split=split_name,
-            split_json=input_signature(split_path),
-            sdf=input_signature(args.sdf),
+            split_json=input_signature(split_path, include_content_hash=False),
+            split_selected_content_blake2b=split_content_signatures[split_name],
+            sdf=input_signature(args.sdf, include_content_hash=False),
+            sdf_effective_structure_blake2b=effective_structure_signature,
         )
         print(f'Processing {split_name} split -> {split_args.output}', flush=True)
         result = process_output(
