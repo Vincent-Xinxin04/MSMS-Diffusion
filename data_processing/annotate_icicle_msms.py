@@ -15,6 +15,7 @@ from dataclasses import dataclass, field, asdict
 from enum import IntEnum
 from hashlib import blake2b
 from typing import Any, DefaultDict, Dict, List, Mapping, Optional, Set, Tuple, Union, cast
+from types import SimpleNamespace
 
 try:
     import numpy as np
@@ -22,12 +23,13 @@ try:
     from numpy.typing import NDArray
     import rdkit
     from rdkit import Chem, RDLogger
+    from rdkit.Chem import rdMolDescriptors
 except ImportError as exc:
     raise SystemExit('Missing dependency: '+str(exc)+'\nInstall: python -m pip install numpy pandas rdkit')
 
 UPSTREAM_COMMIT = '4739f2b7462f575ffcab4b564b6c27629de9a1ae'
 UPSTREAM_URL = 'https://github.com/coleygroup/icicle/tree/'+UPSTREAM_COMMIT
-ADAPTER_VERSION = '2.3.0-nist-split-json-annotations'
+ADAPTER_VERSION = '2.4.0-nist-split-json-annotations'
 UPSTREAM_SHA256 = {'src/icicle/data/fragmentation_engine.py': '9a443dc67df2a0d94bf1b40b1b8407b6e005518bc96154c8811b63df9075a707', 'src/icicle/data/isotope_distribution.py': 'c3c17c0440dc25b20c8327fecd41e9ffb6e2ef4c625bd7888e70a862a46e163d', 'src/icicle/utils/chem/constants.py': '580f8499c5ab9c8678bac4c1bd175f7edfa7a305598a2c0c8279ffe624d9c7ce', 'src/icicle/utils/chem/formula_utils.py': 'fb0b76835af99e07cdb241a5d02aa6809c137ff959eb206e769a70ba5ca4fb1e', 'src/icicle/utils/chem/isotopes.py': '52698ff3eca92a88619e8fbf6f0117ce24c75bd0787a9206a4b841aad1b5d78b', 'src/icicle/utils/chem/mass_spec_utils.py': '025a0519c320032c6caf401f9781b9304d8136d0550582d996a2d07a17488f50', 'examples/scripts/data_processing/label_ground_truth_dags.py': '094ec59f0410615289785b227871f42bafbfd027163bdcd1eb83d765b86339f9', 'LICENSE': '8e08db4f57214a342c64980e018837d901b6a5dbcb058c3b869748b824bc11c3'}
 
 # ===== UPSTREAM CONSTANTS (unchanged definitions) =====
@@ -2343,6 +2345,9 @@ ANNOTATION_NOTICE = (
 )
 _ENGINE_CACHE = OrderedDict()
 _MSMS_INDEX_CACHE = OrderedDict()
+_SOURCE_ATOM_MAPPING_CACHE = OrderedDict()
+SOURCE_ATOM_MAPPING_CACHE_SIZE = 128
+SOURCE_ATOM_MAPPING_MAX_MATCHES = 256
 ELECTRON_MASS = 0.000548579909065
 
 
@@ -2573,39 +2578,195 @@ def peak_rounding_tolerance(mz, cap_da):
         return 0.0
 
 
-def source_atom_mapping(engine, smiles):
-    """Map original SMILES atom indices onto the upstream InChI/Kekule graph."""
+def validate_full_atom_mapping(source, target, mapping):
+    """Verify a complete element/isotope-preserving connectivity isomorphism."""
+    if (source.GetNumAtoms() != target.GetNumAtoms()
+            or source.GetNumBonds() != target.GetNumBonds()
+            or len(mapping) != source.GetNumAtoms()
+            or len(set(mapping)) != target.GetNumAtoms()):
+        return False
+    if rdMolDescriptors.CalcMolFormula(source) != rdMolDescriptors.CalcMolFormula(target):
+        return False
+    source_charge = sum(atom.GetFormalCharge() for atom in source.GetAtoms())
+    target_charge = sum(atom.GetFormalCharge() for atom in target.GetAtoms())
+    if source_charge != target_charge:
+        return False
+    for source_index, target_index in enumerate(mapping):
+        source_atom = source.GetAtomWithIdx(source_index)
+        target_atom = target.GetAtomWithIdx(int(target_index))
+        if (source_atom.GetAtomicNum() != target_atom.GetAtomicNum()
+                or source_atom.GetIsotope() != target_atom.GetIsotope()
+                or source_atom.GetDegree() != target_atom.GetDegree()):
+            return False
+    for bond in source.GetBonds():
+        if target.GetBondBetweenAtoms(
+                int(mapping[bond.GetBeginAtomIdx()]),
+                int(mapping[bond.GetEndAtomIdx()])) is None:
+            return False
+    return True
+
+
+def source_atom_mapping_options(engine, smiles, max_matches=SOURCE_ATOM_MAPPING_MAX_MATCHES):
+    """Return verified source-to-engine graph maps and explain any ambiguity."""
     if not isinstance(smiles, str):
-        return None
+        return (), 'unavailable', 'missing_smiles'
+    cache_key = (engine.inchi, smiles)
+    if cache_key in _SOURCE_ATOM_MAPPING_CACHE:
+        _SOURCE_ATOM_MAPPING_CACHE.move_to_end(cache_key)
+        return _SOURCE_ATOM_MAPPING_CACHE[cache_key]
+
     source = Chem.MolFromSmiles(smiles)
     if source is None:
-        return None
-    Chem.RemoveStereochemistry(source)
-    queries = [source]
-    # FragmentEngine round-trips through InChI and then Kekulizes the target.
-    # An aromatic SMILES query can fail against the equivalent single/double
-    # bond target, so retry after Kekulizing the source query as well.
-    if any(bond.GetIsAromatic() for bond in source.GetBonds()):
-        kekule_source = Chem.Mol(source)
-        try:
-            Chem.Kekulize(kekule_source, clearAromaticFlags=True)
-            queries.append(kekule_source)
-        except Exception:
-            pass
-    for query in queries:
-        try:
-            matches = engine.mol.GetSubstructMatches(
-                query, uniquify=True, useChirality=False, maxMatches=2)
-        except Exception:
-            continue
-        if matches and len(matches[0]) == source.GetNumAtoms():
-            # Match tuple order follows query atom order (the original SMILES
-            # atom order), including when the fallback query is Kekulized.
-            return [int(i) for i in matches[0]]
-    return None
+        result = ((), 'unavailable', 'invalid_smiles')
+    else:
+        Chem.RemoveStereochemistry(source)
+        target = engine.mol
+        if (source.GetNumAtoms() != target.GetNumAtoms()
+                or source.GetNumBonds() != target.GetNumBonds()
+                or rdMolDescriptors.CalcMolFormula(source)
+                != rdMolDescriptors.CalcMolFormula(target)):
+            result = ((), 'unavailable', 'atom_bond_or_formula_mismatch')
+        else:
+            exact_queries = [source]
+            if any(bond.GetIsAromatic() for bond in source.GetBonds()):
+                kekule_source = Chem.Mol(source)
+                try:
+                    Chem.Kekulize(kekule_source, clearAromaticFlags=True)
+                    exact_queries.append(kekule_source)
+                except Exception:
+                    pass
+
+            mappings = []
+            truncated = False
+            method = 'bond_order_aware'
+
+            def collect_matches(query):
+                nonlocal truncated
+                try:
+                    matches = target.GetSubstructMatches(
+                        query, uniquify=False, useChirality=False,
+                        maxMatches=max_matches + 1,
+                    )
+                except Exception:
+                    return []
+                if len(matches) > max_matches:
+                    truncated = True
+                valid = []
+                seen = set()
+                for match in matches:
+                    mapping = tuple(int(index) for index in match)
+                    if mapping in seen or not validate_full_atom_mapping(source, target, mapping):
+                        continue
+                    seen.add(mapping)
+                    valid.append(mapping)
+                if len(valid) > max_matches:
+                    valid = valid[:max_matches]
+                return valid
+
+            for query in exact_queries:
+                mappings = collect_matches(query)
+                if mappings:
+                    break
+
+            if not mappings:
+                method = 'connectivity_only'
+                query_rw = Chem.RWMol()
+                for atom in source.GetAtoms():
+                    isotope = atom.GetIsotope()
+                    atom_smarts = (
+                        f'[{isotope}#{atom.GetAtomicNum()}]'
+                        if isotope else f'[#{atom.GetAtomicNum()}]'
+                    )
+                    query_atom = Chem.AtomFromSmarts(atom_smarts)
+                    if query_atom is None:
+                        query_rw = None
+                        break
+                    query_rw.AddAtom(query_atom)
+                if query_rw is not None:
+                    for bond in source.GetBonds():
+                        query_rw.AddBond(
+                            bond.GetBeginAtomIdx(), bond.GetEndAtomIdx(),
+                            Chem.BondType.UNSPECIFIED,
+                        )
+                    mappings = collect_matches(query_rw.GetMol())
+
+            if not mappings:
+                result = ((), 'unavailable', method)
+            elif truncated:
+                result = (tuple(mappings), 'mapping_search_truncated', method)
+            elif len(mappings) == 1:
+                result = (tuple(mappings), 'unique', method)
+            else:
+                result = (tuple(mappings), 'ambiguous_symmetry', method)
+
+    _SOURCE_ATOM_MAPPING_CACHE[cache_key] = result
+    while len(_SOURCE_ATOM_MAPPING_CACHE) > SOURCE_ATOM_MAPPING_CACHE_SIZE:
+        _SOURCE_ATOM_MAPPING_CACHE.popitem(last=False)
+    return result
 
 
-def fragment_occurrences(engine, atom_indices, source_to_engine=None, max_occurrences=200):
+def invert_source_mappings(source_mappings):
+    return tuple(
+        {engine_index: source_index for source_index, engine_index in enumerate(mapping)}
+        for mapping in source_mappings
+    )
+
+
+def map_engine_atom_set(atom_indices, engine_to_source_maps, mapping_status):
+    """Map an atom set only when every valid full-graph map agrees on the set."""
+    if not engine_to_source_maps:
+        return None, mapping_status
+    if mapping_status == 'mapping_search_truncated':
+        return None, mapping_status
+    variants = {
+        tuple(sorted(mapping[index] for index in atom_indices if index in mapping))
+        for mapping in engine_to_source_maps
+    }
+    if len(variants) != 1:
+        return None, 'ambiguous_symmetry'
+    mapped = next(iter(variants))
+    if len(engine_to_source_maps) == 1:
+        return list(mapped), 'unique'
+    return list(mapped), 'unique_atom_set_across_symmetry'
+
+
+def map_engine_bonds_to_source(bonds, engine_to_source_maps, mapping_status):
+    """Map bond endpoints only if all valid atom maps give the same bond set."""
+    if not engine_to_source_maps:
+        return None, mapping_status
+    if mapping_status == 'mapping_search_truncated':
+        return None, mapping_status
+    mapped_options = []
+    signatures = []
+    for mapping in engine_to_source_maps:
+        rows = []
+        for bond in bonds:
+            begin = mapping.get(int(bond['begin']))
+            end = mapping.get(int(bond['end']))
+            if begin is None or end is None:
+                return None, 'unavailable'
+            rows.append({
+                'bond_index_upstream': int(bond['bond_index']),
+                'begin_atom_index': int(begin),
+                'end_atom_index': int(end),
+                'bond_type': bond['bond_type'],
+                'bond_order': float(bond['bond_order']),
+            })
+        mapped_options.append(rows)
+        signatures.append(tuple(sorted(
+            (min(row['begin_atom_index'], row['end_atom_index']),
+             max(row['begin_atom_index'], row['end_atom_index']),
+             row['bond_type'], row['bond_order'])
+            for row in rows
+        )))
+    if any(signature != signatures[0] for signature in signatures[1:]):
+        return None, 'ambiguous_symmetry'
+    status = 'unique' if len(mapped_options) == 1 else 'unique_bond_set_across_symmetry'
+    return mapped_options[0], status
+
+
+def fragment_occurrences(engine, atom_indices, source_mapping_options=(),
+                         source_mapping_status='unavailable', max_occurrences=200):
     """Find distinct parent locations and occurrence-specific bond indices."""
     atom_indices = [int(i) for i in atom_indices]
     local = {source_index: i for i, source_index in enumerate(atom_indices)}
@@ -2643,11 +2804,7 @@ def fragment_occurrences(engine, atom_indices, source_to_engine=None, max_occurr
         occurrence_search_status = 'complete'
     occurrences = []
     seen = set()
-    engine_to_source = (
-        {engine_index: source_index
-         for source_index, engine_index in enumerate(source_to_engine)}
-        if source_to_engine is not None else None
-    )
+    engine_to_source_maps = invert_source_mappings(source_mapping_options)
     for match in matches[:cap]:
         mask = tuple(sorted(int(i) for i in match))
         if mask in seen:
@@ -2669,38 +2826,33 @@ def fragment_occurrences(engine, atom_indices, source_to_engine=None, max_occurr
                 internal_bonds.append(entry)
             elif in_begin != in_end:
                 boundary_bonds.append(entry)
-        source_indices = (
-            sorted(engine_to_source[i] for i in mask if i in engine_to_source)
-            if engine_to_source is not None else None
+        source_indices, atom_mapping_status = map_engine_atom_set(
+            mask, engine_to_source_maps, source_mapping_status,
         )
         internal_bond_indices = [b['bond_index'] for b in internal_bonds]
         boundary_bond_indices = [b['bond_index'] for b in boundary_bonds]
 
-        def original_bonds(entries):
-            if engine_to_source is None:
-                return None
-            return [
-                {
-                    'bond_index_upstream': item['bond_index'],
-                    'begin_atom_index': engine_to_source.get(item['begin']),
-                    'end_atom_index': engine_to_source.get(item['end']),
-                    'bond_type': item['bond_type'],
-                    'bond_order': item['bond_order'],
-                }
-                for item in entries
-            ]
+        internal_original, internal_mapping_status = map_engine_bonds_to_source(
+            internal_bonds, engine_to_source_maps, source_mapping_status,
+        )
+        boundary_original, boundary_mapping_status = map_engine_bonds_to_source(
+            boundary_bonds, engine_to_source_maps, source_mapping_status,
+        )
 
         occurrences.append({
             'occurrence_index': len(occurrences),
             'atom_indices_upstream': list(mask),
             'atom_mask_decimal': str(sum(1 << i for i in mask)),
             'atom_indices_original_smiles': source_indices,
+            'atom_indices_original_smiles_status': atom_mapping_status,
             'internal_bond_indices': internal_bond_indices,
             'boundary_bond_indices': boundary_bond_indices,
             'internal_bonds': internal_bonds,
             'boundary_bonds': boundary_bonds,
-            'internal_bonds_original_smiles': original_bonds(internal_bonds),
-            'boundary_bonds_original_smiles': original_bonds(boundary_bonds),
+            'internal_bonds_original_smiles': internal_original,
+            'internal_bonds_original_smiles_status': internal_mapping_status,
+            'boundary_bonds_original_smiles': boundary_original,
+            'boundary_bonds_original_smiles_status': boundary_mapping_status,
             'boundary_bond_count': len(boundary_bonds),
         })
     return {
@@ -2825,10 +2977,40 @@ def unpack(blob):
     return json.loads(gzip.decompress(blob))
 
 
+class RawJSONFloat(float):
+    """Float that retains the exact numeric token read from JSON."""
+    def __new__(cls, token):
+        value = super().__new__(cls, token)
+        value.raw_text = token
+        return value
+
+
+def raw_peak_mz(peak):
+    if isinstance(peak, dict):
+        explicit = peak.get('mz_raw')
+        if isinstance(explicit, str):
+            return explicit
+        mz = peak.get('mz')
+    elif isinstance(peak, (list, tuple)) and peak:
+        mz = peak[0]
+    else:
+        return None
+    return getattr(mz, 'raw_text', None)
+
+
+def raw_peak_mz_list(peaks):
+    if not isinstance(peaks, list):
+        return None
+    values = [raw_peak_mz(peak) for peak in peaks]
+    return values if any(value is not None for value in values) else None
+
+
 def strict_loads(text):
     def reject_constant(value):
         raise ValueError(f'Non-standard JSON number: {value}')
-    return json.loads(text, parse_constant=reject_constant)
+    return json.loads(
+        text, parse_constant=reject_constant, parse_float=RawJSONFloat,
+    )
 
 
 @contextmanager
@@ -3043,6 +3225,7 @@ def prepare_peaks(record, max_peaks):
     raw = record.get('peaks')
     if not isinstance(raw, list):
         raise ValueError('peaks must be a list of {mz, intensity} objects')
+    preserved_mz = record.get('_adapter_peak_mz_raw')
     annotations, valid_indices, pairs = [], [], []
     for index, peak in enumerate(raw):
         entry = {'peak_index': index, 'status': 'invalid_peak', 'candidates': []}
@@ -3052,13 +3235,17 @@ def prepare_peaks(record, max_peaks):
                 raw_mz = peak.get('mz_raw')
                 if not isinstance(raw_mz, str) and isinstance(peak_mz, str):
                     raw_mz = peak_mz
+                if not isinstance(raw_mz, str):
+                    raw_mz = getattr(peak_mz, 'raw_text', None)
             elif isinstance(peak, (list, tuple)) and len(peak) >= 2:
                 peak_mz, intensity = peak[0], peak[1]
-                raw_mz = None
+                raw_mz = getattr(peak_mz, 'raw_text', None)
             else:
                 raise ValueError('Peak must be an object or an [mz, intensity] pair')
-            # JSON numeric tokens have already lost their printed precision by
-            # this point. Do not infer display precision from their float value.
+            if (not isinstance(raw_mz, str) and isinstance(preserved_mz, list)
+                    and index < len(preserved_mz)):
+                raw_mz = preserved_mz[index]
+            # RawJSONFloat or the split-index sidecar retains the original token.
             if not isinstance(raw_mz, str):
                 raw_mz = None
             mz, intensity = float(peak_mz), float(intensity)
@@ -3114,16 +3301,17 @@ def prepare_peaks(record, max_peaks):
 
 def analyze_record(record, engine, graph, settings, line_number):
     peak_annotations, array, selected, selected_local = prepare_peaks(record, settings['max_peaks'])
-    original = record
+    original = dict(record)
+    original.pop('_adapter_peak_mz_raw', None)
     precursor_spec, ion_states, mass_index = build_msms_mass_index(engine, record, settings)
     mz_index = [item['theoretical_mz'] for item in mass_index]
     ppm_tolerance = float(settings['mass_tolerance_ppm'])
     rounding_aware = bool(settings['rounding_aware'])
     rounding_cap = float(settings['max_rounding_tolerance_da'])
-    source_to_engine = source_atom_mapping(engine, record.get('smiles'))
-    engine_to_source = ({engine_index: source_index
-                         for source_index, engine_index in enumerate(source_to_engine)}
-                        if source_to_engine is not None else None)
+    source_mappings, source_mapping_status, source_mapping_method = (
+        source_atom_mapping_options(engine, record.get('smiles'))
+    )
+    engine_to_source_maps = invert_source_mappings(source_mappings)
     occurrence_cache = {}
     raw_peaks = record.get('peaks') or []
     for peak_index in selected:
@@ -3162,6 +3350,10 @@ def analyze_record(record, engine, graph, settings, line_number):
                     else 'preserved_raw_mz_rounding_expansion'),
                 'fragment_is_precursor_graph': (
                     len(candidate['atom_indices_upstream']) == engine.natoms),
+                'candidate_role': (
+                    'precursor' if len(candidate['atom_indices_upstream']) == engine.natoms
+                    else 'fragment'
+                ),
                 'is_verified_fragment_structure': False,
                 'top_level_indices_scope': 'representative_occurrence_only',
             })
@@ -3170,30 +3362,33 @@ def analyze_record(record, engine, graph, settings, line_number):
                 occurrence_cache[occurrence_key] = fragment_occurrences(
                     engine,
                     candidate['atom_indices_upstream'],
-                    source_to_engine=source_to_engine,
+                    source_mapping_options=source_mappings,
+                    source_mapping_status=source_mapping_status,
                     max_occurrences=settings['max_occurrences'],
                 )
             candidate.update(occurrence_cache[occurrence_key])
             candidate['candidate_occurrences_complete'] = (
                 candidate['occurrence_search_status'] == 'complete'
             )
-            if engine_to_source is not None:
-                candidate['atom_indices_original_smiles'] = sorted(
-                    engine_to_source[i] for i in candidate['atom_indices_upstream']
-                    if i in engine_to_source)
-                candidate['boundary_bonds_original_smiles'] = []
-                for bond_index in candidate['boundary_bond_indices']:
-                    bond = engine.mol.GetBondWithIdx(int(bond_index))
-                    begin, end = bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()
-                    candidate['boundary_bonds_original_smiles'].append({
-                        'begin_atom_index': engine_to_source.get(begin),
-                        'end_atom_index': engine_to_source.get(end),
-                        'bond_type': str(bond.GetBondType()),
-                        'bond_order': float(bond.GetBondTypeAsDouble()),
-                    })
-            else:
-                candidate['atom_indices_original_smiles'] = None
-                candidate['boundary_bonds_original_smiles'] = None
+            (candidate['atom_indices_original_smiles'],
+             candidate['atom_indices_original_smiles_status']) = map_engine_atom_set(
+                candidate['atom_indices_upstream'], engine_to_source_maps,
+                source_mapping_status,
+            )
+            boundary_records = []
+            for bond_index in candidate['boundary_bond_indices']:
+                bond = engine.mol.GetBondWithIdx(int(bond_index))
+                boundary_records.append({
+                    'bond_index': int(bond.GetIdx()),
+                    'begin': int(bond.GetBeginAtomIdx()),
+                    'end': int(bond.GetEndAtomIdx()),
+                    'bond_type': str(bond.GetBondType()),
+                    'bond_order': float(bond.GetBondTypeAsDouble()),
+                })
+            (candidate['boundary_bonds_original_smiles'],
+             candidate['boundary_bonds_original_smiles_status']) = map_engine_bonds_to_source(
+                boundary_records, engine_to_source_maps, source_mapping_status,
+            )
             candidates.append(candidate)
         candidates.sort(key=lambda item: (
             abs(item['mass_error_ppm']),
@@ -3207,11 +3402,33 @@ def analyze_record(record, engine, graph, settings, line_number):
             candidate['candidate_rank_is_probability'] = False
         peak['candidates'] = candidates
         peak['candidate_count'] = len(candidates)
+        peak['fragment_candidate_count'] = sum(
+            candidate['candidate_role'] == 'fragment' for candidate in candidates
+        )
+        peak['precursor_candidate_count'] = sum(
+            candidate['candidate_role'] == 'precursor' for candidate in candidates
+        )
         peak['strict_ppm_candidate_count'] = sum(
             bool(candidate['is_strict_ppm_compatible']) for candidate in candidates
         )
+        peak['strict_ppm_fragment_candidate_count'] = sum(
+            candidate['candidate_role'] == 'fragment'
+            and candidate['is_strict_ppm_compatible'] for candidate in candidates
+        )
+        peak['strict_ppm_precursor_candidate_count'] = sum(
+            candidate['candidate_role'] == 'precursor'
+            and candidate['is_strict_ppm_compatible'] for candidate in candidates
+        )
         peak['rounding_only_candidate_count'] = sum(
             bool(candidate['matched_only_by_rounding']) for candidate in candidates
+        )
+        peak['rounding_only_fragment_candidate_count'] = sum(
+            candidate['candidate_role'] == 'fragment'
+            and candidate['matched_only_by_rounding'] for candidate in candidates
+        )
+        peak['rounding_only_precursor_candidate_count'] = sum(
+            candidate['candidate_role'] == 'precursor'
+            and candidate['matched_only_by_rounding'] for candidate in candidates
         )
         peak['mass_match_precision_status'] = (
             'strict_ppm_match' if peak['strict_ppm_candidate_count'] else
@@ -3229,14 +3446,27 @@ def analyze_record(record, engine, graph, settings, line_number):
             not candidate['candidate_occurrences_complete'] for candidate in candidates
         )
         if candidates:
-            peak['status'] = 'matched_mass_and_topology_candidate'
+            peak['status'] = (
+                'precursor_match_only'
+                if peak['fragment_candidate_count'] == 0
+                else 'matched_mass_and_topology_candidate'
+            )
         if peak_index < len(raw_peaks) and isinstance(raw_peaks[peak_index], dict):
             peak['source_peak_fields'] = raw_peaks[peak_index]
 
-    matched = [p for p in peak_annotations if p['candidates']]
+    any_candidate_peaks = [p for p in peak_annotations if p['candidates']]
+    fragment_matched = [
+        p for p in peak_annotations
+        if any(candidate['candidate_role'] == 'fragment' for candidate in p['candidates'])
+    ]
+    precursor_matched = [
+        p for p in peak_annotations
+        if any(candidate['candidate_role'] == 'precursor' for candidate in p['candidates'])
+    ]
     selected_sum = sum(peak_annotations[i].get('intensity', 0) for i in selected)
     all_sum = sum(p.get('intensity', 0) for p in peak_annotations if p.get('intensity') is not None)
-    matched_sum = sum(p['intensity'] for p in matched)
+    fragment_matched_sum = sum(p['intensity'] for p in fragment_matched)
+    any_candidate_sum = sum(p['intensity'] for p in any_candidate_peaks)
     root = next((fragment for fragment in engine.frag_to_entry.values()
                  if fragment.tree_depth == 0), None)
     root_formula = root.form if root else None
@@ -3248,15 +3478,34 @@ def analyze_record(record, engine, graph, settings, line_number):
         'unavailable': 'review_required_precursor_mass_unavailable',
     }.get(precursor_check['status'], 'review_required_unknown_precursor_status')
     strict_ppm_matched_peaks = sum(
-        bool(p.get('strict_ppm_candidate_count')) for p in peak_annotations
+        any(candidate['candidate_role'] == 'fragment'
+            and candidate['is_strict_ppm_compatible'] for candidate in p['candidates'])
+        for p in peak_annotations
         if p['peak_index'] in selected
     )
     rounding_only_matched_peaks = sum(
-        bool(p['candidate_count']) and not bool(p.get('strict_ppm_candidate_count'))
+        (not any(candidate['candidate_role'] == 'fragment'
+                 and candidate['is_strict_ppm_compatible'] for candidate in p['candidates']))
+        and any(candidate['candidate_role'] == 'fragment'
+                and candidate['matched_only_by_rounding'] for candidate in p['candidates'])
         for p in peak_annotations if p['peak_index'] in selected
     )
     rounding_only_candidate_count = sum(
-        p.get('rounding_only_candidate_count', 0) for p in peak_annotations
+        sum(candidate['matched_only_by_rounding'] for candidate in p['candidates']
+            if candidate['candidate_role'] == 'fragment')
+        for p in peak_annotations
+    )
+    precursor_strict_ppm_matched_peaks = sum(
+        any(candidate['candidate_role'] == 'precursor'
+            and candidate['is_strict_ppm_compatible'] for candidate in p['candidates'])
+        for p in peak_annotations if p['peak_index'] in selected
+    )
+    precursor_rounding_only_matched_peaks = sum(
+        (not any(candidate['candidate_role'] == 'precursor'
+                 and candidate['is_strict_ppm_compatible'] for candidate in p['candidates']))
+        and any(candidate['candidate_role'] == 'precursor'
+                and candidate['matched_only_by_rounding'] for candidate in p['candidates'])
+        for p in peak_annotations if p['peak_index'] in selected
     )
     occurrence_truncated_peaks = sum(
         bool(p.get('candidate_occurrence_search_truncated')) for p in peak_annotations
@@ -3264,9 +3513,16 @@ def analyze_record(record, engine, graph, settings, line_number):
     occurrence_incomplete_peaks = sum(
         bool(p.get('candidate_occurrence_search_incomplete')) for p in peak_annotations
     )
-    total_matches = sum(len(p['candidates']) for p in peak_annotations)
+    total_fragment_matches = sum(
+        candidate['candidate_role'] == 'fragment'
+        for p in peak_annotations for candidate in p['candidates']
+    )
+    total_precursor_matches = sum(
+        candidate['candidate_role'] == 'precursor'
+        for p in peak_annotations for candidate in p['candidates']
+    )
     return {
-        'schema': 'icicle_msms_fragment_hypothesis_annotation_v2',
+        'schema': 'icicle_msms_fragment_hypothesis_annotation_v3',
         'input_line_number': line_number, 'spectrum_index': record.get('spectrum_index'),
         'molecule_key': graph['molecule_key'], 'status': 'ok',
         'domain': domain_assessment(record),
@@ -3282,21 +3538,36 @@ def analyze_record(record, engine, graph, settings, line_number):
         'precursor_mass_check': precursor_check,
         'precursor_supervision_gate': precursor_gate,
         'precursor_check_gates_supervision_only_not_candidate_generation': True,
-        'source_smiles_atom_mapping_available': source_to_engine is not None,
+        'source_smiles_atom_mapping_available': bool(source_mappings),
+        'source_smiles_atom_mapping_status': source_mapping_status,
+        'source_smiles_atom_mapping_method': source_mapping_method,
         'source_atom_index_note': (
             'atom_indices_upstream use ICICLE InChI-roundtripped molecule order; '
-            'atom_indices_original_smiles are one graph-isomorphism mapping when available'),
+            'original-SMILES atom sets are emitted only when all verified graph maps agree; '
+            'symmetry-ambiguous mappings are explicitly marked'),
+        'run_parameters': settings,
         'original_record': original,
         'peak_annotations': peak_annotations,
         'coverage': {
             'n_input_peaks': len(peak_annotations), 'n_selected_peaks': len(selected),
-            'n_matched_peaks': len(matched),
-            'selected_peak_coverage': len(matched) / len(selected) if selected else None,
-            'selected_intensity_coverage': matched_sum / selected_sum if selected_sum else None,
-            'all_valid_intensity_coverage': matched_sum / all_sum if all_sum else None,
-            'n_peak_fragment_ion_hypotheses': total_matches,
+            'n_matched_peaks': len(fragment_matched),
+            'n_fragment_matched_peaks': len(fragment_matched),
+            'n_precursor_matched_peaks': len(precursor_matched),
+            'n_peaks_with_any_candidate': len(any_candidate_peaks),
+            'selected_peak_coverage': len(fragment_matched) / len(selected) if selected else None,
+            'selected_fragment_peak_coverage': len(fragment_matched) / len(selected) if selected else None,
+            'selected_precursor_peak_coverage': len(precursor_matched) / len(selected) if selected else None,
+            'selected_any_candidate_peak_coverage': len(any_candidate_peaks) / len(selected) if selected else None,
+            'selected_intensity_coverage': fragment_matched_sum / selected_sum if selected_sum else None,
+            'all_valid_intensity_coverage': fragment_matched_sum / all_sum if all_sum else None,
+            'any_candidate_selected_intensity_coverage': any_candidate_sum / selected_sum if selected_sum else None,
+            'n_peak_fragment_ion_hypotheses': total_fragment_matches,
+            'n_precursor_ion_hypotheses': total_precursor_matches,
+            'n_peak_candidate_hypotheses_total': total_fragment_matches + total_precursor_matches,
             'n_strict_ppm_matched_peaks': strict_ppm_matched_peaks,
             'n_rounding_only_matched_peaks': rounding_only_matched_peaks,
+            'n_precursor_strict_ppm_matched_peaks': precursor_strict_ppm_matched_peaks,
+            'n_precursor_rounding_only_matched_peaks': precursor_rounding_only_matched_peaks,
             'n_rounding_only_candidate_hypotheses': rounding_only_candidate_count,
             'n_peaks_with_truncated_occurrence_search': occurrence_truncated_peaks,
             'n_peaks_with_incomplete_occurrence_search': occurrence_incomplete_peaks,
@@ -3383,7 +3654,7 @@ def input_signature(path):
 
 def iter_split_json(path):
     """Stream the existing InChIKey -> molecule JSON without loading it all."""
-    decoder = json.JSONDecoder()
+    decoder = json.JSONDecoder(parse_float=RawJSONFloat)
     chunk_size = 1024 * 1024
     with path.open('r', encoding='utf-8', newline='') as source:
         buffer = source.read(chunk_size)
@@ -3642,6 +3913,9 @@ def index_split_inputs(db, args, split_name, split_path, smiles_by_inchikey, str
                     record.setdefault('formula', molecule.get('formula'))
                 if molecule.get('name') is not None:
                     record.setdefault('molecule_name', molecule.get('name'))
+            peak_mz_raw = raw_peak_mz_list(record.get('peaks'))
+            if peak_mz_raw is not None:
+                record['_adapter_peak_mz_raw'] = peak_mz_raw
             db.execute(
                 'INSERT OR IGNORE INTO spectra(line,molecule_key,raw,input_error,status) '
                 'VALUES (?,?,?,?,?)',
@@ -3780,6 +4054,7 @@ def export_results(db, args, settings, signature):
             stream.write(dumps(dict(source=source, position=position, original_smiles=smiles,
                                    molecule_key=key, error=error)) + '\n')
     n_selected = n_matched = n_input = n_matches = 0
+    n_any_candidate_peaks = n_precursor_matched_peaks = n_precursor_matches = 0
     n_strict_ppm_matched = n_rounding_only_matched = 0
     n_rounding_only_candidates = n_truncated_occurrence_peaks = 0
     n_incomplete_occurrence_peaks = 0
@@ -3789,12 +4064,16 @@ def export_results(db, args, settings, signature):
                'status', 'mass_match_precision_status', 'annotation_search_status',
                'candidate_occurrence_search_truncated',
                'candidate_occurrence_search_incomplete', 'candidate_rank',
+               'candidate_role', 'fragment_is_precursor_graph',
+               'fragment_candidate_count', 'precursor_candidate_count',
                'frag_hash', 'base_formula', 'ion_formula', 'ion_hypothesis',
                'ion_charge', 'theoretical_mz', 'mass_error_da', 'mass_error_ppm',
                'effective_tolerance_da', 'weighted_cut_score', 'tree_depth',
                'upstream_max_broken', 'boundary_bond_count', 'atom_mask_decimal',
                'atom_indices_upstream', 'atom_indices_original_smiles',
-               'boundary_bonds_original_smiles', 'fragment_smiles',
+               'atom_indices_original_smiles_status',
+               'boundary_bonds_original_smiles',
+               'boundary_bonds_original_smiles_status', 'fragment_smiles',
                'ion_state_origin', 'rounding_tolerance_da', 'is_mass_compatible',
                'is_strict_ppm_compatible', 'matched_only_by_rounding',
                'is_topology_compatible', 'posterior_probability',
@@ -3814,6 +4093,9 @@ def export_results(db, args, settings, signature):
                 n_matched += coverage['n_matched_peaks']
                 n_input += coverage['n_input_peaks']
                 n_matches += coverage['n_peak_fragment_ion_hypotheses']
+                n_any_candidate_peaks += coverage['n_peaks_with_any_candidate']
+                n_precursor_matched_peaks += coverage['n_precursor_matched_peaks']
+                n_precursor_matches += coverage['n_precursor_ion_hypotheses']
                 n_strict_ppm_matched += coverage['n_strict_ppm_matched_peaks']
                 n_rounding_only_matched += coverage['n_rounding_only_matched_peaks']
                 n_rounding_only_candidates += coverage['n_rounding_only_candidate_hypotheses']
@@ -3854,6 +4136,8 @@ def export_results(db, args, settings, signature):
         'settings': settings, 'input_and_runtime_signature': signature,
         'counts': counts, 'n_input_peaks_in_successful_spectra': n_input,
         'n_selected_peaks': n_selected, 'n_matched_effective_tolerance_peaks': n_matched,
+        'n_peaks_with_any_candidate': n_any_candidate_peaks,
+        'n_precursor_matched_peaks': n_precursor_matched_peaks,
         'n_strict_ppm_matched_peaks': n_strict_ppm_matched,
         'n_rounding_only_matched_peaks': n_rounding_only_matched,
         'n_rounding_only_candidate_hypotheses': n_rounding_only_candidates,
@@ -3861,6 +4145,7 @@ def export_results(db, args, settings, signature):
         'n_peaks_with_incomplete_occurrence_search': n_incomplete_occurrence_peaks,
         'n_selected_peaks_without_preserved_mz_precision': n_peaks_without_preserved_mz_precision,
         'n_peak_fragment_ion_hypotheses': n_matches,
+        'n_precursor_ion_hypotheses': n_precursor_matches,
         'aggregate_effective_tolerance_peak_coverage': n_matched / n_selected if n_selected else None,
         'aggregate_strict_ppm_peak_coverage': n_strict_ppm_matched / n_selected if n_selected else None,
         'aggregate_rounding_only_peak_coverage': n_rounding_only_matched / n_selected if n_selected else None,
@@ -4021,8 +4306,14 @@ def self_test():
         engine = FragmentEngine(canonical, make_params(settings))
         engine.generate_fragments()
         assert len(engine.frag_to_entry) == expected, (smiles, len(engine.frag_to_entry))
-        source_mapping = source_atom_mapping(engine, smiles)
-        assert source_mapping is not None and len(source_mapping) == engine.natoms
+        source_mappings, source_mapping_status, _ = source_atom_mapping_options(engine, smiles)
+        assert source_mappings and len(source_mappings[0]) == engine.natoms
+        inverse_mappings = invert_source_mappings(source_mappings)
+        mapped_all, mapped_status = map_engine_atom_set(
+            range(engine.natoms), inverse_mappings, source_mapping_status,
+        )
+        assert mapped_all == list(range(engine.natoms))
+        assert mapped_status in ('unique', 'unique_atom_set_across_symmetry')
         graph = export_full_dag(engine, key, canonical)
         assert all(e['parent_hash'] in graph['nodes'] and e['child_hash'] in graph['nodes'] for e in graph['edges'])
         root = next(f for f in engine.frag_to_entry.values() if f.tree_depth == 0)
@@ -4041,8 +4332,11 @@ def self_test():
         }
         result = analyze_record(raw, engine, graph, settings, 1)
         assert result['coverage']['n_selected_peaks'] == 3
-        assert result['peak_annotations'][0]['status'] == 'matched_mass_and_topology_candidate'
+        assert result['peak_annotations'][0]['status'] == 'precursor_match_only'
         assert result['peak_annotations'][0]['candidates'][0]['fragment_is_precursor_graph']
+        assert result['peak_annotations'][0]['candidates'][0]['candidate_role'] == 'precursor'
+        assert result['coverage']['n_matched_peaks'] == 0
+        assert result['coverage']['n_precursor_matched_peaks'] == 1
         assert result['peak_annotations'][1]['status'] == 'unmatched_within_search_budget'
         assert result['peak_annotations'][2]['status'] == 'unmatched_within_search_budget'
         assert result['precursor_mass_check']['status'] == 'mass_consistent'
@@ -4075,6 +4369,19 @@ def self_test():
     assert peak_rounding_tolerance('45.96', 0.05) == 0.005
     assert peak_rounding_tolerance('45.9600', 0.05) == 0.00005
     assert peak_rounding_tolerance('1467.0', 0.05) == 0.05
+    raw_peak_record = strict_loads('{"peaks":[[45.9600,10.0]]}')
+    raw_peak_annotation, _, _, _ = prepare_peaks(raw_peak_record, max_peaks=0)
+    assert raw_peak_annotation[0]['mz_raw'] == '45.9600'
+    tautomer_source = Chem.MolFromSmiles('CCNC(=O)C')
+    tautomer_target = Chem.MolFromSmiles('CCN=C(O)C')
+    tautomer_engine = SimpleNamespace(
+        inchi=Chem.MolToInchi(tautomer_target), mol=tautomer_target,
+    )
+    tautomer_maps, tautomer_status, tautomer_method = source_atom_mapping_options(
+        tautomer_engine, 'CCNC(=O)C',
+    )
+    assert tautomer_maps and tautomer_method == 'connectivity_only'
+    assert tautomer_status in ('unique', 'ambiguous_symmetry')
     assert canonicalize('CCO')[0] == canonicalize('OCC')[0]
     assert canonicalize('C[C@H](O)F')[0] == canonicalize('C[C@@H](O)F')[0]
     print(dumps({'self_test': 'passed', 'examples': tested,
@@ -4141,7 +4448,7 @@ def parse_args():
                         help='enumerate 只枚举结构；all 还会注释谱图')
     parser.add_argument('--workers', type=int, default=4)
     parser.add_argument('--timeout', type=float, default=300,
-                        help='Per-task Linux timeout in seconds; 0 disables. Failed tasks are logged, not truncated.')
+                        help='Linux per-task timeout in seconds; unsupported platforms warn and run without it; 0 disables.')
     parser.add_argument('--max-tree-depth', type=int, default=3)
     parser.add_argument('--max-broken-bonds', type=int, default=6,
                         help='Upstream expansion threshold, not a strict output boundary-bond cap')
@@ -4200,6 +4507,8 @@ def main():
         max_rounding_tolerance_da=args.max_rounding_tolerance_da,
         max_occurrences=args.max_occurrences,
         cc_bond_weight=2, other_bond_weight=1,
+        workers=args.workers,
+        timeout_seconds_per_task=args.timeout,
     )
     if args.describe:
         print(json.dumps(dict(settings=settings, notice=ANNOTATION_NOTICE,
@@ -4212,6 +4521,11 @@ def main():
         return 0
     print(ANNOTATION_NOTICE, flush=True)
     print('Settings: ' + dumps(settings), flush=True)
+    if args.timeout > 0 and not hasattr(signal, 'SIGALRM'):
+        print(
+            'WARNING: per-task timeout is unavailable on this platform; tasks will run without interruption limits.',
+            flush=True,
+        )
     runtime = {
         'settings': settings, 'stage': args.stage,
         'limit_molecules': args.limit_molecules, 'limit_spectra': args.limit_spectra,
@@ -4255,6 +4569,17 @@ def main():
         f'Recovered {len(smiles_by_inchikey):,}/{len(wanted_keys):,} molecule structures',
         flush=True,
     )
+    unresolved = len(wanted_keys) - len(smiles_by_inchikey)
+    if unresolved:
+        reason_counts = Counter(structure_errors.values())
+        examples = ', '.join(
+            f'{reason} ({count:,})'
+            for reason, count in reason_counts.most_common(5)
+        )
+        print(
+            f'Unresolved structures={unresolved:,}; top reasons: {examples}',
+            flush=True,
+        )
 
     args.output.mkdir(parents=True, exist_ok=True)
     results = []
@@ -4279,7 +4604,8 @@ def main():
             ),
         )
         results.append(result)
-    cleanup_split_work(work_root, split_paths)
+        if result == 0:
+            cleanup_split_work(work_root, [split_name])
     return max(results, default=0)
 
 
