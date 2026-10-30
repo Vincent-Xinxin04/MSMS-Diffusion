@@ -3456,6 +3456,19 @@ def iter_split_json(path):
                 position = 0
 
 
+def default_split_annotation_dir(train_json):
+    """Place annotations beside the split folder, named for its split seed."""
+    split_dir = train_json.parent
+    prefix = 'NIST20_json_split_'
+    dataset_tag = (
+        split_dir.name[len(prefix):]
+        if split_dir.name.startswith(prefix) else split_dir.name
+    )
+    if not dataset_tag:
+        dataset_tag = split_dir.name
+    return split_dir.parent / f'{dataset_tag}_annotation'
+
+
 def iter_sdf_records(path):
     """Yield one SDF record at a time, keeping memory bounded."""
     record = bytearray()
@@ -4129,7 +4142,8 @@ def parse_args():
                         help='flat 输入模式：SMILES JSON 列表')
     parser.add_argument('--spectra', type=Path, default=None,
                         help='flat 输入模式：每行一条、包含 smiles 的谱图 JSONL')
-    parser.add_argument('--output', type=Path, default=DEFAULT_DATA_DIR / 'icicle_msms_fragment_annotations')
+    parser.add_argument('--output', type=Path, default=None,
+                        help='输出目录；默认根据 train split 所在目录动态生成，例如 seed42_annotation')
     parser.add_argument('--stage', choices=['all', 'enumerate'], default='all',
                         help='enumerate 只枚举结构；all 还会注释谱图')
     parser.add_argument('--workers', type=int, default=4)
@@ -4169,6 +4183,12 @@ def parse_args():
     if args.input_format == 'flat':
         args.smiles = args.smiles or DEFAULT_DATA_DIR / 'all_smiles.json'
         args.spectra = args.spectra or DEFAULT_DATA_DIR / 'all_spectra.jsonl'
+    if args.output is None:
+        args.output = (
+            default_split_annotation_dir(args.train_json)
+            if args.input_format == 'splits'
+            else DEFAULT_DATA_DIR / 'icicle_msms_fragment_annotations'
+        )
     return args
 
 
@@ -4192,6 +4212,7 @@ def main():
         print(json.dumps(dict(settings=settings, notice=ANNOTATION_NOTICE,
                               upstream_commit=UPSTREAM_COMMIT,
                               input_format=args.input_format,
+                              output_dir=str(args.output),
                               train_json=str(args.train_json),
                               validation_json=str(args.validation_json),
                               test_json=str(args.test_json) if args.test_json else None), indent=2))
