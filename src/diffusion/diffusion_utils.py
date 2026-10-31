@@ -147,7 +147,7 @@ def reverse_posterior_given_clean(
     H = H.reshape(bs, n, n, de, de)
     p_clean = p_clean.to(torch.float32)
     # Σ_w p_clean[..., w] * H[..., w, u] -> [..., u]
-    p_prev = torch.einsum("bnijw,bnijwu->bniju", p_clean, H)
+    p_prev = torch.einsum("bijw,bijwu->biju", p_clean, H)
     p_prev = p_prev / (p_prev.sum(dim=-1, keepdim=True) + 1e-12)
     return p_prev
 

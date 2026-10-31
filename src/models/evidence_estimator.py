@@ -122,7 +122,7 @@ class EvidenceEstimator(nn.Module):
         """计算每峰平均成对共属信息熵 u_k。"""
         eps = 1e-8
         entropy = -(m_hat * torch.log(m_hat + eps) + (1 - m_hat) * torch.log(1 - m_hat + eps))
-        num_pairs = pair_mask.sum(dim=(1, 2), keepdim=True).clamp(min=1)  # (bs,1,1)
+        num_pairs = pair_mask.sum(dim=(1, 2)).unsqueeze(1).clamp(min=1)  # (bs,1)
         u_k = (entropy * pair_mask.unsqueeze(1)).sum(dim=(2, 3)) / num_pairs  # (bs,K)
         return u_k
 
