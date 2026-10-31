@@ -29,7 +29,7 @@ except ImportError as exc:
 
 UPSTREAM_COMMIT = '4739f2b7462f575ffcab4b564b6c27629de9a1ae'
 UPSTREAM_URL = 'https://github.com/coleygroup/icicle/tree/'+UPSTREAM_COMMIT
-ADAPTER_VERSION = '2.6.0-nist-split-json-annotations'
+ADAPTER_VERSION = '2.7.1-msms-chemical-event-opt-in'
 UPSTREAM_SHA256 = {'src/icicle/data/fragmentation_engine.py': '9a443dc67df2a0d94bf1b40b1b8407b6e005518bc96154c8811b63df9075a707', 'src/icicle/data/isotope_distribution.py': 'c3c17c0440dc25b20c8327fecd41e9ffb6e2ef4c625bd7888e70a862a46e163d', 'src/icicle/utils/chem/constants.py': '580f8499c5ab9c8678bac4c1bd175f7edfa7a305598a2c0c8279ffe624d9c7ce', 'src/icicle/utils/chem/formula_utils.py': 'fb0b76835af99e07cdb241a5d02aa6809c137ff959eb206e769a70ba5ca4fb1e', 'src/icicle/utils/chem/isotopes.py': '52698ff3eca92a88619e8fbf6f0117ce24c75bd0787a9206a4b841aad1b5d78b', 'src/icicle/utils/chem/mass_spec_utils.py': '025a0519c320032c6caf401f9781b9304d8136d0550582d996a2d07a17488f50', 'examples/scripts/data_processing/label_ground_truth_dags.py': '094ec59f0410615289785b227871f42bafbfd027163bdcd1eb83d765b86339f9', 'LICENSE': '8e08db4f57214a342c64980e018837d901b6a5dbcb058c3b869748b824bc11c3'}
 
 # ===== UPSTREAM CONSTANTS (unchanged definitions) =====
@@ -2339,7 +2339,8 @@ DEFAULT_SPLIT_DIR = DEFAULT_DATA_DIR / 'NIST20_json_split_seed42'
 DEFAULT_SDF = PROJECT_ROOT / 'data' / 'Raw data' / 'NIST20 Data' / 'hr_msms_nist.SDF'
 ANNOTATION_NOTICE = (
     'ICICLE/MAGMa topology candidates matched to MS/MS peaks using exact formula '
-    'masses, explicit ion/adduct hypotheses, electron correction, and a '
+    'masses, explicit ion/adduct hypotheses, electron correction, optional '
+    'local hydrogen-transfer hypotheses and a McLafferty motif, and a '
     'precision-aware mass tolerance. Candidate matches are hypotheses, not '
     'verified product-ion structures or proven fragmentation pathways.'
 )
@@ -2954,18 +2955,306 @@ def subgraph_smiles(engine, atom_indices):
         return None
 
 
+def _normalized_formula_counts(counts):
+    return Counter({str(element): int(amount) for element, amount in counts.items()
+                    if int(amount)})
+
+
+def build_fragment_product_structure(engine, atom_indices, hydrogen_changes=None,
+                                     bond_order_changes=None):
+    """Build and valence-check a mapped heavy-atom product hypothesis.
+
+    Hydrogens remain attached to their parent heavy atoms as explicit counts;
+    `hydrogen_changes` records the event's net H edit on the retained ion.
+    This is a candidate structure check, not a gas-phase energy calculation.
+    """
+    hydrogen_changes = {int(k): int(v) for k, v in (hydrogen_changes or {}).items()}
+    bond_order_changes = {
+        tuple(sorted((int(k[0]), int(k[1])))): v
+        for k, v in (bond_order_changes or {}).items()
+    }
+    atom_indices = sorted({int(index) for index in atom_indices})
+    if not atom_indices:
+        return {'status': 'empty_product_graph'}
+    local_index = {source: local for local, source in enumerate(atom_indices)}
+    rw = Chem.RWMol()
+    for source_index in atom_indices:
+        source_atom = engine.mol.GetAtomWithIdx(source_index)
+        product_atom = Chem.Atom(source_atom)
+        product_hs = int(engine.atom_hs[source_index]) + hydrogen_changes.get(source_index, 0)
+        if product_hs < 0:
+            return {'status': 'negative_product_hydrogen_count'}
+        product_atom.SetNumExplicitHs(product_hs)
+        product_atom.SetNoImplicit(True)
+        rw.AddAtom(product_atom)
+    for bond in engine.mol.GetBonds():
+        begin, end = int(bond.GetBeginAtomIdx()), int(bond.GetEndAtomIdx())
+        if begin not in local_index or end not in local_index:
+            continue
+        pair = tuple(sorted((begin, end)))
+        bond_type = bond_order_changes.get(pair, bond.GetBondType())
+        rw.AddBond(local_index[begin], local_index[end], bond_type)
+    try:
+        product = rw.GetMol()
+        Chem.SanitizeMol(product)
+        formula = rdMolDescriptors.CalcMolFormula(product)
+        counts = _normalized_formula_counts(parse_formula_counts(formula))
+        smiles = Chem.MolToSmiles(product, canonical=True, isomericSmiles=False)
+    except Exception as exc:
+        return {
+            'status': 'rdkit_sanitization_failed',
+            'error_type': type(exc).__name__,
+        }
+    return {
+        'status': 'rdkit_sanitized',
+        'formula': formula,
+        'formula_counts': counts,
+        'smiles': smiles,
+    }
+
+
+def _event_id(molecule_identity, rule_id, atom_indices, boundary_bond_index, hydrogen_delta,
+              graph_edits):
+    payload = json.dumps({
+        'molecule_identity': str(molecule_identity),
+        'rule_id': rule_id,
+        'atom_indices': sorted(int(index) for index in atom_indices),
+        'boundary_bond_index': boundary_bond_index,
+        'hydrogen_delta': int(hydrogen_delta),
+        'graph_edits': graph_edits,
+    }, sort_keys=True, separators=(',', ':'))
+    return blake2b(payload.encode('utf-8'), digest_size=12).hexdigest()
+
+
+def fragment_chemical_events(engine, fragment, settings, ion_mode):
+    """Return direct, adjacent H-transfer, and gated McLafferty hypotheses."""
+    atom_indices, _ = engine.get_present_atoms(fragment.frag)
+    atom_indices = sorted(int(index) for index in atom_indices)
+    inside = set(atom_indices)
+    base_counts = _normalized_formula_counts(parse_formula_counts(fragment.form))
+    events = [{
+        'event_id': _event_id(engine.inchi, 'direct_subgraph_v1', atom_indices, None, 0, []),
+        'chemical_event_type': 'direct_topology_fragment',
+        'candidate_evidence_tier': 'direct_subgraph_hypothesis',
+        'evidence_tier_priority': 0,
+        'event_rule_id': 'direct_subgraph_v1',
+        'hydrogen_shift': 0,
+        'hydrogen_transfer': None,
+        'graph_edits': [],
+        'candidate_product_smiles': None,
+        'candidate_product_formula': fragment.form,
+        'candidate_product_structure_status': 'topology_subgraph_only',
+        'complementary_product_formula': None,
+        'complementary_product_smiles': None,
+        'complementary_product_structure_status': 'not_modeled_for_direct_candidate',
+        'formula_balance_status': 'not_applicable_direct_candidate',
+    }]
+    boundaries = []
+    for bond in engine.mol.GetBonds():
+        begin, end = int(bond.GetBeginAtomIdx()), int(bond.GetEndAtomIdx())
+        if (begin in inside) != (end in inside):
+            in_atom, out_atom = (begin, end) if begin in inside else (end, begin)
+            boundaries.append((bond, in_atom, out_atom))
+    if len(boundaries) != 1:
+        return events
+
+    boundary_bond, inside_atom, outside_atom = boundaries[0]
+    boundary_index = int(boundary_bond.GetIdx())
+    complement_indices = sorted(set(range(engine.natoms)) - inside)
+    complement_base_counts = _normalized_formula_counts(Counter(dict(
+        fragment_formula_signature(engine, complement_indices),
+    ))) if complement_indices else Counter()
+
+    if settings.get('hydrogen_transfer_hypotheses', False):
+        transfer_directions = (
+            (outside_atom, inside_atom, 1, 'complement_to_ion'),
+            (inside_atom, outside_atom, -1, 'ion_to_complement'),
+        )
+        for donor, acceptor, hydrogen_delta, direction in transfer_directions:
+            if int(engine.atom_hs[donor]) < 1:
+                continue
+            edited_atom = acceptor if hydrogen_delta > 0 else donor
+            hydrogen_changes = {edited_atom: hydrogen_delta}
+            product = build_fragment_product_structure(
+                engine, atom_indices, hydrogen_changes=hydrogen_changes,
+            )
+            complement_edited_atom = donor if hydrogen_delta > 0 else acceptor
+            complement_product = build_fragment_product_structure(
+                engine, complement_indices,
+                hydrogen_changes={complement_edited_atom: -hydrogen_delta},
+            )
+            expected_counts = base_counts.copy()
+            expected_counts['H'] += hydrogen_delta
+            expected_complement_counts = complement_base_counts.copy()
+            expected_complement_counts['H'] -= hydrogen_delta
+            if (product['status'] != 'rdkit_sanitized'
+                    or product['formula_counts'] != _normalized_formula_counts(expected_counts)
+                    or complement_product['status'] != 'rdkit_sanitized'
+                    or complement_product['formula_counts']
+                    != _normalized_formula_counts(expected_complement_counts)):
+                continue
+            transfer = {
+                'direction': direction,
+                'hydrogen_species': 'unresolved_h_atom_vs_proton',
+                'source_atom_index': int(donor),
+                'destination_atom_index': int(acceptor),
+                'source_hydrogens_before': int(engine.atom_hs[donor]),
+                'transferred_hydrogen_count': 1,
+                'source_hydrogen_atom_index': None,
+                'boundary_bond_index': boundary_index,
+                'retained_product_delta_h': hydrogen_delta,
+                'complementary_product_delta_h': -hydrogen_delta,
+                'charge_localization_status': 'not_modeled_by_hydrogen_transfer_rule',
+            }
+            edits = [{
+                'operation': 'transfer_hydrogen_across_cleaved_bond',
+                **transfer,
+                'retained_ion_delta_h': hydrogen_delta,
+            }]
+            rule_id = 'adjacent_boundary_h_transfer_v1'
+            events.append({
+                'event_id': _event_id(engine.inchi, rule_id, atom_indices, boundary_index,
+                                      hydrogen_delta, edits),
+                'chemical_event_type': 'local_hydrogen_transfer',
+                'candidate_evidence_tier': 'local_transfer_rule_hypothesis',
+                'evidence_tier_priority': 1,
+                'event_rule_id': rule_id,
+                'hydrogen_shift': hydrogen_delta,
+                'hydrogen_transfer': transfer,
+                'graph_edits': edits,
+                'candidate_product_smiles': product['smiles'],
+                'candidate_product_formula': product['formula'],
+                'candidate_product_structure_status': product['status'],
+                'complementary_product_formula': complement_product['formula'],
+                'complementary_product_smiles': complement_product['smiles'],
+                'complementary_product_structure_status': complement_product['status'],
+                'formula_balance_status': 'balanced_across_cleavage_products',
+            })
+
+    if settings.get('mclafferty_rearrangement', False) and ion_mode == 'positive':
+        for carbonyl_carbon in atom_indices:
+            carbonyl_atom = engine.mol.GetAtomWithIdx(carbonyl_carbon)
+            if carbonyl_atom.GetSymbol() != 'C':
+                continue
+            for oxygen in carbonyl_atom.GetNeighbors():
+                oxygen_index = int(oxygen.GetIdx())
+                co_bond = engine.mol.GetBondBetweenAtoms(carbonyl_carbon, oxygen_index)
+                if (oxygen.GetSymbol() != 'O' or oxygen_index not in inside
+                        or co_bond is None or co_bond.GetBondTypeAsDouble() != 2.0):
+                    continue
+                for alpha in carbonyl_atom.GetNeighbors():
+                    alpha_index = int(alpha.GetIdx())
+                    ca_bond = engine.mol.GetBondBetweenAtoms(carbonyl_carbon, alpha_index)
+                    if (alpha.GetSymbol() != 'C' or alpha_index not in inside
+                            or ca_bond is None or ca_bond.GetBondTypeAsDouble() != 1.0):
+                        continue
+                    if alpha_index != inside_atom:
+                        continue
+                    beta_index = outside_atom
+                    beta = engine.mol.GetAtomWithIdx(beta_index)
+                    ab_bond = engine.mol.GetBondBetweenAtoms(alpha_index, beta_index)
+                    if (beta.GetSymbol() != 'C' or ab_bond is None
+                            or ab_bond.GetBondTypeAsDouble() != 1.0):
+                        continue
+                    for gamma in beta.GetNeighbors():
+                        gamma_index = int(gamma.GetIdx())
+                        bg_bond = engine.mol.GetBondBetweenAtoms(beta_index, gamma_index)
+                        if (gamma_index in (alpha_index, carbonyl_carbon)
+                                or gamma_index in inside or gamma.GetSymbol() != 'C'
+                                or bg_bond is None or bg_bond.GetBondTypeAsDouble() != 1.0
+                                or int(engine.atom_hs[gamma_index]) < 1):
+                            continue
+                        changes = {oxygen_index: 1}
+                        order_changes = {
+                            (carbonyl_carbon, oxygen_index): Chem.rdchem.BondType.SINGLE,
+                            (carbonyl_carbon, alpha_index): Chem.rdchem.BondType.DOUBLE,
+                        }
+                        product = build_fragment_product_structure(
+                            engine, atom_indices, hydrogen_changes=changes,
+                            bond_order_changes=order_changes,
+                        )
+                        complement_product = build_fragment_product_structure(
+                            engine, complement_indices,
+                            hydrogen_changes={gamma_index: -1},
+                            bond_order_changes={
+                                (beta_index, gamma_index): Chem.rdchem.BondType.DOUBLE,
+                            },
+                        )
+                        expected_counts = base_counts.copy()
+                        expected_counts['H'] += 1
+                        expected_complement_counts = complement_base_counts.copy()
+                        expected_complement_counts['H'] -= 1
+                        if (product['status'] != 'rdkit_sanitized'
+                                or product['formula_counts'] != _normalized_formula_counts(expected_counts)
+                                or complement_product['status'] != 'rdkit_sanitized'
+                                or complement_product['formula_counts']
+                                != _normalized_formula_counts(expected_complement_counts)):
+                            continue
+                        transfer = {
+                            'direction': 'gamma_to_carbonyl_oxygen',
+                            'hydrogen_species': 'gamma_hydrogen_atom',
+                            'source_atom_index': gamma_index,
+                            'destination_atom_index': oxygen_index,
+                            'source_hydrogens_before': int(engine.atom_hs[gamma_index]),
+                            'transferred_hydrogen_count': 1,
+                            'source_hydrogen_atom_index': None,
+                            'boundary_bond_index': boundary_index,
+                            'retained_product_delta_h': 1,
+                            'complementary_product_delta_h': -1,
+                            'charge_localization_status': 'not_modeled_by_motif_rule',
+                        }
+                        edits = [
+                            {'operation': 'cleave_bond', 'bond_index': boundary_index,
+                             'atom_indices': [alpha_index, beta_index]},
+                            {'operation': 'transfer_gamma_hydrogen', **transfer},
+                            {'operation': 'change_bond_order',
+                             'atom_indices': [carbonyl_carbon, oxygen_index],
+                             'from_order': 2.0, 'to_order': 1.0},
+                            {'operation': 'change_bond_order',
+                             'atom_indices': [carbonyl_carbon, alpha_index],
+                             'from_order': 1.0, 'to_order': 2.0},
+                            {'operation': 'change_bond_order_in_complement',
+                             'atom_indices': [beta_index, gamma_index],
+                             'from_order': 1.0, 'to_order': 2.0},
+                        ]
+                        rule_id = 'mclafferty_gamma_h_transfer_v1'
+                        events.append({
+                            'event_id': _event_id(
+                                engine.inchi, rule_id, atom_indices, boundary_index, 1, edits,
+                            ),
+                            'chemical_event_type': 'mclafferty_rearrangement',
+                            'candidate_evidence_tier': 'motif_supported_rearrangement_hypothesis',
+                            'evidence_tier_priority': 2,
+                            'event_rule_id': rule_id,
+                            'hydrogen_shift': 1,
+                            'hydrogen_transfer': transfer,
+                            'graph_edits': edits,
+                            'candidate_product_smiles': product['smiles'],
+                            'candidate_product_formula': product['formula'],
+                            'candidate_product_structure_status': product['status'],
+                            'complementary_product_formula': complement_product['formula'],
+                            'complementary_product_smiles': complement_product['smiles'],
+                            'complementary_product_structure_status': complement_product['status'],
+                            'formula_balance_status': 'balanced_across_cleavage_products',
+                        })
+    return events
+
+
 def build_msms_mass_index(engine, record, settings):
-    """Build exact m/z hypotheses for every ICICLE topology node."""
+    """Build exact m/z hypotheses for direct and chemical-event variants."""
     precursor, ion_states = product_ion_hypotheses(record)
     cache_key = (
         engine.inchi,
         tuple((state['ion_hypothesis'], tuple(sorted(state['atom_delta'].items())),
                state['charge'], state['origin']) for state in ion_states),
+        bool(settings.get('hydrogen_transfer_hypotheses', False)),
+        bool(settings.get('mclafferty_rearrangement', False)),
     )
     if cache_key in _MSMS_INDEX_CACHE:
         _MSMS_INDEX_CACHE.move_to_end(cache_key)
         return precursor, ion_states, _MSMS_INDEX_CACHE[cache_key]
     entries = []
+    ion_mode = parse_precursor_ion(record)['mode']
     for frag_hash, fragment in engine.frag_to_entry.items():
         try:
             base_counts = parse_formula_counts(fragment.form)
@@ -2981,45 +3270,71 @@ def build_msms_mass_index(engine, record, settings):
                 if (b.GetBeginAtomIdx() in atom_indices) != (b.GetEndAtomIdx() in atom_indices)
             ]
             _, weighted_cut_score = engine.score_fragment(fragment.frag)
-            for ion_state in ion_states:
-                ion_counts = Counter(base_counts)
-                for element, amount in ion_state['atom_delta'].items():
-                    ion_counts[element] += int(amount)
-                if any(value < 0 for value in ion_counts.values()):
+            chemical_events = fragment_chemical_events(
+                engine, fragment, settings, ion_mode,
+            )
+            for event in chemical_events:
+                product_counts = Counter(base_counts)
+                product_counts['H'] += int(event['hydrogen_shift'])
+                if any(value < 0 for value in product_counts.values()):
                     continue
-                ion_formula = format_formula_counts(ion_counts)
-                ion_mass = formula_exact_mass(ion_counts) - ion_state['charge'] * ELECTRON_MASS
-                theoretical_mz = ion_mass / abs(ion_state['charge'])
-                if theoretical_mz <= 0 or not math.isfinite(theoretical_mz):
-                    continue
-                entries.append({
-                    'theoretical_mz': float(theoretical_mz),
-                    'frag_hash': str(frag_hash),
-                    'base_formula': fragment.form,
-                    'ion_formula': ion_formula,
-                    'neutral_fragment_mass': float(base_mass),
-                    'ion_hypothesis': ion_state['ion_hypothesis'],
-                    'ion_charge': int(ion_state['charge']),
-                    'ion_state_origin': ion_state['origin'],
-                    'ion_state_priority': int(ion_state['priority']),
-                    'atom_mask_decimal': str(int(fragment.frag)),
-                    'atom_indices_upstream': [int(i) for i in atom_indices],
-                    'fragment_smiles': node_smiles,
-                    'internal_bond_indices': internal_bond_indices,
-                    'boundary_bond_indices': boundary_bond_indices,
-                    'boundary_bond_count': len(boundary_bond_indices),
-                    'tree_depth': int(fragment.tree_depth),
-                    'upstream_max_broken': int(fragment.max_broken),
-                    'weighted_cut_score': float(weighted_cut_score),
-                    'parent_hashes': list(fragment.parent_hashes),
-                    'parent_atom_removed_indices': [int(i) for i in fragment.parent_ind_removed],
-                    'formal_charge_in_fragment': int(sum(
-                        engine.mol.GetAtomWithIdx(int(i)).GetFormalCharge()
-                        for i in atom_indices)),
-                    'hydrogen_shift': 0,
-                    'isotope_shift': 0,
-                    'is_verified_fragment_structure': False,
-                })
+                for ion_state in ion_states:
+                    ion_counts = Counter(product_counts)
+                    for element, amount in ion_state['atom_delta'].items():
+                        ion_counts[element] += int(amount)
+                    if any(value < 0 for value in ion_counts.values()):
+                        continue
+                    ion_formula = format_formula_counts(ion_counts)
+                    ion_mass = formula_exact_mass(ion_counts) - ion_state['charge'] * ELECTRON_MASS
+                    theoretical_mz = ion_mass / abs(ion_state['charge'])
+                    if theoretical_mz <= 0 or not math.isfinite(theoretical_mz):
+                        continue
+                    entries.append({
+                        'theoretical_mz': float(theoretical_mz),
+                        'frag_hash': str(frag_hash),
+                        'base_formula': fragment.form,
+                        'candidate_product_formula': event['candidate_product_formula'],
+                        'ion_formula': ion_formula,
+                        'neutral_fragment_mass': float(base_mass),
+                        'ion_hypothesis': ion_state['ion_hypothesis'],
+                        'ion_charge': int(ion_state['charge']),
+                        'ion_state_origin': ion_state['origin'],
+                        'ion_state_priority': int(ion_state['priority']),
+                        'atom_mask_decimal': str(int(fragment.frag)),
+                        'atom_indices_upstream': [int(i) for i in atom_indices],
+                        'fragment_smiles': node_smiles,
+                        'candidate_product_smiles': event['candidate_product_smiles'],
+                        'candidate_product_structure_status': event['candidate_product_structure_status'],
+                        'complementary_product_formula': event['complementary_product_formula'],
+                        'complementary_product_smiles': event['complementary_product_smiles'],
+                        'complementary_product_structure_status': event['complementary_product_structure_status'],
+                        'formula_balance_status': event['formula_balance_status'],
+                        'chemical_event_type': event['chemical_event_type'],
+                        'candidate_evidence_tier': event['candidate_evidence_tier'],
+                        'evidence_tier_priority': int(event['evidence_tier_priority']),
+                        'event_rule_id': event['event_rule_id'],
+                        'event_id': event['event_id'],
+                        'charge_localization_status': (
+                            event['hydrogen_transfer']['charge_localization_status']
+                            if event['hydrogen_transfer'] else 'not_modeled'
+                        ),
+                        'hydrogen_transfer': event['hydrogen_transfer'],
+                        'graph_edits': event['graph_edits'],
+                        'internal_bond_indices': internal_bond_indices,
+                        'boundary_bond_indices': boundary_bond_indices,
+                        'boundary_bond_count': len(boundary_bond_indices),
+                        'tree_depth': int(fragment.tree_depth),
+                        'upstream_max_broken': int(fragment.max_broken),
+                        'weighted_cut_score': float(weighted_cut_score),
+                        'parent_hashes': list(fragment.parent_hashes),
+                        'parent_atom_removed_indices': [int(i) for i in fragment.parent_ind_removed],
+                        'formal_charge_in_fragment': int(sum(
+                            engine.mol.GetAtomWithIdx(int(i)).GetFormalCharge()
+                            for i in atom_indices)),
+                        'hydrogen_shift': int(event['hydrogen_shift']),
+                        'isotope_shift': 0,
+                        'is_verified_fragment_structure': False,
+                    })
         except Exception:
             # One malformed node must not invalidate every other candidate.
             continue
@@ -3284,9 +3599,10 @@ def restore_engine(db_path, key, settings):
     return engine, graph
 
 
-def domain_assessment(record):
+def domain_assessment(record, settings=None):
     ionization = str(record.get('ionization') or '').strip().upper()
     spec = parse_precursor_ion(record)
+    settings = settings or {}
     return {
         'task': 'MS/MS peak-to-parent-subgraph candidate annotation',
         'ionization': record.get('ionization'),
@@ -3300,9 +3616,12 @@ def domain_assessment(record):
         'upstream_algorithm_origin': 'ICICLE FragmentEngine / MAGMa-style atom-removal topology enumeration',
         'upstream_paper_domain': 'EI mass spectra',
         'current_input_domain': 'MS/MS; custom ion/adduct and exact-mass adapter',
-        'annotation_kind': 'topology_constrained_mass_match_hypothesis',
+        'annotation_kind': 'topology_and_rule_constrained_mass_match_hypothesis',
         'is_verified_structure_label': False,
-        'hydrogen_shift_variants_used': False,
+        'hydrogen_transfer_hypotheses_enabled': bool(
+            settings.get('hydrogen_transfer_hypotheses', False)),
+        'mclafferty_rearrangement_enabled': bool(
+            settings.get('mclafferty_rearrangement', False)),
         'isotope_variants_used': False,
         'notice': ANNOTATION_NOTICE,
     }
@@ -3335,7 +3654,7 @@ def unsupported_spectrum_result(record, engine, graph, settings, line_number,
     original.pop('_adapter_peak_mz_raw', None)
     selected_count = len(selected)
     return {
-        'schema': 'icicle_msms_fragment_hypothesis_annotation_v5',
+        'schema': 'icicle_msms_fragment_hypothesis_annotation_v6',
         'input_line_number': line_number,
         'spectrum_index': record.get('spectrum_index'),
         'molecule_key': graph['molecule_key'],
@@ -3391,7 +3710,11 @@ def unsupported_spectrum_result(record, engine, graph, settings, line_number,
             'max_tree_depth': settings['max_tree_depth'],
             'max_broken_bonds_parameter': settings['max_broken_bonds'],
             'upstream_max_broken_is_weighted_expansion_budget': True,
-            'hydrogen_shifts': 0,
+            'hydrogen_transfer_hypotheses_enabled': bool(
+                settings.get('hydrogen_transfer_hypotheses', False)),
+            'mclafferty_rearrangement_enabled': bool(
+                settings.get('mclafferty_rearrangement', False)),
+            'chemical_event_candidate_counts': {},
             'isotope_expansion': False,
             'enumerated_candidate_nodes': len(engine.frag_to_entry),
         },
@@ -3479,7 +3802,7 @@ def prepare_peaks(record, max_peaks):
 
 def analyze_record(record, engine, graph, settings, line_number):
     peak_annotations, array, selected, selected_local = prepare_peaks(record, settings['max_peaks'])
-    domain = domain_assessment(record)
+    domain = domain_assessment(record, settings)
     if domain['spectrum_type_status'] != 'supported_msms':
         return unsupported_spectrum_result(
             record, engine, graph, settings, line_number,
@@ -3538,6 +3861,20 @@ def analyze_record(record, engine, graph, settings, line_number):
                 'is_verified_fragment_structure': False,
                 'top_level_indices_scope': 'representative_occurrence_only',
             })
+            transfer = candidate.get('hydrogen_transfer')
+            if transfer:
+                transfer = dict(transfer)
+                for endpoint in ('source', 'destination'):
+                    upstream_index = int(transfer[f'{endpoint}_atom_index'])
+                    original_indices, original_status = map_engine_atom_set(
+                        [upstream_index], engine_to_source_maps,
+                        source_mapping_status,
+                    )
+                    transfer[f'{endpoint}_atom_index_original_smiles'] = (
+                        original_indices[0] if original_indices else None
+                    )
+                    transfer[f'{endpoint}_atom_index_original_smiles_status'] = original_status
+                candidate['hydrogen_transfer'] = transfer
             occurrence_key = candidate['frag_hash']
             if occurrence_key not in occurrence_cache:
                 occurrence_cache[occurrence_key] = fragment_occurrences(
@@ -3573,6 +3910,7 @@ def analyze_record(record, engine, graph, settings, line_number):
             candidates.append(candidate)
         candidates.sort(key=lambda item: (
             abs(item['mass_error_ppm']),
+            item['evidence_tier_priority'],
             item['ion_state_priority'],
             item['weighted_cut_score'],
             item['tree_depth'],
@@ -3702,8 +4040,9 @@ def analyze_record(record, engine, graph, settings, line_number):
         candidate['candidate_role'] == 'precursor'
         for p in peak_annotations for candidate in p['candidates']
     )
+    chemical_event_counts = Counter(item['chemical_event_type'] for item in mass_index)
     return {
-        'schema': 'icicle_msms_fragment_hypothesis_annotation_v5',
+        'schema': 'icicle_msms_fragment_hypothesis_annotation_v6',
         'input_line_number': line_number, 'spectrum_index': record.get('spectrum_index'),
         'molecule_key': graph['molecule_key'], 'status': 'ok',
         'domain': domain,
@@ -3762,7 +4101,12 @@ def analyze_record(record, engine, graph, settings, line_number):
             'max_tree_depth': settings['max_tree_depth'],
             'max_broken_bonds_parameter': settings['max_broken_bonds'],
             'upstream_max_broken_is_weighted_expansion_budget': True,
-            'hydrogen_shifts': 0,
+            'hydrogen_transfer_hypotheses_enabled': bool(
+                settings.get('hydrogen_transfer_hypotheses', False)),
+            'mclafferty_rearrangement_enabled': bool(
+                settings.get('mclafferty_rearrangement', False)),
+            'chemical_event_candidate_counts': dict(chemical_event_counts),
+            'candidate_rank_uses_evidence_tier_after_mass_error': True,
             'isotope_expansion': False,
             'enumerated_candidate_nodes': len(engine.frag_to_entry),
         },
@@ -4301,7 +4645,14 @@ def export_results(db, args, settings, signature):
                'candidate_occurrence_search_incomplete', 'candidate_rank',
                'candidate_role', 'fragment_is_precursor_graph',
                'fragment_candidate_count', 'precursor_candidate_count',
-               'frag_hash', 'base_formula', 'ion_formula', 'ion_hypothesis',
+               'frag_hash', 'base_formula', 'candidate_product_formula',
+               'ion_formula', 'ion_hypothesis', 'chemical_event_type',
+               'candidate_evidence_tier', 'event_rule_id', 'event_id',
+               'hydrogen_shift', 'hydrogen_transfer', 'charge_localization_status',
+               'graph_edits',
+               'candidate_product_smiles', 'candidate_product_structure_status',
+               'complementary_product_formula', 'complementary_product_smiles',
+               'complementary_product_structure_status', 'formula_balance_status',
                'ion_charge', 'theoretical_mz', 'mass_error_da', 'mass_error_ppm',
                'effective_tolerance_da', 'weighted_cut_score', 'tree_depth',
                'upstream_max_broken', 'boundary_bond_count', 'atom_mask_decimal',
@@ -4350,7 +4701,9 @@ def export_results(db, args, settings, signature):
                     if candidates:
                         for rank, candidate in enumerate(candidates, 1):
                             row = {**base, **candidate, 'candidate_rank': rank}
-                            row['candidate_occurrences'] = dumps(candidate['candidate_occurrences'])
+                            for json_column in (
+                                    'candidate_occurrences', 'hydrogen_transfer', 'graph_edits'):
+                                row[json_column] = dumps(candidate.get(json_column))
                             writer.writerow(row)
                     else:
                         writer.writerow(base)
@@ -4549,6 +4902,7 @@ def self_test():
         detect_isotope_patterns=False, max_peaks=0,
         mass_tolerance_ppm=10.0, rounding_aware=True,
         max_rounding_tolerance_da=0.05, max_occurrences=20,
+        hydrogen_transfer_hypotheses=True, mclafferty_rearrangement=True,
     )
     tested = []
     for smiles, expected in [('C', 1), ('CC', 2), ('CCO', 6), ('c1ccccc1', 8)]:
@@ -4581,7 +4935,7 @@ def self_test():
             ],
         }
         result = analyze_record(raw, engine, graph, settings, 1)
-        assert result['schema'] == 'icicle_msms_fragment_hypothesis_annotation_v5'
+        assert result['schema'] == 'icicle_msms_fragment_hypothesis_annotation_v6'
         assert result['coverage']['n_selected_peaks'] == 3
         assert result['peak_annotations'][0]['status'] == 'precursor_match_only'
         assert result['peak_annotations'][0]['candidates'][0]['fragment_is_precursor_graph']
@@ -4709,6 +5063,120 @@ def self_test():
     )
     assert [row['atom_indices_upstream'] for row in
             methane_occurrences['candidate_occurrences']] == [[0]]
+
+    mclafferty_key, mclafferty_smiles = canonicalize('CC(=O)CCC')
+    mclafferty_engine = FragmentEngine(mclafferty_smiles, make_params(settings))
+    mclafferty_engine.generate_fragments()
+    carbonyl_carbon = next(
+        atom.GetIdx() for atom in mclafferty_engine.mol.GetAtoms()
+        if atom.GetSymbol() == 'C' and any(
+            neighbor.GetSymbol() == 'O'
+            and mclafferty_engine.mol.GetBondBetweenAtoms(
+                atom.GetIdx(), neighbor.GetIdx()).GetBondTypeAsDouble() == 2.0
+            for neighbor in atom.GetNeighbors()
+        )
+    )
+    mclafferty_case_found = False
+    local_transfer_case_found = False
+    mclafferty_target_fragment = None
+    mclafferty_target_events = []
+    for alpha in mclafferty_engine.mol.GetAtomWithIdx(carbonyl_carbon).GetNeighbors():
+        if alpha.GetSymbol() != 'C':
+            continue
+        for beta in alpha.GetNeighbors():
+            if beta.GetIdx() == carbonyl_carbon or beta.GetSymbol() != 'C':
+                continue
+            for gamma in beta.GetNeighbors():
+                if (gamma.GetIdx() == alpha.GetIdx() or gamma.GetSymbol() != 'C'
+                        or int(mclafferty_engine.atom_hs[gamma.GetIdx()]) < 1):
+                    continue
+                retained = set(range(mclafferty_engine.natoms)) - {
+                    int(beta.GetIdx()), int(gamma.GetIdx()),
+                }
+                bitmask = sum(1 << index for index in retained)
+                fragment = next((entry for entry in mclafferty_engine.frag_to_entry.values()
+                                 if int(entry.frag) == bitmask), None)
+                if fragment is None:
+                    continue
+                events = fragment_chemical_events(
+                    mclafferty_engine, fragment, settings, 'positive',
+                )
+                mclafferty_case_found |= any(
+                    event['chemical_event_type'] == 'mclafferty_rearrangement'
+                    and event['candidate_product_structure_status'] == 'rdkit_sanitized'
+                    and event['hydrogen_shift'] == 1
+                    for event in events
+                )
+                if any(event['chemical_event_type'] == 'mclafferty_rearrangement'
+                       for event in events):
+                    mclafferty_target_fragment = fragment
+                    mclafferty_target_events = events
+                local_transfer_case_found |= any(
+                    event['chemical_event_type'] == 'local_hydrogen_transfer'
+                    and event['candidate_product_structure_status'] == 'rdkit_sanitized'
+                    for event in events
+                )
+    assert mclafferty_case_found, mclafferty_smiles
+    assert local_transfer_case_found, mclafferty_smiles
+    assert all(
+        event['formula_balance_status'] == 'balanced_across_cleavage_products'
+        for event in mclafferty_target_events
+        if event['chemical_event_type'] in {
+            'local_hydrogen_transfer', 'mclafferty_rearrangement'}
+    )
+    disabled_events = fragment_chemical_events(
+        mclafferty_engine, mclafferty_target_fragment,
+        dict(settings, hydrogen_transfer_hypotheses=False,
+             mclafferty_rearrangement=False), 'positive',
+    )
+    assert all(event['chemical_event_type'] == 'direct_topology_fragment'
+               for event in disabled_events)
+    negative_events = fragment_chemical_events(
+        mclafferty_engine, mclafferty_target_fragment, settings, 'negative',
+    )
+    assert all(event['chemical_event_type'] != 'mclafferty_rearrangement'
+               for event in negative_events)
+    mclafferty_record = {
+        'smiles': mclafferty_smiles, 'spectrum_index': 8, 'ionization': 'ESI',
+        'spectrum_type': 'MS2', 'ion_mode': 'positive',
+        'precursor_type': '[M+H]+', 'precursor_mz': 0.0,
+        'peaks': [],
+    }
+    _, _, mclafferty_mass_index = build_msms_mass_index(
+        mclafferty_engine, mclafferty_record, settings,
+    )
+    mclafferty_mass = next(
+        item for item in mclafferty_mass_index
+        if item['chemical_event_type'] == 'mclafferty_rearrangement'
+        and item['frag_hash'] == mclafferty_engine.wl_hash(mclafferty_target_fragment.frag)
+    )
+    mclafferty_record['peaks'] = [[mclafferty_mass['theoretical_mz'], 100.0]]
+    mclafferty_root = next(
+        item for item in mclafferty_engine.frag_to_entry.values()
+        if item.tree_depth == 0
+    )
+    precursor_counts = Counter(parse_formula_counts(mclafferty_root.form))
+    precursor_counts['H'] += 1
+    mclafferty_record['precursor_mz'] = (
+        formula_exact_mass(precursor_counts) - ELECTRON_MASS
+    )
+    mclafferty_graph = export_full_dag(
+        mclafferty_engine, mclafferty_key, mclafferty_smiles,
+    )
+    mclafferty_annotation = analyze_record(
+        mclafferty_record, mclafferty_engine, mclafferty_graph, settings, 4,
+    )
+    assert any(
+        candidate['chemical_event_type'] == 'mclafferty_rearrangement'
+        for candidate in mclafferty_annotation['peak_annotations'][0]['candidates']
+    )
+    roundtrip_annotation = unpack(pack(mclafferty_annotation))
+    assert roundtrip_annotation['schema'] == 'icicle_msms_fragment_hypothesis_annotation_v6'
+    assert any(
+        candidate.get('formula_balance_status') == 'balanced_across_cleavage_products'
+        for candidate in roundtrip_annotation['peak_annotations'][0]['candidates']
+        if candidate['chemical_event_type'] == 'mclafferty_rearrangement'
+    )
     assert canonicalize('CCO')[0] == canonicalize('OCC')[0]
     assert canonicalize('C[C@H](O)F')[0] == canonicalize('C[C@@H](O)F')[0]
     print(dumps({'self_test': 'passed', 'examples': tested,
@@ -4754,9 +5222,12 @@ def process_output(args, settings, signature, indexer):
 
 def parse_args():
     parser = argparse.ArgumentParser(
-        description='ICICLE/MAGMa heavy-atom fragment enumeration with adduct-aware MS/MS peak annotation.',
+        description='ICICLE/MAGMa fragment enumeration with adduct-aware and rule-derived MS/MS peak hypotheses.',
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
-        epilog='Hydrogen-shift and isotope variants are disabled. Matches are candidate hypotheses, not verified product-ion structures.')
+        epilog=('Rule-derived local hydrogen-transfer and positive-mode McLafferty '
+                'hypotheses are disabled by default; enable either flag to use them. '
+                'Matches remain hypotheses, '
+                'not verified product-ion structures.'))
     parser.add_argument('--input-format', choices=['splits', 'flat'], default=None,
                         help='默认直接读取 train/validation split；flat 保留旧的 SMILES 列表 + JSONL 输入')
     parser.add_argument('--train-json', type=Path, default=DEFAULT_SPLIT_DIR / 'train.json')
@@ -4787,6 +5258,12 @@ def parse_args():
     parser.add_argument('--max-rounding-tolerance-da', type=float, default=0.05)
     parser.add_argument('--max-occurrences', type=int, default=200,
                         help='Maximum parent locations exported for each WL-deduplicated fragment')
+    parser.add_argument('--hydrogen-transfer-hypotheses',
+                        action=argparse.BooleanOptionalAction, default=False,
+                        help='Enumerate valence-checked one-H transfers across a single cut bond')
+    parser.add_argument('--mclafferty-rearrangement',
+                        action=argparse.BooleanOptionalAction, default=False,
+                        help='Enumerate positive-mode carbonyl gamma-H McLafferty candidates')
     parser.add_argument('--include-fragment-smiles', action='store_true',
                         help='Also export subgraph SMILES; atom/bond indices are always exported')
     parser.add_argument('--limit-molecules', type=int, default=None,
@@ -4833,6 +5310,8 @@ def main():
         rounding_aware=args.rounding_aware,
         max_rounding_tolerance_da=args.max_rounding_tolerance_da,
         max_occurrences=args.max_occurrences,
+        hydrogen_transfer_hypotheses=args.hydrogen_transfer_hypotheses,
+        mclafferty_rearrangement=args.mclafferty_rearrangement,
         cc_bond_weight=2, other_bond_weight=1,
         workers=args.workers,
         timeout_seconds_per_task=args.timeout,
