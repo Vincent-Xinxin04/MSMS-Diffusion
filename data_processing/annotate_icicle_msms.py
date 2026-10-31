@@ -4349,10 +4349,25 @@ def collect_split_keys(split_paths, args):
         keys = set()
         digest = blake2b(digest_size=32)
         molecule_count = spectrum_count = 0
+        file_size_gib = path.stat().st_size / (1024 ** 3)
+        print(
+            f'Scanning {split_name} split JSON ({file_size_gib:.2f} GiB)',
+            flush=True,
+        )
+        scan_start = last_progress_time = time.monotonic()
         for inchikey, molecule in iter_split_json(path):
             if args.limit_molecules is not None and molecule_count >= args.limit_molecules:
                 break
             molecule_count += 1
+            if molecule_count % 1_000 == 0:
+                now = time.monotonic()
+                if molecule_count % 10_000 == 0 or now - last_progress_time >= 15:
+                    print(
+                        f'{split_name} split scan: molecules={molecule_count:,}; '
+                        f'elapsed={now - scan_start:.0f}s',
+                        flush=True,
+                    )
+                    last_progress_time = now
             spectra = molecule.get('spectra')
             if not isinstance(spectra, list) or not spectra:
                 if args.stage == 'enumerate':
@@ -4374,6 +4389,11 @@ def collect_split_keys(split_paths, args):
                 digest.update(signature_text((inchikey, selected_molecule)).encode('utf-8'))
         keys_by_split[split_name] = keys
         content_signatures[split_name] = digest.hexdigest()
+        print(
+            f'{split_name} split scan complete: molecules={molecule_count:,}; '
+            f'spectra={spectrum_count:,}',
+            flush=True,
+        )
     split_names = list(keys_by_split)
     for index, left in enumerate(split_names):
         for right in split_names[index + 1:]:
