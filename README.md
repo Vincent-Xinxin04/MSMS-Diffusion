@@ -228,223 +228,211 @@ $$\mathcal L_{\mathrm{pre}}=
 
 ---
 
-### 3.2 局域碎片证据链的矩阵表示与示例
-
-本节说明如何把一个候选碎片映射成母体分子图上的矩阵标签。顺序是：先确定碎片包含哪些原子，再由原子集合和母体键矩阵构造内部键矩阵与边界键矩阵。边界标签表示候选子图相对于母体图的**拓扑割边**，不单独证明实验中真实发生了对应的断键机制。
-
-#### 1. 母体图与候选原子集合
-
-设母体分子含 $n$ 个重原子，键类别数为 $d_e$。每种键类别用一个对称邻接矩阵表示：
-
-$$A_r^0\in\{0,1\}^{n\times n},\qquad r\in\{0,1,\ldots,d_e-1\}.$$
-
-$r=0$ 表示无键；$r>0$ 表示单键、双键、三键或芳香键等。每个类别矩阵均对称且对角线为 0：$A_r^0=(A_r^0)^\top$、$\operatorname{diag}(A_r^0)=\mathbf 0$。对不同原子 $u\ne v$，恰有一个类别成立，即 $\sum_{r=0}^{d_e-1}A_{uv,r}^0=1$。母体共价邻接矩阵为：
-
-$$A_{\mathrm{adj}}^0=\sum_{r=1}^{d_e-1}A_r^0.$$
-
-候选碎片及其一个母体原子映射给出集合 $V_k$。定义原子归属向量和对角矩阵：
-
-$$v_{k,u}=\mathbb I(u\in V_k),\qquad \mathbf v_k\in\{0,1\}^n,\qquad D_k=\operatorname{diag}(\mathbf v_k).$$
-
-#### 2. 原子对状态矩阵：内内、内外与外外
-
-为明确每个原子对能否提供哪类监督，定义非对角掩码 $H=\mathbf 1_{n\times n}-I_n$。将原子按碎片内 $V_k$、碎片外 $\bar V_k$ 重排，三个原子对状态矩阵定义为：
-
-$$S_k^{\mathrm{II}}=H\odot(\mathbf v_k\mathbf v_k^\top),\qquad S_k^{\mathrm{IO}}=H\odot\left[\mathbf v_k(\mathbf 1-\mathbf v_k)^\top+(\mathbf 1-\mathbf v_k)\mathbf v_k^\top\right],\qquad S_k^{\mathrm{OO}}=H\odot\left[(\mathbf 1-\mathbf v_k)(\mathbf 1-\mathbf v_k)^\top\right].$$
-
-它们分别表示“两端都在碎片内”“恰有一端在碎片内”“两端都在碎片外”。三者互斥，并覆盖所有非对角原子对：
-
-$$S_k^{\mathrm{II}}+S_k^{\mathrm{IO}}+S_k^{\mathrm{OO}}=H,\qquad S_k^{a}\odot S_k^{b}=\mathbf 0_{n\times n}\quad(a\ne b),\quad a,b\in\{\mathrm{II},\mathrm{IO},\mathrm{OO}\}.$$
-
-也可将三种状态沿通道维堆叠为一个状态张量：$\mathcal S_k=\operatorname{stack}(S_k^{\mathrm{II}},S_k^{\mathrm{IO}},S_k^{\mathrm{OO}})\in\{0,1\}^{3\times n\times n}$。每个非对角原子对在该张量中恰有一个状态通道为 1。
-
-共属矩阵记为 $M_k=\mathbf v_k\mathbf v_k^\top$；对 $u\ne v$，有 $M_{k,uv}=S_{k,uv}^{\mathrm{II}}$。按内外原子分块，三个状态矩阵为：
-
-$$S_k^{\mathrm{II}}=\begin{bmatrix}\mathbf 1_{|V_k|\times|V_k|}-I_{|V_k|}&\mathbf 0\\\mathbf 0&\mathbf 0\end{bmatrix},\quad S_k^{\mathrm{IO}}=\begin{bmatrix}\mathbf 0&\mathbf 1_{|V_k|\times(n-|V_k|)}\\\mathbf 1_{(n-|V_k|)\times|V_k|}&\mathbf 0\end{bmatrix},\quad S_k^{\mathrm{OO}}=\begin{bmatrix}\mathbf 0&\mathbf 0\\\mathbf 0&\mathbf 1_{(n-|V_k|)\times(n-|V_k|)}-I_{n-|V_k|}\end{bmatrix}.$$
-
-注意，对角线不属于原子对状态，因此训练原子对损失时统一只使用 $u<v$。$S^{\mathrm{OO}}$ 中的原子对不参与内部键或边界关系监督；它们不能被误当成“无边界键”的负样本。
-
-#### 3. 内部键矩阵组 A_intra：碎片内部每对原子的母体键类别
-
-对每个键类别 r，定义：
-
-$$A_{k,r}^{\mathrm{intra}}=D_kA_r^0D_k=S_k^{\mathrm{II}}\odot A_r^0=M_k\odot A_r^0,\qquad r=0,\ldots,d_e-1.$$
-
-因此，原来的三维内部键张量就是按键类别堆叠的一组二维矩阵：
-
-$$\mathcal A_k^{\mathrm{intra}}=\operatorname{stack}_{r=0}^{d_e-1}\left(A_{k,r}^{\mathrm{intra}}\right).$$
-
-其分块形式为：
-
-$$A_{k,r}^{\mathrm{intra}}=\begin{bmatrix}A_r^0[V_k,V_k]&\mathbf 0\\\mathbf 0&\mathbf 0\end{bmatrix}.$$
-
-$r=0$ 矩阵记录碎片内部的无键原子对；$r>0$ 矩阵记录对应键型。碎片外及跨边界原子对在所有内部键类别矩阵中均为 0。
-
-#### 4. 边界键矩阵组 B：一端在内、一端在外，且母体中确有键
-
-先由归属关系确定跨边界候选对掩码 $S_k^{\mathrm{IO}}$。对每种非零键类别，只有候选对两端之间在母体图中确有该类键时，才标为边界键：
-
-$$B_{k,r}=S_k^{\mathrm{IO}}\odot A_r^0=D_kA_r^0(\mathbf I-D_k)+(\mathbf I-D_k)A_r^0D_k,\qquad r=1,\ldots,d_e-1.$$
-
-将所有非零键类别相加，得到二值边界矩阵：
-
-$$B_k=\sum_{r=1}^{d_e-1}B_{k,r}=A_{\mathrm{adj}}^0\odot\left[\mathbf v_k(\mathbf 1-\mathbf v_k)^\top+(\mathbf 1-\mathbf v_k)\mathbf v_k^\top\right].$$
-
-按内外原子分块后：
-
-$$B_k=\begin{bmatrix}\mathbf 0&A_{\mathrm{cross}}^0\\(A_{\mathrm{cross}}^0)^\top&\mathbf 0\end{bmatrix},\qquad A_{\mathrm{cross}}^0=A_{\mathrm{adj}}^0[V_k,\bar V_k].$$
-
-所以，“一内一外”定义的是**边界监督候选集合**，其中母体有键的原子对才是正边界标签；同为内外跨区但母体无键的原子对是边界负例。外外状态 $S_k^{\mathrm{OO}}$ 不参与这项损失。保留 $B_{k,r}$ 还能记录边界键的具体类别。
-
-另外，内外候选对中母体无键的标签矩阵为：
-
-$$N_k^{\mathrm{IO}}=S_k^{\mathrm{IO}}\odot A_0^0=S_k^{\mathrm{IO}}-B_k.$$
-
-故每个非对角原子对都恰好落入以下一种关系：碎片内部的某个键类别、内外跨界且无母体键、内外跨界且有母体键，或外外且不提供该峰的局域关系证据。对应标签通道满足：
-
-$$\sum_{r=0}^{d_e-1}A_{k,r}^{\mathrm{intra}}+N_k^{\mathrm{IO}}+B_k+S_k^{\mathrm{OO}}=H.$$
-
-将这些标签沿关系通道堆叠，可得 $\mathcal R_k=\operatorname{stack}(A_{k,0}^{\mathrm{intra}},\ldots,A_{k,d_e-1}^{\mathrm{intra}},N_k^{\mathrm{IO}},B_k,S_k^{\mathrm{OO}})\in\{0,1\}^{(d_e+3)\times n\times n}$；每个非对角原子对在 $\mathcal R_k$ 中恰有一个正标签通道。
-
-#### 5. 从原子归属概率构造软状态与联合关系矩阵
-
-模型对峰 $k$ 的每个母体原子输出归属概率 $\hat v_{k,u}\in[0,1]$。在给定峰条件下采用原子归属的条件独立近似，令 $\hat{\mathbf v}_k=[\hat v_{k,1},\ldots,\hat v_{k,n}]^\top$，并以与硬标签相同的矩阵运算得到软状态矩阵：
-
-$$\hat S_k^{\mathrm{II}}=H\odot(\hat{\mathbf v}_k\hat{\mathbf v}_k^\top),\qquad \hat S_k^{\mathrm{IO}}=H\odot\left[\hat{\mathbf v}_k(\mathbf 1-\hat{\mathbf v}_k)^\top+(\mathbf 1-\hat{\mathbf v}_k)\hat{\mathbf v}_k^\top\right],\qquad \hat S_k^{\mathrm{OO}}=H\odot\left[(\mathbf 1-\hat{\mathbf v}_k)(\mathbf 1-\hat{\mathbf v}_k)^\top\right].$$
-
-对每个原子对，三个软状态概率非负且归一：$\hat S_k^{\mathrm{II}}+\hat S_k^{\mathrm{IO}}+\hat S_k^{\mathrm{OO}}=H$。再由两个**条件预测头**给出 $\hat b_{k,uv,r}=P(r\mid\mathrm{II})$（内部键类别分布，$r=0,\ldots,d_e-1$）和 $\hat c_{k,uv}=P(\text{母体有键}\mid\mathrm{IO})$（跨界键概率）。据此构造联合关系概率矩阵：
-
-$$\hat A_{k,r}^{\mathrm{intra}}=\hat S_k^{\mathrm{II}}\odot\hat P_{k,r}^{\mathrm{bond}},\qquad \hat B_{k}^{\mathrm{edge}}=\hat S_k^{\mathrm{IO}}\odot\hat C_k,\qquad \hat N_k^{\mathrm{IO}}=\hat S_k^{\mathrm{IO}}\odot(\mathbf 1_{n\times n}-\hat C_k),$$
-
-其中 $\hat P_{k,r}^{\mathrm{bond}}[u,v]=\hat b_{k,uv,r}$、$\hat C_k[u,v]=\hat c_{k,uv}$。最后，$\hat S_k^{\mathrm{OO}}$ 是外外状态通道，不转换成内部键或边界键概率。若 $\sum_r\hat b_{k,uv,r}=1$，则全部联合关系矩阵满足：
-
-$$\sum_{r=0}^{d_e-1}\hat A_{k,r}^{\mathrm{intra}}+\hat N_k^{\mathrm{IO}}+\hat B_k^{\mathrm{edge}}+\hat S_k^{\mathrm{OO}}=H.$$
-
-相应的联合关系概率张量为 $\hat{\mathcal R}_k=\operatorname{stack}(\hat A_{k,0}^{\mathrm{intra}},\ldots,\hat A_{k,d_e-1}^{\mathrm{intra}},\hat N_k^{\mathrm{IO}},\hat B_k^{\mathrm{edge}},\hat S_k^{\mathrm{OO}})\in[0,1]^{(d_e+3)\times n\times n}$；对每个非对角原子对，各通道概率之和为 1。
-
-因此，内部键与边界键不是彼此独立的两个无约束输出：它们分别由内内、内外状态概率门控，外外状态被显式排除。上述软状态采用条件独立近似；若数据表明原子归属存在强相关性，可改用显式联合状态预测器，但需额外保证三种状态的归一性及其与单原子归属的一致性。
-
-#### 6. 五原子链示例：三类原子对状态如何决定监督
-
-设母体链为 A—B—C—D—E，候选碎片包含 A、B、C，D、E 在碎片外。行列顺序均为 A、B、C、D、E。母体单键邻接矩阵为：
-
-```text
-A_1^0 =    A  B  C  D  E
-       A [ 0  1  0  0  0 ]
-       B [ 1  0  1  0  0 ]
-       C [ 0  1  0  1  0 ]
-       D [ 0  0  1  0  1 ]
-       E [ 0  0  0  1  0 ]
-```
-
-碎片归属向量为 $\mathbf v=[1,1,1,0,0]^\top$。对应的三个非对角状态矩阵为：
-
-```text
-S_II =    A  B  C  D  E
-      A [ 0  1  1  0  0 ]
-      B [ 1  0  1  0  0 ]
-      C [ 1  1  0  0  0 ]
-      D [ 0  0  0  0  0 ]
-      E [ 0  0  0  0  0 ]
-```
-
-```text
-S_IO =    A  B  C  D  E
-      A [ 0  0  0  1  1 ]
-      B [ 0  0  0  1  1 ]
-      C [ 0  0  0  1  1 ]
-      D [ 1  1  1  0  0 ]
-      E [ 1  1  1  0  0 ]
-```
-
-```text
-S_OO =    A  B  C  D  E
-      A [ 0  0  0  0  0 ]
-      B [ 0  0  0  0  0 ]
-      C [ 0  0  0  0  0 ]
-      D [ 0  0  0  0  1 ]
-      E [ 0  0  0  1  0 ]
-```
-
-因此，碎片内部单键矩阵和边界矩阵分别为：
-
-```text
-A_intra,1 = A  B  C  D  E
-         A [ 0  1  0  0  0 ]
-         B [ 1  0  1  0  0 ]
-         C [ 0  1  0  0  0 ]
-         D [ 0  0  0  0  0 ]
-         E [ 0  0  0  0  0 ]
-```
-
-```text
-B =       A  B  C  D  E
-      A [ 0  0  0  0  0 ]
-      B [ 0  0  0  0  0 ]
-      C [ 0  0  0  1  0 ]
-      D [ 0  0  1  0  0 ]
-      E [ 0  0  0  0  0 ]
-```
-
-同一内外候选集合中没有母体键的原子对组成负例矩阵 $N^{\mathrm{IO}}=S^{\mathrm{IO}}-B$：
-
-```text
-N_IO =    A  B  C  D  E
-      A [ 0  0  0  1  1 ]
-      B [ 0  0  0  1  1 ]
-      C [ 0  0  0  0  1 ]
-      D [ 1  1  0  0  0 ]
-      E [ 1  1  1  0  0 ]
-```
-
-读矩阵时可直接对应三条规则：A–B、B–C 属于内内状态，因此参与内部键型监督；C–D 属于内外状态且母体中有键，因此 $B_{CD}=B_{DC}=1$；D–E 属于外外状态，虽然母体中有键，但 $S_{DE}^{\mathrm{OO}}=1$，所以它既不进入内部键监督，也不进入边界监督。A–D 属于内外状态但母体无键，因此是边界分支的负例，而不是正边界键。
-
-#### 7. 对乙酰氨基酚的分块矩阵
-
-以 11 个重原子的对乙酰氨基酚为例，假设候选映射 $V=\{C_1,\ldots,C_6,O_7,N_8\}$，外部原子为 $\bar V=\{C_9,O_{10},C_{11}\}$：
-
-$$\mathbf v=[1,1,1,1,1,1,1,1,0,0,0]^\top,\qquad D=\operatorname{diag}(\mathbf I_8,\mathbf 0_3).$$
-
-共属矩阵（保留对角线）为：
-
-$$M=\begin{bmatrix}\mathbf 1_{8\times8}&\mathbf 0_{8\times3}\\\mathbf 0_{3\times8}&\mathbf 0_{3\times3}\end{bmatrix}.$$
-
-三个非对角原子对状态矩阵的分块形式为：
-
-$$S^{\mathrm{II}}=\begin{bmatrix}\mathbf 1_{8\times8}-I_8&\mathbf 0\\\mathbf 0&\mathbf 0\end{bmatrix},\qquad S^{\mathrm{IO}}=\begin{bmatrix}\mathbf 0&\mathbf 1_{8\times3}\\\mathbf 1_{3\times8}&\mathbf 0\end{bmatrix},\qquad S^{\mathrm{OO}}=\begin{bmatrix}\mathbf 0&\mathbf 0\\\mathbf 0&\mathbf 1_{3\times3}-I_3\end{bmatrix}.$$
-
-每种内部键类别矩阵为：
-
-$$A_r^{\mathrm{intra}}=\begin{bmatrix}A_r^0[V,V]&\mathbf 0_{8\times3}\\\mathbf 0_{3\times8}&\mathbf 0_{3\times3}\end{bmatrix}.$$
-
-若母体图中该候选集合与外部原子之间只有 $N_8-C_9$ 一条跨界键，则令 $C_{8\times3}=\mathbf e_8\mathbf e_1^\top$（仅第 8 行、第 1 列为 1）。边界矩阵为：
-
-$$B=\begin{bmatrix}\mathbf 0_{8\times8}&C_{8\times3}\\C_{8\times3}^\top&\mathbf 0_{3\times3}\end{bmatrix},$$
-
-对应的内外无键矩阵为：
-
-$$N^{\mathrm{IO}}=\begin{bmatrix}\mathbf 0_{8\times8}&\mathbf 1_{8\times3}-C_{8\times3}\\(\mathbf 1_{8\times3}-C_{8\times3})^\top&\mathbf 0_{3\times3}\end{bmatrix}.$$
-
-即 $B_{N_8,C_9}=B_{C_9,N_8}=1$，其余元素为 0。诸如 $C_9-O_{10}$ 的外外键落在 $S^{\mathrm{OO}}$ 中，不作为该峰的内部键或边界键证据。这里的结论只描述给定候选映射的拓扑边界；候选是否是真实产物、实际机制是否如此，仍需注释质量和实验验证。
+### 3.2 局域碎片证据链的三元矩阵建模与化学实例 (Matrix Formulation of Evidence Chains & Chemical Exemplar)
+
+#### 1. 贯穿化学实例：对乙酰氨基酚 (Acetaminophen, $\text{C}_8\text{H}_9\text{NO}_2$, 重原子数 $n=11$)
+为了严密阐释矩阵建模过程，本节以经典药物分子**对乙酰氨基酚 (Acetaminophen / Paracetamol)** 作为贯穿全节的化学实例：
+* **分子式**：$\text{C}_8\text{H}_9\text{NO}_2$（单同位素质量 $151.0633 \ \text{Da}$，重原子总数 $n=11$）；
+* **重原子拓扑标号约定**：
+  * $C_1 \sim C_6$：对位取代苯环碳原子（编号 $1 \sim 6$）；
+  * $O_7$：酚羟基氧原子（编号 $7$，共价连接于 $C_1$）；
+  * $N_8$：酰胺基氮原子（编号 $8$，共价连接于 $C_4$）；
+  * $C_9$：乙酰基羰基碳原子（编号 $9$，共价连接于 $N_8$）；
+  * $O_{10}$：乙酰基羰基氧原子（编号 $10$，与 $C_9$ 形成共价双键）；
+  * $C_{11}$：乙酰基末端甲基碳原子（编号 $11$，共价连接于 $C_9$）。
+* **特征质谱峰与化学解离机制**：
+  在正离子模式下，质子化准分子离子 $[\text{M}+\text{H}]^+$（$m/z = 152.0712$）经碰撞诱导解离（CID），最显著的碎片峰之一位于 **$m/z = 110.0604$**。该过程发生**酰胺键 $(N_8, C_9)$ 的均裂/异裂**，脱除中性乙烯酮分子（$\text{CH}_2=\text{C}=\text{O}$，丢失质量 $42.0106 \ \text{Da}$），生成稳定的**4-氨基苯酚阳离子 $[\text{C}_6\text{H}_7\text{NO}+\text{H}]^+$**。
+* **重原子集合分割**：
+  * 峰 $k$ 对应的真实碎片子图包含重原子集合：$V_k = \{1, 2, 3, 4, 5, 6, 7, 8\}$（$|V_k| = 8$）；
+  * 母体分子中未包含在该碎片中的剩余原子集合：$\bar{V}_k = \{1, \dots, n\} \setminus V_k = \{9, 10, 11\}$（$|\bar{V}_k| = 3$）；
+  * 定义碎片原子归属指示向量 $\mathbf{v}_k \in \{0, 1\}^{11}$：
+    $$\mathbf{v}_k = [1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0]^\top$$
+
+#### 2. 三元结构矩阵与张量的严格代数定义
+
+基于指示向量 $\mathbf{v}_k$ 与母体分子基准图 $G^0 = (X, A^0)$，定义局域碎片证据链的三元矩阵结构：
+
+##### (1) 原子共属矩阵 (Atom Membership Matrix) $M_k \in \{0, 1\}^{n \times n}$
+定义为指示向量 $\mathbf{v}_k$ 的自外积矩阵：
+$$M_k = \mathbf{v}_k \mathbf{v}_k^\top \in \{0, 1\}^{n \times n}, \qquad M_{k, uv} = \mathbb{I}(u \in V_k) \cdot \mathbb{I}(v \in V_k)$$
+* **矩阵形态与化学含义**：在对乙酰氨基酚示例中，$M_k$ 呈现严密的分块矩阵形态：
+  $$M_k = \begin{bmatrix}
+  \mathbf{1}_{8 \times 8} & \mathbf{0}_{8 \times 3} \\
+  \mathbf{0}_{3 \times 8} & \mathbf{0}_{3 \times 3}
+  \end{bmatrix}$$
+  对任意属于 4-氨基苯酚局域的原子对（例如苯环原子与氨基氮 $(C_4, N_8)$），$M_{k, 4, 8} = 1$；而任何涉及甲基或羰基的原子对（如 $(C_4, C_9)$），$M_{k, 4, 9} = 0$。该矩阵严格界定了质谱峰在母体分子上的局域原子覆盖。
+
+##### (2) 碎片内部键型张量 (Intra-Fragment Bond Tensor) $\mathcal{A}_k^{\text{intra}} \in \{0, 1\}^{n \times n \times d_e}$
+定义为原子共属矩阵与母体初始化学键 One-hot 邻接张量 $A^0$ 的哈达玛乘积（逐元素相乘）：
+$$\mathcal{A}_{k, uv, r}^{\text{intra}} = M_{k, uv} \cdot A_{uv, r}^0, \qquad r \in \{0, \dots, d_e-1\}$$
+* **矩阵形态与化学含义**：只有当原子 $u, v$ 同时位于碎片内部（$M_{k, uv}=1$）时，才继承母体分子的真实化学键类型（例如芳香键 $A_{1,2,4}^0=1$、酚羟基单键 $A_{1,7,1}^0=1$、芳香单键 $A_{4,8,1}^0=1$）；跨越碎片边界或完全在碎片外部的原子对元素全被强制置为无键（$r=0$）。
+
+##### (3) 母体边界断键矩阵 (Cleavage Boundary Matrix) $B_k \in \{0, 1\}^{n \times n}$
+令母体图共价连接二值邻接矩阵为 $A^{\text{adj}} \in \{0, 1\}^{n \times n}$，其元素为 $A_{uv}^{\text{adj}} = \sum_{r=1}^{d_e-1} A_{uv, r}^0$（存在共价键则为 1，无键为 0）。边界断键矩阵定义为母体邻接矩阵与割集指示矩阵的哈达玛乘积：
+$$B_k = A^{\text{adj}} \odot \left( \mathbf{v}_k (\mathbf{1}_n - \mathbf{v}_k)^\top + (\mathbf{1}_n - \mathbf{v}_k) \mathbf{v}_k^\top \right)$$
+展开其元素标量表达式：
+$$B_{k, uv} = A_{uv}^{\text{adj}} \cdot \mathbb{I}\Big(\mathbb{I}(u \in V_k) \ne \mathbb{I}(v \in V_k)\Big) = A_{uv}^{\text{adj}} \cdot \Big( v_{k, u}(1 - v_{k, v}) + (1 - v_{k, u})v_{k, v} \Big)$$
+* **矩阵形态与化学含义**：该定义要求原子对 $(u, v)$ 同时满足两个充要条件：
+  1. 母体分子中原子 $u$ 与 $v$ 之间**存在真实共价键**（$A_{uv}^{\text{adj}} = 1$）；
+  2. 原子的从属关系**恰好一内一外**（异或逻辑，即割集边）。
+  在对乙酰氨基酚示例中，跨越碎片 $V_k$（4-氨基苯酚）与离去基团 $\bar{V}_k$（乙酰基）的化学键**物理上仅有一条酰胺共价单键 $(N_8, C_9)$**。因此边界矩阵的具体数值极其稀疏且精准：
+  $$B_{k, 8, 9} = B_{k, 9, 8} = 1, \qquad \forall (u, v) \notin \{(8, 9), (9, 8)\}, \ B_{k, uv} = 0$$
+  这在代数上严格刻画了碰撞诱导解离过程中发生物理断裂的共价单键。
 
 ---
+
+### 3.2.1 建模改进草案：先判断原子归属，再判断原子对关系
+
+> **方案讨论稿，尚未实现到训练代码。** 下面用 4 个原子把目标矩阵和概率矩阵直接列出来。
+
+设母体是一条简单链，峰 $k$ 对应的碎片包含 A、B、C，不包含 D：
+
+```text
+母体：A — B — C — D
+碎片：A — B — C
+```
+
+矩阵行列顺序都是 A、B、C、D。`S` 表示单键，`0` 表示无键。$M=vv^T$ 保留对角线上的原子归属 1；其他矩阵中的 `-` 表示对角线，训练时不把自原子对计入损失。
+
+#### 一、候选映射给出的三个目标矩阵
+
+原子归属向量：
+
+```text
+v = [1, 1, 1, 0]
+```
+
+两个原子是否都在碎片里的共属矩阵 $M=vv^T$：
+
+```text
+M =       A  B  C  D
+      A [ 1  1  1  0 ]
+      B [ 1  1  1  0 ]
+      C [ 1  1  1  0 ]
+      D [ 0  0  0  0 ]
+```
+
+注意 A、C 的共属值为 1，但 A、C 之间没有直接键。内部键矩阵还要再看母体键图：
+
+```text
+A_intra = A  B  C  D
+      A [ -  S  0  0 ]
+      B [ S  -  S  0 ]
+      C [ 0  S  -  0 ]
+      D [ 0  0  0  - ]
+```
+
+边界矩阵只标出“恰好一端在碎片内，并且母体里确实有键”的原子对：
+
+```text
+B_boundary = A  B  C  D
+          A [ -  0  0  0 ]
+          B [ 0  -  0  0 ]
+          C [ 0  0  -  1 ]
+          D [ 0  0  1  - ]
+```
+
+所以 C—D 是边界键；A—D 虽然一内一外，但母体里没有这条键，因此边界值为 0。
+
+#### 二、模型先预测原子归属概率
+
+训练时，候选映射提供上面的 0/1 向量。模型学习输出每个原子属于峰碎片的概率。例如：
+
+```text
+p = [0.95, 0.90, 0.80, 0.10]
+      A     B     C     D
+```
+
+由这个向量计算三种原子对状态。下面矩阵中的对角线省略；每个非对角位置都有：
+
+```text
+Q_in + Q_cross + Q_out = 1
+```
+
+两个原子都在碎片内的概率：
+
+```text
+Q_in =       A      B      C      D
+         A [  -   0.855  0.760  0.095 ]
+         B [0.855   -    0.720  0.090 ]
+         C [0.760 0.720    -    0.080 ]
+         D [0.095 0.090 0.080    -   ]
+```
+
+恰好一个原子在碎片内的概率：
+
+```text
+Q_cross =    A      B      C      D
+         A [  -   0.140  0.230  0.860 ]
+         B [0.140   -    0.260  0.820 ]
+         C [0.230 0.260    -    0.740 ]
+         D [0.860 0.820 0.740    -   ]
+```
+
+两个原子都在碎片外的概率：
+
+```text
+Q_out =      A      B      C      D
+         A [  -   0.005  0.010  0.045 ]
+         B [0.005   -    0.020  0.090 ]
+         C [0.010 0.020    -    0.180 ]
+         D [0.045 0.090 0.180    -   ]
+```
+
+例如 C—D：`0.080 + 0.740 + 0.180 = 1`。它最可能跨越碎片边界，但这还不能说明 C—D 一定有键。
+
+#### 三、再预测对应关系下的键类别
+
+对 `Q_in` 较大的原子对，模型预测内部键类别；对 `Q_cross` 较大的原子对，模型预测跨界键类别。两种预测都包含“无键”类别。
+
+例如，假设跨界键头给出：
+
+```text
+P(母体有键 | 跨界)：C—D = 0.95，A—D = 0.10
+```
+
+则边界键支持约为：
+
+```text
+C—D：Q_cross(C,D) × 0.95 = 0.740 × 0.95 = 0.703
+A—D：Q_cross(A,D) × 0.10 = 0.860 × 0.10 = 0.086
+```
+
+虽然 A—D 很可能一内一外，但模型认为它们之间没有键，所以边界支持仍然低。原来的矩阵由这些条件概率得到：
+
+```text
+M_hat       = Q_in
+A_intra_hat = Q_in × P(内部键类别)
+B_hat       = Q_cross × P(跨界键类别为任意有键类别)
+```
+
+“两个原子都在外面”的 `Q_out` 不产生这张峰的内部键或边界键证据。
+
+#### 训练和评估
+
+训练时，分别用候选映射监督原子归属；只在两个原子都属于碎片的原子对上计算内部键损失；只在恰好一个原子属于碎片的原子对上计算边界键损失，并对真实跨界键加权。多个候选和对称映射仍可用 Soft-Min 做软选择，但这个权重只是当前训练目标下的软分配，不保证候选就是真实碎片。
+
+这个结构预计能减少三个独立矩阵相互矛盾的情况。它仍不能自动保证碎片连通、分子价态合法或候选注释正确。评估时应分别看原子归属 F1、内部键型准确率、边界键精确率/召回率、置信度校准和最终结构解析指标。
+
+---
+
 ### 3.3 多候选多映射弱监督与 Soft-Min 边缘化损失 (Weak Supervision & Soft-Min Marginalization)
 
 在实际质谱结构解析任务中，测试阶段并无真实母体图；训练阶段外部注释算法（如 CFM-ID、MetFrag）对实验峰 $k$ 往往给出包含大量假阳性异构体在内的**候选碎片集合 $\mathcal{C}_{ik} = \{c_1, \dots, c_{|\mathcal{C}_{ik}|}\}$**。每个候选碎片 $c$ 在母体图上因对称性可能对应多个自同构**原子映射集合 $\mathcal{O}_{ikc} = \{o_1, \dots, o_{|\mathcal{O}_{ikc}|}\}$**。
 
-#### 1. 单映射原子归属与关系预测损失
-对于候选 $c$ 的特定原子映射 $o$，标签包括原子归属向量 $\mathbf v^{(ikco)}$、碎片内部键型矩阵组 $\mathcal A^{\mathrm{intra},(ikco)}$ 和边界矩阵 $B^{(ikco)}$；其中内内/内外掩码 $S^{\mathrm{II},(ikco)}$、$S^{\mathrm{IO},(ikco)}$ 由 $\mathbf v^{(ikco)}$ 确定。在扩散时间步 $t$ 下，模型预测原子归属概率向量 $\hat{\mathbf v}_k^t\in[0,1]^n$、内部条件键型分布 $\hat{\mathcal B}_k^t\in\Delta^{n\times n\times d_e}$ 和内外条件边界概率矩阵 $\hat C_k^t\in[0,1]^{n\times n}$。单映射预测损失 $\ell_{ikco}^t$ 由三项构成：
+#### 1. 单映射三元结构预测损失
+对于候选 $c$ 的特定原子映射 $o$，设其对应的三元标签矩阵分别为 $M^{(ikco)}, A^{\text{intra}, (ikco)}, B^{(ikco)}$。在扩散时间步 $t$ 下，模型预测的三元概率张量分别为 $\hat{M}_k^t \in [0, 1]^{n \times n}$、$\hat{\mathcal{B}}_k^t \in \Delta^{n \times n \times d_e}$、$\hat{C}_k^t \in [0, 1]^{n \times n}$。单映射预测损失 $\ell_{ikco}^t$ 由三项构成：
 $$\ell_{ikco}^{t} = \lambda_M \ell_{\mathrm{member},ikco}^{t} + \lambda_A \ell_{\mathrm{bond},ikco}^{t} + \lambda_B \ell_{\mathrm{boundary},ikco}^{t}$$
 
-* **原子归属二元交叉熵损失 $\ell_{\mathrm{member}}$**：
-  $$\ell_{\mathrm{member},ikco}^{t} = -\frac{1}{n} \sum_{u=1}^{n} \left[ v_u^{(ikco)} \log(\hat{v}_{k,u}^{t} + \epsilon) + (1-v_u^{(ikco)}) \log(1-\hat{v}_{k,u}^{t} + \epsilon) \right]$$
-  该项直接监督单原子归属概率；由归属概率导出的共属矩阵为 $\hat M_k^t=\hat{\mathbf v}_k^t(\hat{\mathbf v}_k^t)^\top+\operatorname{diag}\!\left(\hat{\mathbf v}_k^t\odot(\mathbf 1-\hat{\mathbf v}_k^t)\right)$，其中非对角元素是两个不同原子均在碎片内的概率，对角元素则等于单原子归属概率。$\hat M_k^t$ 不是另一个独立输出头。定义 $\mathcal{P} = \{(u, v) \mid 1 \le u < v \le n\}$ 为所有无序原子对集合，$|\mathcal{P}| = \frac{n(n-1)}{2}$。
+* **原子共属二元交叉熵损失 $\ell_{\mathrm{member}}$**：
+  $$\ell_{\mathrm{member},ikco}^{t} = -\frac{1}{|\mathcal{P}|} \sum_{(u, v) \in \mathcal{P}} \left[ M_{uv}^{(ikco)} \log(\hat{m}_{k, uv}^t + \epsilon) + (1 - M_{uv}^{(ikco)}) \log(1 - \hat{m}_{k, uv}^t + \epsilon) \right]$$
+  其中 $\mathcal{P} = \{(u, v) \mid 1 \le u < v \le n\}$ 为所有无序原子对集合，$|\mathcal{P}| = \frac{n(n-1)}{2}$。
 * **碎片内部键型掩码交叉熵损失 $\ell_{\mathrm{bond}}$**：
-  $$\ell_{\mathrm{bond},ikco}^{t} = -\frac{\sum_{(u, v) \in \mathcal{P}} S_{uv}^{\mathrm{II},(ikco)} \sum_{r=0}^{d_e-1} A_{uv, r}^0 \log(\hat{b}_{k, uv, r}^t + \epsilon)}{\sum_{(u, v) \in \mathcal{P}} S_{uv}^{\mathrm{II},(ikco)} + \epsilon}$$
-  通过内内状态矩阵 $S^{\mathrm{II},(ikco)}$ 作为布尔掩码，确保内部键型分类损失仅在碎片内部原子对上计算。
+  $$\ell_{\mathrm{bond},ikco}^{t} = -\frac{\sum_{(u, v) \in \mathcal{P}} M_{uv}^{(ikco)} \sum_{r=0}^{d_e-1} A_{uv, r}^0 \log(\hat{b}_{k, uv, r}^t + \epsilon)}{\sum_{(u, v) \in \mathcal{P}} M_{uv}^{(ikco)} + \epsilon}$$
+  通过原子共属矩阵 $M_{uv}^{(ikco)}$ 作为布尔掩码，确保内部键型分类损失仅在碎片内部原子对上计算。
 * **边界断键加权交叉熵损失 $\ell_{\mathrm{boundary}}$**：
-  边界分支只在恰有一端属于候选碎片的原子对上监督。令 $\mathcal{P}_{\mathrm{IO}}=\{(u,v)\in\mathcal P:S_{uv}^{\mathrm{IO}}=1\}$，$N_{\mathrm{IO}}=|\mathcal{P}_{\mathrm{IO}}|$，正样本权重按该候选集合中的正负比例计算：$\alpha_{\text{pos}} = \frac{N_{\mathrm{IO}} - \sum_{(u,v)\in\mathcal P_{\mathrm{IO}}} B_{uv}}{\sum_{(u,v)\in\mathcal P_{\mathrm{IO}}} B_{uv} + \epsilon}$。两端都在碎片外的原子对不进入这项损失：
-  $$\ell_{\mathrm{boundary},ikco}^{t} = -\frac{1}{N_{\mathrm{IO}}+\epsilon} \sum_{(u, v) \in \mathcal{P}_{\mathrm{IO}}} \left[ \alpha_{\text{pos}} B_{uv}^{(ikco)} \log(\hat{c}_{k, uv}^t + \epsilon) + (1 - B_{uv}^{(ikco)}) \log(1 - \hat{c}_{k, uv}^t + \epsilon) \right]$$
+  考虑到分子中绝大多数原子对非割集边界键（正负样本极度不平衡，正样本通常仅 1~2 个键），引入正样本加权因子 $\alpha_{\text{pos}} = \frac{|\mathcal{P}| - \sum B_{uv}}{\sum B_{uv} + \epsilon}$：
+  $$\ell_{\mathrm{boundary},ikco}^{t} = -\frac{1}{|\mathcal{P}|} \sum_{(u, v) \in \mathcal{P}} \left[ \alpha_{\text{pos}} B_{uv}^{(ikco)} \log(\hat{c}_{k, uv}^t + \epsilon) + (1 - B_{uv}^{(ikco)}) \log(1 - \hat{c}_{k, uv}^t + \epsilon) \right]$$
 
 #### 2. Soft-Min 多候选边缘化损失函数
 为了抵抗外部注释库中的假阳性候选，定义整体峰—碎片边缘化损失：
@@ -475,29 +463,24 @@ $$\omega_{ikco}^t = \frac{\frac{1}{|\mathcal{C}_{ik}| |\mathcal{O}_{ikc}|} \exp(
   $$\mathcal{L}_{uv, :}^{\mathrm{base}, t} = \mathbf{W}_{\text{out}} E_{uv}^{(L_{\text{diff}})} + \mathbf{b}_{\text{out}} \in \mathbb{R}^{d_e}$$
 
 #### 2. 三分支证据预测头的代数结构
-模型先从节点—谱峰联合特征预测每个原子的归属概率：
-$$\hat{v}_{k,u}^t = \sigma\!\left(\operatorname{MLP}_{\mathrm{cov}}\left([V_u^{(L_{\mathrm{diff}})}\parallel\mathbf h_k\parallel\mathbf e_t]\right)\right),\qquad \hat{\mathbf v}_k^t\in[0,1]^n.$$
-
-再为每个无序原子对构造对称特征。令 $\bar E_{uv}=(E_{uv}^{(L_{\mathrm{diff}})}+E_{vu}^{(L_{\mathrm{diff}})})/2$，则：
-$$\mathbf f_{k,uv}^t=[\bar E_{uv}\parallel(V_u^{(L_{\mathrm{diff}})}+V_v^{(L_{\mathrm{diff}})})\parallel|V_u^{(L_{\mathrm{diff}})}-V_v^{(L_{\mathrm{diff}})}|\parallel\mathbf h_k\parallel\mathbf e_t]\in\mathbb R^{d_e^{\mathrm{hidden}}+2d_n+2d}.$$
-
-在该对称特征上预测两个条件关系：
-* **内内条件键型分布头**：
-  $$\hat{\mathbf b}_{k,uv}^t=\operatorname{Softmax}\!\left(\operatorname{MLP}_{\mathrm{bond}}(\mathbf f_{k,uv}^t)\right)\in\Delta^{d_e-1},\qquad \hat{\mathbf b}_{k,uv}^t=[\hat b_{k,uv,0}^t,\ldots,\hat b_{k,uv,d_e-1}^t]^\top.$$
-* **内外条件边界成键头**：
-  $$\hat c_{k,uv}^t=\sigma\!\left(\operatorname{MLP}_{\mathrm{bound}}(\mathbf f_{k,uv}^t)\right)\in[0,1].$$
-
-由 $\hat{\mathbf v}_k^t$ 按 3.2 节构造 $\hat S_k^{\mathrm{II},t}$、$\hat S_k^{\mathrm{IO},t}$、$\hat S_k^{\mathrm{OO},t}$，并形成共属矩阵 $\hat M_k^t=\hat{\mathbf v}_k^t(\hat{\mathbf v}_k^t)^\top+\operatorname{diag}\!\left(\hat{\mathbf v}_k^t\odot(\mathbf 1-\hat{\mathbf v}_k^t)\right)$。用于非对角原子对覆盖的概率为 $\hat m_{k,uv}^t=\hat S_{k,uv}^{\mathrm{II},t}$。联合内部键和边界概率分别为 $\hat A_{k,r}^{\mathrm{intra},t}=\hat S_k^{\mathrm{II},t}\odot\hat P_{k,r}^{\mathrm{bond},t}$、$\hat B_k^{\mathrm{edge},t}=\hat S_k^{\mathrm{IO},t}\odot\hat C_k^t$，其中 $\hat P_{k,r}^{\mathrm{bond},t}[u,v]=\hat b_{k,uv,r}^t$、$\hat C_k^t[u,v]=\hat c_{k,uv}^t$。因此，内内/内外/外外的状态概率相互排斥且归一；外外原子对不会产生峰局域的内部键或边界证据。
-
-对称特征保证两个条件关系头满足无向约束：$\hat{\mathbf b}_{k,uv}^t=\hat{\mathbf b}_{k,vu}^t$、$\hat c_{k,uv}^t=\hat c_{k,vu}^t$；状态矩阵及其派生联合矩阵也因此对称。
+证据预测头将主干网络的原子对局部特征 $E_{uv}^{(L_{\text{diff}})}$、端点特征 $V_u^{(L_{\text{diff}})}, V_v^{(L_{\text{diff}})}$ 与预训练的逐峰表示向量 $\mathbf{h}_k$ 深度融合。构建跨模态原子对—谱峰联合表征向量：
+$$\mathbf{f}_{k, uv}^t = \left[ E_{uv}^{(L_{\text{diff}})} \parallel V_u^{(L_{\text{diff}})} \parallel V_v^{(L_{\text{diff}})} \parallel \mathbf{h}_k \parallel \mathbf{e}_t \right] \in \mathbb{R}^{d_e^{\text{hidden}} + 2d_n + 2d}$$
+三分支预测头分别定义为：
+* **碎片空间覆盖度头**：
+  $$\hat{m}_{k, uv}^t = \sigma\left(\operatorname{MLP}_{\text{cov}}(\mathbf{f}_{k, uv}^t)\right) \in [0, 1]$$
+* **内部键型分布头**：
+  $$\hat{\mathbf{b}}_{k, uv}^t = \operatorname{Softmax}\left(\operatorname{MLP}_{\text{bond}}(\mathbf{f}_{k, uv}^t)\right) \in \Delta^{d_e-1}, \qquad \hat{\mathbf{b}}_{k, uv}^t = [\hat{b}_{k, uv, 0}^t, \dots, \hat{b}_{k, uv, d_e-1}^t]^\top$$
+* **边界断键概率头**：
+  $$\hat{c}_{k, uv}^t = \sigma\left(\operatorname{MLP}_{\text{bound}}(\mathbf{f}_{k, uv}^t)\right) \in [0, 1]$$
+三者全部满足无向对称性：$\hat{m}_{k, uv}^t = \hat{m}_{k, vu}^t$、$\hat{\mathbf{b}}_{k, uv}^t = \hat{\mathbf{b}}_{k, vu}^t$、$\hat{c}_{k, uv}^t = \hat{c}_{k, vu}^t$。
 
 ---
 
 ### 3.5 预测不确定度度量与玻尔兹曼自适应赋权 (Uncertainty & Boltzmann Softmax Weighting)
 
-不同谱峰所对应的物理信息确定性不同。模型通过三类原子对状态概率的平均分类熵量化该峰在当前带噪状态下的**预测不确定度 (Uncertainty)**：
-$$u_k^t=-\frac{1}{|\mathcal P|}\sum_{(u,v)\in\mathcal P}\sum_{s\in\{\mathrm{II},\mathrm{IO},\mathrm{OO}\}}\hat S_{k,uv}^{s,t}\log(\hat S_{k,uv}^{s,t}+\epsilon).$$
-* **信息论内涵**：对任一原子对，若模型无法区分内内、内外、外外三种状态，熵达到最大值 $\log 3\approx1.099$；若某一状态概率接近 1，熵趋近于 0。
+不同谱峰所对应的物理信息确定性不同。模型通过覆盖度预测的平均伯努利信息熵量化该峰在当前带噪状态下的**预测不确定度 (Uncertainty)**：
+$$u_k^t = -\frac{1}{|\mathcal{P}|} \sum_{(u, v) \in \mathcal{P}} \left[ \hat{m}_{k, uv}^t \log(\hat{m}_{k, uv}^t + \epsilon) + (1 - \hat{m}_{k, uv}^t) \log(1 - \hat{m}_{k, uv}^t + \epsilon) \right]$$
+* **信息论内涵**：若模型对原子对从属碎片边界模棱两可（$\hat{m} \approx 0.5$），信息熵达到最大值 $\log 2 \approx 0.693$；若模型判断确定（$\hat{m} \approx 0$ 或 $1$），信息熵趋近于 0。
 
 构造各谱峰的置信能量函数并进行玻尔兹曼 Softmax 赋权：
 $$w_k^t = \frac{\exp\left(\kappa_I I_k - \kappa_U u_k^t\right)}{\sum_{j \in \mathcal{K}} \exp\left(\kappa_I I_j - \kappa_U u_j^t\right)}, \qquad \mathbf{w}^t = [w_1^t, \dots, w_K^t]^\top \in \Delta^{K-1}$$
@@ -517,7 +500,7 @@ $$w_k^t = \frac{\exp\left(\kappa_I I_k - \kappa_U u_k^t\right)}{\sum_{j \in \mat
   \pi_{E, r}, & \Gamma_{uv}^t \le \epsilon_{\text{cov}}
   \end{cases}$$
 * **综合边界断键支持度矩阵 $\mathcal{Z}^t \in [0, 1]^{n \times n}$**：
-  $$\mathcal{Z}_{uv}^t = \sum_{k \in \mathcal{K}} w_k^t \hat{B}_{k,uv}^{\mathrm{edge},t}$$
+  $$\mathcal{Z}_{uv}^t = \sum_{k \in \mathcal{K}} w_k^t \hat{c}_{k, uv}^t$$
 
 #### 2. 对数似然比软校正偏置张量定义
 为了保证扩散模型整体生成的化学合理性，避免因局部碎片强拼接而导致分子出现超价态或断裂错误，模型将碎片证据转化为去噪 logits 的**加性软修正偏置**：
@@ -569,7 +552,7 @@ $$a_{ij}^T \sim \operatorname{Cat}(\boldsymbol{\pi}_E), \qquad 1 \le i < j \le n
 
 对于时间步 $t = T, T-1, \dots, 1$：
 1. 模型接收带噪图 $G^t=(X, A^t)$、待测谱图 $S$ 及分子式 $\mathcal{C}$；
-2. 证据预测器输出每个谱峰的原子归属概率向量 $\hat{\mathbf v}$、内内条件键型分布 $\hat{\mathbf b}$ 和内外条件边界成键概率 $\hat c$，再由归属概率导出覆盖矩阵 $\hat M$、联合内部键矩阵 $\hat A^{\mathrm{intra}}$ 与边界矩阵 $\hat B^{\mathrm{edge}}$；
+2. 证据预测器输出每个谱峰的三元预测（覆盖度 $\hat{m}$、内部键型分布 $\hat{\mathbf{b}}$、边界断键支持度 $\hat{c}$）；
 3. 计算预测不确定度 $u_k^t$ 与动态玻尔兹曼权重 $w_k^t$，聚合得到全局指标 $\Gamma_{uv}^t, \widetilde{\mathcal{P}}_{uv}^t, \mathcal{Z}_{uv}^t$；
 4. 计算局部软校正偏置 $\Delta\mathcal{L}^{\mathrm{intra}, t}$ 与 $\Delta\mathcal{L}^{\mathrm{boundary}, t}$，结合衰减调度 $\lambda_t$ 注入基础去噪网络 logits，得到修正后的干净图后验 $\widetilde{p}(a_{uv}^0 \mid G^t, S, \mathcal{C})$；
 5. 利用理论转移核进行卷积：
@@ -695,8 +678,8 @@ $$\lambda_{k, t} = \lambda_0 \cdot \exp\left( - \frac{\big|t/T - (1 - \tau_k)\bi
 1. **输入与物理条件嵌入**：输入待测谱图 $S$、分子式 $C$、加合离子类型 $\mathbf{a}_{\text{adduct}}$ 及碰撞能量 $\epsilon_{\text{CE}}$，获取增强上下文向量 $(z, \{h_k\})$；
 2. **先验噪声初始化**：固定重原子种类 $X$，化学键从训练集经验先验采样 $A^T \sim \operatorname{Cat}(\boldsymbol{\pi}_E)$；
 3. **时空共振反向迭代采样（$t = T \to 1$）**：
-   * 在当前步 $t$，证据预测器输出各峰的局部预测 $(\hat{\mathbf v}_k^t, \hat{\mathbf b}_k^t, \hat{\mathbf c}_k^t)$，并由此构造软状态及联合关系矩阵，评估各峰不确定度 $u_k^t$；
-   * **动态计算时空共振权重**：根据各峰预测的期望原子覆盖规模评估其当前尺度 $\tau_k^t = \frac{1}{n}\sum_u \hat{v}_{k,u}^t$，计算时空共振激活系数 $\lambda_{k, t}$；
+   * 在当前步 $t$，证据预测器输出各峰的局部预测 $(\hat{m}_k^t, \hat{b}_k^t, \hat{c}_k^t)$ 并评估各峰不确定度 $u_k^t$；
+   * **动态计算时空共振权重**：根据各峰预测的原子覆盖规模评估其当前尺度 $\tau_k^t = \frac{1}{n}\sum_u \hat{m}_{k, uu}^t$，计算时空共振激活系数 $\lambda_{k, t}$；
    * 聚合偏置并调制去噪网络 logits：
      $$\ell_{uv, r}^{\mathrm{guided}, t} = \ell_{uv, r}^{\mathrm{base}, t} + \sum_{k \in \mathcal{K}} \lambda_{k, t} \cdot w_k^t \left( \Delta\ell_{k, uv, r}^{\mathrm{intra}, t} + \Delta\ell_{k, uv, r}^{\mathrm{boundary}, t} \right)$$
    * 经解析后验转移核 $H_{uv}^t$ 卷积后，采样得到上一时间步结构 $A^{t-1}$；
