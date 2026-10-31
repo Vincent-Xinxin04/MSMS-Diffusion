@@ -29,7 +29,7 @@ except ImportError as exc:
 
 UPSTREAM_COMMIT = '4739f2b7462f575ffcab4b564b6c27629de9a1ae'
 UPSTREAM_URL = 'https://github.com/coleygroup/icicle/tree/'+UPSTREAM_COMMIT
-ADAPTER_VERSION = '2.7.2-msms-chemical-events-default-on'
+ADAPTER_VERSION = '2.7.3-msms-nist-precursor-fixes'
 UPSTREAM_SHA256 = {'src/icicle/data/fragmentation_engine.py': '9a443dc67df2a0d94bf1b40b1b8407b6e005518bc96154c8811b63df9075a707', 'src/icicle/data/isotope_distribution.py': 'c3c17c0440dc25b20c8327fecd41e9ffb6e2ef4c625bd7888e70a862a46e163d', 'src/icicle/utils/chem/constants.py': '580f8499c5ab9c8678bac4c1bd175f7edfa7a305598a2c0c8279ffe624d9c7ce', 'src/icicle/utils/chem/formula_utils.py': 'fb0b76835af99e07cdb241a5d02aa6809c137ff959eb206e769a70ba5ca4fb1e', 'src/icicle/utils/chem/isotopes.py': '52698ff3eca92a88619e8fbf6f0117ce24c75bd0787a9206a4b841aad1b5d78b', 'src/icicle/utils/chem/mass_spec_utils.py': '025a0519c320032c6caf401f9781b9304d8136d0550582d996a2d07a17488f50', 'examples/scripts/data_processing/label_ground_truth_dags.py': '094ec59f0410615289785b227871f42bafbfd027163bdcd1eb83d765b86339f9', 'LICENSE': '8e08db4f57214a342c64980e018837d901b6a5dbcb058c3b869748b824bc11c3'}
 
 # ===== UPSTREAM CONSTANTS (unchanged definitions) =====
@@ -58,6 +58,12 @@ VALID_ELEMENTS = [
     "As",
     "Na",
     "K",
+    "V",
+    "Cu",
+    "Ag",
+    "Sn",
+    "Pt",
+    "Au",
 ]
 
 
@@ -2419,7 +2425,7 @@ def parse_adduct_term(term):
 
 
 def parse_precursor_ion(record):
-    """Read common [M +/- adduct]z+/- notation without guessing silently."""
+    """Parse NIST M/Cat/An precursor notation and retain unsupported detail."""
     raw = str(record.get('precursor_type') or '').strip()
     suffix = re.search(r'(\d*)([+-])(?:[.+•]*)\s*$', raw)
     mode_text = str(record.get('ion_mode') or '').strip().lower()
@@ -2439,10 +2445,22 @@ def parse_precursor_ion(record):
         sign = metadata_sign if metadata_sign is not None else 1
         charge = sign
         mode_source = 'ion_mode' if metadata_sign is not None else 'default_positive_assumption'
-    body_match = re.search(r'\[\s*M([^\]]*)\]', raw, flags=re.IGNORECASE)
-    body = body_match.group(1).replace(' ', '') if body_match else ''
+    body_match = re.search(
+        r'\[\s*(\d*)\s*(M|CAT|AN)([^\]]*)\]', raw, flags=re.IGNORECASE,
+    )
+    base_species = body_match.group(2).upper() if body_match else None
+    molecule_multiplier = (
+        int(body_match.group(1) or 1)
+        if body_match and base_species == 'M' else 1
+    )
+    body = body_match.group(3).replace(' ', '') if body_match else ''
     delta = Counter()
-    parsed = True
+    isotope_offset = 0
+    parsed = not raw or body_match is not None
+    if body_match and (
+            molecule_multiplier < 1
+            or (base_species != 'M' and bool(body_match.group(1)))):
+        parsed = False
     if body:
         terms = list(re.finditer(r'([+-])([^+-]+)', body))
         if not terms or ''.join(m.group(0) for m in terms) != body:
@@ -2450,8 +2468,12 @@ def parse_precursor_ion(record):
         else:
             try:
                 for term in terms:
-                    parsed_term = parse_adduct_term(term.group(2))
                     direction = 1 if term.group(1) == '+' else -1
+                    isotope_match = re.fullmatch(r'(\d*)i', term.group(2))
+                    if isotope_match:
+                        isotope_offset += direction * int(isotope_match.group(1) or 1)
+                        continue
+                    parsed_term = parse_adduct_term(term.group(2))
                     for element, amount in parsed_term.items():
                         delta[element] += direction * amount
             except (ValueError, TypeError):
@@ -2467,6 +2489,9 @@ def parse_precursor_ion(record):
         'charge': int(charge),
         'adduct_delta': dict(delta),
         'adduct_parsed': bool(parsed),
+        'base_species': base_species,
+        'molecule_multiplier': molecule_multiplier,
+        'isotope_offset': int(isotope_offset),
         'ion_mode_text': record.get('ion_mode'),
         'ion_mode_consistent_with_charge': ion_mode_consistent,
         'mode_source': mode_source,
@@ -2481,28 +2506,38 @@ def product_ion_hypotheses(record):
     raw = (spec['raw_precursor_type'] or '').upper()
     states = []
 
+    # Unknown notation and isotope-selected precursors must not silently fall
+    # through to the generic [F+H]+/[F-H]- assumption. Isotope placement among
+    # fragment and neutral-loss atoms is not modeled by this annotator.
+    if not spec['adduct_parsed'] or spec['isotope_offset']:
+        return spec, states
+
     def add(label, atom_delta, charge, origin, priority):
         atom_delta = Counter({k: int(v) for k, v in atom_delta.items() if int(v)})
         key = (tuple(sorted(atom_delta.items())), int(charge))
         if charge and not any((tuple(sorted(x['atom_delta'].items())), x['charge']) == key
                               for x in states):
+            if spec['molecule_multiplier'] > 1:
+                origin = 'monomer_product_after_multimer_dissociation; ' + origin
             states.append({
                 'ion_hypothesis': label,
                 'atom_delta': atom_delta,
                 'charge': int(charge),
                 'origin': origin,
                 'priority': int(priority),
+                'precursor_molecule_multiplier': int(spec['molecule_multiplier']),
             })
 
-    raw_body = re.search(r'\[\s*M([^\]]*)\]', raw, flags=re.IGNORECASE)
-    explicit_no_adduct = raw_body is not None and not raw_body.group(1).strip()
+    explicit_no_adduct = (
+        spec['base_species'] is not None
+        and not re.search(r'\[\s*\d*\s*(?:M|CAT|AN)([^\]]*)\]', raw, flags=re.I).group(1).strip()
+    )
     if mode == 'positive':
         if explicit_no_adduct:
-            # Preserve explicit [M]+ notation as a charge-retaining molecular
-            # ion; do not silently reinterpret it as a protonated molecule.
+            # Preserve explicit no-adduct M/Cat notation as a charge-retaining ion.
             add('[F] charge-retaining molecular ion', Counter(),
                 max(1, precursor_charge),
-                'explicit no-adduct molecular-ion notation', 0)
+                f'explicit no-adduct {spec["base_species"]} ion', 0)
         elif 'NH4' in raw:
             # Ammonium adducts commonly yield protonated product ions after NH3 loss.
             add('[F+H]+; NH4 adduct deammoniated', Counter({'H': 1}), 1,
@@ -2521,12 +2556,12 @@ def product_ion_hypotheses(record):
                 'precursor adduct retained', 0)
         else:
             add('[F+H]+ fallback', Counter({'H': 1}), 1,
-                'assumed protonation because precursor adduct is absent or unparsed', 2)
+                'assumed protonation because precursor type is absent', 2)
     else:
         if explicit_no_adduct:
             add('[F] charge-retaining molecular ion', Counter(),
                 min(-1, precursor_charge),
-                'explicit no-adduct molecular-ion notation', 0)
+                f'explicit no-adduct {spec["base_species"]} ion', 0)
         elif delta == Counter({'H': -1}):
             add('[F-H]-', Counter({'H': -1}), -1,
                 'deprotonated product ion', 0)
@@ -2541,7 +2576,7 @@ def product_ion_hypotheses(record):
                 'precursor adduct retained', 0)
         else:
             add('[F-H]- fallback', Counter({'H': -1}), -1,
-                'assumed deprotonation because precursor adduct is absent or unparsed', 2)
+                'assumed deprotonation because precursor type is absent', 2)
     return spec, states
 
 
@@ -2550,10 +2585,29 @@ def precursor_mass_check(record, parent_formula):
     observed = record.get('precursor_mz')
     if observed is None or not spec['adduct_parsed']:
         return {'status': 'unavailable', 'reason': 'missing precursor m/z or unparsed adduct'}
+    if spec['isotope_offset']:
+        return {
+            'status': 'unavailable',
+            'reason': 'selected precursor isotopologue is not modeled',
+            'isotope_offset': spec['isotope_offset'],
+        }
     try:
         observed = float(observed)
-        counts = parse_formula_counts(parent_formula)
-        for element, amount in spec['adduct_delta'].items():
+        multiplier = int(spec['molecule_multiplier'])
+        if multiplier < 1:
+            raise ValueError('precursor molecule multiplier must be positive')
+        counts = Counter({
+            element: amount * multiplier
+            for element, amount in parse_formula_counts(parent_formula).items()
+        })
+        mass_basis = 'parsed_precursor_type'
+        precursor_delta = Counter({
+            element: int(amount) for element, amount in spec['adduct_delta'].items()
+        })
+        if not spec['raw_precursor_type'] and not precursor_delta:
+            precursor_delta['H'] = 1 if spec['charge'] > 0 else -1
+            mass_basis = 'assumed_protonation_or_deprotonation_from_mode'
+        for element, amount in precursor_delta.items():
             counts[element] += int(amount)
         if any(value < 0 for value in counts.values()):
             raise ValueError('adduct subtraction makes a negative formula count')
@@ -2567,7 +2621,10 @@ def precursor_mass_check(record, parent_formula):
             'mass_error_da': error_da,
             'mass_error_ppm': error_ppm,
             'charge': spec['charge'],
-            'adduct_delta_formula': format_formula_counts(spec['adduct_delta']),
+            'molecule_multiplier': multiplier,
+            'base_species': spec['base_species'],
+            'adduct_delta_formula': format_formula_counts(precursor_delta),
+            'mass_basis': mass_basis,
         }
     except (TypeError, ValueError, ZeroDivisionError) as exc:
         return {'status': 'unavailable', 'reason': str(exc)}
@@ -3245,6 +3302,9 @@ def build_msms_mass_index(engine, record, settings):
     precursor, ion_states = product_ion_hypotheses(record)
     cache_key = (
         engine.inchi,
+        precursor['base_species'],
+        int(precursor['molecule_multiplier']),
+        int(precursor['isotope_offset']),
         tuple((state['ion_hypothesis'], tuple(sorted(state['atom_delta'].items())),
                state['charge'], state['origin']) for state in ion_states),
         bool(settings.get('hydrogen_transfer_hypotheses', True)),
@@ -3289,6 +3349,10 @@ def build_msms_mass_index(engine, record, settings):
                     theoretical_mz = ion_mass / abs(ion_state['charge'])
                     if theoretical_mz <= 0 or not math.isfinite(theoretical_mz):
                         continue
+                    is_parent_graph = (
+                        len(atom_indices) == engine.natoms
+                        and int(precursor['molecule_multiplier']) == 1
+                    )
                     entries.append({
                         'theoretical_mz': float(theoretical_mz),
                         'frag_hash': str(frag_hash),
@@ -3300,6 +3364,10 @@ def build_msms_mass_index(engine, record, settings):
                         'ion_charge': int(ion_state['charge']),
                         'ion_state_origin': ion_state['origin'],
                         'ion_state_priority': int(ion_state['priority']),
+                        'precursor_molecule_multiplier': int(
+                            precursor['molecule_multiplier']),
+                        'candidate_role': 'precursor' if is_parent_graph else 'fragment',
+                        'fragment_is_precursor_graph': is_parent_graph,
                         'atom_mask_decimal': str(int(fragment.frag)),
                         'atom_indices_upstream': [int(i) for i in atom_indices],
                         'fragment_smiles': node_smiles,
@@ -3338,6 +3406,99 @@ def build_msms_mass_index(engine, record, settings):
         except Exception:
             # One malformed node must not invalidate every other candidate.
             continue
+    if int(precursor['molecule_multiplier']) > 1:
+        multiplier = int(precursor['molecule_multiplier'])
+        root = next(
+            (fragment for fragment in engine.frag_to_entry.values()
+             if fragment.tree_depth == 0),
+            None,
+        )
+        if root is not None:
+            try:
+                aggregate_counts = Counter({
+                    element: amount * multiplier
+                    for element, amount in parse_formula_counts(root.form).items()
+                })
+                parent_counts = aggregate_counts.copy()
+                for element, amount in precursor['adduct_delta'].items():
+                    parent_counts[element] += int(amount)
+                if any(value < 0 for value in parent_counts.values()):
+                    raise ValueError('multimer adduct makes a negative formula count')
+                charge = int(precursor['charge'])
+                aggregate_formula = format_formula_counts(aggregate_counts)
+                ion_formula = format_formula_counts(parent_counts)
+                neutral_mass = formula_exact_mass(aggregate_counts)
+                theoretical_mz = (
+                    formula_exact_mass(parent_counts) - charge * ELECTRON_MASS
+                ) / abs(charge)
+                atom_indices, _ = engine.get_present_atoms(root.frag)
+                root_mask = int(root.frag)
+                rule_id = 'explicit_multimer_precursor_v1'
+                edits = [{
+                    'operation': 'aggregate_parent_formula',
+                    'molecule_multiplier': multiplier,
+                    'base_species': precursor['base_species'],
+                }]
+                entries.append({
+                    'theoretical_mz': float(theoretical_mz),
+                    'frag_hash': str(engine.wl_hash(root.frag)),
+                    'base_formula': root.form,
+                    'candidate_product_formula': aggregate_formula,
+                    'ion_formula': ion_formula,
+                    'neutral_fragment_mass': float(neutral_mass),
+                    'ion_hypothesis': precursor['raw_precursor_type'],
+                    'ion_charge': charge,
+                    'ion_state_origin': (
+                        'explicit_multimer_precursor; aggregate mass hypothesis '
+                        'with a single-monomer graph'
+                    ),
+                    'ion_state_priority': 0,
+                    'precursor_molecule_multiplier': multiplier,
+                    'candidate_role': 'precursor',
+                    'fragment_is_precursor_graph': False,
+                    'atom_mask_decimal': str(root_mask),
+                    'atom_indices_upstream': [int(i) for i in atom_indices],
+                    'fragment_smiles': engine.smiles,
+                    'candidate_product_smiles': None,
+                    'candidate_product_structure_status': (
+                        'multimer_aggregate_mass_only_graph_not_explicitly_modeled'
+                    ),
+                    'complementary_product_formula': None,
+                    'complementary_product_smiles': None,
+                    'complementary_product_structure_status': (
+                        'not_applicable_precursor_candidate'
+                    ),
+                    'formula_balance_status': 'not_applicable_precursor_candidate',
+                    'chemical_event_type': 'multimer_precursor_ion',
+                    'candidate_evidence_tier': 'explicit_multimer_precursor_hypothesis',
+                    'evidence_tier_priority': 0,
+                    'event_rule_id': rule_id,
+                    'event_id': _event_id(
+                        engine.inchi, rule_id, atom_indices, None, 0, edits,
+                    ),
+                    'charge_localization_status': 'not_applicable_precursor_candidate',
+                    'hydrogen_transfer': None,
+                    'graph_edits': edits,
+                    'internal_bond_indices': [
+                        int(b.GetIdx()) for b in engine.mol.GetBonds()
+                    ],
+                    'boundary_bond_indices': [],
+                    'boundary_bond_count': 0,
+                    'tree_depth': 0,
+                    'upstream_max_broken': 0,
+                    'weighted_cut_score': 0.0,
+                    'parent_hashes': [],
+                    'parent_atom_removed_indices': [],
+                    'formal_charge_in_fragment': int(sum(
+                        engine.mol.GetAtomWithIdx(int(i)).GetFormalCharge()
+                        for i in atom_indices
+                    )),
+                    'hydrogen_shift': 0,
+                    'isotope_shift': 0,
+                    'is_verified_fragment_structure': False,
+                })
+            except (KeyError, TypeError, ValueError, ZeroDivisionError):
+                pass
     entries.sort(key=lambda x: x['theoretical_mz'])
     _MSMS_INDEX_CACHE[cache_key] = entries
     while len(_MSMS_INDEX_CACHE) > 2:
@@ -3550,6 +3711,15 @@ def enumerate_job(job):
     try:
         with time_budget(timeout):
             parsed = Chem.MolFromSmiles(canonical)
+            isotope_labels = sorted({
+                (atom.GetSymbol(), int(atom.GetIsotope()))
+                for atom in parsed.GetAtoms() if atom.GetIsotope()
+            })
+            if isotope_labels:
+                raise ValueError(
+                    'Explicitly isotope-labelled structures are unsupported by '
+                    f'the monoisotopic fragment mass model: {isotope_labels}'
+                )
             unknown = sorted({a.GetSymbol() for a in parsed.GetAtoms()} - set(VALID_ELEMENTS))
             if unknown:
                 raise ValueError(f'Elements unsupported by upstream: {unknown}')
@@ -3600,7 +3770,6 @@ def restore_engine(db_path, key, settings):
 
 
 def domain_assessment(record, settings=None):
-    ionization = str(record.get('ionization') or '').strip().upper()
     spec = parse_precursor_ion(record)
     settings = settings or {}
     return {
@@ -3608,11 +3777,15 @@ def domain_assessment(record, settings=None):
         'ionization': record.get('ionization'),
         'spectrum_type': record.get('spectrum_type'),
         'spectrum_type_status': spectrum_type_status(record),
+        'precursor_type_status': precursor_type_status(record),
         'ion_mode': spec['mode'],
         'ion_mode_consistent_with_charge': spec['ion_mode_consistent_with_charge'],
         'ion_mode_source': spec['mode_source'],
         'precursor_type': spec['raw_precursor_type'],
         'precursor_adduct_parsed': spec['adduct_parsed'],
+        'precursor_base_species': spec['base_species'],
+        'precursor_molecule_multiplier': spec['molecule_multiplier'],
+        'precursor_isotope_offset': spec['isotope_offset'],
         'upstream_algorithm_origin': 'ICICLE FragmentEngine / MAGMa-style atom-removal topology enumeration',
         'upstream_paper_domain': 'EI mass spectra',
         'current_input_domain': 'MS/MS; custom ion/adduct and exact-mass adapter',
@@ -3627,6 +3800,24 @@ def domain_assessment(record, settings=None):
     }
 
 
+def precursor_type_status(record):
+    """Distinguish supported, missing, and unsafe-to-interpret precursor types."""
+    spec = parse_precursor_ion(record)
+    if not spec['raw_precursor_type']:
+        return (
+            'inferred_from_ion_mode'
+            if spec['mode_source'] == 'ion_mode'
+            else 'default_positive_assumption'
+        )
+    if not spec['adduct_parsed']:
+        return 'unsupported_precursor_type'
+    if spec['isotope_offset']:
+        return 'unsupported_precursor_isotope_variant'
+    if spec['molecule_multiplier'] > 1:
+        return 'supported_multimer_monomer_products_only'
+    return 'supported_precursor_type'
+
+
 def spectrum_type_status(record):
     """Classify explicit spectrum types before applying the MS/MS annotator."""
     raw = str(record.get('spectrum_type') or '').strip()
@@ -3638,14 +3829,9 @@ def spectrum_type_status(record):
     return 'unsupported_non_msms'
 
 
-def unsupported_spectrum_result(record, engine, graph, settings, line_number,
-                                peak_annotations, selected, domain):
-    """Return explicit per-peak statuses when MS/MS type is unsupported or missing."""
-    result_status = (
-        'missing_spectrum_type'
-        if domain['spectrum_type_status'] == 'missing_spectrum_type'
-        else 'unsupported_spectrum_type'
-    )
+def unsupported_input_result(record, engine, graph, settings, line_number,
+                             peak_annotations, selected, domain, result_status):
+    """Return explicit per-peak statuses when the input domain is unsupported."""
     for peak in peak_annotations:
         peak['status'] = result_status
         peak['annotation_search_status'] = f'not_run_{result_status}'
@@ -3654,7 +3840,7 @@ def unsupported_spectrum_result(record, engine, graph, settings, line_number,
     original.pop('_adapter_peak_mz_raw', None)
     selected_count = len(selected)
     return {
-        'schema': 'icicle_msms_fragment_hypothesis_annotation_v6',
+        'schema': 'icicle_msms_fragment_hypothesis_annotation_v7',
         'input_line_number': line_number,
         'spectrum_index': record.get('spectrum_index'),
         'molecule_key': graph['molecule_key'],
@@ -3672,7 +3858,7 @@ def unsupported_spectrum_result(record, engine, graph, settings, line_number,
         'source_smiles_atom_mapping_available': False,
         'source_smiles_atom_mapping_status': f'not_run_{result_status}',
         'source_smiles_atom_mapping_method': None,
-        'source_atom_index_note': 'No fragment matching was run because MS/MS spectrum type was not confirmed.',
+        'source_atom_index_note': f'No fragment matching was run: {result_status}.',
         'run_parameters': settings,
         'original_record': original,
         'peak_annotations': peak_annotations,
@@ -3804,9 +3990,20 @@ def analyze_record(record, engine, graph, settings, line_number):
     peak_annotations, array, selected, selected_local = prepare_peaks(record, settings['max_peaks'])
     domain = domain_assessment(record, settings)
     if domain['spectrum_type_status'] != 'supported_msms':
-        return unsupported_spectrum_result(
+        result_status = (
+            'missing_spectrum_type'
+            if domain['spectrum_type_status'] == 'missing_spectrum_type'
+            else 'unsupported_spectrum_type'
+        )
+        return unsupported_input_result(
             record, engine, graph, settings, line_number,
-            peak_annotations, selected, domain,
+            peak_annotations, selected, domain, result_status,
+        )
+    if domain['precursor_type_status'] in {
+            'unsupported_precursor_type', 'unsupported_precursor_isotope_variant'}:
+        return unsupported_input_result(
+            record, engine, graph, settings, line_number,
+            peak_annotations, selected, domain, domain['precursor_type_status'],
         )
     original = dict(record)
     original.pop('_adapter_peak_mz_raw', None)
@@ -3837,6 +4034,11 @@ def analyze_record(record, engine, graph, settings, line_number):
             error_ppm = error_da / theoretical * 1e6
             strict_ppm_match = abs(error_ppm) <= ppm_tolerance
             candidate = dict(mass_entry)
+            is_parent_graph = bool(candidate.get(
+                'fragment_is_precursor_graph',
+                len(candidate['atom_indices_upstream']) == engine.natoms
+                and int(precursor_spec['molecule_multiplier']) == 1,
+            ))
             candidate.update({
                 'mass_error_da': error_da,
                 'mass_error_ppm': error_ppm,
@@ -3852,11 +4054,9 @@ def analyze_record(record, engine, graph, settings, line_number):
                 'mass_match_basis': (
                     'strict_ppm' if strict_ppm_match
                     else 'preserved_raw_mz_rounding_expansion'),
-                'fragment_is_precursor_graph': (
-                    len(candidate['atom_indices_upstream']) == engine.natoms),
-                'candidate_role': (
-                    'precursor' if len(candidate['atom_indices_upstream']) == engine.natoms
-                    else 'fragment'
+                'fragment_is_precursor_graph': is_parent_graph,
+                'candidate_role': candidate.get(
+                    'candidate_role', 'precursor' if is_parent_graph else 'fragment',
                 ),
                 'is_verified_fragment_structure': False,
                 'top_level_indices_scope': 'representative_occurrence_only',
@@ -4042,7 +4242,7 @@ def analyze_record(record, engine, graph, settings, line_number):
     )
     chemical_event_counts = Counter(item['chemical_event_type'] for item in mass_index)
     return {
-        'schema': 'icicle_msms_fragment_hypothesis_annotation_v6',
+        'schema': 'icicle_msms_fragment_hypothesis_annotation_v7',
         'input_line_number': line_number, 'spectrum_index': record.get('spectrum_index'),
         'molecule_key': graph['molecule_key'], 'status': 'ok',
         'domain': domain,
@@ -4123,7 +4323,11 @@ def annotation_job(job):
             result = analyze_record(record, engine, graph, settings, line)
             storage_status = (
                 'unsupported'
-                if result['status'] in ('unsupported_spectrum_type', 'missing_spectrum_type')
+                if result['status'] in (
+                    'unsupported_spectrum_type', 'missing_spectrum_type',
+                    'unsupported_precursor_type',
+                    'unsupported_precursor_isotope_variant',
+                )
                 else 'ok'
             )
             return line, storage_status, pack(result), None, time.monotonic() - started
@@ -4852,7 +5056,9 @@ def export_split_annotation(db, args):
                         if result.get('status') == 'ok':
                             annotated_count += 1
                         elif result.get('status') in (
-                                'unsupported_spectrum_type', 'missing_spectrum_type'):
+                                'unsupported_spectrum_type', 'missing_spectrum_type',
+                                'unsupported_precursor_type',
+                                'unsupported_precursor_isotope_variant'):
                             unsupported_count += 1
                         else:
                             error_count += 1
@@ -4955,7 +5161,7 @@ def self_test():
             ],
         }
         result = analyze_record(raw, engine, graph, settings, 1)
-        assert result['schema'] == 'icicle_msms_fragment_hypothesis_annotation_v6'
+        assert result['schema'] == 'icicle_msms_fragment_hypothesis_annotation_v7'
         assert result['coverage']['n_selected_peaks'] == 3
         assert result['peak_annotations'][0]['status'] == 'precursor_match_only'
         assert result['peak_annotations'][0]['candidates'][0]['fragment_is_precursor_graph']
@@ -4966,6 +5172,26 @@ def self_test():
         assert result['peak_annotations'][2]['status'] == 'unmatched_within_search_budget'
         assert result['precursor_mass_check']['status'] == 'mass_consistent'
         assert result['original_record'] == raw
+        if smiles == 'C':
+            dimer_counts = Counter(formula_counts)
+            for element in list(dimer_counts):
+                dimer_counts[element] *= 2
+            dimer_counts['H'] += 1
+            dimer_mz = formula_exact_mass(dimer_counts) - ELECTRON_MASS
+            dimer_record = dict(
+                raw,
+                precursor_type='[2M+H]+',
+                precursor_mz=dimer_mz,
+                peaks=[[dimer_mz, 100.0]],
+            )
+            dimer_annotation = analyze_record(
+                dimer_record, engine, graph, settings, 2,
+            )
+            dimer_candidate = dimer_annotation['peak_annotations'][0]['candidates'][0]
+            assert dimer_annotation['precursor_mass_check']['status'] == 'mass_consistent'
+            assert dimer_candidate['chemical_event_type'] == 'multimer_precursor_ion'
+            assert dimer_candidate['candidate_role'] == 'precursor'
+            assert not dimer_candidate['fragment_is_precursor_graph']
         unsupported = analyze_record(
             dict(raw, spectrum_type='MS1'), engine, graph, settings, 2,
         )
@@ -4978,6 +5204,16 @@ def self_test():
         )
         assert missing_type['status'] == 'missing_spectrum_type'
         assert all(not peak['candidates'] for peak in missing_type['peak_annotations'])
+        unparsed_precursor = analyze_record(
+            dict(raw, precursor_type='[M+H+2x]+'), engine, graph, settings, 4,
+        )
+        assert unparsed_precursor['status'] == 'unsupported_precursor_type'
+        assert all(not peak['candidates'] for peak in unparsed_precursor['peak_annotations'])
+        isotope_precursor = analyze_record(
+            dict(raw, precursor_type='[M+H+2i]+'), engine, graph, settings, 5,
+        )
+        assert isotope_precursor['status'] == 'unsupported_precursor_isotope_variant'
+        assert all(not peak['candidates'] for peak in isotope_precursor['peak_annotations'])
         tested.append({'smiles': smiles, 'nodes': expected})
     pair_peaks, _, pair_selected, _ = prepare_peaks(
         {'peaks': [[45.0, 10], [46.0, 5]]}, max_peaks=64
@@ -4995,6 +5231,19 @@ def self_test():
     positive_short = parse_precursor_ion({'ion_mode': 'P'})
     assert negative_short['mode'] == 'negative' and negative_short['charge'] == -1
     assert positive_short['mode'] == 'positive' and positive_short['charge'] == 1
+    inferred_positive = precursor_mass_check({
+        'ion_mode': 'P', 'precursor_mz': (
+            formula_exact_mass(Counter({'C': 2, 'H': 5})) - ELECTRON_MASS
+        ),
+    }, 'C2H4')
+    assert inferred_positive['status'] == 'mass_consistent'
+    assert inferred_positive['mass_basis'] == 'assumed_protonation_or_deprotonation_from_mode'
+    inferred_negative = precursor_mass_check({
+        'ion_mode': 'N', 'precursor_mz': (
+            formula_exact_mass(Counter({'C': 2, 'H': 3})) + ELECTRON_MASS
+        ),
+    }, 'C2H4')
+    assert inferred_negative['status'] == 'mass_consistent'
     conflict = parse_precursor_ion({'precursor_type': '[M+H]+', 'ion_mode': 'N'})
     assert conflict['mode'] == 'positive' and not conflict['ion_mode_consistent_with_charge']
     sodium, na_states = product_ion_hypotheses({
@@ -5009,6 +5258,45 @@ def self_test():
     radical, radical_states = product_ion_hypotheses({
         'precursor_type': '[M]+', 'ion_mode': 'positive'})
     assert radical_states[0]['atom_delta'] == Counter()
+    for element in ('V', 'Cu', 'Ag', 'Sn', 'Pt', 'Au'):
+        assert element in element_to_ind and ELEMENT_TO_MASS[element] > 0
+    isotope_key, isotope_smiles = canonicalize('[2H]O')
+    _, isotope_status, _, isotope_error, _ = enumerate_job(
+        (isotope_key, isotope_smiles, settings, 0, False),
+    )
+    assert isotope_status == 'error' and 'isotope-labelled structures are unsupported' in isotope_error
+    cat, cat_states = product_ion_hypotheses({'precursor_type': '[Cat]+'})
+    assert cat['adduct_parsed'] and cat['base_species'] == 'CAT'
+    assert cat_states[0]['atom_delta'] == Counter() and cat_states[0]['charge'] == 1
+    anion, anion_states = product_ion_hypotheses({'precursor_type': '[An]-'})
+    assert anion['adduct_parsed'] and anion['base_species'] == 'AN'
+    assert anion_states[0]['atom_delta'] == Counter() and anion_states[0]['charge'] == -1
+    dimer, dimer_states = product_ion_hypotheses({'precursor_type': '[2M+H]+'})
+    assert dimer['adduct_parsed'] and dimer['molecule_multiplier'] == 2
+    assert precursor_type_status({'precursor_type': '[2M+H]+'}) == (
+        'supported_multimer_monomer_products_only'
+    )
+    assert dimer_states[0]['atom_delta'] == Counter({'H': 1})
+    assert 'monomer_product_after_multimer_dissociation' in dimer_states[0]['origin']
+    dimer_mass_record = {
+        'precursor_type': '[2M+H]+', 'precursor_mz': (
+            formula_exact_mass(Counter({'C': 4, 'H': 9})) - ELECTRON_MASS
+        ),
+    }
+    assert precursor_mass_check(dimer_mass_record, 'C2H4')['status'] == 'mass_consistent'
+    isotopologue, isotope_states = product_ion_hypotheses({
+        'precursor_type': '[M+H+2i]+', 'ion_mode': 'P'})
+    assert isotopologue['adduct_parsed'] and isotopologue['isotope_offset'] == 2
+    assert not isotope_states
+    assert precursor_type_status({'precursor_type': '[M+H+2i]+'}) == (
+        'unsupported_precursor_isotope_variant'
+    )
+    unparsed, unparsed_states = product_ion_hypotheses({
+        'precursor_type': '[M+H+2x]+'})
+    assert not unparsed['adduct_parsed'] and not unparsed_states
+    assert precursor_type_status({'precursor_type': '[M+H+2x]+'}) == (
+        'unsupported_precursor_type'
+    )
     assert peak_rounding_tolerance('45.96', 0.05) == 0.005
     assert peak_rounding_tolerance('45.9600', 0.05) == 0.00005
     assert peak_rounding_tolerance('1467.0', 0.05) == 0.05
@@ -5191,7 +5479,7 @@ def self_test():
         for candidate in mclafferty_annotation['peak_annotations'][0]['candidates']
     )
     roundtrip_annotation = unpack(pack(mclafferty_annotation))
-    assert roundtrip_annotation['schema'] == 'icicle_msms_fragment_hypothesis_annotation_v6'
+    assert roundtrip_annotation['schema'] == 'icicle_msms_fragment_hypothesis_annotation_v7'
     assert any(
         candidate.get('formula_balance_status') == 'balanced_across_cleavage_products'
         for candidate in roundtrip_annotation['peak_annotations'][0]['candidates']
@@ -5245,8 +5533,8 @@ def parse_args():
         description='ICICLE/MAGMa fragment enumeration with adduct-aware and rule-derived MS/MS peak hypotheses.',
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
         epilog=('Rule-derived local hydrogen-transfer and positive-mode McLafferty '
-                'hypotheses are disabled by default; enable either flag to use them. '
-                'Matches remain hypotheses, '
+                'hypotheses are enabled by default; use the corresponding --no-* '
+                'option to disable them. Matches remain hypotheses, '
                 'not verified product-ion structures.'))
     parser.add_argument('--input-format', choices=['splits', 'flat'], default=None,
                         help='默认直接读取 train/validation split；flat 保留旧的 SMILES 列表 + JSONL 输入')
