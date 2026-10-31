@@ -29,7 +29,7 @@ except ImportError as exc:
 
 UPSTREAM_COMMIT = '4739f2b7462f575ffcab4b564b6c27629de9a1ae'
 UPSTREAM_URL = 'https://github.com/coleygroup/icicle/tree/'+UPSTREAM_COMMIT
-ADAPTER_VERSION = '2.7.1-msms-chemical-event-opt-in'
+ADAPTER_VERSION = '2.7.2-msms-chemical-events-default-on'
 UPSTREAM_SHA256 = {'src/icicle/data/fragmentation_engine.py': '9a443dc67df2a0d94bf1b40b1b8407b6e005518bc96154c8811b63df9075a707', 'src/icicle/data/isotope_distribution.py': 'c3c17c0440dc25b20c8327fecd41e9ffb6e2ef4c625bd7888e70a862a46e163d', 'src/icicle/utils/chem/constants.py': '580f8499c5ab9c8678bac4c1bd175f7edfa7a305598a2c0c8279ffe624d9c7ce', 'src/icicle/utils/chem/formula_utils.py': 'fb0b76835af99e07cdb241a5d02aa6809c137ff959eb206e769a70ba5ca4fb1e', 'src/icicle/utils/chem/isotopes.py': '52698ff3eca92a88619e8fbf6f0117ce24c75bd0787a9206a4b841aad1b5d78b', 'src/icicle/utils/chem/mass_spec_utils.py': '025a0519c320032c6caf401f9781b9304d8136d0550582d996a2d07a17488f50', 'examples/scripts/data_processing/label_ground_truth_dags.py': '094ec59f0410615289785b227871f42bafbfd027163bdcd1eb83d765b86339f9', 'LICENSE': '8e08db4f57214a342c64980e018837d901b6a5dbcb058c3b869748b824bc11c3'}
 
 # ===== UPSTREAM CONSTANTS (unchanged definitions) =====
@@ -3065,7 +3065,7 @@ def fragment_chemical_events(engine, fragment, settings, ion_mode):
         fragment_formula_signature(engine, complement_indices),
     ))) if complement_indices else Counter()
 
-    if settings.get('hydrogen_transfer_hypotheses', False):
+    if settings.get('hydrogen_transfer_hypotheses', True):
         transfer_directions = (
             (outside_atom, inside_atom, 1, 'complement_to_ion'),
             (inside_atom, outside_atom, -1, 'ion_to_complement'),
@@ -3131,7 +3131,7 @@ def fragment_chemical_events(engine, fragment, settings, ion_mode):
                 'formula_balance_status': 'balanced_across_cleavage_products',
             })
 
-    if settings.get('mclafferty_rearrangement', False) and ion_mode == 'positive':
+    if settings.get('mclafferty_rearrangement', True) and ion_mode == 'positive':
         for carbonyl_carbon in atom_indices:
             carbonyl_atom = engine.mol.GetAtomWithIdx(carbonyl_carbon)
             if carbonyl_atom.GetSymbol() != 'C':
@@ -3247,8 +3247,8 @@ def build_msms_mass_index(engine, record, settings):
         engine.inchi,
         tuple((state['ion_hypothesis'], tuple(sorted(state['atom_delta'].items())),
                state['charge'], state['origin']) for state in ion_states),
-        bool(settings.get('hydrogen_transfer_hypotheses', False)),
-        bool(settings.get('mclafferty_rearrangement', False)),
+        bool(settings.get('hydrogen_transfer_hypotheses', True)),
+        bool(settings.get('mclafferty_rearrangement', True)),
     )
     if cache_key in _MSMS_INDEX_CACHE:
         _MSMS_INDEX_CACHE.move_to_end(cache_key)
@@ -3619,9 +3619,9 @@ def domain_assessment(record, settings=None):
         'annotation_kind': 'topology_and_rule_constrained_mass_match_hypothesis',
         'is_verified_structure_label': False,
         'hydrogen_transfer_hypotheses_enabled': bool(
-            settings.get('hydrogen_transfer_hypotheses', False)),
+            settings.get('hydrogen_transfer_hypotheses', True)),
         'mclafferty_rearrangement_enabled': bool(
-            settings.get('mclafferty_rearrangement', False)),
+            settings.get('mclafferty_rearrangement', True)),
         'isotope_variants_used': False,
         'notice': ANNOTATION_NOTICE,
     }
@@ -3711,9 +3711,9 @@ def unsupported_spectrum_result(record, engine, graph, settings, line_number,
             'max_broken_bonds_parameter': settings['max_broken_bonds'],
             'upstream_max_broken_is_weighted_expansion_budget': True,
             'hydrogen_transfer_hypotheses_enabled': bool(
-                settings.get('hydrogen_transfer_hypotheses', False)),
+                settings.get('hydrogen_transfer_hypotheses', True)),
             'mclafferty_rearrangement_enabled': bool(
-                settings.get('mclafferty_rearrangement', False)),
+                settings.get('mclafferty_rearrangement', True)),
             'chemical_event_candidate_counts': {},
             'isotope_expansion': False,
             'enumerated_candidate_nodes': len(engine.frag_to_entry),
@@ -4102,9 +4102,9 @@ def analyze_record(record, engine, graph, settings, line_number):
             'max_broken_bonds_parameter': settings['max_broken_bonds'],
             'upstream_max_broken_is_weighted_expansion_budget': True,
             'hydrogen_transfer_hypotheses_enabled': bool(
-                settings.get('hydrogen_transfer_hypotheses', False)),
+                settings.get('hydrogen_transfer_hypotheses', True)),
             'mclafferty_rearrangement_enabled': bool(
-                settings.get('mclafferty_rearrangement', False)),
+                settings.get('mclafferty_rearrangement', True)),
             'chemical_event_candidate_counts': dict(chemical_event_counts),
             'candidate_rank_uses_evidence_tier_after_mass_error': True,
             'isotope_expansion': False,
@@ -5259,10 +5259,10 @@ def parse_args():
     parser.add_argument('--max-occurrences', type=int, default=200,
                         help='Maximum parent locations exported for each WL-deduplicated fragment')
     parser.add_argument('--hydrogen-transfer-hypotheses',
-                        action=argparse.BooleanOptionalAction, default=False,
+                        action=argparse.BooleanOptionalAction, default=True,
                         help='Enumerate valence-checked one-H transfers across a single cut bond')
     parser.add_argument('--mclafferty-rearrangement',
-                        action=argparse.BooleanOptionalAction, default=False,
+                        action=argparse.BooleanOptionalAction, default=True,
                         help='Enumerate positive-mode carbonyl gamma-H McLafferty candidates')
     parser.add_argument('--include-fragment-smiles', action='store_true',
                         help='Also export subgraph SMILES; atom/bond indices are always exported')

@@ -58,24 +58,21 @@
 
 ## 参数与运行
 
-化学事件扩展默认关闭；不带以下开关运行时只生成直接拓扑候选。两个开关可以独立组合：
+局部氢转移和正离子 McLafferty 重排默认都启用。两个开关相互独立，也可以分别关闭。下面第一条仅查看配置；其余选项应添加到正式运行命令中：
 
 ```powershell
-# 启用局部氢转移和 McLafferty 重排
+# 查看默认配置，不开始处理数据
 conda run -n pytorch python data_processing/annotate_icicle_msms.py `
-  --hydrogen-transfer-hypotheses `
-  --mclafferty-rearrangement
+  --describe
 
-# 只启用局部氢转移
-conda run -n pytorch python data_processing/annotate_icicle_msms.py `
-  --hydrogen-transfer-hypotheses
+# 关闭局部氢转移，保留 McLafferty 重排
+--no-hydrogen-transfer-hypotheses
 
-# 只启用 McLafferty 重排
-conda run -n pytorch python data_processing/annotate_icicle_msms.py `
-  --mclafferty-rearrangement
+# 关闭 McLafferty 重排，保留局部氢转移
+--no-mclafferty-rearrangement
 ```
 
-也可以显式使用 `--no-hydrogen-transfer-hypotheses` 或 `--no-mclafferty-rearrangement` 关闭对应规则；默认不启用，因此通常省略即可。
+如果要关闭两者，同时传入 `--no-hydrogen-transfer-hypotheses --no-mclafferty-rearrangement`。也可以显式写正向开关 `--hydrogen-transfer-hypotheses --mclafferty-rearrangement`。
 
 常规运行参数、数据 split、输出目录和限量调试选项见脚本 `--help`。运行前应确认输入谱图为 MS/MS，母体结构与前体离子信息相符，并为 train、validation、test 使用按母体或骨架隔离的 split。
 
