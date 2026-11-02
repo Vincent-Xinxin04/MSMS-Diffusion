@@ -482,8 +482,11 @@ def run_epoch(
     summary = torch.tensor(values, dtype=torch.float64, device=device)
     if distributed:
         dist.all_reduce(summary, op=dist.ReduceOp.SUM)
-    denominator = max(float(summary[-1].item()), 1.0)
-    return {key: float(summary[index].item()) / denominator for index, key in enumerate(keys)}
+    total_samples = float(summary[-1].item())
+    denominator = max(total_samples, 1.0)
+    result = {key: float(summary[index].item()) / denominator for index, key in enumerate(keys)}
+    result["n_samples"] = total_samples
+    return result
 
 
 def _init_distributed(device_name: str) -> tuple[torch.device, int, int, bool]:
@@ -543,6 +546,9 @@ def main():
     parser.add_argument("--test-annotations", type=str, default=None)
     parser.add_argument("--pretrained-encoder", type=str, default=None)
     parser.add_argument("--seed", type=int, default=None, help="覆盖配置随机种子，便于重复消融")
+    parser.add_argument("--epochs", type=int, default=None, help="覆盖训练轮数，便于小规模试跑")
+    parser.add_argument("--batch-size", type=int, default=None, help="覆盖每张 GPU 的 batch size")
+    parser.add_argument("--outdir", type=str, default=None, help="覆盖训练输出根目录")
     parser.add_argument(
         "--ablation",
         choices=ABLATION_MODES,
@@ -561,6 +567,16 @@ def main():
         cfg.model.ablation = args.ablation
     if args.seed is not None:
         cfg.general.seed = args.seed
+    if args.epochs is not None:
+        if args.epochs < 1:
+            parser.error("--epochs 必须大于 0")
+        cfg.train.num_epochs = args.epochs
+    if args.batch_size is not None:
+        if args.batch_size < 1:
+            parser.error("--batch-size 必须大于 0")
+        cfg.train.batch_size = args.batch_size
+    if args.outdir is not None:
+        cfg.general.outdir = args.outdir
 
     if args.data_path:
         cfg.dataset.data_path = args.data_path

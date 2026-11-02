@@ -17,6 +17,81 @@ from src.datasets.abstract_dataset import AbstractDataset
 from src.analysis.rdkit_functions import mol_to_graph, smiles_to_mol
 
 
+def _iter_json_object(path: Path):
+    """Stream a top-level JSON object as key/value pairs without loading it whole."""
+    decoder = json.JSONDecoder()
+    chunk_size = 1024 * 1024
+    with path.open("r", encoding="utf-8", newline="") as source:
+        buffer = source.read(chunk_size)
+        position = 0
+        eof = False
+
+        def refill():
+            nonlocal buffer, position, eof
+            remainder = buffer[position:]
+            chunk = source.read(chunk_size)
+            buffer = remainder + chunk
+            position = 0
+            eof = not bool(chunk)
+
+        def skip_space():
+            nonlocal position
+            while True:
+                while position < len(buffer) and buffer[position].isspace():
+                    position += 1
+                if position < len(buffer) or eof:
+                    return
+                refill()
+
+        def decode_value():
+            nonlocal position
+            while True:
+                try:
+                    value, position = decoder.raw_decode(buffer, position)
+                    return value
+                except json.JSONDecodeError:
+                    if eof:
+                        raise
+                    refill()
+
+        skip_space()
+        if position >= len(buffer) or buffer[position] != "{":
+            raise ValueError(f"分组注释 JSON 顶层必须是对象: {path}")
+        position += 1
+        first = True
+        while True:
+            skip_space()
+            if position >= len(buffer):
+                raise ValueError(f"分组注释 JSON 对象没有闭合: {path}")
+            if buffer[position] == "}":
+                position += 1
+                skip_space()
+                if position < len(buffer):
+                    raise ValueError(f"分组注释 JSON 结束符后存在多余内容: {path}")
+                return
+            if not first:
+                if buffer[position] != ",":
+                    raise ValueError(f"分组注释 JSON 分子键之间缺少逗号: {path}")
+                position += 1
+                skip_space()
+            key = decode_value()
+            if not isinstance(key, str):
+                raise ValueError(f"分组注释 JSON 的分子键必须是字符串: {path}")
+            skip_space()
+            if position >= len(buffer) or buffer[position] != ":":
+                raise ValueError(f"分组注释 JSON 的分子键后缺少冒号: {key}")
+            position += 1
+            skip_space()
+            molecule = decode_value()
+            if not isinstance(molecule, dict):
+                raise ValueError(f"分组注释 JSON 的分子值必须是对象: {key}")
+            yield key, molecule
+            first = False
+            if position > chunk_size:
+                buffer = buffer[position:]
+                position = 0
+
+
 class FEGDiffDataset(AbstractDataset):
     """加载兼容旧版稠密标签 pickle/JSON 的样本。
 
@@ -59,7 +134,7 @@ class FEGDiffDataset(AbstractDataset):
 
 
 class FEGDiffAnnotationDataset(IterableDataset):
-    """Stream V1 samples from annotate_icicle_msms JSONL output.
+    """Stream samples from grouped NIST20 JSON or JSONL annotation output.
 
     Successful annotation rows contain the parent SMILES and the candidate
     fragment masks. Candidate/mapping alternatives stay sparse until loss
@@ -125,6 +200,30 @@ class FEGDiffAnnotationDataset(IterableDataset):
         return self.annotation_path.open("r", encoding="utf-8")
 
     def _iter_records(self, shard: bool):
+        if self.annotation_path.suffix.lower() == ".json":
+            spectrum_index = 0
+            for inchikey, molecule in _iter_json_object(self.annotation_path):
+                for spectrum in molecule.get("spectra") or []:
+                    if not isinstance(spectrum, dict):
+                        continue
+                    row = spectrum.get("annotation")
+                    if not isinstance(row, dict) or row.get("status") != "ok":
+                        continue
+                    index = spectrum_index
+                    spectrum_index += 1
+                    if shard and index % self.world_size != self.rank:
+                        continue
+                    record = {
+                        key: value for key, value in spectrum.items()
+                        if key != "annotation"
+                    }
+                    record["smiles"] = record.get("smiles") or molecule.get("smiles")
+                    record["formula"] = record.get("formula") or molecule.get("formula")
+                    record["inchikey"] = record.get("inchikey") or molecule.get("inchikey") or inchikey
+                    record["sample_id"] = record.get("sample_id") or record.get("spectrum_index")
+                    yield {**row, "original_record": record}
+            return
+
         with self._open_annotations() as stream:
             for line_number, line in enumerate(stream):
                 if not line.strip():

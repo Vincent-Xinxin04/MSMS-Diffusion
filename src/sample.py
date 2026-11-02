@@ -33,7 +33,12 @@ from src.models.diffusion_model import ABLATION_MODES, FEGDiffModel
 from src.utils import get_device, load_checkpoint, load_config, set_seed
 
 
-def load_inference_samples(path: str, max_peaks: int = 64) -> list[dict]:
+def load_inference_samples(
+    path: str,
+    max_peaks: int = 64,
+    max_samples: int | None = None,
+    atom_types: list[str] | None = None,
+) -> list[dict]:
     """加载推理样本：每个样本含 raw m/z/intensity 的 "S" 与分子式。"""
     if path.endswith(".pkl"):
         with open(path, "rb") as f:
@@ -48,30 +53,73 @@ def load_inference_samples(path: str, max_peaks: int = 64) -> list[dict]:
     else:
         raise ValueError("推理样本需为 .pkl、.json 或 .jsonl[.gz]")
 
+    def flatten_records(records):
+        if isinstance(records, dict):
+            if "S" in records or "peaks" in records:
+                molecules = [(None, records)]
+            elif "spectra" in records:
+                molecules = [(None, records)]
+            else:
+                molecules = list(records.items())
+        else:
+            molecules = [(None, record) for record in records]
+
+        flattened = []
+        for molecule_key, molecule in molecules:
+            if not isinstance(molecule, dict):
+                continue
+            spectra = molecule.get("spectra")
+            if isinstance(spectra, list):
+                for spectrum in spectra:
+                    if not isinstance(spectrum, dict):
+                        continue
+                    record = {
+                        key: value for key, value in spectrum.items()
+                        if key != "annotation"
+                    }
+                    record["formula"] = record.get("formula") or molecule.get("formula")
+                    record["smiles"] = record.get("smiles") or molecule.get("smiles")
+                    record["inchikey"] = (
+                        record.get("inchikey") or molecule.get("inchikey") or molecule_key
+                    )
+                    flattened.append(record)
+            else:
+                flattened.append(molecule)
+        return flattened
+
+    if max_samples is not None and max_samples < 1:
+        raise ValueError("max_samples 必须大于 0")
+    samples = flatten_records(samples)
+
+    supported_atom_types = atom_types or DEFAULT_ATOM_TYPES
     prepared = []
     for sample in samples:
+        if formula_to_X(sample.get("formula"), supported_atom_types) is None:
+            continue
         if "S" in sample:
             prepared.append(sample)
-            continue
-        peaks = []
-        for peak in sample.get("peaks", []):
-            try:
-                if isinstance(peak, dict):
-                    mz, intensity = float(peak["mz"]), float(peak["intensity"])
-                else:
-                    mz, intensity = float(peak[0]), float(peak[1])
-                if mz > 0.0 and intensity >= 0.0:
-                    peaks.append((mz, intensity))
-            except (KeyError, IndexError, TypeError, ValueError, OverflowError):
-                continue
-        peaks.sort(key=lambda item: item[1], reverse=True)
-        peaks = peaks[:max_peaks]
-        maximum = max((intensity for _, intensity in peaks), default=0.0)
-        normalized = [
-            [mz, intensity / maximum if maximum > 0 else 0.0]
-            for mz, intensity in peaks
-        ]
-        prepared.append({**sample, "S": normalized})
+        else:
+            peaks = []
+            for peak in sample.get("peaks", []):
+                try:
+                    if isinstance(peak, dict):
+                        mz, intensity = float(peak["mz"]), float(peak["intensity"])
+                    else:
+                        mz, intensity = float(peak[0]), float(peak[1])
+                    if mz > 0.0 and intensity >= 0.0:
+                        peaks.append((mz, intensity))
+                except (KeyError, IndexError, TypeError, ValueError, OverflowError):
+                    continue
+            peaks.sort(key=lambda item: item[1], reverse=True)
+            peaks = peaks[:max_peaks]
+            maximum = max((intensity for _, intensity in peaks), default=0.0)
+            normalized = [
+                [mz, intensity / maximum if maximum > 0 else 0.0]
+                for mz, intensity in peaks
+            ]
+            prepared.append({**sample, "S": normalized})
+        if max_samples is not None and len(prepared) >= max_samples:
+            break
     return prepared
 
 
@@ -187,6 +235,10 @@ def main():
         "--samples-per-input", type=int, default=1,
         help="每条谱图独立生成的分子图数量，用于 Top-k 评估",
     )
+    parser.add_argument(
+        "--max-samples", type=int, default=None,
+        help="最多读取多少条输入谱图，便于在固定测试 split 上做小规模评估",
+    )
     parser.add_argument("--seed", type=int, default=None, help="覆盖配置随机种子")
     args = parser.parse_args()
 
@@ -201,7 +253,11 @@ def main():
     device = get_device(args.device or str(cfg.general.device))
 
     atom_types = list(cfg.dataset.atom_types)
-    samples = load_inference_samples(args.samples, int(cfg.dataset.max_peaks))
+    samples = load_inference_samples(
+        args.samples, int(cfg.dataset.max_peaks), args.max_samples, atom_types
+    )
+    if not samples:
+        raise ValueError("测试文件中没有分子式属于当前元素词表的有效谱图")
     batch, ref_smiles, formulas = collate_inference(samples, atom_types, device)
     batch, ref_smiles, formulas, input_indices = repeat_inference_batch(
         batch, ref_smiles, formulas, int(args.samples_per_input)

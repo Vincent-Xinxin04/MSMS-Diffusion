@@ -4,8 +4,8 @@ name: fegdif
 # 兼容预处理 pickle 数据集目录（含 train.pkl/val.pkl，可选 test.pkl）
 data_path: null
 
-# 直接读取 annotate_icicle_msms.py 输出的分 split JSONL，无需构建稠密标签文件。
-# 路径应分别指向 icicle_train/validation/test/annotations.jsonl.gz。
+# 直接读取 annotate_icicle_msms.py 输出的分子分组 JSON 或 JSONL，无需构建稠密标签文件。
+# split JSON 路径分别指向 train_annotation.json、validation_annotation.json 和 test_annotation.json。
 train_annotations: null
 val_annotations: null
 test_annotations: null

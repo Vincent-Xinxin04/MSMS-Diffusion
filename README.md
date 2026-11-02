@@ -372,42 +372,68 @@ $$
 | 无边界引导 | `no_boundary_guidance` | 只保留碎片内部证据 | 边界连接信息的独立贡献 |
 | 等权峰 | `uniform_peak_weights` | 将动态强度/不确定性峰权重改为有效峰均分 | 自适应峰权重是否优于均匀聚合 |
 
-启动例子（为每个模式分别运行；按实际数据路径补齐参数，并分别用 `--seed 42`、`--seed 123`、`--seed 2024` 重复）：
+### 服务器 NIST20 小规模消融
 
-```powershell
-conda run -n pytorch python -m src.train --ablation full --seed 42 --train-annotations "path\to\train_annotations.jsonl.gz" --val-annotations "path\to\validation_annotations.jsonl.gz" --test-annotations "path\to\test_annotations.jsonl.gz"
-conda run -n pytorch python -m src.train --ablation global_only --seed 42 --train-annotations "path\to\train_annotations.jsonl.gz" --val-annotations "path\to\validation_annotations.jsonl.gz" --test-annotations "path\to\test_annotations.jsonl.gz"
-conda run -n pytorch python -m src.train --ablation supervision_only --seed 42 --train-annotations "path\to\train_annotations.jsonl.gz" --val-annotations "path\to\validation_annotations.jsonl.gz" --test-annotations "path\to\test_annotations.jsonl.gz"
-conda run -n pytorch python -m src.train --ablation no_fragment_supervision --seed 42 --train-annotations "path\to\train_annotations.jsonl.gz" --val-annotations "path\to\validation_annotations.jsonl.gz" --test-annotations "path\to\test_annotations.jsonl.gz"
-conda run -n pytorch python -m src.train --ablation no_fragment_vector --seed 42 --train-annotations "path\to\train_annotations.jsonl.gz" --val-annotations "path\to\validation_annotations.jsonl.gz" --test-annotations "path\to\test_annotations.jsonl.gz"
-conda run -n pytorch python -m src.train --ablation no_internal_guidance --seed 42 --train-annotations "path\to\train_annotations.jsonl.gz" --val-annotations "path\to\validation_annotations.jsonl.gz" --test-annotations "path\to\test_annotations.jsonl.gz"
-conda run -n pytorch python -m src.train --ablation no_boundary_guidance --seed 42 --train-annotations "path\to\train_annotations.jsonl.gz" --val-annotations "path\to\validation_annotations.jsonl.gz" --test-annotations "path\to\test_annotations.jsonl.gz"
-conda run -n pytorch python -m src.train --ablation uniform_peak_weights --seed 42 --train-annotations "path\to\train_annotations.jsonl.gz" --val-annotations "path\to\validation_annotations.jsonl.gz" --test-annotations "path\to\test_annotations.jsonl.gz"
+先从已经按分子划分的 NIST20 train、validation、test 中各取最多 100 个分子、500 条谱图，用相同的 3 个 epoch 和 seed 42 跑八个模式。注释器会生成 `train_annotation.json`、`validation_annotation.json`、`test_annotation.json`；训练入口可直接流式读取这些分子分组 JSON。这个 pilot 用于检查端到端训练与初步筛选趋势，样本数和训练步数不足以作为论文结论。
+
+在服务器仓库根目录激活 `pytorch` 环境后，按实际目录设置数据路径。若只想用一部分 GPU，先设置 `CUDA_VISIBLE_DEVICES`；留空时下面的命令会自动使用当前所有可见 GPU。
+
+```bash
+conda activate pytorch
+cd /path/to/MSMS-Diffusion
+set -euo pipefail
+
+NIST20_SPLIT_DIR="/path/to/NIST20_json_split_seed42"
+NIST20_SDF="/path/to/hr_msms_nist.SDF"
+PILOT_TAG=$(date +%Y%m%d_%H%M%S)
+PILOT_ANNOTATION_DIR="outputs/nist20_pilot_${PILOT_TAG}_annotations"
+PILOT_RUN_DIR="outputs/nist20_pilot_${PILOT_TAG}_runs"
+
+python data_processing/annotate_icicle_msms.py \
+  --input-format splits \
+  --train-json "$NIST20_SPLIT_DIR/train.json" \
+  --validation-json "$NIST20_SPLIT_DIR/validation.json" \
+  --test-json "$NIST20_SPLIT_DIR/test.json" \
+  --sdf "$NIST20_SDF" \
+  --output "$PILOT_ANNOTATION_DIR" \
+  --limit-molecules 100 --limit-spectra 500 --max-peaks 64 --workers 8
+
+GPU_COUNT=$(python -c 'import os,torch; v=os.environ.get("CUDA_VISIBLE_DEVICES"); print(len([x for x in v.split(",") if x.strip()]) if v else torch.cuda.device_count())')
+if [ "$GPU_COUNT" -lt 1 ]; then echo "No visible CUDA GPU" >&2; exit 1; fi
+if [ "$GPU_COUNT" -gt 1 ]; then
+  TRAIN_LAUNCH=(torchrun --standalone --nproc_per_node="$GPU_COUNT" -m src.train)
+else
+  TRAIN_LAUNCH=(python -m src.train)
+fi
+
+MODES=(full global_only supervision_only no_fragment_supervision no_fragment_vector \
+       no_internal_guidance no_boundary_guidance uniform_peak_weights)
+for mode in "${MODES[@]}"; do
+  "${TRAIN_LAUNCH[@]}" \
+    --ablation "$mode" --seed 42 --epochs 3 --batch-size 16 \
+    --outdir "$PILOT_RUN_DIR" \
+    --train-annotations "$PILOT_ANNOTATION_DIR/train_annotation.json" \
+    --val-annotations "$PILOT_ANNOTATION_DIR/validation_annotation.json" \
+    --test-annotations "$PILOT_ANNOTATION_DIR/test_annotation.json"
+done
+
+for mode in "${MODES[@]}"; do
+  checkpoint=$(ls -dt "$PILOT_RUN_DIR"/fegdif_"$mode"_seed42_*/best.pt | head -n 1)
+  python -m src.sample --ablation "$mode" --seed 42 \
+    --checkpoint "$checkpoint" \
+    --samples "$PILOT_ANNOTATION_DIR/test_annotation.json" \
+    --max-samples 32 --samples-per-input 3 \
+    --output "$PILOT_RUN_DIR/sampling_${mode}_seed42.json"
+done
+
+python -m src.analysis.evaluate_ablations --diffusion-ablation \
+  --checkpoint-dir "$PILOT_RUN_DIR" \
+  --output "$PILOT_RUN_DIR/diffusion_ablation_summary.md"
 ```
 
-每次运行写入独立的 `fegdif_<mode>_seed<seed>_<timestamp>` 目录，包含实际配置、训练日志、验证损失最优的 `best.pt` 和 `eval_metrics.json`。`batch_size` 是每张卡的批量大小；使用单卡时直接运行上面的命令。多卡时只需将 `CUDA_VISIBLE_DEVICES` 设为要使用的卡，并令 `torchrun --nproc_per_node` 等于可见卡数，例如在 PowerShell 中：
+`batch-size` 是每张卡的 batch；pilot 设为 16 是为了让 500 条谱图在多卡时仍有数个更新步。正式训练前再根据 A800 显存提高 batch。每个模式保存在独立目录，包含配置、训练日志、验证损失最优的 `best.pt` 和 train/validation/test 损失；采样结果额外报告 Top-1/Top-k、合法率、分子式符合率和唯一率。测试集只在各模式由验证集选出 checkpoint 后用于评估，不参与 checkpoint 选择。注释器生成的候选是弱监督假设，弱标签拟合分数不等同于真实碎片定位准确率。
 
-```powershell
-$env:CUDA_VISIBLE_DEVICES = "0,2,5"
-$gpuCount = ($env:CUDA_VISIBLE_DEVICES -split ",").Count
-conda run -n pytorch torchrun --nproc_per_node=$gpuCount -m src.train --ablation full --seed 42 --train-annotations "path\to\train_annotations.jsonl.gz" --val-annotations "path\to\validation_annotations.jsonl.gz" --test-annotations "path\to\test_annotations.jsonl.gz"
-```
-
-该例会使用 3 张可见卡；改成任意卡子集时，相应设置 `CUDA_VISIBLE_DEVICES` 即可。每卡 batch 从 `configs/train/train_default.yaml` 的 `batch_size` 调整，默认 64；根据实际分子大小和峰数先做短跑，确认显存余量后再调高。
-
-所有模式完成后可生成跨随机种子汇总：
-
-```powershell
-conda run -n pytorch python -m src.analysis.evaluate_ablations --diffusion-ablation --checkpoint-dir outputs
-```
-
-对每个模式的最佳检查点，在同一测试输入和相同随机种子下进行重复采样。`--ablation` 必须与训练检查点对应，`--samples-per-input` 控制每张谱图生成数，输出含 Top-1、Top-k、合法率、分子式符合率和唯一率：
-
-```powershell
-conda run -n pytorch python -m src.sample --ablation full --seed 42 --checkpoint "outputs\fegdif_full_seed42_<timestamp>\best.pt" --samples "path\to\test_samples.json" --samples-per-input 10 --output "outputs\sampling_full_seed42.json"
-```
-
-对八个模式和三个训练/采样种子重复以上流程，再次运行 `--diffusion-ablation` 可同时汇总训练损失和 `sampling_*.json` 中的结构指标。测试结构不得用于选 checkpoint 或调参。碎片定位指标只在有可靠人工或参考映射的数据上计算；注释器生成的弱标签拟合分数不能解释成真实碎裂准确率。
+初步结果确认值得继续后，再扩大 train/validation/test 样本数、运行多个随机种子，并在扩大的训练集上重新训练；最终测试集仍只用于汇报。
 
 ## 9. 相关研究
 
