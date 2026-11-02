@@ -26,7 +26,8 @@ def _iter_json_object(path: Path):
     """Stream a top-level JSON object as key/value pairs without loading it whole."""
     decoder = json.JSONDecoder()
     chunk_size = 1024 * 1024
-    with path.open("r", encoding="utf-8", newline="") as source:
+    opener = gzip.open if path.name.lower().endswith(".json.gz") else open
+    with opener(path, "rt", encoding="utf-8", newline="") as source:
         buffer = source.read(chunk_size)
         position = 0
         eof = False
@@ -206,7 +207,8 @@ class FEGDiffAnnotationDataset(IterableDataset):
         return self.annotation_path.open("r", encoding="utf-8")
 
     def _iter_records(self, shard: bool):
-        if self.annotation_path.suffix.lower() == ".json":
+        if (self.annotation_path.suffix.lower() == ".json"
+                or self.annotation_path.name.lower().endswith(".json.gz")):
             spectrum_index = 0
             for inchikey, molecule in _iter_json_object(self.annotation_path):
                 for spectrum in molecule.get("spectra") or []:

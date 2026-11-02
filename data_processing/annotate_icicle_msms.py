@@ -4835,10 +4835,16 @@ def run_annotations(db, args, settings, db_path):
 
 
 @contextmanager
-def atomic_text(path, compressed=False):
+def atomic_text(path, compressed=False, compression_level=None):
     temporary = path.with_name(path.name + '.tmp')
-    opener = gzip.open if compressed else open
-    with opener(temporary, 'wt', encoding='utf-8', newline='') as stream:
+    if compressed:
+        gzip_options = {} if compression_level is None else {
+            'compresslevel': compression_level,
+        }
+        stream_context = gzip.open(temporary, 'wt', encoding='utf-8', newline='', **gzip_options)
+    else:
+        stream_context = open(temporary, 'wt', encoding='utf-8', newline='')
+    with stream_context as stream:
         yield stream
     os.replace(temporary, path)
 
@@ -4987,14 +4993,16 @@ def export_results(db, args, settings, signature):
 
 def export_split_annotation(db, args):
     """Write one grouped JSON annotation file, preserving the input split shape."""
-    output_path = args.output / f'{args.split_name}_annotation.json'
+    output_suffix = '.json.gz' if args.split_output_compression == 'gzip' else '.json'
+    output_path = args.output / f'{args.split_name}_annotation{output_suffix}'
     source = f'{args.split_name}_json'
     molecule_limit = args.limit_molecules
     spectrum_limit = args.limit_spectra
     molecule_position = spectrum_count = annotated_count = unsupported_count = error_count = 0
 
-    with atomic_text(output_path) as stream:
-        stream.write('{\n')
+    compressed = args.split_output_compression == 'gzip'
+    with atomic_text(output_path, compressed=compressed, compression_level=1) as stream:
+        stream.write('{')
         first_molecule = True
         for inchikey, molecule in iter_split_json(args.split_path):
             if molecule_limit is not None and molecule_position >= molecule_limit:
@@ -5086,14 +5094,15 @@ def export_split_annotation(db, args):
 
             molecule_out['spectra'] = annotated_spectra
             if not first_molecule:
-                stream.write(',\n')
+                stream.write(',')
             first_molecule = False
-            stream.write('  ' + json.dumps(inchikey, ensure_ascii=False) + ': ')
+            stream.write(json.dumps(inchikey, ensure_ascii=False, separators=(',', ':')) + ':')
             molecule_json = json.dumps(
-                molecule_out, ensure_ascii=False, indent=2, default=json_default,
+                molecule_out, ensure_ascii=False, separators=(',', ':'),
+                default=json_default,
             )
-            stream.write(molecule_json.replace('\n', '\n  '))
-        stream.write('\n}\n')
+            stream.write(molecule_json)
+        stream.write('}')
 
     print(
         f'{args.split_name}: JSON={output_path.resolve()}; '
@@ -5542,7 +5551,7 @@ def parse_args():
     parser.add_argument('--train-json', type=Path, default=DEFAULT_SPLIT_DIR / 'train.json')
     parser.add_argument('--validation-json', type=Path, default=DEFAULT_SPLIT_DIR / 'validation.json')
     parser.add_argument('--test-json', type=Path, default=None,
-                        help='可选：额外处理测试 split，输出 test_annotation.json')
+                        help='可选：额外处理测试 split，默认输出 test_annotation.json.gz')
     parser.add_argument('--sdf', type=Path, default=DEFAULT_SDF,
                         help='从 NIST SDF 按 InChIKey 恢复 split JSON 未包含的 SMILES')
     parser.add_argument('--smiles', type=Path, default=None,
@@ -5551,6 +5560,8 @@ def parse_args():
                         help='flat 输入模式：每行一条、包含 smiles 的谱图 JSONL')
     parser.add_argument('--output', type=Path, default=None,
                         help='输出目录；默认 data/Processed data/时间戳_数据划分_fragments')
+    parser.add_argument('--split-output-compression', choices=['gzip', 'none'], default='gzip',
+                        help='split 模式分组 JSON 的输出压缩；gzip 无损且默认生成 *_annotation.json.gz')
     parser.add_argument('--stage', choices=['all', 'enumerate'], default='all',
                         help='enumerate 只枚举结构；all 还会注释谱图')
     parser.add_argument('--workers', type=int, default=4)

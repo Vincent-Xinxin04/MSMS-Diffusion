@@ -5,7 +5,7 @@ name: fegdif
 data_path: null
 
 # 直接读取 annotate_icicle_msms.py 输出的分子分组 JSON 或 JSONL，无需构建稠密标签文件。
-# split JSON 路径分别指向 train_annotation.json、validation_annotation.json 和 test_annotation.json。
+# split JSON 路径可分别指向 train_annotation.json.gz、validation_annotation.json.gz 和 test_annotation.json.gz。
 train_annotations: null
 val_annotations: null
 test_annotations: null
