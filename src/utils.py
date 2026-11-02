@@ -115,6 +115,9 @@ def save_checkpoint(
     """保存模型（及可选优化器）检查点。"""
     os.makedirs(os.path.dirname(path), exist_ok=True)
     state: dict[str, Any] = {"model": model.state_dict()}
+    ablation_mode = getattr(model, "ablation", None)
+    if ablation_mode is not None:
+        state["ablation_mode"] = str(ablation_mode)
     if optimizer is not None:
         state["optimizer"] = optimizer.state_dict()
     if epoch is not None:
@@ -129,6 +132,13 @@ def load_checkpoint(
 ) -> Optional[int]:
     """加载检查点到模型，返回记录的 epoch（若存在）。"""
     state = torch.load(path, map_location="cpu")
+    saved_ablation = state.get("ablation_mode")
+    model_ablation = getattr(model, "ablation", None)
+    if saved_ablation is not None and model_ablation is not None:
+        if str(saved_ablation) != str(model_ablation):
+            raise ValueError(
+                f"检查点消融模式为 {saved_ablation!r}，当前模型模式为 {model_ablation!r}"
+            )
     model.load_state_dict(state["model"])
     if optimizer is not None and "optimizer" in state:
         optimizer.load_state_dict(state["optimizer"])

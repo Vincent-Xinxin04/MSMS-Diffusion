@@ -29,7 +29,7 @@ from src.diffusion.diffusion_utils import (
 )
 from src.diffusion.noise_schedule import build_edge_transition
 from src.metrics.molecular_metrics import compute_exact_match, compute_uniqueness, compute_validity
-from src.models.diffusion_model import FEGDiffModel
+from src.models.diffusion_model import ABLATION_MODES, FEGDiffModel
 from src.utils import get_device, load_checkpoint, load_config, set_seed
 
 
@@ -118,6 +118,25 @@ def collate_inference(
     return batch, ref_smiles, formulas
 
 
+def repeat_inference_batch(
+    batch: dict,
+    ref_smiles: list[str | None],
+    formulas: list[str],
+    samples_per_input: int,
+) -> tuple[dict, list[str | None], list[str], list[int]]:
+    """Repeat each input contiguously so multiple independent graphs can be sampled."""
+    if samples_per_input < 1:
+        raise ValueError("samples_per_input 必须至少为 1")
+    input_indices = torch.arange(len(formulas)).repeat_interleave(samples_per_input)
+    expanded = dict(batch)
+    for key in ("X", "S", "node_mask", "peak_mask"):
+        expanded[key] = batch[key].index_select(0, input_indices.to(batch[key].device))
+    expanded["n_per_sample"] = [batch["n_per_sample"][i] for i in input_indices.tolist()]
+    repeated_refs = [ref_smiles[i] for i in input_indices.tolist()]
+    repeated_formulas = [formulas[i] for i in input_indices.tolist()]
+    return expanded, repeated_refs, repeated_formulas, input_indices.tolist()
+
+
 def sample_molecules(
     model: FEGDiffModel,
     schedule,
@@ -160,17 +179,33 @@ def main():
     parser.add_argument("--samples", type=str, required=True, help="推理样本 .pkl/.json")
     parser.add_argument("--output", type=str, default="outputs/samples.json")
     parser.add_argument("--device", type=str, default=None)
+    parser.add_argument(
+        "--ablation", choices=ABLATION_MODES, default=None,
+        help="使用与训练一致的消融模式；默认读取配置",
+    )
+    parser.add_argument(
+        "--samples-per-input", type=int, default=1,
+        help="每条谱图独立生成的分子图数量，用于 Top-k 评估",
+    )
+    parser.add_argument("--seed", type=int, default=None, help="覆盖配置随机种子")
     args = parser.parse_args()
 
     config_dir = os.path.dirname(args.config) or "configs"
     config_name = os.path.basename(args.config)
     cfg = load_config(config_dir, config_name)
+    if args.ablation is not None:
+        cfg.model.ablation = args.ablation
+    if args.seed is not None:
+        cfg.general.seed = args.seed
     set_seed(int(cfg.general.seed))
     device = get_device(args.device or str(cfg.general.device))
 
     atom_types = list(cfg.dataset.atom_types)
     samples = load_inference_samples(args.samples, int(cfg.dataset.max_peaks))
     batch, ref_smiles, formulas = collate_inference(samples, atom_types, device)
+    batch, ref_smiles, formulas, input_indices = repeat_inference_batch(
+        batch, ref_smiles, formulas, int(args.samples_per_input)
+    )
 
     # 以占位边缘分布构造模型，随后由检查点恢复真实 marginal
     de = int(cfg.dataset.num_bond_types)
@@ -207,6 +242,8 @@ def main():
     for i, (smi, ref, formula) in enumerate(zip(gen_smiles, ref_smiles, formulas)):
         results.append({
             "id": i,
+            "input_index": input_indices[i],
+            "candidate_index": i % int(args.samples_per_input),
             "formula": formula,
             "generated_formula": generated_formulas[i],
             "formula_match": formula_matches[i],
@@ -214,17 +251,49 @@ def main():
             "reference": ref,
         })
 
+    top1_smiles = gen_smiles[:: int(args.samples_per_input)]
+    top1_refs = ref_smiles[:: int(args.samples_per_input)]
+    top1_exact_match = compute_exact_match(top1_smiles, top1_refs) if any(ref_smiles) else None
+    topk_exact_match = None
+    candidate_exact_match = None
+    if any(ref_smiles):
+        input_count = len(samples)
+        topk_hits = 0
+        candidate_hits = 0
+        for input_index in range(input_count):
+            start = input_index * int(args.samples_per_input)
+            stop = start + int(args.samples_per_input)
+            reference = ref_smiles[start]
+            hits = [
+                compute_exact_match([candidate], [reference]) == 1.0
+                for candidate in gen_smiles[start:stop]
+            ]
+            candidate_hits += sum(hits)
+            topk_hits += int(any(hits))
+        topk_exact_match = topk_hits / max(input_count, 1)
+        candidate_exact_match = candidate_hits / max(len(gen_smiles), 1)
+
     metrics = {
         "validity": compute_validity(gen_smiles),
         "uniqueness": compute_uniqueness(gen_smiles),
         "formula_match": sum(formula_matches) / max(len(formula_matches), 1),
-        "exact_match": compute_exact_match(gen_smiles, ref_smiles) if any(ref_smiles) else None,
+        "exact_match": top1_exact_match,
+        "top1_exact_match": top1_exact_match,
+        "topk_exact_match": topk_exact_match,
+        "candidate_exact_match": candidate_exact_match,
+        "samples_per_input": int(args.samples_per_input),
     }
 
     output_dir = os.path.dirname(args.output) or "."
     os.makedirs(output_dir, exist_ok=True)
     with open(args.output, "w", encoding="utf-8") as f:
-        json.dump({"results": results, "metrics": metrics}, f, ensure_ascii=False, indent=2)
+        json.dump({
+            "task": "spectrum_conditioned_graph_diffusion_sampling",
+            "ablation_mode": str(cfg.model.ablation),
+            "seed": int(cfg.general.seed),
+            "results": results,
+            "metrics": metrics,
+        }, f, ensure_ascii=False, indent=2)
 
     print("采样指标:", json.dumps(metrics, ensure_ascii=False))
     print(f"生成 {len(results)} 条结果，已保存至 {args.output}")

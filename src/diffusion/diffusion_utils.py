@@ -41,7 +41,7 @@ def apply_noise(
     prob = torch.einsum("bnij,bjo->bnio", E.to(torch.float32), Q_bar)
 
     # 掩码与对称化处理
-    diag_mask = torch.eye(n, device=E.device, dtype=torch.bool).unsqueeze(0)
+    diag_mask = torch.eye(n, device=E.device, dtype=torch.bool).unsqueeze(0).expand(bs, -1, -1)
     pair_mask = node_mask.unsqueeze(1) * node_mask.unsqueeze(2)  # (bs,n,n)
     prob = prob * pair_mask.unsqueeze(-1)
     # 对角线强制为“无键”类别
@@ -83,7 +83,7 @@ def sample_from_marginal(
     prob = e_marginals.view(1, 1, 1, de).expand(bs, n, n, de).clone()
 
     pair_mask = node_mask.unsqueeze(1) * node_mask.unsqueeze(2)
-    diag_mask = torch.eye(n, device=device, dtype=torch.bool).unsqueeze(0)
+    diag_mask = torch.eye(n, device=device, dtype=torch.bool).unsqueeze(0).expand(bs, -1, -1)
 
     prob[~pair_mask] = 1.0 / de
     prob[diag_mask] = F.one_hot(
@@ -163,7 +163,7 @@ def sample_edges_from_distribution(
     bs, n, _, de = p_prev.shape
     prob = p_prev.clone()
     pair_mask = node_mask.unsqueeze(1) * node_mask.unsqueeze(2)
-    diag_mask = torch.eye(n, device=p_prev.device, dtype=torch.bool).unsqueeze(0)
+    diag_mask = torch.eye(n, device=p_prev.device, dtype=torch.bool).unsqueeze(0).expand(bs, -1, -1)
 
     prob[~pair_mask] = 1.0 / de
     prob[diag_mask] = F.one_hot(

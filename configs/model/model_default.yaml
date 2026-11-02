@@ -7,10 +7,15 @@ num_layers: 6
 num_heads: 8
 dropout: 0.0
 
-# V1 谱图编码器与全局谱预训练保持相同结构；预训练检查点可选。
+# 谱图编码器随扩散任务端到端训练；已有编码器检查点仅作为可选初始化。
 spectra_layers: 4
 spectra_num_heads: null
 pretrained_spectra_encoder: null
+
+# 端到端扩散消融：full | global_only | supervision_only |
+# no_fragment_supervision | no_fragment_vector | no_internal_guidance |
+# no_boundary_guidance | uniform_peak_weights
+ablation: full
 
 # 离散扩散
 timesteps: 500
@@ -30,3 +35,5 @@ kappa2: 1.0              # 不确定性抑制温度 κ2
 loss_alpha1: 1.0         # 成对共属损失权重 α1
 loss_alpha2: 1.0         # 碎片内部键损失权重 α2
 loss_alpha3: 1.0         # 边界断裂键损失权重 α3
+loss_alpha_vector: 0.5  # 碎片组成/内部键描述向量软边缘化损失权重
+loss_max_mappings_per_candidate: 4  # 每峰每候选的映射损失上限；训练随机采样，验证固定截断

@@ -19,6 +19,7 @@ import json
 import os
 import re
 import sys
+import statistics
 import unicodedata
 import pandas as pd
 
@@ -1173,6 +1174,90 @@ def generate_combined_markdown_report(
     return combined_text
 
 
+def generate_diffusion_ablation_report(base_dir: str, output_md: str) -> str:
+    """Summarize training losses and generated-structure metrics by ablation."""
+    runs: dict[str, list[dict[str, object]]] = {}
+    sampling_runs: dict[str, list[dict[str, object]]] = {}
+    for root, _, files in os.walk(base_dir):
+        for filename in files:
+            is_training_metrics = filename == "eval_metrics.json"
+            is_sampling_metrics = filename.startswith("sampling_") and filename.endswith(".json")
+            if not is_training_metrics and not is_sampling_metrics:
+                continue
+            path = os.path.join(root, filename)
+            try:
+                with open(path, "r", encoding="utf-8") as source:
+                    payload = json.load(source)
+            except (OSError, json.JSONDecodeError):
+                continue
+            task = payload.get("task")
+            if is_training_metrics and task == "spectrum_conditioned_graph_diffusion":
+                mode = str(payload.get("ablation_mode", "unknown"))
+                runs.setdefault(mode, []).append(payload)
+            elif is_sampling_metrics and task == "spectrum_conditioned_graph_diffusion_sampling":
+                mode = str(payload.get("ablation_mode", "unknown"))
+                sampling_runs.setdefault(mode, []).append(payload)
+
+    order = (
+        "full", "global_only", "supervision_only", "no_fragment_supervision",
+        "no_fragment_vector", "no_internal_guidance", "no_boundary_guidance",
+        "uniform_peak_weights",
+    )
+
+    def mean_std(values: list[float]) -> str:
+        if not values:
+            return "—"
+        average = statistics.mean(values)
+        spread = statistics.stdev(values) if len(values) > 1 else 0.0
+        return f"{average:.4f} ± {spread:.4f}"
+
+    lines = [
+        "# 端到端图扩散消融汇总", "",
+        "验证损失用于各模式内选择最佳 epoch；测试损失仅在选出的 checkpoint 上报告。",
+        "表中为不同运行的均值 ± 标准差；结构指标只汇总带 `sampling_*.json` 文件名的采样结果。", "",
+        "| 消融模式 | 训练运行 | 采样运行 | 每输入采样数 | 随机种子 | 最佳验证总损失 | 测试总损失 | 测试扩散损失 | 测试碎片损失 | 测试向量损失 | Top-1 | Top-k | 合法率 | 分子式符合率 | 唯一率 |",
+        "| --- | ---: | ---: | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    for mode in order + tuple(sorted(set(runs) - set(order))):
+        entries = runs.get(mode, [])
+        if not entries:
+            continue
+        val = [entry.get("metrics", {}) for entry in entries]
+        test = [entry.get("test_metrics", {}) for entry in entries]
+        val_total = [float(item["L_total"]) for item in val if isinstance(item, dict) and "L_total" in item]
+        test_total = [float(item["L_total"]) for item in test if isinstance(item, dict) and "L_total" in item]
+        test_diff = [float(item["L_diff"]) for item in test if isinstance(item, dict) and "L_diff" in item]
+        test_frag = [float(item["L_frag"]) for item in test if isinstance(item, dict) and "L_frag" in item]
+        test_vector = [float(item["L_vector"]) for item in test if isinstance(item, dict) and "L_vector" in item]
+        seeds = ", ".join(str(entry.get("seed", "?")) for entry in sorted(entries, key=lambda item: int(item.get("seed", 0))))
+        sampled = sampling_runs.get(mode, [])
+        sample_metrics = [entry.get("metrics", {}) for entry in sampled]
+        sample_budgets = sorted({
+            str(item["samples_per_input"])
+            for item in sample_metrics
+            if isinstance(item, dict) and "samples_per_input" in item
+        }, key=lambda value: (not value.isdigit(), int(value) if value.isdigit() else value))
+        top1 = [float(item["top1_exact_match"]) for item in sample_metrics if isinstance(item, dict) and item.get("top1_exact_match") is not None]
+        topk = [float(item["topk_exact_match"]) for item in sample_metrics if isinstance(item, dict) and item.get("topk_exact_match") is not None]
+        validity = [float(item["validity"]) for item in sample_metrics if isinstance(item, dict) and "validity" in item]
+        formula = [float(item["formula_match"]) for item in sample_metrics if isinstance(item, dict) and "formula_match" in item]
+        uniqueness = [float(item["uniqueness"]) for item in sample_metrics if isinstance(item, dict) and "uniqueness" in item]
+        lines.append(
+            f"| {mode} | {len(entries)} | {len(sampled)} | {', '.join(sample_budgets) or '—'} | "
+            f"{seeds} | {mean_std(val_total)} | "
+            f"{mean_std(test_total)} | {mean_std(test_diff)} | {mean_std(test_frag)} | "
+            f"{mean_std(test_vector)} | {mean_std(top1)} | {mean_std(topk)} | "
+            f"{mean_std(validity)} | {mean_std(formula)} | {mean_std(uniqueness)} |"
+        )
+    if len(lines) == 7:
+        lines.extend(["", "尚未找到该目录下的扩散消融结果。"])
+    report = "\n".join(lines) + "\n"
+    os.makedirs(os.path.dirname(os.path.abspath(output_md)), exist_ok=True)
+    with open(output_md, "w", encoding="utf-8") as target:
+        target.write(report)
+    return report
+
+
 # =============================================================================
 # 命令行入口
 # =============================================================================
@@ -1194,10 +1279,20 @@ def main() -> None:
     parser.add_argument("--dim-ablation", action="store_true", help="仅生成输出表征维度消融三线表与报告")
     parser.add_argument("--mol-depth-ablation", action="store_true", help="仅生成分子 Transformer 深度消融三线表与报告")
     parser.add_argument("--depth-ablation", action="store_true", help="仅生成谱图 Transformer 深度消融三线表与报告")
+    parser.add_argument(
+        "--diffusion-ablation",
+        action="store_true",
+        help="汇总端到端图扩散消融的验证/测试损失与随机种子统计",
+    )
     parser.add_argument("--output", type=str, default=None, help="输出报告路径")
     args = parser.parse_args()
 
-    if args.dim_ablation:
+    if args.diffusion_ablation:
+        out_path = args.output or os.path.join(args.checkpoint_dir, "diffusion_ablation_summary.md")
+        report = generate_diffusion_ablation_report(args.checkpoint_dir, out_path)
+        print(report)
+        print(f"消融汇总已保存至: {out_path}")
+    elif args.dim_ablation:
         df = load_dim_ablation_results(
             base_dir=args.checkpoint_dir,
             folders=args.folders,

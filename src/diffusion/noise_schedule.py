@@ -107,14 +107,14 @@ class MarginalEdgeTransition:
 
     def get_Qt(self, beta_t: torch.Tensor) -> torch.Tensor:
         """返回单步转移矩阵 Q^t，shape (bs, d_e, d_e)。"""
-        beta_t = beta_t.unsqueeze(1)
+        beta_t = beta_t.reshape(-1, 1, 1)
         u_e = self.u_e.to(beta_t.device)
         eye = torch.eye(self.E_classes, device=beta_t.device).unsqueeze(0)
         return beta_t * u_e + (1 - beta_t) * eye
 
     def get_Qt_bar(self, alpha_bar_t: torch.Tensor) -> torch.Tensor:
         """返回累积转移矩阵 Q̄^t，shape (bs, d_e, d_e)。"""
-        alpha_bar_t = alpha_bar_t.unsqueeze(1)
+        alpha_bar_t = alpha_bar_t.reshape(-1, 1, 1)
         u_e = self.u_e.to(alpha_bar_t.device)
         eye = torch.eye(self.E_classes, device=alpha_bar_t.device).unsqueeze(0)
         return alpha_bar_t * eye + (1 - alpha_bar_t) * u_e

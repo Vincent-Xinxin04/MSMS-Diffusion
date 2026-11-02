@@ -28,27 +28,39 @@ class EvidenceEstimator(nn.Module):
         num_bond_types: int,
         kappa1: float = 1.0,
         kappa2: float = 1.0,
+        uniform_peak_weights: bool = False,
     ):
         super().__init__()
         self.hidden_dim = hidden_dim
         self.num_bond_types = num_bond_types
         self.kappa1 = kappa1
         self.kappa2 = kappa2
+        self.uniform_peak_weights = bool(uniform_peak_weights)
 
         # 成对共属（sigmoid 单值）
         self.wm_ij = nn.Linear(hidden_dim, 1, bias=False)
         self.wm_k = nn.Linear(hidden_dim, 1, bias=False)
         self.wm_t = nn.Linear(hidden_dim, 1, bias=False)
+        self.wm_z = nn.Linear(hidden_dim, 1, bias=False)
+        self.wm_pair = nn.Linear(hidden_dim, 32, bias=False)
+        self.wm_fragment = nn.Linear(hidden_dim, 32, bias=False)
 
         # 碎片内部键（softmax over d_e）
         self.wb_ij = nn.Linear(hidden_dim, num_bond_types)
         self.wb_k = nn.Linear(hidden_dim, num_bond_types)
         self.wb_t = nn.Linear(hidden_dim, num_bond_types)
+        self.wb_z = nn.Linear(hidden_dim, num_bond_types, bias=False)
+        self.wb_pair = nn.Linear(hidden_dim, 32, bias=False)
+        self.wb_fragment = nn.Linear(hidden_dim, 32, bias=False)
+        self.bond_interaction_scale = nn.Parameter(torch.full((num_bond_types,), 0.01))
 
         # 边界断裂（sigmoid 单值）
         self.wc_ij = nn.Linear(hidden_dim, 1, bias=False)
         self.wc_k = nn.Linear(hidden_dim, 1, bias=False)
         self.wc_t = nn.Linear(hidden_dim, 1, bias=False)
+        self.wc_z = nn.Linear(hidden_dim, 1, bias=False)
+        self.wc_pair = nn.Linear(hidden_dim, 32, bias=False)
+        self.wc_fragment = nn.Linear(hidden_dim, 32, bias=False)
 
     def forward(
         self,
@@ -58,6 +70,7 @@ class EvidenceEstimator(nn.Module):
         t: torch.Tensor,
         node_mask: torch.Tensor,
         peak_mask: torch.Tensor | None = None,
+        fragment_embedding: torch.Tensor | None = None,
     ) -> dict[str, torch.Tensor]:
         """
         :param h_ij: 边表征 (bs, n, n, d)
@@ -71,6 +84,8 @@ class EvidenceEstimator(nn.Module):
         bs, n, _, d = h_ij.shape
         K = h_k.shape[1]
         de = self.num_bond_types
+        if fragment_embedding is None:
+            fragment_embedding = h_k
 
         t_emb = sinusoidal_embedding(t, d)  # (bs, d)
 
@@ -78,21 +93,36 @@ class EvidenceEstimator(nn.Module):
         sij = self.wm_ij(h_ij).unsqueeze(1)          # (bs,1,n,n,1)
         sk = self.wm_k(h_k).unsqueeze(2).unsqueeze(2)  # (bs,K,1,1,1)
         st = self.wm_t(t_emb).view(bs, 1, 1, 1, 1)     # (bs,1,1,1,1)
-        logit_m = (sij + sk + st).squeeze(-1)          # (bs,K,n,n)
+        sz = self.wm_z(fragment_embedding).unsqueeze(2).unsqueeze(2)
+        q_m = self.wm_fragment(fragment_embedding)
+        k_m = self.wm_pair(h_ij)
+        pair_m = torch.einsum("bkr,bijn->bkij", q_m, k_m) / math.sqrt(q_m.shape[-1])
+        logit_m = (sij + sk + st + sz).squeeze(-1) + pair_m  # (bs,K,n,n)
         m_hat = torch.sigmoid(logit_m)
 
         # ---- 碎片内部键 ----
         bij = self.wb_ij(h_ij).unsqueeze(1)           # (bs,1,n,n,de)
         bk = self.wb_k(h_k).unsqueeze(2).unsqueeze(2)  # (bs,K,1,1,de)
         bt = self.wb_t(t_emb).view(bs, 1, 1, 1, de)    # (bs,1,1,1,de)
-        logit_b = bij + bk + bt                         # (bs,K,n,n,de)
+        bz = self.wb_z(fragment_embedding).unsqueeze(2).unsqueeze(2)
+        q_b = self.wb_fragment(fragment_embedding)
+        k_b = self.wb_pair(h_ij)
+        pair_b = torch.einsum("bkr,bijn->bkij", q_b, k_b) / math.sqrt(q_b.shape[-1])
+        logit_b = (
+            bij + bk + bt + bz
+            + pair_b.unsqueeze(-1) * self.bond_interaction_scale.view(1, 1, 1, 1, de)
+        )  # (bs,K,n,n,de)
         b_hat = F.softmax(logit_b, dim=-1)
 
         # ---- 边界断裂 ----
         cij = self.wc_ij(h_ij).unsqueeze(1)           # (bs,1,n,n,1)
         ck = self.wc_k(h_k).unsqueeze(2).unsqueeze(2)  # (bs,K,1,1,1)
         ct = self.wc_t(t_emb).view(bs, 1, 1, 1, 1)     # (bs,1,1,1,1)
-        logit_c = (cij + ck + ct).squeeze(-1)          # (bs,K,n,n)
+        cz = self.wc_z(fragment_embedding).unsqueeze(2).unsqueeze(2)
+        q_c = self.wc_fragment(fragment_embedding)
+        k_c = self.wc_pair(h_ij)
+        pair_c = torch.einsum("bkr,bijn->bkij", q_c, k_c) / math.sqrt(q_c.shape[-1])
+        logit_c = (cij + ck + ct + cz).squeeze(-1) + pair_c  # (bs,K,n,n)
         c_hat = torch.sigmoid(logit_c)
 
         # ---- 有效原子对掩码（无序上三角） ----
@@ -133,6 +163,11 @@ class EvidenceEstimator(nn.Module):
         peak_mask: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """计算动态峰权重 w_k = softmax(κ1 I_k - κ2 u_k)。"""
+        if self.uniform_peak_weights:
+            if peak_mask is None:
+                return torch.full_like(u_k, 1.0 / max(u_k.shape[-1], 1))
+            valid = peak_mask.to(dtype=u_k.dtype)
+            return valid / valid.sum(dim=-1, keepdim=True).clamp(min=1.0)
         score = self.kappa1 * intensity - self.kappa2 * u_k
         if peak_mask is not None:
             score = score.masked_fill(~peak_mask.bool(), float("-inf"))

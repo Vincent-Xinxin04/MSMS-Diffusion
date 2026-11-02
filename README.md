@@ -142,64 +142,44 @@ $g_S$ 提供母体整体结构条件，$h_k$ 表示峰在整张谱图上下文�
 $$
 \mathcal L_{\mathrm{direct}}
 =\mathcal L_{\mathrm{diff}}
-+\mathcal L_{\mathrm{frag}}.
++\mathcal L_{\mathrm{frag}}
++\lambda_z\mathcal L_{\mathrm{vector}}.
 $$
 
 - **生成监督**：$\mathcal L_{\mathrm{diff}}$ 通过全局向量 $g_S$ 反向更新谱图编码器。
-- **碎片监督**：$\mathcal L_{\mathrm{frag}}$ 通过逐峰向量 $h_k$ 更新谱图编码器和证据头。
+- **碎片监督**：$\mathcal L_{\mathrm{frag}}$ 通过逐峰向量 $h_k$ 更新谱图编码器和证据头；$\mathcal L_{\mathrm{vector}}$ 训练候选碎片描述向量。
 
-上述损失在同一训练过程中联合优化，不设置独立的谱图预训练阶段。逐峰表征的碎片语义由第 4 节监督学习；某张谱图没有候选时，该样本仍通过适用的扩散损失训练编码器，只跳过缺少标签的碎片损失。可用实验条件若未接入当前模型，则按现有接口处理，不改变其余模型环节。
+上述损失在同一训练过程中联合优化，不设置独立的谱图预训练阶段。逐峰表征的碎片语义由第 4 节监督学习；某张谱图没有候选时，该样本仍通过扩散损失训练编码器，只跳过缺少标签的碎片证据和描述向量损失。可用实验条件若未接入当前模型，则按现有接口处理，不改变其余模型环节。
 
 ## 4. 第二步：碎片向量预测与母图动态定位
 
-### 4.1 用连通子图学习结构向量
+### 4.1 从候选子图构造训练描述
 
-对训练候选使用图编码器：
-
-$$
-z_{kc}=\operatorname{FragEnc}(F_{kc}).
-$$
-
-输入可包含元素、形式电荷、芳香性、内部键型和可靠组成信息。全局池化向量用于峰—碎片对齐；后续可保留逐原子向量进行细粒度匹配。第一版不要求从向量解码出完整碎片图。
-
-母体边界信息来自真实结构，应作为额外监督处理，不能假设推理时已知。若只使用直接子图，碎片编码需明确保留的是母体来源拓扑，避免结构清洗引入未记录的键变化。
+对每个候选映射，从训练母体图中提取一个定长碎片描述目标，包括：原子元素组成比例、映射内部的键类别比例、原子度数分布、环秩特征和碎片大小。这样候选映射保持稀疏，不需要把所有候选展开为稠密图张量。该描述刻画子图的组成和部分拓扑统计，不等同于完整、唯一的碎片结构编码；带电状态和重排事件仍须按注释字段区分。
 
 ### 4.2 从峰表征预测碎片证据
 
 推理使用预测向量：
 
 $$
-\widehat z_k=\operatorname{FragPredictor}(h_k,g_S,C).
+\widehat z_k=\operatorname{FragPredictor}(h_k).
 $$
 
-训练使用候选集合对齐，而不是先把所有候选平均成唯一目标。可用多正样本对比目标：
+预测向量 $\widehat z_k$ 经描述头映射为 $\widehat y_k$。训练对每个候选映射构造目标 $y_{kco}$，计算描述损失 $d_{kco}=\operatorname{SmoothL1}(\widehat y_k,y_{kco})$，并按均等候选和映射先验软边缘化：
 
 $$
-A_k=\sum_c\rho_{kc}\exp(s(\widehat z_k,z_{kc})/\tau),
-\qquad
-\mathcal L_{\mathrm{align},k}
-=-\log\frac{A_k}{A_k+\sum_{z^-\in\mathcal N_k}\omega_{z^-}\exp(s(\widehat z_k,z^-)/\tau)}.
+\mathcal L_{\mathrm{vector},k}
+=-\log\sum_{c,o}\rho_{kco}\exp(-d_{kco}),
+\qquad \sum_{c,o}\rho_{kco}=1.
 $$
 
-其中 $s$ 为相似度，$\tau>0$ 为温度。负样本排除已知同构和合理候选，减少假负样本。该目标是弱监督对齐，不意味着高分候选已经被实验确认。
+该目标允许多个合理候选参与训练，不预先把它们平均成一个可能不存在的结构。预测向量还与图主干的原子对表征进行低秩交互，参与共属、内部键和边界证据预测，因此训练时的碎片描述学习会影响最终键 logits。推理时模型只根据逐峰表征产生该向量，不需要真实候选或映射。
 
-第一版每峰预测一个向量，保留集合监督。若单向量明显混淆多种结构，再扩展每峰 2～4 个预测槽位及混合权重。槽位权重是模型输出，不改变注释候选的等先验设置。碎片编码器和预测器需通过结构任务或有效负样本防止表征塌缩。
+目前每峰预测一个向量；更完整的候选图编码及多槽位预测可作为后续扩展，须通过单独消融验证。
 
-### 4.3 证据向量必须先定位，再改变母图
+### 4.3 预测原子对证据并影响母图
 
-当前噪声图的主干输出节点与原子对表征 $u_i^t,u_{ij}^t$。峰证据与图表征交互，例如：
-
-$$
-\widehat v_{ki}^t
-=\sigma\!\left(\operatorname{MLP}
-[u_i^t,\widehat z_k,u_i^t\odot\widehat z_k,e_t]\right).
-$$
-
-它表示当前状态下原子 $i$ 属于该峰所解释碎片的可能性。定位随 $A^t$ 和时间变化，不能在扩散开始前固定为一个原子集合。
-
-简单共属基线为 $\widehat m_{kij}^t=\widehat v_{ki}^t\widehat v_{kj}^t$。该独立归属近似不能完整表示多映射相关性，也不保证连通性。后续可通过多槽位或对称的原子对交互建模更复杂归属。
-
-证据头还需预测：
+当前噪声图主干输出原子对表示 $h_{ij}^t$。证据头将它与逐峰碎片向量 $\widehat z_k$ 做低秩交互，直接预测共属概率、内部键型分布和边界连接概率：
 
 $$
 \widehat b_{kijr}^t=P(a_{ij}^0=r\mid\text{同属碎片及当前条件}),
@@ -207,17 +187,7 @@ $$
 \widehat c_{kij}^t=P((i,j)\text{ 为真实母体边界连接键}\mid\text{当前条件}).
 $$
 
-内部键分布包含“无键”类别。共属不意味着两原子直接相连，不能把碎片内所有原子对都推向成键。
-
-跨界概率可在独立近似下写为：
-
-$$
-\widehat\chi_{kij}^t
-=\widehat v_{ki}^t(1-\widehat v_{kj}^t)
-+(1-\widehat v_{ki}^t)\widehat v_{kj}^t.
-$$
-
-跨界也不代表存在连接键，需要另由对称成键头预测连接概率。交互采用乘法、双线性或注意力机制，避免仅用“峰线性项＋边线性项”使所有峰只能统一平移原子对分数。
+内部键分布包含“无键”类别。共属不意味着两原子直接相连，不能把碎片内所有原子对都推向成键。边界输出预测真实母体中跨越碎片边界的连接键，后续引导时提高母图有键概率。当前实现以原子对为单位预测共属，不单独预测节点归属，也不强制共属矩阵对应连通子图；节点级归属和连通约束可作为后续扩展。
 
 ### 4.4 多候选映射监督
 
@@ -242,12 +212,12 @@ $$
 
 $$
 \mathcal L_{\mathrm{frag},k}^t
-=-\tau_f\log\sum_{c,o}\rho_{kco}\exp(-D_{kco}^t/\tau_f).
+=-\log\sum_{c,o}\rho_{kco}\exp(-D_{kco}^t).
 $$
 
 这是加权弱监督软选择目标，不是经校准的候选真实性后验。低损失候选也可能只是更容易拟合；需记录候选覆盖和拟合选择的变化，防止只学习容易的解释。
 
-训练时同步随机置换母图与所有候选映射，确保模型依赖结构而不是原子编号。图编码器向量对齐、动态定位与局部损失共同训练，但真实映射只进入监督路径。
+训练时同步随机置换母图与所有候选映射，确保模型依赖结构而不是原子编号。碎片描述向量、动态原子对证据与局部损失共同训练，但真实映射只进入监督路径。
 
 ## 5. 第三步：局部碎片证据引导图扩散
 
@@ -342,10 +312,11 @@ $$
 $$
 \mathcal L=
 \mathcal L_{\mathrm{diff}}
-+\mathcal L_{\mathrm{frag}}.
++\mathcal L_{\mathrm{frag}}
++\lambda_z\mathcal L_{\mathrm{vector}}.
 $$
 
-其中 $\mathcal L_{\mathrm{diff}}$ 是当前引导后键类别的扩散去噪损失，$\mathcal L_{\mathrm{frag}}$ 是候选映射软边缘化得到的碎片证据损失。两项分别经全局向量 $g_S$ 和逐峰向量 $h_k$ 回传至谱图编码器，使编码器从随机初始化开始直接学习生成任务需要的表示。显式峰—碎片向量对齐仍是后续待实现的设计，不作为启动训练的前置阶段。训练时证据头在不同噪声时间步学习，不能只在干净图上拟合后直接用于高噪声图。
+其中 $\mathcal L_{\mathrm{diff}}$ 是当前引导后键类别的扩散去噪损失，$\mathcal L_{\mathrm{frag}}$ 是候选映射软边缘化得到的共属、内部键和边界证据损失，$\mathcal L_{\mathrm{vector}}$ 是候选子图描述向量损失。三项分别经全局向量 $g_S$、逐峰向量 $h_k$ 和预测碎片向量更新谱图编码器、证据头及向量预测头，使编码器从随机初始化开始直接学习生成任务需要的表示。训练时证据头在不同噪声时间步学习，不能只在干净图上拟合后直接用于高噪声图。
 
 无候选样本的碎片监督项跳过，其余适用损失继续计算。新增损失权重、温度及门控策略均以验证集选择，不把多项损失下降直接解释为最终结构准确率提升。
 
@@ -384,27 +355,59 @@ $$
 
 生成多个候选后，可以使用推理可计算的谱图一致性分数排序。任何依赖真实目标结构的注释分数只能用于诊断，不能用于实际候选筛选。
 
-### 8.2 数据划分与消融
+### 8.2 端到端消融实验
 
-按分子身份或骨架隔离数据，同一分子的不同能量谱不得跨训练和测试集合。所有对比保持训练数据、模型预算和采样次数可比。
+按分子身份或骨架隔离训练、验证和测试集；同一分子的不同能量谱不得跨集合。每个模式均从随机初始化训练谱图编码器，使用相同训练数据、模型大小、batch、训练轮数、检查点选择方法和采样预算。建议每种模式使用相同的 3 个随机种子（例如 42、123、2024），以验证损失选择 checkpoint，测试集只做最终报告。
 
-| 实验 | 检验问题 |
-| --- | --- |
-| 仅全局条件图扩散 | 基础生成能力 |
-| 加逐峰条件但无碎片监督 | 峰级输入本身的收益 |
-| 加碎片向量但无显式定位 | 结构表征的收益 |
-| 加动态定位和内部键引导 | 局部概率修正的收益 |
-| 加边界连接引导 | 母体连接恢复的收益 |
-| 打乱峰—碎片对应 | 是否真正利用正确局部证据 |
-| 候选预平均与集合监督 | 候选歧义处理是否有效 |
-| 不同候选预算及节点/原子对证据 | 精度、覆盖与开销权衡 |
-| 真实映射的诊断版本 | 定位误差带来的性能空间 |
+为控制峰数 × 候选数 × 原子映射数造成的计算量，数据读取默认每峰最多保留 16 个候选、每候选最多 16 个来源映射；每个训练步再对每峰每候选最多随机取 4 个映射，验证时固定取前 4 个。抽样后仍在有效候选之间均分先验概率，并在每个候选内部均分所选映射概率；实际使用的上限写入 `train.log`。
 
-真实映射版本只能作为信息更充分的诊断参照，不计入实际推理成绩，也不保证构成严格性能上界。
+| 模式 | 代码开关 | 改动 | 主要回答的问题 |
+| --- | --- | --- | --- |
+| 完整模型 | `full` | 碎片监督、内部键与边界引导、动态峰权重全部启用 | 完整系统的基准表现 |
+| 全局谱图基线 | `global_only` | 只使用全局谱图向量和图扩散；关闭局部引导与碎片损失 | 峰级碎片链路相对基础条件扩散的收益 |
+| 仅碎片监督 | `supervision_only` | 保留碎片映射损失，但不让局部证据修改扩散 logits | 碎片监督对编码器的辅助学习效果 |
+| 无碎片监督 | `no_fragment_supervision` | 保留局部证据引导，移除候选/映射监督损失 | 弱监督标签对局部证据的作用 |
+| 无碎片向量 | `no_fragment_vector` | 不预测或使用峰级碎片向量，也移除碎片描述向量损失；保留峰表征驱动的局部证据和映射监督 | 学到的碎片向量是否改善局部证据与结构生成 |
+| 无内部键引导 | `no_internal_guidance` | 只保留边界连接证据 | 内部键型信息的独立贡献 |
+| 无边界引导 | `no_boundary_guidance` | 只保留碎片内部证据 | 边界连接信息的独立贡献 |
+| 等权峰 | `uniform_peak_weights` | 将动态强度/不确定性峰权重改为有效峰均分 | 自适应峰权重是否优于均匀聚合 |
 
-主要指标包括 Top-1/Top-10 结构准确率、合法率、完整分子式符合率、唯一率，以及峰—碎片候选检索、原子定位和局部键预测表现。弱标签上的拟合质量与真实碎片准确率分开报告；有人工或参考标签时再评估候选真实性与校准。
+启动例子（为每个模式分别运行；按实际数据路径补齐参数，并分别用 `--seed 42`、`--seed 123`、`--seed 2024` 重复）：
 
-分别评估无注释、部分候选合理、候选全部失真及不同实验条件的情况。模型不保证每个软归属对应合法连通子图，也不保证消除结构异构体歧义；所有性能和解释性结论以独立实验为准。
+```powershell
+conda run -n pytorch python -m src.train --ablation full --seed 42 --train-annotations "path\to\train_annotations.jsonl.gz" --val-annotations "path\to\validation_annotations.jsonl.gz" --test-annotations "path\to\test_annotations.jsonl.gz"
+conda run -n pytorch python -m src.train --ablation global_only --seed 42 --train-annotations "path\to\train_annotations.jsonl.gz" --val-annotations "path\to\validation_annotations.jsonl.gz" --test-annotations "path\to\test_annotations.jsonl.gz"
+conda run -n pytorch python -m src.train --ablation supervision_only --seed 42 --train-annotations "path\to\train_annotations.jsonl.gz" --val-annotations "path\to\validation_annotations.jsonl.gz" --test-annotations "path\to\test_annotations.jsonl.gz"
+conda run -n pytorch python -m src.train --ablation no_fragment_supervision --seed 42 --train-annotations "path\to\train_annotations.jsonl.gz" --val-annotations "path\to\validation_annotations.jsonl.gz" --test-annotations "path\to\test_annotations.jsonl.gz"
+conda run -n pytorch python -m src.train --ablation no_fragment_vector --seed 42 --train-annotations "path\to\train_annotations.jsonl.gz" --val-annotations "path\to\validation_annotations.jsonl.gz" --test-annotations "path\to\test_annotations.jsonl.gz"
+conda run -n pytorch python -m src.train --ablation no_internal_guidance --seed 42 --train-annotations "path\to\train_annotations.jsonl.gz" --val-annotations "path\to\validation_annotations.jsonl.gz" --test-annotations "path\to\test_annotations.jsonl.gz"
+conda run -n pytorch python -m src.train --ablation no_boundary_guidance --seed 42 --train-annotations "path\to\train_annotations.jsonl.gz" --val-annotations "path\to\validation_annotations.jsonl.gz" --test-annotations "path\to\test_annotations.jsonl.gz"
+conda run -n pytorch python -m src.train --ablation uniform_peak_weights --seed 42 --train-annotations "path\to\train_annotations.jsonl.gz" --val-annotations "path\to\validation_annotations.jsonl.gz" --test-annotations "path\to\test_annotations.jsonl.gz"
+```
+
+每次运行写入独立的 `fegdif_<mode>_seed<seed>_<timestamp>` 目录，包含实际配置、训练日志、验证损失最优的 `best.pt` 和 `eval_metrics.json`。`batch_size` 是每张卡的批量大小；使用单卡时直接运行上面的命令。多卡时只需将 `CUDA_VISIBLE_DEVICES` 设为要使用的卡，并令 `torchrun --nproc_per_node` 等于可见卡数，例如在 PowerShell 中：
+
+```powershell
+$env:CUDA_VISIBLE_DEVICES = "0,2,5"
+$gpuCount = ($env:CUDA_VISIBLE_DEVICES -split ",").Count
+conda run -n pytorch torchrun --nproc_per_node=$gpuCount -m src.train --ablation full --seed 42 --train-annotations "path\to\train_annotations.jsonl.gz" --val-annotations "path\to\validation_annotations.jsonl.gz" --test-annotations "path\to\test_annotations.jsonl.gz"
+```
+
+该例会使用 3 张可见卡；改成任意卡子集时，相应设置 `CUDA_VISIBLE_DEVICES` 即可。每卡 batch 从 `configs/train/train_default.yaml` 的 `batch_size` 调整，默认 64；根据实际分子大小和峰数先做短跑，确认显存余量后再调高。
+
+所有模式完成后可生成跨随机种子汇总：
+
+```powershell
+conda run -n pytorch python -m src.analysis.evaluate_ablations --diffusion-ablation --checkpoint-dir outputs
+```
+
+对每个模式的最佳检查点，在同一测试输入和相同随机种子下进行重复采样。`--ablation` 必须与训练检查点对应，`--samples-per-input` 控制每张谱图生成数，输出含 Top-1、Top-k、合法率、分子式符合率和唯一率：
+
+```powershell
+conda run -n pytorch python -m src.sample --ablation full --seed 42 --checkpoint "outputs\fegdif_full_seed42_<timestamp>\best.pt" --samples "path\to\test_samples.json" --samples-per-input 10 --output "outputs\sampling_full_seed42.json"
+```
+
+对八个模式和三个训练/采样种子重复以上流程，再次运行 `--diffusion-ablation` 可同时汇总训练损失和 `sampling_*.json` 中的结构指标。测试结构不得用于选 checkpoint 或调参。碎片定位指标只在有可靠人工或参考映射的数据上计算；注释器生成的弱标签拟合分数不能解释成真实碎裂准确率。
 
 ## 9. 相关研究
 
@@ -420,11 +423,11 @@ $$
 | --- | --- | --- |
 | [谱图编码](src/models/spectra_encoder.py) | 全局与逐峰向量；训练时可随机初始化并接收扩散及证据损失梯度 | 分子式接入、更多峰预算、与扩散任务一致的条件接口 |
 | [候选数据](src/datasets/fegdif_dataset.py) | 稀疏候选映射与固定数量上限 | 轮换采样、共享碎片图、事件区分 |
-| [训练流程](src/train.py) | 通过扩散去噪和候选/映射证据损失端到端训练谱图编码器与去噪器；可选加载编码器检查点 | 显式碎片向量对齐 |
-| [证据估计](src/models/evidence_estimator.py) | 原子对共属、内部键、边界预测 | 碎片向量、节点归属与更强交互 |
-| [扩散模型](src/models/diffusion_model.py) | 全局条件与局部 logits 修正 | 门控与注释掩码分离、修正限幅及边界策略比较 |
-| [采样](src/sample.py) | 分子图反向生成入口 | 完整输出验证和证据诊断 |
+| [训练流程](src/train.py) | 通过扩散、候选/映射证据和碎片描述向量损失端到端训练；可选加载编码器检查点 | 候选图结构编码及映射轮换采样 |
+| [证据估计](src/models/evidence_estimator.py) | 碎片描述向量参与低秩原子对交互，预测共属、内部键和边界证据 | 候选图结构向量、节点归属与连通约束 |
+| [扩散模型](src/models/diffusion_model.py) | 全局条件、局部 logits 修正与可切换消融；注释掩码只用于训练监督 | 修正限幅及边界策略比较 |
+| [采样](src/sample.py) | 分子图反向生成；支持指定消融模式、随机种子及每个输入多次采样，并报告 Top-1/Top-k | 更完整的结构化消融汇总与证据诊断 |
 
-当前直接训练默认每张谱图最多使用 64 个峰；注释数据接口默认候选与映射上限均为 16，不等于本文建议的采样预算。训练入口只有显式传入 `--pretrained-encoder` 或配置检查点时才加载预训练编码器；省略该选项即从随机初始化开始联合训练。当前扩散前向不传入谱图预训练所用的实验元数据，也未接入显式碎片图编码器，因此本文其他尚未接入的方案仍需实现和验证。
+当前直接训练默认每张谱图最多使用 64 个峰；注释数据接口默认候选与映射上限均为 16，不等于本文建议的采样预算。训练入口只有显式传入 `--pretrained-encoder` 或配置检查点时才加载编码器检查点；省略该选项即从随机初始化开始联合训练。当前扩散前向不传入额外实验元数据，也未接入显式碎片图编码器，因此本文其他尚未接入的方案仍需实现和验证。
 
-建议实施顺序：先加入显式峰—碎片向量对齐，再加强动态定位交互，分离监督掩码与推理门控，改进候选轮换和分块，最后逐步纳入化学事件与完整消融。每一步检查信息泄漏、数值稳定性与实际显存开销，再进入服务器全量训练。
+建议后续加强动态定位交互，改进候选轮换和分块，逐步纳入化学事件并运行完整消融。每一步检查信息泄漏、数值稳定性与实际显存开销，再进入服务器全量训练。

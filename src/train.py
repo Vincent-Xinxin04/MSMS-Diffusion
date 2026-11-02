@@ -11,8 +11,10 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import json
 import math
 import os
+import random
 from contextlib import nullcontext
 
 import torch
@@ -26,7 +28,7 @@ from src.datasets.abstract_dataset import compute_edge_marginals
 from src.datasets.fegdif_dataset import FEGDiffAnnotationDataset, FEGDiffDataset
 from src.diffusion.diffusion_utils import apply_noise
 from src.diffusion.noise_schedule import build_edge_transition
-from src.models.diffusion_model import FEGDiffModel
+from src.models.diffusion_model import ABLATION_MODES, FEGDiffModel
 from src.utils import get_device, load_config, save_checkpoint, set_seed
 
 EPS = 1e-8
@@ -98,6 +100,8 @@ def _candidate_fragment_losses(
     out: dict,
     batch: dict,
     cfg,
+    include_vector: bool = True,
+    sample_mappings: bool = False,
 ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
     """Compute V1 candidate/mapping soft-min fragment supervision."""
     device = batch["X"].device
@@ -107,13 +111,14 @@ def _candidate_fragment_losses(
     A0 = batch["A"]
     candidates = batch["candidate_mappings"]
     component_values: dict[str, list[torch.Tensor]] = {
-        "L_comem": [], "L_bond": [], "L_bound": [], "L_frag": [],
+        "L_comem": [], "L_bond": [], "L_bound": [], "L_frag": [], "L_vector": [],
     }
     weights = (
         float(cfg.model.loss_alpha1),
         float(cfg.model.loss_alpha2),
         float(cfg.model.loss_alpha3),
     )
+    mapping_limit = max(1, int(cfg.model.get("loss_max_mappings_per_candidate", 4)))
     eps = 1e-8
 
     for b, peaks in enumerate(candidates):
@@ -124,22 +129,70 @@ def _candidate_fragment_losses(
         for k, candidate_groups in enumerate(peaks):
             if not candidate_groups:
                 continue
-            candidate_count = len(candidate_groups)
-            membership_rows: list[list[float]] = []
-            log_priors: list[float] = []
+            valid_candidate_groups: list[list[list[int]]] = []
             for mappings in candidate_groups:
-                if not mappings:
-                    continue
-                mapping_log_prior = -math.log(candidate_count) - math.log(len(mappings))
+                valid_mappings: list[list[int]] = []
+                seen_mappings: set[tuple[int, ...]] = set()
                 for atom_indices in mappings:
                     valid_indices = sorted({int(i) for i in atom_indices if 0 <= int(i) < n})
-                    if not valid_indices:
-                        continue
+                    mapping_key = tuple(valid_indices)
+                    if valid_indices and mapping_key not in seen_mappings:
+                        valid_mappings.append(valid_indices)
+                        seen_mappings.add(mapping_key)
+                if len(valid_mappings) > mapping_limit:
+                    if sample_mappings:
+                        valid_mappings = random.sample(valid_mappings, mapping_limit)
+                    else:
+                        valid_mappings = valid_mappings[:mapping_limit]
+                if valid_mappings:
+                    valid_candidate_groups.append(valid_mappings)
+
+            if not valid_candidate_groups:
+                continue
+            candidate_count = len(valid_candidate_groups)
+            membership_rows: list[list[float]] = []
+            log_priors: list[float] = []
+            descriptor_targets: list[torch.Tensor] = []
+            for mappings in valid_candidate_groups:
+                mapping_log_prior = -math.log(candidate_count) - math.log(len(mappings))
+                for valid_indices in mappings:
                     row = [0.0] * n
                     for atom_index in valid_indices:
                         row[atom_index] = 1.0
                     membership_rows.append(row)
                     log_priors.append(mapping_log_prior)
+                    if include_vector:
+                        atom_ids = torch.as_tensor(valid_indices, device=device, dtype=torch.long)
+                        atom_profile = batch["X"][b, atom_ids].float().mean(dim=0)
+                        fragment_bonds = A0[b].index_select(0, atom_ids).index_select(1, atom_ids)
+                        bond_profile = torch.zeros(
+                            int(cfg.dataset.num_bond_types), device=device, dtype=torch.float32
+                        )
+                        if len(valid_indices) > 1:
+                            local_i, local_j = torch.triu_indices(
+                                len(valid_indices), len(valid_indices), offset=1, device=device
+                            )
+                            bond_ids = fragment_bonds[local_i, local_j].argmax(dim=-1)
+                            bond_profile = F.one_hot(
+                                bond_ids, num_classes=int(cfg.dataset.num_bond_types)
+                            ).float().mean(dim=0)
+                        internal_adjacency = fragment_bonds[..., 1:].sum(dim=-1)
+                        degree = internal_adjacency.sum(dim=-1).round().long().clamp(max=5)
+                        degree_profile = F.one_hot(degree, num_classes=6).float().mean(dim=0)
+                        edge_count = torch.triu(internal_adjacency, diagonal=1).sum()
+                        cycle_rank = ((edge_count - len(valid_indices) + 1).clamp(min=0)
+                                      / max(len(valid_indices), 1)).view(1)
+                        size_feature = torch.tensor(
+                            [math.log1p(len(valid_indices)) / math.log(101.0)],
+                            device=device,
+                            dtype=torch.float32,
+                        )
+                        descriptor_targets.append(
+                            torch.cat(
+                                [atom_profile, bond_profile, degree_profile, cycle_rank, size_feature],
+                                dim=0,
+                            )
+                        )
 
             if not membership_rows:
                 continue
@@ -178,7 +231,17 @@ def _candidate_fragment_losses(
             posterior_logits = log_prior - losses
             L_frag = -torch.logsumexp(posterior_logits, dim=0)
             posterior = F.softmax(posterior_logits, dim=0)
+            if include_vector:
+                predicted_descriptor = out["fragment_descriptor"][b, k].float().unsqueeze(0)
+                targets = torch.stack(descriptor_targets)
+                descriptor_losses = F.smooth_l1_loss(
+                    predicted_descriptor.expand_as(targets), targets, reduction="none"
+                ).mean(dim=-1)
+                L_vector = -torch.logsumexp(log_prior - descriptor_losses, dim=0)
+            else:
+                L_vector = out["fragment_descriptor"].sum() * 0.0
             component_values["L_frag"].append(L_frag)
+            component_values["L_vector"].append(L_vector)
             for key, value in zip(
                 ("L_comem", "L_bond", "L_bound"),
                 (
@@ -189,7 +252,7 @@ def _candidate_fragment_losses(
             ):
                 component_values[key].append(value)
 
-    zero = A0.sum() * 0.0
+    zero = A0.sum() * 0.0 + out["fragment_descriptor"].sum() * 0.0
     reduced = {
         key: torch.stack(values).mean() if values else zero
         for key, values in component_values.items()
@@ -197,25 +260,49 @@ def _candidate_fragment_losses(
     return reduced["L_frag"], reduced
 
 
-def compute_losses(out: dict, batch: dict, cfg) -> tuple[torch.Tensor, dict[str, float]]:
+def compute_losses(
+    out: dict, batch: dict, cfg, training: bool = False
+) -> tuple[torch.Tensor, dict[str, float]]:
     """计算联合损失。"""
     bs, _, _ = batch["X"].shape
     p_mask = pair_mask(batch["node_mask"])  # (bs,n,n)
     A0 = batch["A"]
     M_valid = batch["M_valid"]  # (bs,K)
+    ablation = str(cfg.model.get("ablation", "full"))
+    use_fragment_supervision = ablation not in ("global_only", "no_fragment_supervision")
 
     nll = -(A0 * torch.log(out["guided_probs"].float() + EPS)).sum(-1)
     L_diff = (nll * p_mask).sum() / p_mask.sum().clamp(min=1)
 
+    if not use_fragment_supervision:
+        losses = {
+            "L_diff": L_diff.item(),
+            "L_comem": 0.0,
+            "L_bond": 0.0,
+            "L_bound": 0.0,
+            "L_frag": 0.0,
+            "L_vector": 0.0,
+            "L_total": L_diff.item(),
+        }
+        return L_diff, losses
+
     if "candidate_mappings" in batch:
-        L_frag, fragment_losses = _candidate_fragment_losses(out, batch, cfg)
-        total = L_diff + L_frag
+        L_frag, fragment_losses = _candidate_fragment_losses(
+            out,
+            batch,
+            cfg,
+            include_vector=ablation != "no_fragment_vector",
+            sample_mappings=training,
+        )
+        L_vector = fragment_losses["L_vector"]
+        total = L_diff + L_frag + float(cfg.model.get("loss_alpha_vector", 0.5)) * L_vector
         losses = {
             "L_diff": L_diff.item(),
             "L_comem": fragment_losses["L_comem"].item(),
             "L_bond": fragment_losses["L_bond"].item(),
             "L_bound": fragment_losses["L_bound"].item(),
             "L_frag": L_frag.item(),
+            "L_vector": L_vector.item(),
             "L_total": total.item(),
         }
         return total, losses
@@ -246,12 +333,15 @@ def compute_losses(out: dict, batch: dict, cfg) -> tuple[torch.Tensor, dict[str,
         + float(cfg.model.loss_alpha1) * L_comem
         + float(cfg.model.loss_alpha2) * L_bond
         + float(cfg.model.loss_alpha3) * L_bound
+        + out["fragment_descriptor"].sum() * 0.0
     )
     losses = {
         "L_diff": L_diff.item(),
         "L_comem": L_comem.item(),
         "L_bond": L_bond.item(),
         "L_bound": L_bound.item(),
+        "L_frag": 0.0,
+        "L_vector": 0.0,
         "L_total": total.item(),
     }
     return total, losses
@@ -363,7 +453,7 @@ def run_epoch(
                     M_valid=batch["M_valid"],
                 )
 
-            loss, losses = compute_losses(out, batch, cfg)
+            loss, losses = compute_losses(out, batch, cfg, training=training)
 
             if training:
                 loss.backward()
@@ -387,7 +477,7 @@ def run_epoch(
     if training and uneven_inputs and distributed:
         _sync_joined_optimizer_state(optimizer, device, batch_count)
 
-    keys = ["L_diff", "L_comem", "L_bond", "L_bound", "L_frag", "L_total"]
+    keys = ["L_diff", "L_comem", "L_bond", "L_bound", "L_frag", "L_vector", "L_total"]
     values = [sums[key] for key in keys] + [float(sample_count)]
     summary = torch.tensor(values, dtype=torch.float64, device=device)
     if distributed:
@@ -452,12 +542,25 @@ def main():
     parser.add_argument("--val-annotations", type=str, default=None)
     parser.add_argument("--test-annotations", type=str, default=None)
     parser.add_argument("--pretrained-encoder", type=str, default=None)
+    parser.add_argument("--seed", type=int, default=None, help="覆盖配置随机种子，便于重复消融")
+    parser.add_argument(
+        "--ablation",
+        choices=ABLATION_MODES,
+        default=None,
+        help="选择端到端扩散消融模式；默认读取 model.ablation",
+    )
     parser.add_argument("--resume", type=str, default=None, help="检查点路径")
     args = parser.parse_args()
 
     config_dir = os.path.dirname(args.config) or "configs"
     config_name = os.path.basename(args.config)
     cfg = load_config(config_dir, config_name)
+    if "ablation" not in cfg.model:
+        cfg.model.ablation = "full"
+    if args.ablation is not None:
+        cfg.model.ablation = args.ablation
+    if args.seed is not None:
+        cfg.general.seed = args.seed
 
     if args.data_path:
         cfg.dataset.data_path = args.data_path
@@ -563,6 +666,7 @@ def main():
             model,
             device_ids=[device.index] if device.type == "cuda" else None,
             output_device=device.index if device.type == "cuda" else None,
+            find_unused_parameters=str(cfg.model.ablation) == "global_only",
         )
         if distributed else model
     )
@@ -576,20 +680,34 @@ def main():
             payload = [timestamp]
             dist.broadcast_object_list(payload, src=0)
             timestamp = payload[0]
-        run_dir = os.path.join(base_outdir, f"fegdif_v1_{timestamp}")
+        run_dir = os.path.join(
+            base_outdir,
+            f"fegdif_{cfg.model.ablation}_seed{cfg.general.seed}_{timestamp}",
+        )
     log_path = os.path.join(run_dir, "train.log")
     if is_main:
         os.makedirs(run_dir, exist_ok=True)
         OmegaConf.save(cfg, os.path.join(run_dir, "run_config.yaml"))
         _log_line(
             log_path,
-            f"启动 V1 训练: device={device}, world_size={world_size}, "
+            f"启动端到端训练: ablation={cfg.model.ablation}, device={device}, world_size={world_size}, "
             f"batch_size_per_gpu={batch_size}, train_source="
             f"{train_annotation or cfg.dataset.data_path}",
         )
         _log_line(log_path, f"键类别先验: {e_marginals.tolist()}")
+        if annotation_mode:
+            _log_line(
+                log_path,
+                "注释监督上限: "
+                f"peaks={cfg.dataset.max_peaks}, "
+                f"candidates_per_peak={cfg.dataset.get('max_candidates_per_peak', 16)}, "
+                f"source_mappings_per_candidate={cfg.dataset.get('max_mappings_per_candidate', 16)}, "
+                f"loss_mappings_per_candidate={cfg.model.get('loss_max_mappings_per_candidate', 4)}",
+            )
 
     best_val = float("inf")
+    best_epoch = start_epoch
+    best_validation_losses: dict[str, float] = {}
     num_epochs = int(cfg.train.num_epochs)
     for epoch in range(start_epoch, num_epochs):
         if train_sampler is not None:
@@ -613,6 +731,8 @@ def main():
             val_total = val_losses.get("L_total", float("inf"))
             if val_total < best_val:
                 best_val = val_total
+                best_epoch = epoch + 1
+                best_validation_losses = dict(val_losses)
                 save_checkpoint(model, os.path.join(run_dir, "best.pt"), optimizer, epoch + 1)
             if (epoch + 1) % int(cfg.train.save_interval) == 0 or epoch == num_epochs - 1:
                 ckpt = os.path.join(run_dir, f"checkpoint_epoch{epoch + 1}.pt")
@@ -622,6 +742,9 @@ def main():
             dist.barrier()
 
     if test_loader is not None:
+        best_checkpoint = os.path.join(run_dir, "best.pt")
+        if os.path.isfile(best_checkpoint):
+            load_checkpoint(model, best_checkpoint)
         test_losses = run_epoch(
             model, test_loader, schedule, transition, None, device, cfg,
             training=False, rank=rank, distributed=distributed,
@@ -631,7 +754,21 @@ def main():
                 log_path,
                 "[test] " + "  ".join(f"{key}={value:.4f}" for key, value in test_losses.items()),
             )
+    else:
+        test_losses = None
     if is_main:
+        metrics_payload = {
+            "task": "spectrum_conditioned_graph_diffusion",
+            "ablation_mode": str(cfg.model.ablation),
+            "seed": int(cfg.general.seed),
+            "best_epoch": best_epoch,
+            "best_validation_loss": best_val,
+            "metrics": best_validation_losses,
+            "test_metrics": test_losses,
+            "checkpoint": "best.pt",
+        }
+        with open(os.path.join(run_dir, "eval_metrics.json"), "w", encoding="utf-8") as stream:
+            json.dump(metrics_payload, stream, ensure_ascii=False, indent=2)
         _log_line(log_path, f"训练结束，日志和检查点目录: {run_dir}")
     if distributed:
         dist.destroy_process_group()
