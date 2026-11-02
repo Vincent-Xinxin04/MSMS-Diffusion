@@ -1,15 +1,8 @@
-"""增强型质谱编码器 (Enhanced Spectra Encoder)。
+"""端到端谱图编码器：逐峰表示与分子式/实验条件调制的全局表示。
 
-将实验 MS/MS 谱峰编码为逐峰表征与全局谱表征：
-- h_k^S: 逐峰条件特征 (bs, K, d)，供下游证据估计器 (EvidenceEstimator) 预测碎片内部键与断裂边界；
-- g_S:   全局谱表征 (bs, d)，通过可学习 [CLS] 标记与谱峰自注意力聚合，供扩散骨干与预训练对齐使用。
-
-核心增强：
-1. 高分辨率连续质荷比 m/z 的高维傅里叶频域正弦编码 (Sinusoidal Mass Embedding)；
-2. 相对前体离子的特征中性丢失编码 (Precursor Neutral Loss Embedding Δm = m_pre - m_k)；
-3. 多尺度非线性丰度投影 (sqrt(I), log(1+I), I)；
-4. 实验条件向量注入 (加合离子、离子模式、碰撞能量、前体荷质比)；
-5. 严格保持与下游 FEGDiffModel 的接口兼容性。
+使用原始 m/z、多尺度强度和经过可靠性检查的中性丢失。缺失前体不以
+最高峰替代。缺失实验条件显式标记；分子式质量仅从给定分子式计算。
+MSM 头保留供历史预训练工具调用，默认扩散训练不会启用该分支。
 """
 from __future__ import annotations
 
@@ -105,6 +98,7 @@ class SpectraEncoder(nn.Module):
         )
 
         # 默认无条件时的全局虚拟 [CLS] 标记
+        self.physical_proj = nn.Linear(15, hidden_dim)
         self.uncond_cls = nn.Parameter(torch.randn(1, 1, hidden_dim) * 0.02)
 
         # 4. 谱图 Transformer 层序列
@@ -139,25 +133,25 @@ class SpectraEncoder(nn.Module):
         mz = S[..., 0]
         intensity = S[..., 1].clamp(min=0.0)
 
-        # 计算特征母离子质量（优先使用传入的前体 m/z，缺省或无效时安全回退至当前谱图有效峰的最大 m/z）
-        safe_mz = torch.where(peak_mask, mz, torch.zeros_like(mz))
-        fallback_mz = safe_mz.max(dim=1, keepdim=True).values.clamp(min=1.0)
-
-        if conditions is not None and "precursor_mz" in conditions:
-            cand_p_mz = conditions["precursor_mz"].view(bs, 1)
-            p_mz = torch.where(cand_p_mz > 1.0, cand_p_mz, fallback_mz)
-        elif precursor_mz is not None:
-            cand_p_mz = precursor_mz.view(bs, 1)
-            p_mz = torch.where(cand_p_mz > 1.0, cand_p_mz, fallback_mz)
-        else:
-            p_mz = fallback_mz
-
-        # 特征中性丢失 Δm = m_pre - m_k
-        neutral_loss = (p_mz - mz).clamp(min=0.0)
+        # Missing precursor information has its own representation. Only a
+        # reliable singly charged protonation/deprotonation supports this loss
+        # feature; other charge/adduct hypotheses remain explicitly unknown.
+        values = conditions or {}
+        zero = mz.new_zeros(bs)
+        p_mz = values.get("precursor_mz", precursor_mz if precursor_mz is not None else zero).view(bs, 1)
+        charge = values.get("charge", zero).view(bs, 1)
+        adduct = values.get("adduct_id", torch.full((bs,), -1, device=device)).view(bs, 1)
+        mass = values.get("exact_mass", zero).view(bs, 1)
+        reliable = torch.isfinite(p_mz) & (p_mz > 0) & (charge.abs() == 1) & ((adduct == 0) | (adduct == 1)) & (mass > 0)
+        reliable = reliable & values.get("neutral_loss_enabled", torch.ones(bs,device=device,dtype=torch.bool)).view(bs,1)
+        neutral_fragment = mz - charge * 1.007276466621
+        # Check precursor consistency with the formula before assigning physics.
+        reliable = reliable & ((p_mz - charge * 1.007276466621 - mass).abs() < 0.05)
+        neutral_loss = torch.where(reliable, mass - neutral_fragment, torch.zeros_like(mz))
 
         # 2. 连续物理特征与非线性丰度构造
         emb_mz = self.mass_emb(mz)          # (bs, K, d_mz)
-        emb_loss = self.loss_emb(neutral_loss)  # (bs, K, d_loss)
+        emb_loss = self.loss_emb(neutral_loss) * reliable.unsqueeze(-1)  # (bs, K, d_loss)
 
         # 多尺度丰度特征: [I, sqrt(I), log1p(10 * I)]
         i_lin = intensity.unsqueeze(-1)
@@ -191,6 +185,12 @@ class SpectraEncoder(nn.Module):
             cls_token = cond_vec.unsqueeze(1)  # (bs, 1, d)
         else:
             cls_token = self.uncond_cls.expand(bs, 1, -1)  # (bs, 1, d)
+
+        counts = values.get("formula_counts", mz.new_zeros(bs, 9)) / 100.0
+        energy_valid = values.get("energy_valid", torch.zeros(bs, dtype=torch.bool, device=device))
+        physical = torch.cat([counts, torch.nan_to_num(p_mz / 1000), charge / 3,
+            mass / 1000, (p_mz > 0).float(), reliable.float(), energy_valid[:, None].float()], -1)
+        cls_token = cls_token + self.physical_proj(physical).unsqueeze(1)
 
         # 拼接全局 Token 到序列首位 (bs, 1 + K, d)
         tokens = torch.cat([cls_token, h_peaks], dim=1)

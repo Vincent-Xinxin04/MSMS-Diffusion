@@ -1498,10 +1498,11 @@ def main() -> None:
                 base_search = os.path.dirname(str(cfg.output.checkpoint_dir)) or "checkpoints"
                 if os.path.exists(base_search):
                     candidates = [
-                        os.path.join(base_search, d)
-                        for d in os.listdir(base_search)
-                        if (d.startswith("pretrain_global_spectra") or d.startswith("pretrain_spectra"))
-                        and os.path.isdir(os.path.join(base_search, d))
+                        os.path.join(parent, name)
+                        for parent, directories, _ in os.walk(base_search)
+                        for name in directories
+                        if "pretrain" in name
+                        and os.path.isfile(os.path.join(parent, name, "run_config.yaml"))
                     ]
                     if candidates:
                         candidates.sort(key=lambda x: os.path.getmtime(x), reverse=True)
@@ -1521,10 +1522,14 @@ def main() -> None:
     else:
         base_dir = str(cfg.output.checkpoint_dir)
         tag = args.exp_name if args.exp_name else ("debug" if args.debug else "")
+        # 历史预训练入口也使用时间戳和实际主损失权重命名，独立于当前扩散流程。
+        def weight_text(value):
+            return format(float(value), '.6g').replace('.', 'p').replace('-', 'm')
+        weight_tag = '_'.join(f"{key}{weight_text(cfg.loss_weights.get(key, 0))}" for key in ('clip', 'cross_cond', 'adduct_supcon'))
+        label = f"{session_timestamp}_pretrain_{weight_tag}"
         if tag:
-            session_root = f"{base_dir}_{tag}_{session_timestamp}"
-        else:
-            session_root = f"{base_dir}_{session_timestamp}"
+            label += f"_{tag}"
+        session_root = os.path.join(base_dir, label)
 
     if is_main_process:
         os.makedirs(session_root, exist_ok=True)

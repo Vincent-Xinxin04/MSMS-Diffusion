@@ -1,6 +1,6 @@
 # 训练配置
 name: train_default
-batch_size: 64
+batch_size: 64  # 每个可见设备的 batch；先短测尺寸分布与空闲显存
 num_epochs: 100
 lr: 1e-3
 warmup_steps: 1000

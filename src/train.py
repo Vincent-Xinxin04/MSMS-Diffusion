@@ -1,11 +1,8 @@
-"""FEG-Diff 端到端联合训练入口。
+"""单阶段谱图条件图扩散联合训练入口。
 
-用法：
-    python -m src.train --config configs/config.yaml
-
-训练目标联合优化去噪骨干 θ 与证据估计器 φ：
-    L_total = L_diff + L_frag
-其中 L_frag 对候选碎片及母体原子映射进行 Soft-Min 边缘化。
+默认联合优化去噪器、片段图/映射、弱置信度与跨峰关系；统计向量及
+独立偏置保留旧监督作为对照。无注释样本继续贡献扩散损失。
+支持 torchrun 可见设备分片、BF16、日志、检查点保存与恢复。
 """
 from __future__ import annotations
 
@@ -15,6 +12,7 @@ import json
 import math
 import os
 import random
+import time
 from contextlib import nullcontext
 
 import torch
@@ -28,8 +26,9 @@ from src.datasets.abstract_dataset import compute_edge_marginals
 from src.datasets.fegdif_dataset import FEGDiffAnnotationDataset, FEGDiffDataset
 from src.diffusion.diffusion_utils import apply_noise
 from src.diffusion.noise_schedule import build_edge_transition
+from src.models.fragment_alignment import alignment_loss
 from src.models.diffusion_model import ABLATION_MODES, FEGDiffModel
-from src.utils import get_device, load_config, save_checkpoint, set_seed
+from src.utils import training_run_name, experiment_signature, get_device, load_config, load_checkpoint, save_checkpoint, set_seed
 
 EPS = 1e-8
 
@@ -103,7 +102,7 @@ def _candidate_fragment_losses(
     include_vector: bool = True,
     sample_mappings: bool = False,
 ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
-    """Compute V1 candidate/mapping soft-min fragment supervision."""
+    """旧统计描述/独立偏置对照的候选与映射软边缘监督。"""
     device = batch["X"].device
     m_hat, b_hat, c_hat = (
         out["evidence"][key].float() for key in ("m", "b", "c")
@@ -263,7 +262,7 @@ def _candidate_fragment_losses(
 def compute_losses(
     out: dict, batch: dict, cfg, training: bool = False
 ) -> tuple[torch.Tensor, dict[str, float]]:
-    """计算联合损失。"""
+    """按表示与引导开关计算对应监督；无注释样本只贡献扩散项。"""
     bs, _, _ = batch["X"].shape
     p_mask = pair_mask(batch["node_mask"])  # (bs,n,n)
     A0 = batch["A"]
@@ -273,7 +272,8 @@ def compute_losses(
 
     nll = -(A0 * torch.log(out["guided_probs"].float() + EPS)).sum(-1)
     L_diff = (nll * p_mask).sum() / p_mask.sum().clamp(min=1)
-
+    L_diff = L_diff + out.get("parameter_anchor", L_diff * 0)
+    alignment_term = out.get("alignment_loss", L_diff * 0) if use_fragment_supervision else L_diff * 0
     if not use_fragment_supervision:
         losses = {
             "L_diff": L_diff.item(),
@@ -282,6 +282,7 @@ def compute_losses(
             "L_bound": 0.0,
             "L_frag": 0.0,
             "L_vector": 0.0,
+            "L_alignment": 0.0,
             "L_total": L_diff.item(),
         }
         return L_diff, losses
@@ -295,8 +296,9 @@ def compute_losses(
             sample_mappings=training,
         )
         L_vector = fragment_losses["L_vector"]
-        total = L_diff + L_frag + float(cfg.model.get("loss_alpha_vector", 0.5)) * L_vector
+        total = L_diff + L_frag + float(cfg.model.get("loss_alpha_vector", 0.5)) * L_vector + alignment_term
         losses = {
+            "L_alignment": alignment_term.item(),
             "L_diff": L_diff.item(),
             "L_comem": fragment_losses["L_comem"].item(),
             "L_bond": fragment_losses["L_bond"].item(),
@@ -333,9 +335,11 @@ def compute_losses(
         + float(cfg.model.loss_alpha1) * L_comem
         + float(cfg.model.loss_alpha2) * L_bond
         + float(cfg.model.loss_alpha3) * L_bound
+        + alignment_term
         + out["fragment_descriptor"].sum() * 0.0
     )
     losses = {
+        "L_alignment": alignment_term.item(),
         "L_diff": L_diff.item(),
         "L_comem": L_comem.item(),
         "L_bond": L_bond.item(),
@@ -410,6 +414,9 @@ def run_epoch(
 ):
     """Run one epoch with concise output and globally reduced loss summaries."""
     model.train(training)
+    started = time.perf_counter()
+    if device.type == "cuda":
+        torch.cuda.reset_peak_memory_stats(device)
     sums: dict[str, float] = {}
     sample_count = 0
     batch_count = 0
@@ -424,6 +431,7 @@ def run_epoch(
             key: value.to(device, non_blocking=True) if torch.is_tensor(value) else value
             for key, value in batch.items()
         }
+        batch["conditions"] = {k: v.to(device) for k, v in batch.get("conditions", {}).items()}
 
         if training:
             P = random_permutation_matrix(batch["node_mask"])
@@ -451,6 +459,8 @@ def run_epoch(
                     node_mask=batch["node_mask"],
                     t=t,
                     M_valid=batch["M_valid"],
+                    conditions=batch.get("conditions"),
+                    supervision=batch if training or "candidate_mappings" in batch else None,
                 )
 
             loss, losses = compute_losses(out, batch, cfg, training=training)
@@ -477,15 +487,19 @@ def run_epoch(
     if training and uneven_inputs and distributed:
         _sync_joined_optimizer_state(optimizer, device, batch_count)
 
-    keys = ["L_diff", "L_comem", "L_bond", "L_bound", "L_frag", "L_vector", "L_total"]
-    values = [sums[key] for key in keys] + [float(sample_count)]
+    keys = ["L_diff", "L_comem", "L_bond", "L_bound", "L_frag", "L_vector", "L_alignment", "L_total"]
+    values = [sums.get(key, 0.0) for key in keys] + [float(sample_count)]
     summary = torch.tensor(values, dtype=torch.float64, device=device)
     if distributed:
         dist.all_reduce(summary, op=dist.ReduceOp.SUM)
     total_samples = float(summary[-1].item())
     denominator = max(total_samples, 1.0)
     result = {key: float(summary[index].item()) / denominator for index, key in enumerate(keys)}
+    if total_samples == 0:
+        raise ValueError("数据集中没有有效谱图和母体结构，无法训练或评估")
     result["n_samples"] = total_samples
+    result["samples_per_second"] = total_samples / max(time.perf_counter() - started, 1e-6)
+    result["peak_memory_gb"] = torch.cuda.max_memory_allocated(device) / 2**30 if device.type == "cuda" else 0
     return result
 
 
@@ -526,6 +540,7 @@ def _make_annotation_dataset(path, cfg, rank, world_size, shuffle):
         shuffle=shuffle,
         shuffle_buffer_size=int(cfg.dataset.get("shuffle_buffer_size", 256)),
         seed=int(cfg.general.seed),
+        retain_unannotated=bool(cfg.dataset.get("retain_unannotated", True)),
     )
 
 
@@ -548,19 +563,20 @@ def main():
     parser.add_argument("--seed", type=int, default=None, help="覆盖配置随机种子，便于重复消融")
     parser.add_argument("--epochs", type=int, default=None, help="覆盖训练轮数，便于小规模试跑")
     parser.add_argument("--batch-size", type=int, default=None, help="覆盖每张 GPU 的 batch size")
-    parser.add_argument("--outdir", type=str, default=None, help="覆盖训练输出根目录")
+    parser.add_argument("--outdir", type=str, default=None, help="覆盖训练产物根目录（默认 checkpoints）")
     parser.add_argument(
         "--ablation",
         choices=ABLATION_MODES,
         default=None,
         help="选择端到端扩散消融模式；默认读取 model.ablation",
     )
+    parser.add_argument("--set", nargs="*", default=[], help="配置覆盖，如 model.backbone=mpnn")
     parser.add_argument("--resume", type=str, default=None, help="检查点路径")
     args = parser.parse_args()
 
     config_dir = os.path.dirname(args.config) or "configs"
     config_name = os.path.basename(args.config)
-    cfg = load_config(config_dir, config_name)
+    cfg = load_config(config_dir, config_name, overrides=args.set)
     if "ablation" not in cfg.model:
         cfg.model.ablation = "full"
     if args.ablation is not None:
@@ -583,6 +599,9 @@ def main():
     train_annotation = args.train_annotations or cfg.dataset.get("train_annotations")
     val_annotation = args.val_annotations or cfg.dataset.get("val_annotations")
     test_annotation = args.test_annotations or cfg.dataset.get("test_annotations")
+    cfg.dataset.train_annotations = train_annotation
+    cfg.dataset.val_annotations = val_annotation
+    cfg.dataset.test_annotations = test_annotation
     annotation_mode = bool(train_annotation or val_annotation)
     if annotation_mode and not (train_annotation and val_annotation):
         raise ValueError("使用碎片注释数据时，train_annotations 与 val_annotations 必须同时提供")
@@ -682,7 +701,7 @@ def main():
             model,
             device_ids=[device.index] if device.type == "cuda" else None,
             output_device=device.index if device.type == "cuda" else None,
-            find_unused_parameters=str(cfg.model.ablation) == "global_only",
+            find_unused_parameters=False,
         )
         if distributed else model
     )
@@ -698,7 +717,7 @@ def main():
             timestamp = payload[0]
         run_dir = os.path.join(
             base_outdir,
-            f"fegdif_{cfg.model.ablation}_seed{cfg.general.seed}_{timestamp}",
+            training_run_name(cfg, timestamp),
         )
     log_path = os.path.join(run_dir, "train.log")
     if is_main:
@@ -774,6 +793,7 @@ def main():
         test_losses = None
     if is_main:
         metrics_payload = {
+            "experiment": experiment_signature(cfg),
             "task": "spectrum_conditioned_graph_diffusion",
             "ablation_mode": str(cfg.model.ablation),
             "seed": int(cfg.general.seed),

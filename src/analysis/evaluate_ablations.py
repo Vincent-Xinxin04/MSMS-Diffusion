@@ -1181,7 +1181,7 @@ def generate_diffusion_ablation_report(base_dir: str, output_md: str) -> str:
     for root, _, files in os.walk(base_dir):
         for filename in files:
             is_training_metrics = filename == "eval_metrics.json"
-            is_sampling_metrics = filename.startswith("sampling_") and filename.endswith(".json")
+            is_sampling_metrics = filename.startswith("sampling") and filename.endswith(".json")
             if not is_training_metrics and not is_sampling_metrics:
                 continue
             path = os.path.join(root, filename)
@@ -1193,9 +1193,13 @@ def generate_diffusion_ablation_report(base_dir: str, output_md: str) -> str:
             task = payload.get("task")
             if is_training_metrics and task == "spectrum_conditioned_graph_diffusion":
                 mode = str(payload.get("ablation_mode", "unknown"))
+                if payload.get("experiment"):
+                    mode += " " + json.dumps(payload["experiment"], ensure_ascii=False, sort_keys=True)
                 runs.setdefault(mode, []).append(payload)
             elif is_sampling_metrics and task == "spectrum_conditioned_graph_diffusion_sampling":
                 mode = str(payload.get("ablation_mode", "unknown"))
+                if payload.get("experiment"):
+                    mode += " " + json.dumps(payload["experiment"], ensure_ascii=False, sort_keys=True)
                 sampling_runs.setdefault(mode, []).append(payload)
 
     order = (
@@ -1214,7 +1218,7 @@ def generate_diffusion_ablation_report(base_dir: str, output_md: str) -> str:
     lines = [
         "# 端到端图扩散消融汇总", "",
         "验证损失用于各模式内选择最佳 epoch；测试损失仅在选出的 checkpoint 上报告。",
-        "表中为不同运行的均值 ± 标准差；结构指标只汇总带 `sampling_*.json` 文件名的采样结果。", "",
+        "表中为不同运行的均值 ± 标准差；结构指标汇总带 `sampling*.json` 文件名的采样结果；不同模块配置分组显示。", "",
         "| 消融模式 | 训练运行 | 采样运行 | 每输入采样数 | 随机种子 | 最佳验证总损失 | 测试总损失 | 测试扩散损失 | 测试碎片损失 | 测试向量损失 | Top-1 | Top-k | 合法率 | 分子式符合率 | 唯一率 |",
         "| --- | ---: | ---: | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
@@ -1251,6 +1255,18 @@ def generate_diffusion_ablation_report(base_dir: str, output_md: str) -> str:
         )
     if len(lines) == 7:
         lines.extend(["", "尚未找到该目录下的扩散消融结果。"])
+    unified = [f"{name}@{k}" for name in ("Accuracy", "MCES", "Tanimoto", "Morgan Tanimoto") for k in (1,5,10)] + ["FGSim","Inference Time","MRR@10","Formula Consistency"]
+    for mode, entries in sorted(sampling_runs.items()):
+        by_budget = {}
+        for entry in entries:
+            budget = entry.get("metrics",{}).get("samples_per_input")
+            by_budget.setdefault(budget,[]).append(entry.get("metrics",{}))
+        for budget, group in by_budget.items():
+            lines.extend(["", f"## {mode}（每谱生成 {budget} 个图）", "", "| 指标 | 均值 ± 标准差 | 有效运行数 |", "| --- | ---: | ---: |"])
+            for metric in unified:
+                values = [float(item[metric]) for item in group if item.get(metric) is not None]
+                lines.append(f"| {metric} | {mean_std(values)} | {len(values)}/{len(group)} |")
+            lines.append("MCES 缺失值不当作零；跨配置和不同生成预算不混合统计。")
     report = "\n".join(lines) + "\n"
     os.makedirs(os.path.dirname(os.path.abspath(output_md)), exist_ok=True)
     with open(output_md, "w", encoding="utf-8") as target:
@@ -1273,7 +1289,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="消融实验评测报表生成器")
     parser.add_argument("--folders", "-f", nargs="+", default=None,
                         help="手动指定要对比的一个或多个实验文件夹名称")
-    parser.add_argument("--checkpoint-dir", "--dir", type=str, default="checkpoints/pretrain_global_spectra", help="检查点根目录")
+    parser.add_argument("--checkpoint-dir", "--dir", type=str, default="checkpoints", help="检查点根目录")
     parser.add_argument("--suffix", type=str, default="", help="按指定后缀筛选实验")
     parser.add_argument("--best-only", action="store_true", help="当同一模式有多次运行历史时，仅挑选最优的一次展示")
     parser.add_argument("--dim-ablation", action="store_true", help="仅生成输出表征维度消融三线表与报告")
@@ -1287,8 +1303,13 @@ def main() -> None:
     parser.add_argument("--output", type=str, default=None, help="输出报告路径")
     args = parser.parse_args()
 
+    def default_report(name):
+        from datetime import datetime
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        return os.path.join("outputs", "reports", f"{stamp}_{name}", "summary.md")
+
     if args.diffusion_ablation:
-        out_path = args.output or os.path.join(args.checkpoint_dir, "diffusion_ablation_summary.md")
+        out_path = args.output or default_report("diffusion_ablation_summary")
         report = generate_diffusion_ablation_report(args.checkpoint_dir, out_path)
         print(report)
         print(f"消融汇总已保存至: {out_path}")
@@ -1298,7 +1319,7 @@ def main() -> None:
             folders=args.folders,
             suffix=args.suffix,
         )
-        out_path = args.output if args.output else os.path.join(args.checkpoint_dir, "dim_ablation_summary.md")
+        out_path = args.output if args.output else default_report("dim_ablation_summary")
         print_dim_markdown_report(df, out_path)
         append_all_metric_glossary(out_path, args.checkpoint_dir, args.folders, args.suffix, args.best_only)
     elif args.mol_depth_ablation:
@@ -1307,7 +1328,7 @@ def main() -> None:
             folders=args.folders,
             suffix=args.suffix,
         )
-        out_path = args.output if args.output else os.path.join(args.checkpoint_dir, "mol_depth_ablation_summary.md")
+        out_path = args.output if args.output else default_report("mol_depth_ablation_summary")
         print_mol_depth_markdown_report(df, out_path)
         append_all_metric_glossary(out_path, args.checkpoint_dir, args.folders, args.suffix, args.best_only)
     elif args.depth_ablation:
@@ -1316,7 +1337,7 @@ def main() -> None:
             folders=args.folders,
             suffix=args.suffix,
         )
-        out_path = args.output if args.output else os.path.join(args.checkpoint_dir, "depth_ablation_summary.md")
+        out_path = args.output if args.output else default_report("depth_ablation_summary")
         print_depth_markdown_report(df, out_path)
         append_all_metric_glossary(out_path, args.checkpoint_dir, args.folders, args.suffix, args.best_only)
     else:

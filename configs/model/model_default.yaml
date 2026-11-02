@@ -1,7 +1,7 @@
 # 模型配置
 name: model_default
 
-# 图 Transformer 骨干
+# 可切换去噪骨干，类型由下方 backbone 控制
 hidden_dim: 256
 num_layers: 6
 num_heads: 8
@@ -21,7 +21,7 @@ ablation: full
 timesteps: 500
 noise_schedule: cosine   # cosine | custom
 
-# 双轨拓扑偏置超参数
+# 反向引导强度与旧独立偏置对照参数
 lambda0: 1.0             # 引导强度基准 λ0
 gamma: 2.0               # 退火曲率指数 γ (>=1)
 beta_gate: 4.0           # 覆盖度门控陡度 β
@@ -37,3 +37,18 @@ loss_alpha2: 1.0         # 碎片内部键损失权重 α2
 loss_alpha3: 1.0         # 边界断裂键损失权重 α3
 loss_alpha_vector: 0.5  # 碎片组成/内部键描述向量软边缘化损失权重
 loss_max_mappings_per_candidate: 4  # 每峰每候选的映射损失上限；训练随机采样，验证固定截断
+
+# 峰—片段—母体图动态对齐；旧独立偏置作为对照。
+backbone: hybrid  # transformer | mpnn | hybrid
+fragment_slots: 4
+fragment_representation: relations  # statistics | graph | mapping | relations
+candidate_weights: composite  # uniform | mass | composite
+mass_sigma_ppm: 10.0
+confidence_loss_weight: 0.2
+metadata_dropout: 0.15
+guidance: structured  # none | independent | structured
+reverse_proposals: 4
+
+# 只用独立验证标签拟合温度，不能使用测试集调参。
+confidence_temperature: 1.0
+conditioning: full  # full | formula_only | no_neutral_loss

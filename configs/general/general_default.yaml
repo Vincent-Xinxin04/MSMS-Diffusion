@@ -2,4 +2,4 @@
 name: general_default
 seed: 0
 device: cuda
-outdir: outputs
+outdir: checkpoints  # 权重、配置和训练日志统一按实验保存

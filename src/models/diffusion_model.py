@@ -1,7 +1,8 @@
-"""FEG-Diff 顶层模型：整合谱编码、图去噪骨干与物理证据引导。
+"""端到端母体图扩散模型。
 
-前向输出基础边 Logits、三层证据 (m̂, b̂, ĉ)、双轨拓扑偏置以及引导修正后的
-干净图边类别后验。训练与推理均复用该前向。
+默认预测多槽位片段图，并在采样器中按完整图兼容性重加权反向提议。
+独立键偏置和统计描述保留为对照。supervision 只计算训练/验证损失，
+不改变任何预测张量；真实母体和注释映射不会成为推理条件。
 """
 from __future__ import annotations
 
@@ -11,6 +12,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from src.models.fragment_alignment import FragmentAlignment, alignment_loss
 from src.models.evidence_estimator import EvidenceEstimator
 from src.models.graph_transformer import GraphTransformer
 from src.models.spectra_encoder import SpectraEncoder
@@ -53,6 +55,16 @@ class FEGDiffModel(nn.Module):
             raise ValueError(
                 f"未知消融模式 {self.ablation!r}；可选值: {', '.join(ABLATION_MODES)}"
             )
+        for name, options, default in (
+            ("guidance", ("none", "independent", "structured"), "structured"),
+            ("fragment_representation", ("statistics", "graph", "mapping", "relations"), "relations"),
+            ("candidate_weights", ("uniform", "mass", "composite"), "composite"),
+        ):
+            if str(self.cfg.get(name,default)) not in options:
+                raise ValueError(f"{name} 必须为 {options}")
+        legacy_modes = ("no_fragment_vector", "no_internal_guidance", "no_boundary_guidance", "uniform_peak_weights")
+        if self.ablation in legacy_modes and str(self.cfg.get("guidance","structured")) != "independent":
+            raise ValueError("该旧消融只作用于独立偏置；请设置 model.guidance=independent，或使用新的模块配置开关")
         self.register_buffer("marginals", e_marginals.to(device))  # (de,)
 
         spec_heads_cfg = self.cfg.get("spectra_num_heads")
@@ -63,16 +75,10 @@ class FEGDiffModel(nn.Module):
             num_heads=spec_heads,
             dropout=dropout,
         )
-        # V1 consumes spectra without acquisition metadata and does not use the
-        # spectrum-pretraining reconstruction head. Keep those unused branches
-        # frozen so DDP sees a fully connected trainable graph.
+        # 当前单阶段训练不使用历史 MSM 重构头；实验条件分支正常参与联合优化。
         self.spectra_encoder.mask_peak_embed.requires_grad_(False)
         for module_name in (
             "msm_head",
-            "adduct_embed",
-            "mode_embed",
-            "energy_mlp",
-            "cond_proj",
         ):
             for parameter in getattr(self.spectra_encoder, module_name).parameters():
                 parameter.requires_grad_(False)
@@ -84,12 +90,12 @@ class FEGDiffModel(nn.Module):
             output_dims={"X": dx, "E": de},
             dropout=dropout,
             use_global_cond=True,
+            backbone=str(self.cfg.get("backbone", "hybrid")),
         )
-        # The V1 diffusion task predicts edge types while atom identities stay
-        # fixed, so the unused node reconstruction head is kept for checkpoint
-        # compatibility but is not part of optimization.
+        # 原子类型由分子式固定；保留节点重构头便于旧模型兼容，但不训练它。
         for parameter in self.backbone.mlp_out_X.parameters():
             parameter.requires_grad_(False)
+        self.alignment = FragmentAlignment(hidden, dx, de, int(self.cfg.get("fragment_slots", 4)), float(self.cfg.get("confidence_temperature", 1.0)))
         self.fragment_predictor = nn.Sequential(
             nn.Linear(hidden, hidden),
             nn.GELU(),
@@ -124,6 +130,8 @@ class FEGDiffModel(nn.Module):
         node_mask: torch.Tensor,
         t: torch.Tensor,
         M_valid: torch.Tensor | None = None,
+        conditions: dict | None = None,
+        supervision: dict | None = None,
     ) -> dict[str, torch.Tensor]:
         """
         :param X: (bs, n, dx) 固定节点 One-hot
@@ -133,17 +141,37 @@ class FEGDiffModel(nn.Module):
         :param node_mask: (bs, n)
         :param t: (bs,) 归一化时间
         :param M_valid: 旧接口兼容参数；仅监督损失使用注释可用性掩码，本前向不读取它
-        :return: 前向结果字典
+        :param conditions: 分子式与可选实验条件张量，不包含真实拓扑
+        :param supervision: 可选训练/验证标签，仅计算监督损失，不修改预测
+        :return: 基础后验、旧证据对照、预测片段图与独立监督损失
         """
         bs, K, _ = S.shape
 
         # 1) 谱编码 + 图骨干特征提取
-        # V1 does not require adduct/energy metadata at inference. Raw m/z and
-        # normalized intensity match the spectrum pretraining input contract.
-        h_k, g_S = self.spectra_encoder(S, peak_mask)
+        # 只编码可见输入。分子式始终保留，可选实验条件在训练期随机遮蔽。
+        if conditions is not None:
+            conditions = dict(conditions)
+            conditioning = str(self.cfg.get("conditioning", "full"))
+            if conditioning not in ("full", "formula_only", "no_neutral_loss"):
+                raise ValueError(f"未知条件消融: {conditioning}")
+            if conditioning == "formula_only":
+                for key,value in conditions.items():
+                    if key not in ("formula_counts", "exact_mass"):
+                        fill = self.spectra_encoder.adduct_embed.num_embeddings-1 if key == "adduct_id" else 2 if key == "ion_mode" else 0
+                        conditions[key] = torch.full_like(value,fill)
+            if conditioning == "no_neutral_loss":
+                conditions["neutral_loss_enabled"] = torch.zeros(bs,device=S.device,dtype=torch.bool)
+        if conditions is not None and self.training:
+            conditions = dict(conditions)
+            drop = torch.rand(bs, device=S.device) < float(self.cfg.get("metadata_dropout", 0.15))
+            for key, value in conditions.items():
+                if key not in ("formula_counts", "exact_mass"):
+                    fill = self.spectra_encoder.adduct_embed.num_embeddings - 1 if key == "adduct_id" else 2 if key == "ion_mode" else 0
+                    conditions[key] = torch.where(drop.view(bs, *([1] * (value.ndim - 1))), torch.full_like(value, fill), value)
+        h_k, g_S = self.spectra_encoder(S, peak_mask, conditions=conditions)
         h_i, h_ij, base_logits = self.backbone(X, E, node_mask, t, global_cond=g_S)
 
-        # 2) 物理证据估计
+        # 旧统计/逐边证据分支作为对照；下方独立计算新的片段图对齐。
         intensity = S[..., 1]  # (bs, K)
         if self.ablation == "global_only":
             evidence = {}
@@ -196,14 +224,29 @@ class FEGDiffModel(nn.Module):
                 include_boundary=include_boundary,
             )
 
-        # 4) 引导修正与干净图后验
+        alignment = self.alignment(h_k, h_i, h_ij, node_mask)
+        # Structured mode guides the joint reverse transition in sample.py;
+        # retain the original independent bias only as an explicit control.
+        if str(self.cfg.get("guidance", "structured")) != "independent":
+            bias = torch.zeros_like(base_logits)
+        # 干净图后验：默认不加逐边偏置，整图引导由反向采样器执行。
         lam = lambda_guidance(t, float(self.cfg.lambda0), float(self.cfg.gamma))  # (bs,)
         if self.ablation in ("global_only", "supervision_only"):
             bias = torch.zeros_like(bias)
         guided_logits = base_logits + lam.view(bs, 1, 1, 1) * bias
         guided_probs = F.softmax(guided_logits, dim=-1)
 
+        supervised_loss = base_logits.sum() * 0
+        if supervision is not None and self.ablation not in ("global_only", "no_fragment_supervision"):
+            with torch.autocast(device_type=X.device.type, enabled=False):
+                supervised_loss = alignment_loss(self.alignment, alignment, supervision, self.cfg)
+        # All ranks retain the same autograd graph, including batches without
+        # annotations and ablations whose optional heads are unused.
+        anchor = sum((p.reshape(-1)[0] * 0 for p in self.parameters() if p.requires_grad), base_logits.sum() * 0)
         return {
+            "parameter_anchor": anchor,
+            "alignment_loss": supervised_loss,
+            "alignment": alignment,
             "h_i": h_i,
             "h_ij": h_ij,
             "h_k": h_k,
@@ -282,7 +325,7 @@ class FEGDiffModel(nn.Module):
         C = (w4 * m_hat).sum(dim=1)  # (bs,n,n)
         num = (w5 * m_hat.unsqueeze(-1) * b_hat).sum(dim=1)  # (bs,n,n,de)
         p_tilde = num / (C.unsqueeze(-1) + delta)
-        log_ratio = torch.log((p_tilde + delta) / (marginals.view(1, 1, 1, de) + delta))
+        log_ratio = torch.log((p_tilde + delta) / (marginals.view(1, 1, 1, de) + delta)).clamp(-5, 5)
         bias_intra = torch.tanh(beta * C).unsqueeze(-1) * log_ratio  # (bs,n,n,de)
 
         # ---- 轨 B ----

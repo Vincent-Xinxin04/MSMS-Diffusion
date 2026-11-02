@@ -1,7 +1,7 @@
-"""图 Transformer 骨干（DiGress 风格，仅边去噪）。
+"""可切换的母体图去噪骨干：Transformer、边感知 MPNN 与混合模型。
 
-输入 (X, A^t, S, PE(t))，输出节点表征 h_i、对称边表征 h_ij 与基础边 Logits。
-节点原子类型 X 全程固定，仅对边做去噪预测。
+节点类型由分子式固定；仅预测干净图键类别。局部消息根据当前噪声图
+聚合，全局注意力覆盖全部有效原子对；输出节点、对称原子对与键 logits。
 """
 from __future__ import annotations
 
@@ -24,6 +24,7 @@ class GraphTransformer(nn.Module):
         output_dims: dict,
         dropout: float = 0.0,
         use_global_cond: bool = True,
+        backbone: str = "transformer",
     ):
         """
         :param input_dims: {"X": dx, "E": de}
@@ -32,6 +33,7 @@ class GraphTransformer(nn.Module):
         """
         super().__init__()
         self.hidden_dim = hidden_dim
+        self.backbone = backbone
         self.use_global_cond = use_global_cond
 
         self.mlp_in_X = MLP([input_dims["X"], hidden_dim, hidden_dim])
@@ -48,6 +50,7 @@ class GraphTransformer(nn.Module):
                     num_heads=num_heads,
                     dropout=dropout,
                     cond_dim=hidden_dim,
+                    backbone=backbone,
                 )
                 for _ in range(num_layers)
             ]
@@ -87,7 +90,7 @@ class GraphTransformer(nn.Module):
         cond = self.global_mlp(cond_in)  # (bs, d)
 
         for layer in self.layers:
-            h, e = layer(h, e, node_mask, cond)
+            h, e = layer(h, e, node_mask, cond, E[..., 1:].sum(-1))
 
         edge_out = self.mlp_out_E(e)
 
@@ -108,12 +111,16 @@ class GraphTransformer(nn.Module):
 class GraphTransformerLayer(nn.Module):
     """单层图 Transformer：带边偏置的多头自注意力 + 边更新 + FiLM。"""
 
-    def __init__(self, hidden_dim: int, num_heads: int, dropout: float, cond_dim: int):
+    def __init__(self, hidden_dim: int, num_heads: int, dropout: float, cond_dim: int, backbone: str = "transformer"):
         super().__init__()
         self.hidden_dim = hidden_dim
         self.num_heads = num_heads
         self.head_dim = hidden_dim // num_heads
 
+        if backbone not in ("transformer", "mpnn", "hybrid"):
+            raise ValueError(f"Unknown backbone: {backbone}")
+        self.backbone = backbone
+        self.local = MLP([hidden_dim * 2, hidden_dim, hidden_dim]) if backbone != "transformer" else None
         self.qkv = nn.Linear(hidden_dim, hidden_dim * 3)
         self.out = nn.Linear(hidden_dim, hidden_dim)
         self.edge_bias = nn.Linear(hidden_dim, num_heads)
@@ -132,9 +139,17 @@ class GraphTransformerLayer(nn.Module):
         e: torch.Tensor,
         node_mask: torch.Tensor,
         cond: torch.Tensor,
+        adjacency: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         bs, n, d = h.shape
 
+        local_out = torch.zeros_like(h)
+        if self.local is not None:
+            valid = node_mask[:, :, None] & node_mask[:, None, :]
+            off = ~torch.eye(n, device=h.device, dtype=torch.bool)
+            weights = adjacency * valid * off
+            messages = self.local(torch.cat([h[:, None].expand(-1, n, -1, -1), e], -1))
+            local_out = (messages * weights.unsqueeze(-1)).sum(2) / weights.sum(2, keepdim=True).clamp_min(1)
         # ---- 节点自注意力 ----
         qkv = self.qkv(h).reshape(bs, n, 3, self.num_heads, self.head_dim)
         q, k, v = qkv.unbind(dim=2)
@@ -154,6 +169,7 @@ class GraphTransformerLayer(nn.Module):
         h_out = attn @ v  # (bs,h,n,d_h)
         h_out = h_out.transpose(1, 2).reshape(bs, n, d)
         h_out = self.out(h_out)
+        h_out = local_out if self.backbone == "mpnn" else h_out + local_out
         h = h + F.dropout(h_out, p=self.dropout, training=self.training)
         h = self.norm1(h)
         h = self.film(h, cond.unsqueeze(1)) * node_mask.unsqueeze(-1).float()

@@ -1,14 +1,8 @@
-"""物理证据估计器 f_φ。
+"""旧统计向量与独立键偏置对照的逐峰证据头。
 
-基于边表征 h_ij、谱峰表征 h_k 与时间编码 PE(t)，预测三层拓扑证据：
-1. 成对共属概率 m̂（sigmoid）
-2. 碎片内部键相容分布 b̂（softmax over d_e）
-3. 边界断裂键相容概率 ĉ（sigmoid）
-
-并据此计算认知不确定性 u_k 与动态峰权重 w_k。
-
-为控制显存，采用低秩分解：w^T[h_ij || h_k || PE(t)] =
-⟨w_ij,h_ij⟩ + ⟨w_k,h_k⟩ + ⟨w_t,PE(t)⟩，避免显式物化 K×n×n×3d 张量。
+预测原子对共属、内部键型与母体边界连接，权重由可见峰强度和预测熵计算。
+熵不是校准可靠性。结构化片段图与候选置信度由 fragment_alignment 独立实现；
+本模块继续提供一致的辅助监督和旧引导对照，不读取真实候选或注释掩码。
 """
 from __future__ import annotations
 
@@ -96,7 +90,8 @@ class EvidenceEstimator(nn.Module):
         sz = self.wm_z(fragment_embedding).unsqueeze(2).unsqueeze(2)
         q_m = self.wm_fragment(fragment_embedding)
         k_m = self.wm_pair(h_ij)
-        pair_m = torch.einsum("bkr,bijn->bkij", q_m, k_m) / math.sqrt(q_m.shape[-1])
+        # 同一个潜在通道 r 做内积；不能分别对两个通道轴求和。
+        pair_m = torch.einsum("bkr,bijr->bkij", q_m, k_m) / math.sqrt(q_m.shape[-1])
         logit_m = (sij + sk + st + sz).squeeze(-1) + pair_m  # (bs,K,n,n)
         m_hat = torch.sigmoid(logit_m)
 
@@ -107,7 +102,7 @@ class EvidenceEstimator(nn.Module):
         bz = self.wb_z(fragment_embedding).unsqueeze(2).unsqueeze(2)
         q_b = self.wb_fragment(fragment_embedding)
         k_b = self.wb_pair(h_ij)
-        pair_b = torch.einsum("bkr,bijn->bkij", q_b, k_b) / math.sqrt(q_b.shape[-1])
+        pair_b = torch.einsum("bkr,bijr->bkij", q_b, k_b) / math.sqrt(q_b.shape[-1])
         logit_b = (
             bij + bk + bt + bz
             + pair_b.unsqueeze(-1) * self.bond_interaction_scale.view(1, 1, 1, 1, de)
@@ -121,11 +116,11 @@ class EvidenceEstimator(nn.Module):
         cz = self.wc_z(fragment_embedding).unsqueeze(2).unsqueeze(2)
         q_c = self.wc_fragment(fragment_embedding)
         k_c = self.wc_pair(h_ij)
-        pair_c = torch.einsum("bkr,bijn->bkij", q_c, k_c) / math.sqrt(q_c.shape[-1])
+        pair_c = torch.einsum("bkr,bijr->bkij", q_c, k_c) / math.sqrt(q_c.shape[-1])
         logit_c = (cij + ck + ct + cz).squeeze(-1) + pair_c  # (bs,K,n,n)
         c_hat = torch.sigmoid(logit_c)
 
-        # ---- 有效原子对掩码（无序上三角） ----
+        # ---- 有效原子对掩码（对称、去对角；损失另取上三角） ----
         pair_mask = self._pair_mask(node_mask)  # (bs, n, n)
 
         m_hat = m_hat * pair_mask.unsqueeze(1)

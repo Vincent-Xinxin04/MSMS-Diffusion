@@ -1,4 +1,8 @@
-"""FEG-Diff 具体数据集：从预处理文件加载分子-质谱样本。"""
+"""有效分子—谱图样本加载：兼容稠密旧数据及流式稀疏候选注释。
+
+默认保留有效但缺少注释的样本。真实候选、映射、来源子图和事件只供
+监督；无候选峰不作为负例。母体无效或没有有效谱峰才跳过。
+"""
 from __future__ import annotations
 
 import gzip
@@ -14,6 +18,7 @@ import torch
 from torch.utils.data import IterableDataset
 
 from src.datasets.abstract_dataset import AbstractDataset
+from src.datasets.condition_vocab import SpectrumCondition
 from src.analysis.rdkit_functions import mol_to_graph, smiles_to_mol
 
 
@@ -136,9 +141,8 @@ class FEGDiffDataset(AbstractDataset):
 class FEGDiffAnnotationDataset(IterableDataset):
     """Stream samples from grouped NIST20 JSON or JSONL annotation output.
 
-    Successful annotation rows contain the parent SMILES and the candidate
-    fragment masks. Candidate/mapping alternatives stay sparse until loss
-    calculation, avoiding dense per-peak target tensors on disk and in batches.
+    有效母体与谱图即可进入训练，注释状态仅用于可选旧筛选对照。
+    候选与映射保留稀疏表示；来源片段图和事件元数据仅供监督。
     """
 
     def __init__(
@@ -154,6 +158,7 @@ class FEGDiffAnnotationDataset(IterableDataset):
         shuffle: bool = False,
         shuffle_buffer_size: int = 256,
         seed: int = 0,
+        retain_unannotated: bool = True,
     ):
         super().__init__()
         self.annotation_path = Path(annotation_path)
@@ -169,6 +174,7 @@ class FEGDiffAnnotationDataset(IterableDataset):
         self.shuffle = bool(shuffle)
         self.shuffle_buffer_size = max(1, int(shuffle_buffer_size))
         self.seed = int(seed)
+        self.retain_unannotated = retain_unannotated
         self.epoch = 0
         if self.world_size < 1 or not 0 <= self.rank < self.world_size:
             raise ValueError(f"无效的数据分片参数: rank={rank}, world_size={world_size}")
@@ -187,7 +193,7 @@ class FEGDiffAnnotationDataset(IterableDataset):
             return 0
 
     def __len__(self) -> int:
-        if self._num_records <= 0:
+        if self.retain_unannotated or self._num_records <= 0:
             raise TypeError("注释输出缺少可用的 manifest.json，无法报告数据集长度")
         return (self._num_records + self.world_size - 1) // self.world_size
 
@@ -207,7 +213,9 @@ class FEGDiffAnnotationDataset(IterableDataset):
                     if not isinstance(spectrum, dict):
                         continue
                     row = spectrum.get("annotation")
-                    if not isinstance(row, dict) or row.get("status") != "ok":
+                    if not isinstance(row, dict):
+                        row = {}
+                    if not self.retain_unannotated and row.get("status") != "ok":
                         continue
                     index = spectrum_index
                     spectrum_index += 1
@@ -236,7 +244,7 @@ class FEGDiffAnnotationDataset(IterableDataset):
                     raise ValueError(
                         f"注释 JSONL 第 {line_number + 1} 行无法解析: {self.annotation_path}"
                     ) from exc
-                if row.get("status") == "ok" and row.get("original_record"):
+                if row.get("original_record") and (self.retain_unannotated or row.get("status") == "ok"):
                     yield row
 
     def _parent_graph(self, smiles: str) -> tuple[np.ndarray, np.ndarray] | None:
@@ -258,11 +266,16 @@ class FEGDiffAnnotationDataset(IterableDataset):
 
     def _mapping_groups(self, peak: dict[str, Any], num_atoms: int) -> list[list[list[int]]]:
         groups: list[list[list[int]]] = []
-        candidates = peak.get("candidates") or []
+        retained = []
+        candidates = list(peak.get("candidates") or [])
+        if self.shuffle:
+            random.Random(self.seed + self.epoch * 1000003 + int(float(peak.get("mz", 0)) * 1000)).shuffle(candidates)
         for candidate in candidates:
             if len(groups) >= self.max_candidates_per_peak:
                 break
-            raw_occurrences = candidate.get("candidate_occurrences") or []
+            raw_occurrences = list(candidate.get("candidate_occurrences") or [])
+            if self.shuffle:
+                random.Random(self.seed + self.epoch).shuffle(raw_occurrences)
             mappings: list[list[int]] = []
             seen: set[tuple[int, ...]] = set()
             for occurrence in raw_occurrences:
@@ -284,6 +297,8 @@ class FEGDiffAnnotationDataset(IterableDataset):
                         mappings.append(list(normalized))
             if mappings:
                 groups.append(mappings)
+                retained.append(candidate)
+        peak["_retained_candidates"] = retained
         return groups
 
     def _to_sample(self, row: dict[str, Any]) -> dict[str, Any] | None:
@@ -302,7 +317,16 @@ class FEGDiffAnnotationDataset(IterableDataset):
             and peak.get("mz") is not None
             and peak.get("normalized_intensity") is not None
         ]
-        selected.sort(key=lambda peak: (-float(peak["normalized_intensity"]), int(peak["peak_index"])))
+        if not selected:
+            for index, peak in enumerate(record.get("peaks") or record.get("S") or []):
+                try:
+                    mz, intensity = (peak["mz"], peak["intensity"]) if isinstance(peak, dict) else peak[:2]
+                    selected.append({"mz": float(mz), "normalized_intensity": float(intensity), "peak_index": index})
+                except (KeyError, TypeError, ValueError, IndexError):
+                    continue
+        selected = [p for p in selected if np.isfinite(float(p["mz"])) and float(p["mz"]) > 0
+                    and np.isfinite(float(p["normalized_intensity"])) and float(p["normalized_intensity"]) > 0]
+        selected.sort(key=lambda peak: (-float(peak["normalized_intensity"]), int(peak.get("peak_index", 0))))
         selected = selected[: self.max_peaks]
         if not selected:
             return None
@@ -311,7 +335,26 @@ class FEGDiffAnnotationDataset(IterableDataset):
             [[float(peak["mz"]), float(peak["normalized_intensity"])] for peak in selected],
             dtype=np.float32,
         )
+        S[:, 1] /= max(float(S[:, 1].max()), 1e-8)
         candidate_mappings = [self._mapping_groups(peak, X.shape[0]) for peak in selected]
+        # Keep graph/event metadata alongside mappings; match by occurrence sets,
+        # never by a ranking position that can change during epoch rotation.
+        fragment_candidates = []
+        for peak, groups in zip(selected, candidate_mappings):
+            metadata = []
+            for candidate_index, mappings in enumerate(groups):
+                chosen = peak["_retained_candidates"][candidate_index]
+                graphs = []
+                for mapping in mappings:
+                    ids = np.asarray(mapping)
+                    graphs.append({"atoms": X[ids].tolist(), "bonds": A[ids[:, None], ids[None, :]].tolist()})
+                metadata.append({"graphs": graphs, "formula": chosen.get("ion_formula") or chosen.get("base_formula"),
+                    "theoretical_mz": chosen.get("theoretical_mz"), "mass_error_ppm": chosen.get("mass_error_ppm"),
+                    "event": chosen.get("chemical_event_type"), "graph_edits": chosen.get("graph_edits"),
+                    "complete": chosen.get("candidate_occurrences_complete", False),
+                    "topology_compatible": chosen.get("is_topology_compatible"),
+                    "product_smiles": chosen.get("candidate_product_smiles")})
+            fragment_candidates.append(metadata)
         M_valid = np.asarray([bool(groups) for groups in candidate_mappings], dtype=np.float32)
         return {
             "X": X,
@@ -319,6 +362,9 @@ class FEGDiffAnnotationDataset(IterableDataset):
             "S": S,
             "M_valid": M_valid,
             "candidate_mappings": candidate_mappings,
+            "fragment_candidates": fragment_candidates,
+            "conditions": SpectrumCondition.from_record(record),
+            "formula": record.get("formula"),
             "sample_id": record.get("sample_id", row.get("spectrum_index")),
         }
 

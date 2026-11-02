@@ -1,4 +1,8 @@
-"""数据集基类：分子-质谱样本的加载与批次化（含变长图/谱的填充）。"""
+"""变长母体图、谱图与实验条件批次化。
+
+node_mask / peak_mask 区分真实输入与填充，M_valid 仅代表监督可用性。
+稀疏候选保留在 CPU 元数据中，条件张量由训练器递归移至目标设备。
+"""
 from __future__ import annotations
 
 from typing import Any
@@ -82,6 +86,10 @@ class AbstractDataset(Dataset):
             # Candidate masks stay sparse on CPU and are expanded only while
             # calculating the supervision loss for annotated peaks.
             result["candidate_mappings"] = [sample["candidate_mappings"] for sample in batch]
+        if all("fragment_candidates" in sample for sample in batch):
+            result["fragment_candidates"] = [sample["fragment_candidates"] for sample in batch]
+        from src.datasets.condition_vocab import SpectrumCondition, collate_conditions
+        result["conditions"] = collate_conditions([sample.get("conditions") or SpectrumCondition.from_record({"formula": sample.get("formula")}) for sample in batch])
         return result
 
 

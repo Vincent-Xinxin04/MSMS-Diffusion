@@ -1,4 +1,8 @@
-"""分子级评估指标：合法性、唯一性与新颖性。"""
+"""分子生成指标与统一排序 Top-10 评价。
+
+Accuracy、指纹相似度与 MCES 分别按命中、最大相似度和最小边距离统计。
+无效排名计失败，MCES 超时计未知，FGSim 与时间口径在 README 明确定义。
+"""
 from __future__ import annotations
 
 from typing import Optional
@@ -66,3 +70,71 @@ class MolecularMetrics(AbstractMetric):
             "uniqueness": compute_uniqueness(smiles_list),
             "novelty": compute_novelty(smiles_list, self.train_smiles),
         }
+
+
+def ranked_metrics(candidate_groups, references, formulas, inference_seconds=None):
+    """Fixed ranked Top-10 protocol. Invalid ranks are retained as failures.
+
+    MCES distance = |E_ref| + |E_pred| - 2 |E_MCES|. Invalid molecules receive
+    distance 1000. A timed-out exact search is unknown, never an exact distance.
+    FGSim is count-Tanimoto over RDKit's sorted fr_* functional-group counts.
+    """
+    import numpy as np
+    from rdkit import DataStructs
+    from rdkit.Chem import rdFingerprintGenerator, rdRascalMCES, Fragments, rdMolDescriptors
+    fg = [getattr(Fragments, name) for name in sorted(dir(Fragments)) if name.startswith('fr_')]
+    morgan = rdFingerprintGenerator.GetMorganGenerator(radius=2, fpSize=2048)
+    options = rdRascalMCES.RascalOptions()
+    options.similarityThreshold = 0.0
+    options.timeout = 10
+    options.returnEmptyMCES = True
+    options.maxBondMatchPairs = 1000000000
+    options.ignoreAtomAromaticity = False
+    buckets = {f'{name}@{k}': [] for name in ('Accuracy','MCES','Tanimoto','Morgan Tanimoto') for k in (1,5,10)}
+    rr, functional, formula_ok = [], [], []
+    timeouts = 0
+    for group, ref, formula in zip(candidate_groups, references, formulas):
+        truth = Chem.MolFromSmiles(ref) if ref else None
+        mols = [Chem.MolFromSmiles(s) if s else None for s in group[:10]]
+        mols += [None] * (10 - len(mols))
+        formula_ok.append(sum(m is not None and rdMolDescriptors.CalcMolFormula(m) == formula for m in mols) / 10)
+        if truth is None:
+            continue
+        canonical = Chem.MolToSmiles(truth)
+        exact, rdk, morg, distances, fgs = [], [], [], [], []
+        rf = np.array([fn(truth) for fn in fg], dtype=float)
+        for mol in mols:
+            exact.append(int(mol is not None and Chem.MolToSmiles(mol) == canonical))
+            if mol is None:
+                rdk.append(0.); morg.append(0.); distances.append(1000.); fgs.append(0.)
+                continue
+            rdk.append(DataStructs.TanimotoSimilarity(Chem.RDKFingerprint(mol), Chem.RDKFingerprint(truth)))
+            morg.append(DataStructs.TanimotoSimilarity(morgan.GetFingerprint(mol), morgan.GetFingerprint(truth)))
+            mf = np.array([fn(mol) for fn in fg], dtype=float)
+            denom = (mf*mf).sum() + (rf*rf).sum() - (mf*rf).sum()
+            fgs.append(float((mf*rf).sum()/denom) if denom else 1.)
+            if Chem.MolToSmiles(mol) == canonical:
+                distances.append(0.)
+            else:
+                matches = rdRascalMCES.FindMCES(truth,mol,options)
+                if any(result.timedOut for result in matches):
+                    timeouts += 1; distances.append(None)
+                else:
+                    shared = max((len(result.bondMatches()) for result in matches), default=0)
+                    distances.append(float(truth.GetNumBonds()+mol.GetNumBonds()-2*shared))
+        for k in (1,5,10):
+            buckets[f'Accuracy@{k}'].append(float(any(exact[:k])))
+            buckets[f'Tanimoto@{k}'].append(max(rdk[:k]))
+            buckets[f'Morgan Tanimoto@{k}'].append(max(morg[:k]))
+            # Unknown searches can only be ignored when an exact zero is known.
+            value = 0. if 0. in distances[:k] else None if None in distances[:k] else min(distances[:k])
+            buckets[f'MCES@{k}'].append(value)
+        rr.append(next((1/(i+1) for i, hit in enumerate(exact) if hit),0.))
+        functional.append(max(fgs))
+    result = {name: (None if not vals or None in vals else float(np.mean(vals))) for name,vals in buckets.items()}
+    result.update({'FGSim':float(np.mean(functional)) if functional else None,
+        'MRR@10':float(np.mean(rr)) if rr else None,
+        'Formula Consistency':float(np.mean(formula_ok)) if formula_ok else None,
+        'Inference Time': inference_seconds, 'MCES timeouts':timeouts,
+        'reference_count':len(rr), 'spectrum_count':len(candidate_groups)})
+    return result

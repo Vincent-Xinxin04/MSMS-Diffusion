@@ -143,3 +143,26 @@ def load_checkpoint(
     if optimizer is not None and "optimizer" in state:
         optimizer.load_state_dict(state["optimizer"])
     return state.get("epoch", None)
+
+
+def experiment_signature(cfg):
+    """保存可归因消融所需的模块开关；种子单独保存用于重复实验统计。"""
+    return {"conditioning":str(cfg.model.get("conditioning","full")),
+        "backbone":str(cfg.model.get("backbone","hybrid")),
+        "representation":str(cfg.model.get("fragment_representation","relations")),
+        "weights":str(cfg.model.get("candidate_weights","composite")),
+        "guidance":str(cfg.model.get("guidance","structured")),
+        "retain_unannotated":bool(cfg.dataset.get("retain_unannotated",True)),
+        "hidden_dim":int(cfg.model.hidden_dim), "layers":int(cfg.model.num_layers),
+        "data_sources":[str(cfg.dataset.get(key)) for key in ("train_annotations","val_annotations","test_annotations","data_path")] }
+
+
+def training_run_name(cfg, timestamp):
+    """统一实验目录：时间戳、模型设置、实际损失权重和种子；完整配置随权重保存。"""
+    def number(value):
+        return format(float(value),'.6g').replace('-','m').replace('.','p').replace('+','')
+    weights = '_'.join(f"{label}{number(cfg.model.get(key,default))}" for label,key,default in (
+        ('co','loss_alpha1',1),('bond','loss_alpha2',1),('bound','loss_alpha3',1),
+        ('vec','loss_alpha_vector',.5),('conf','confidence_loss_weight',.2)))
+    model = f"fegdif_{cfg.model.get('ablation','full')}_{cfg.model.get('backbone','hybrid')}_{cfg.model.get('fragment_representation','relations')}"
+    return f"{timestamp}_{model}_{weights}_seed{int(cfg.general.seed)}"

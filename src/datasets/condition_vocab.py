@@ -210,7 +210,7 @@ def parse_energy(
             regime = ENERGY_REGIME_HIGH
         return norm_val, regime, flag
 
-    # 缺省情况：默认中能 25eV
+    # 数值占位保持旧接口兼容；energy_valid=False 明确表示缺失，不能当真实 25 eV。
     return 0.25, ENERGY_REGIME_MID, ENERGY_FLAG_OTHER
 
 
@@ -230,6 +230,8 @@ class SpectrumCondition:
     exact_mass: float
     energy_valid: bool = False
     energy_signature: str = "unknown"
+    charge: int = 0
+    formula_counts: tuple = ()
 
     @classmethod
     def from_record(cls, record: Mapping[str, Any]) -> "SpectrumCondition":
@@ -272,7 +274,28 @@ class SpectrumCondition:
         except (ValueError, TypeError):
             exact_mass = 0.0
 
+        # Formula-derived mass is available at inference and never uses SMILES.
+        from rdkit import Chem
+        formula = str(record.get("formula") or "")
+        parts = re.findall(r"([A-Z][a-z]?)([0-9]*)", formula)
+        counts = {}
+        if "".join(element + number for element, number in parts) == formula:
+            counts = {element: int(number or 1) for element, number in parts}
+        try:
+            exact_mass = sum(Chem.GetPeriodicTable().GetMostCommonIsotopeMass(e) * n for e, n in counts.items())
+        except RuntimeError:
+            exact_mass = 0.0
+        adduct = str(record.get("precursor_type") or record.get("adduct") or "")
+        charge_match = re.search(r"(\d*)([+-])$", adduct)
+        inferred_charge = (int(charge_match.group(1) or 1) * (1 if charge_match.group(2) == '+' else -1)) if charge_match else 0
+        try:
+            charge = int(record.get("charge") or inferred_charge)
+        except (TypeError, ValueError):
+            charge = 0
+        adduct_id = map_adduct_to_id(adduct, ion_mode)
         return cls(
+            charge=charge,
+            formula_counts=tuple(counts.get(e, 0) for e in ('C','N','O','S','P','F','Cl','Br','H')),
             adduct_id=adduct_id,
             ion_mode=ion_mode,
             energy_norm=energy_norm,
@@ -316,6 +339,8 @@ def collate_conditions(conditions: list[SpectrumCondition], device: torch.device
     energy_feat = torch.cat([energy_norms.unsqueeze(-1), is_ev, is_nce, is_other], dim=-1)
 
     batch = {
+        "charge": torch.tensor([c.charge for c in conditions], dtype=torch.float32),
+        "formula_counts": torch.tensor([c.formula_counts or (0,) * 9 for c in conditions], dtype=torch.float32),
         "adduct_id": adduct_ids,
         "ion_mode": ion_modes,
         "energy_norm": energy_norms,

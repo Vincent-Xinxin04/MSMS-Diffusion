@@ -4501,9 +4501,10 @@ def iter_split_json(path):
 
 
 def default_split_annotation_dir(train_json):
-    """Place annotations in a sibling folder named after the complete split folder."""
-    split_dir = train_json.parent
-    return split_dir.parent / f'{split_dir.name}_annotation'
+    """新注释统一放入 processed data，以时间戳、来源划分和用途命名。"""
+    from datetime import datetime
+    stamp = datetime.now().strftime('%Y%m%d_%H%M%S')
+    return DEFAULT_DATA_DIR / f'{stamp}_{train_json.parent.name}_fragments'
 
 
 def iter_sdf_records(path):
@@ -5549,7 +5550,7 @@ def parse_args():
     parser.add_argument('--spectra', type=Path, default=None,
                         help='flat 输入模式：每行一条、包含 smiles 的谱图 JSONL')
     parser.add_argument('--output', type=Path, default=None,
-                        help='输出目录；默认根据 train split 所在目录动态生成，例如 seed42_annotation')
+                        help='输出目录；默认 data/Processed data/时间戳_数据划分_fragments')
     parser.add_argument('--stage', choices=['all', 'enumerate'], default='all',
                         help='enumerate 只枚举结构；all 还会注释谱图')
     parser.add_argument('--workers', type=int, default=4)
@@ -5599,7 +5600,7 @@ def parse_args():
         args.output = (
             default_split_annotation_dir(args.train_json)
             if args.input_format == 'splits'
-            else DEFAULT_DATA_DIR / 'icicle_msms_fragment_annotations'
+            else default_split_annotation_dir(DEFAULT_DATA_DIR / 'icicle_msms' / 'train.json')
         )
     return args
 
