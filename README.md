@@ -194,9 +194,8 @@ D_v=\frac{1}{n}\sum_i\mathrm{BCE}
 ```
 
 ```math
-D_b=-\frac{\sum_{i<j}v_{kco,i}v_{kco,j}
-\sum_a A^0_{ija}\log\widehat{b}_{ksija}}
-{\max(1,\sum_{i<j}v_{kco,i}v_{kco,j})},
+D_b=-\frac{1}{\max(1,\sum_{i<j}v_{kco,i}v_{kco,j})}
+\sum_{i<j}v_{kco,i}v_{kco,j}\sum_a A^0_{ija}\log\widehat{b}_{ksija},
 \qquad
 D_g=1-\cos(q_{ks},z_{kco}).
 ```
@@ -297,8 +296,8 @@ Q^t=(1-\beta_t)I+\beta_t\mathbf{1}\pi_E^\top,
 仅对无序原子对采样，再对称填充邻接张量，保持对角线无键。任意时刻的噪声图可直接从干净图获得：
 
 ```math
-q(A^t\mid A^0)=\prod_{i<j}
-\mathrm{Cat}(A^t_{ij};A^0_{ij}\bar{Q}^t).
+q(A^t\mid A^0)=
+\prod_{i<j}(\bar{Q}^t)_{A^0_{ij},A^t_{ij}}.
 ```
 
 基础去噪器预测干净键分布 $`\widehat{p}^t_{ij}=\mathrm{softmax}(\ell^t_{\theta,ij})`$。对于当前类别 $`v`$、前一时刻类别 $`u`$ 和干净类别 $`w`$，解析后验为
