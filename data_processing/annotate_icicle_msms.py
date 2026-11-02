@@ -4995,13 +4995,53 @@ def export_split_annotation(db, args):
     """Write one grouped JSON annotation file, preserving the input split shape."""
     output_suffix = '.json.gz' if args.split_output_compression == 'gzip' else '.json'
     output_path = args.output / f'{args.split_name}_annotation{output_suffix}'
+    temporary_path = output_path.with_name(output_path.name + '.tmp')
     source = f'{args.split_name}_json'
     molecule_limit = args.limit_molecules
     spectrum_limit = args.limit_spectra
+    total_spectra = db.execute('SELECT count(*) FROM spectra').fetchone()[0]
+    if spectrum_limit is not None:
+        total_spectra = min(total_spectra, spectrum_limit)
     molecule_position = spectrum_count = annotated_count = unsupported_count = error_count = 0
+    started = last_progress = time.monotonic()
+    last_reported_molecules = 0
+    completion_reported = False
 
     compressed = args.split_output_compression == 'gzip'
     with atomic_text(output_path, compressed=compressed, compression_level=1) as stream:
+        def report_export_progress():
+            nonlocal last_progress, last_reported_molecules, completion_reported
+            now = time.monotonic()
+            complete = total_spectra > 0 and spectrum_count >= total_spectra
+            if (molecule_position - last_reported_molecules < 1000
+                    and not (complete and not completion_reported)
+                    and now - last_progress < 30):
+                return
+            stream.flush()
+            written_bytes = temporary_path.stat().st_size if temporary_path.exists() else 0
+            elapsed = now - started
+            if total_spectra:
+                progress = 100.0 * spectrum_count / total_spectra
+                spectrum_progress = (
+                    f'spectra={spectrum_count:,}/{total_spectra:,} ({progress:.1f}%)'
+                )
+            else:
+                spectrum_progress = f'spectra={spectrum_count:,}'
+            print(
+                f'{args.split_name}: export progress molecules_read={molecule_position:,}; '
+                f'{spectrum_progress}; written={written_bytes / (1024 ** 3):.2f} GiB; '
+                f'elapsed={elapsed:.0f}s',
+                flush=True,
+            )
+            last_progress = now
+            last_reported_molecules = molecule_position
+            completion_reported = completion_reported or complete
+
+        print(
+            f'{args.split_name}: exporting grouped JSON; spectra=0/{total_spectra:,}; '
+            f'compression={args.split_output_compression}',
+            flush=True,
+        )
         stream.write('{')
         first_molecule = True
         for inchikey, molecule in iter_split_json(args.split_path):
@@ -5018,6 +5058,7 @@ def export_split_annotation(db, args):
                     break
                 spectra = spectra[:remaining]
             if not spectra and args.stage != 'enumerate':
+                report_export_progress()
                 continue
 
             alias = db.execute(
@@ -5102,6 +5143,7 @@ def export_split_annotation(db, args):
                 default=json_default,
             )
             stream.write(molecule_json)
+            report_export_progress()
         stream.write('}')
 
     print(
