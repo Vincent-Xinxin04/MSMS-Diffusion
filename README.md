@@ -25,24 +25,24 @@
 
 给定归一化实验谱图
 
-$$
+```math
 S=\{(m_k,I_k)\}_{k=1}^{K},
-$$
+```
 
-其中 $m_k$ 和 $I_k$ 分别表示峰的质荷比与相对强度，母体分子式记为 $C$，可选实验条件记为 $u$。条件 $u$ 包含前体质荷比、电荷、加合物、离子模式与碰撞能；其可观测性由掩码 $r$ 表示。目标是学习条件分布
+其中 $`m_k`$ 和 $`I_k`$ 分别表示峰的质荷比与相对强度，母体分子式记为 $`C`$，可选实验条件记为 $`u`$。条件 $`u`$ 包含前体质荷比、电荷、加合物、离子模式与碰撞能；其可观测性由掩码 $`r`$ 表示。目标是学习条件分布
 
-$$
+```math
 p_\theta(G^0\mid S,C,u,r),\qquad G^0=(X,A^0).
-$$
+```
 
-$X\in\{0,1\}^{n\times d_x}$ 表示由分子式确定的重原子类型，$A^0\in\{0,1\}^{n\times n\times d_e}$ 表示无向键类别。键类别包括无键、单键、双键、三键与芳香键。由于重原子组成固定，扩散仅作用于 $A$；输出图经化学合法性与完整分子式检查后转换为规范 SMILES。完整分子式检查包含隐式氢，因此不能由重原子计数一致直接替代。当前任务关注二维分子拓扑。
+$`X\in\{0,1\}^{n\times d_x}`$ 表示由分子式确定的重原子类型，$`A^0\in\{0,1\}^{n\times n\times d_e}`$ 表示无向键类别。键类别包括无键、单键、双键、三键与芳香键。由于重原子组成固定，扩散仅作用于 $`A`$；输出图经化学合法性与完整分子式检查后转换为规范 SMILES。完整分子式检查包含隐式氢，因此不能由重原子计数一致直接替代。当前任务关注二维分子拓扑。
 
 训练时，已知母体结构可用于构造逐峰候选集合与原子映射标签；推理时，这些标签不可获得。因而预测过程必须满足
 
-$$
+```math
 (S,C,u,r,A^t)\longrightarrow
 \text{预测片段与映射}\longrightarrow A^{t-1},
-$$
+```
 
 而不能依赖真实母体、真实原子编号或注释覆盖信息。真实候选只定义监督目标，不构成生成条件。
 
@@ -50,25 +50,25 @@ $$
 
 ### 3.1 样本有效性与监督可用性
 
-令 $\mathcal D$ 为母体结构与谱图均有效的样本集合，$\mathcal A_b$ 为样本 $b$ 中具有候选注释的峰集合。样本是否属于 $\mathcal D$，由母体可解析性、元素支持范围和有效观测峰决定，与碎片注释是否完整分开判断。
+令 $`\mathcal{D}`$ 为母体结构与谱图均有效的样本集合，$`\mathcal{A}_b`$ 为样本 $`b`$ 中具有候选注释的峰集合。样本是否属于 $`\mathcal{D}`$，由母体可解析性、元素支持范围和有效观测峰决定，与碎片注释是否完整分开判断。
 
-对于 $k\notin\mathcal A_b$ 的峰，缺少候选只意味着局部监督不可用，并不意味着其不含结构信息，更不能将其作为所有片段假设均错误的负例。此类峰仍参与谱图表征；完全无注释的有效样本仍通过分子图扩散目标参与训练。
+对于 $`k\notin\mathcal{A}_b`$ 的峰，缺少候选只意味着局部监督不可用，并不意味着其不含结构信息，更不能将其作为所有片段假设均错误的负例。此类峰仍参与谱图表征；完全无注释的有效样本仍通过分子图扩散目标参与训练。
 
 ### 3.2 候选图、母体映射与化学事件
 
-峰 $k$ 的候选片段集合记为
+峰 $`k`$ 的候选片段集合记为
 
-$$
-\mathcal F_k=\{F_{kc}\}_{c=1}^{J_k},\qquad
+```math
+\mathcal{F}_k=\{F_{kc}\}_{c=1}^{J_k},\qquad
 F_{kc}=(V_{kc},E_{kc},\phi_{kc},\mu_{kc},\xi_{kc}),
-$$
+```
 
-其中 $V_{kc}$ 与 $E_{kc}$ 表示原子和内部键，$\phi_{kc}$ 为候选分子式，$\mu_{kc}$ 为理论质荷比，$\xi_{kc}$ 记录断裂、氢转移或重排等事件。候选在母体中可能具有多个等价出现位置：
+其中 $`V_{kc}`$ 与 $`E_{kc}`$ 表示原子和内部键，$`\phi_{kc}`$ 为候选分子式，$`\mu_{kc}`$ 为理论质荷比，$`\xi_{kc}`$ 记录断裂、氢转移或重排等事件。候选在母体中可能具有多个等价出现位置：
 
-$$
-\mathcal O_{kc}=\{o_{kco}\}_{o=1}^{M_{kc}},\qquad
-v_{kco,i}=\mathbf 1[i\in o_{kco}].
-$$
+```math
+\mathcal{O}_{kc}=\{o_{kco}\}_{o=1}^{M_{kc}},\qquad
+v_{kco,i}=\mathbf{1}[i\in o_{kco}].
+```
 
 对称映射是同一结构解释的不确定性来源，应保留并边缘化，而非任意选取一个原子编号作为唯一真值。训练时对母体原子及所有映射同步置换，以保持模型对编号的等变性。
 
@@ -80,138 +80,138 @@ $$
 
 谱图编码器同时生成全局条件与逐峰表示：
 
-$$
+```math
 (g_S,H_S)=\operatorname{SpecEnc}_\theta(S,C,u,r),\qquad
 H_S=\{h_k\}_{k=1}^{K}.
-$$
+```
 
-全局向量 $g_S$ 描述母体结构所需的整体谱图信息，$h_k$ 则表征峰在谱图上下文中的潜在碎片语义。峰输入由连续质量编码、多尺度强度与可靠的中性丢失构成：
+全局向量 $`g_S`$ 描述母体结构所需的整体谱图信息，$`h_k`$ 则表征峰在谱图上下文中的潜在碎片语义。峰输入由连续质量编码、多尺度强度与可靠的中性丢失构成：
 
-$$
+```math
 e_k=\operatorname{MLP}\!\left[
-\psi_m(m_k),\ r_{\Delta}\psi_{\Delta}(\Delta_k),\
+\psi_m(m_k),\ r_{\Delta}\psi_{\Delta}(\Delta_k),
 I_k,\sqrt{I_k},\log(1+10I_k)
 \right].
-$$
+```
 
-$\psi_m$ 与 $\psi_{\Delta}$ 为正余弦质量嵌入，$r_{\Delta}$ 表示中性丢失是否可解释。分子式元素组成和精确质量作为始终可见的条件；其余实验信息采用观测值与缺失标记共同编码。训练随机遮蔽部分可选条件，使模型适应条件不完整的谱图。
+$`\psi_m`$ 与 $`\psi_{\Delta}`$ 为正余弦质量嵌入，$`r_{\Delta}`$ 表示中性丢失是否可解释。分子式元素组成和精确质量作为始终可见的条件；其余实验信息采用观测值与缺失标记共同编码。训练随机遮蔽部分可选条件，使模型适应条件不完整的谱图。
 
 ### 4.2 中性丢失的物理语义
 
-中性丢失应由可信的前体与碎片离子假设确定，不能以最高观测峰替代前体。令分子式精确质量为 $M(C)$、质子质量为 $m_{\mathrm H^+}$。在单电荷质子化或去质子化，且碎片保持相同电荷符号的假设下，
+中性丢失应由可信的前体与碎片离子假设确定，不能以最高观测峰替代前体。令分子式精确质量为 $`M(C)`$、质子质量为 $`m_{\mathrm{H}^+}`$。在单电荷质子化或去质子化，且碎片保持相同电荷符号的假设下，
 
-$$
-M_k^{\mathrm{neutral}}=m_k-zm_{\mathrm H^+},\qquad
+```math
+M_k^{\mathrm{neutral}}=m_k-zm_{\mathrm{H}^+},\qquad
 \Delta_k=M(C)-M_k^{\mathrm{neutral}},\quad z\in\{-1,+1\}.
-$$
+```
 
-仅在加合物假设成立且前体与分子式质量一致时，使用该特征；其余情形令 $r_{\Delta}=0$。这一保守处理保留了质量差的明确语义，但没有涵盖多电荷分配、金属加合与全部重排机制。
+仅在加合物假设成立且前体与分子式质量一致时，使用该特征；其余情形令 $`r_{\Delta}=0`$。这一保守处理保留了质量差的明确语义，但没有涵盖多电荷分配、金属加合与全部重排机制。
 
 ## 5. 碎片证据链的建模与训练
 
 这里的“证据链”指从观测峰到片段假设、再到母体局部结构的支持关系：
 
-$$
+```math
 (m_k,I_k)\ \longrightarrow\ F_{kc}\ \xrightarrow{o_{kco}}\ G^0[o_{kco}].
-$$
+```
 
 对于整张谱图，证据链集合还通过共享原子与结构兼容关系相互联系，可写为
 
-$$
-\mathcal E=\bigl(\{\mathcal F_k,\mathcal O_{kc}\}_{k,c},\mathcal R\bigr),
-$$
+```math
+\mathcal{E}=\bigl(\{\mathcal{F}_k,\mathcal{O}_{kc}\}_{k,c},\mathcal{R}\bigr),
+```
 
-其中 $\mathcal R$ 表示跨峰关系。它保留单峰的解释歧义，也允许多峰共同支持母体的一部分结构。此处“链”描述推断证据的组织方式，不预设已知的先后碎裂顺序，也不将当前软重叠关系等同于真实因果碎裂树。
+其中 $`\mathcal{R}`$ 表示跨峰关系。它保留单峰的解释歧义，也允许多峰共同支持母体的一部分结构。此处“链”描述推断证据的组织方式，不预设已知的先后碎裂顺序，也不将当前软重叠关系等同于真实因果碎裂树。
 
 ### 5.1 局部与全局耦合的母图表征
 
-在扩散时间 $t$，去噪骨干以固定原子 $X$、当前噪声键 $A^t$、时间嵌入与全局谱图条件为输入：
+在扩散时间 $`t`$，去噪骨干以固定原子 $`X`$、当前噪声键 $`A^t`$、时间嵌入与全局谱图条件为输入：
 
-$$
+```math
 (H_V^t,H_E^t,\ell_\theta^t)
 =f_\theta(X,A^t,t,g_S).
-$$
+```
 
-其中 $H_V^t=\{h_i^t\}$ 与 $H_E^t=\{h_{ij}^t\}$ 分别表示节点与对称原子对特征，$\ell_\theta^t$ 为干净图键类别 logits。
+其中 $`H_V^t=\{h_i^t\}`$ 与 $`H_E^t=\{h_{ij}^t\}`$ 分别表示节点与对称原子对特征，$`\ell_\theta^t`$ 为干净图键类别 logits。
 
 混合骨干同时建模局部化学环境和全局结构关系。局部消息按照当前噪声图的边状态聚合，
 
-$$
+```math
 m_i^{\mathrm{loc}}=
 \frac{\sum_{j\ne i}a_{ij}^t\,
 \varphi_\theta(h_j,h_{ij})}
 {\max(1,\sum_{j\ne i}a_{ij}^t)},
-$$
+```
 
-$a_{ij}^t$ 为当前存在非零键的指示量；全局分支通过带边偏置的注意力在全部有效原子间传递信息，
+$`a_{ij}^t`$ 为当前存在非零键的指示量；全局分支通过带边偏置的注意力在全部有效原子间传递信息，
 
-$$
+```math
 \alpha_{ij}=\operatorname{softmax}_j
-\left(\frac{q_i^\top k_j}{\sqrt d}+b_\theta(h_{ij})\right),
+\left(\frac{q_i^\top k_j}{\sqrt{d}}+b_\theta(h_{ij})\right),
 \qquad m_i^{\mathrm{glob}}=\sum_j\alpha_{ij}v_j.
-$$
+```
 
 两类消息经残差、归一化与谱图条件调制更新节点，随后更新对称边特征。纯全局注意力和纯局部消息传递作为骨干对照，用于区分局部归纳偏置与长程建模的作用。
 
 ### 5.2 多槽位片段假设
 
-对于峰 $k$，引入 $L$ 个可竞争片段槽位以表示多种解释。槽位查询由峰表征与可学习向量构成：
+对于峰 $`k`$，引入 $`L`$ 个可竞争片段槽位以表示多种解释。槽位查询由峰表征与可学习向量构成：
 
-$$
+```math
 q_{ks}=W_qh_k+e_s,\qquad s=1,\ldots,L.
-$$
+```
 
 每个槽位与当前母图交互，预测原子归属、内部键、竞争权重与可靠性：
 
-$$
-\widehat v_{ksi}=\sigma\!\left(
-\frac{q_{ks}^{\top}W_vh_i^t}{\sqrt d}\right),
+```math
+\widehat{v}_{ksi}=\sigma\!\left(
+\frac{q_{ks}^{\top}W_vh_i^t}{\sqrt{d}}\right),
 \qquad
-\widehat b_{ksij}=\operatorname{softmax}
+\widehat{b}_{ksij}=\operatorname{softmax}
 \bigl(f_b(q_{ks},h_{ij}^t)\bigr),
-$$
+```
 
-$$
+```math
 \pi_{ks}=\operatorname{softmax}_s f_\pi(q_{ks}),\qquad
-\widehat q_{ks}=\sigma\!\left(f_q(q_{ks})/\tau\right).
-$$
+\widehat{q}_{ks}=\sigma\!\left(f_q(q_{ks})/\tau\right).
+```
 
-$\pi$ 描述槽位间的相对竞争，$\widehat q$ 则保留绝对可靠性，二者不应混同。$\tau>0$ 为可在独立验证标签上估计的校准温度。
+$`\pi`$ 描述槽位间的相对竞争，$`\widehat{q}`$ 则保留绝对可靠性，二者不应混同。$`\tau>0`$ 为可在独立验证标签上估计的校准温度。
 
-软片段图由 $\widehat v$ 与 $\widehat b$ 共同定义，原子映射随当前噪声母图更新。因此，片段表示承载局部拓扑与母体定位关系，而非单独附加一个固定指纹。软归属本身不保证离散片段连通，连通偏好在后续整图兼容性中表达。
+软片段图由 $`\widehat{v}`$ 与 $`\widehat{b}`$ 共同定义，原子映射随当前噪声母图更新。因此，片段表示承载局部拓扑与母体定位关系，而非单独附加一个固定指纹。软归属本身不保证离散片段连通，连通偏好在后续整图兼容性中表达。
 
 ### 5.3 拓扑感知的候选监督
 
-训练候选通过边感知图编码器得到 $z_{kco}$。其消息传递保留原子类型与内部连接，最终图级聚合对候选节点置换不变。对于槽位 $s$ 与候选映射 $(c,o)$，定义
+训练候选通过边感知图编码器得到 $`z_{kco}`$。其消息传递保留原子类型与内部连接，最终图级聚合对候选节点置换不变。对于槽位 $`s`$ 与候选映射 $`(c,o)`$，定义
 
-$$
+```math
 D_{kcos}=\lambda_v D_v+\lambda_b D_b+\lambda_g D_g,
-$$
+```
 
-$$
-D_v=\frac1n\sum_i\operatorname{BCE}
-(\widehat v_{ksi},v_{kco,i}),
-$$
+```math
+D_v=\frac{1}{n}\sum_i\operatorname{BCE}
+(\widehat{v}_{ksi},v_{kco,i}),
+```
 
-$$
+```math
 D_b=-\frac{\sum_{i<j}v_{kco,i}v_{kco,j}
-\sum_a A^0_{ija}\log\widehat b_{ksija}}
+\sum_a A^0_{ija}\log\widehat{b}_{ksija}}
 {\max(1,\sum_{i<j}v_{kco,i}v_{kco,j})},
 \qquad
 D_g=1-\cos(q_{ks},z_{kco}).
-$$
+```
 
 内部键监督包括无键类别，因此片段中的原子共属不等于所有原子两两成键。单原子片段没有有效内部原子对，其键损失为零。统计描述对照以元素组成与键类别直方图替代拓扑图编码目标，用于检验完整连接信息的贡献。
 
 ### 5.4 多候选与对称映射边缘化
 
-给定候选—映射先验 $\rho_{kco}$，联合对候选、出现位置和预测槽位进行软边缘化：
+给定候选—映射先验 $`\rho_{kco}`$，联合对候选、出现位置和预测槽位进行软边缘化：
 
-$$
-\mathcal L_{\mathrm{align},k}
+```math
+\mathcal{L}_{\mathrm{align},k}
 =-\log\sum_{c=1}^{J_k}\sum_{o=1}^{M_{kc}}\sum_{s=1}^{L}
 \rho_{kco}\pi_{ks}\exp(-D_{kcos}).
-$$
+```
 
 该目标允许多个解释共同参与学习，避免强迫全部候选同时成立。相同候选的映射共享候选质量，而不是因出现位置更多而自动获得更大先验。候选预算有限时，训练轮换采样不同解释；子集上的边缘目标仍是完整目标的近似，需要在实验中检验预算偏差。
 
@@ -219,44 +219,44 @@ $$
 
 ### 6.1 候选先验
 
-候选理论质荷比 $\mu_{kc}$ 与观测值 $m_k$ 的相对误差为
+候选理论质荷比 $`\mu_{kc}`$ 与观测值 $`m_k`$ 的相对误差为
 
-$$
+```math
 \delta_{kc}=10^6\frac{m_k-\mu_{kc}}{\mu_{kc}},\qquad
 p_m(k,c)\propto\exp\!\left(-\frac{\delta_{kc}^2}{2\sigma_m^2}\right).
-$$
+```
 
-进一步引入拓扑合理性因子 $\chi_{kc}$、注释完整性因子 $\eta_{kc}$ 与映射歧义惩罚，构成弱可靠性评分
+进一步引入拓扑合理性因子 $`\chi_{kc}`$、注释完整性因子 $`\eta_{kc}`$ 与映射歧义惩罚，构成弱可靠性评分
 
-$$
+```math
 a_{kc}=p_m(k,c)\,\chi_{kc}\eta_{kc}M_{kc}^{-1/2},
 \qquad
 \rho_{kco}=\frac{a_{kc}}{M_{kc}\sum_{c'}a_{kc'}}.
-$$
+```
 
-数值计算中使用正下界保证对数稳定。等先验和仅质量似然分别作为对照：前者令 $a_{kc}=1$，后者仅保留 $p_m$。规则合理性与注释完整性提供的是弱质量线索，不代表候选已经得到实验确认。
+数值计算中使用正下界保证对数稳定。等先验和仅质量似然分别作为对照：前者令 $`a_{kc}=1`$，后者仅保留 $`p_m`$。规则合理性与注释完整性提供的是弱质量线索，不代表候选已经得到实验确认。
 
 ### 6.2 可靠性学习与空解释
 
 可靠性目标由候选质量与槽位拟合共同确定。对每个槽位，利用停止梯度的匹配代价构造候选映射后验
 
-$$
+```math
 \omega_{kcos}
 =\frac{\rho_{kco}\exp[-\operatorname{sg}(D_{kcos})]}
 {\sum_{c',o'}\rho_{kc'o'}\exp[-\operatorname{sg}(D_{kc'o's})]},
 \qquad
 q^*_{ks}=\sum_{c,o}\omega_{kcos}a_{kc},
-$$
+```
 
-并以 $\operatorname{BCE}(\widehat q_{ks},q^*_{ks})$ 训练可靠性分支。无候选峰不参与这一目标。由于 $q^*$ 来自弱标签，预测可靠性尚不能直接解释为候选真实概率；温度校准应使用独立验证标签，并联合考察 Brier 分数与期望校准误差。
+并以 $`\operatorname{BCE}(\widehat{q}_{ks},q^*_{ks})`$ 训练可靠性分支。无候选峰不参与这一目标。由于 $`q^*`$ 来自弱标签，预测可靠性尚不能直接解释为候选真实概率；温度校准应使用独立验证标签，并联合考察 Brier 分数与期望校准误差。
 
-对于片段与提议母图的兼容分数 $e_{ks}(G)$，采用带空解释的混合势函数
+对于片段与提议母图的兼容分数 $`e_{ks}(G)`$，采用带空解释的混合势函数
 
-$$
+```math
 \widetilde e_{ks}(G)
-=\log\!\left[(1-\widehat q_{ks})
-+\widehat q_{ks}\exp(e_{ks}(G))\right].
-$$
+=\log\!\left[(1-\widehat{q}_{ks})
++\widehat{q}_{ks}\exp(e_{ks}(G))\right].
+```
 
 当可靠性趋近零时，该片段对结构偏好的贡献趋近零；这保留了“没有可靠解释”的可能性，不需要把无注释峰标记为负例。
 
@@ -264,169 +264,169 @@ $$
 
 不同峰可以共享原子子集，也可能来自不同断裂途径。当前以映射集合重叠作为一种可计算的局部关系：
 
-$$
-R^*_{k\ell}=\mathbb E_{(c,o),(c',o')}
+```math
+R^*_{k\ell}=\mathbb{E}_{(c,o),(c',o')}
 \left[\frac{|o_{kco}\cap o_{\ell c'o'}|}
 {|o_{kco}\cup o_{\ell c'o'}|}\right].
-$$
+```
 
-候选先均匀选择，再在其映射内平均，避免映射数量主导关系目标。令 $\bar v_{ki}=\sum_s\pi_{ks}\widehat v_{ksi}$，预测软重叠为
+候选先均匀选择，再在其映射内平均，避免映射数量主导关系目标。令 $`\bar{v}_{ki}=\sum_s\pi_{ks}\widehat{v}_{ksi}`$，预测软重叠为
 
-$$
-\widehat R_{k\ell}
-=\frac{\sum_i\bar v_{ki}\bar v_{\ell i}}
-{\max(1,\sum_i[\bar v_{ki}+\bar v_{\ell i}-\bar v_{ki}\bar v_{\ell i}])}.
-$$
+```math
+\widehat{R}_{k\ell}
+=\frac{\sum_i\bar{v}_{ki}\bar{v}_{\ell i}}
+{\max(1,\sum_i[\bar{v}_{ki}+\bar{v}_{\ell i}-\bar{v}_{ki}\bar{v}_{\ell i}])}.
+```
 
-在选定的有注释峰对上最小化 $(\widehat R_{k\ell}-R^*_{k\ell})^2$。这一关系描述共享原子的一致性，尚不等同于完整碎裂树、事件因果关系或跨峰质量守恒。
+在选定的有注释峰对上最小化 $`(\widehat{R}_{k\ell}-R^*_{k\ell})^2`$。这一关系描述共享原子的一致性，尚不等同于完整碎裂树、事件因果关系或跨峰质量守恒。
 
 ## 7. 碎片证据链引导的反向图扩散
 
 ### 7.1 固定原子组成的离散前向过程
 
-设训练集键类别边缘分布为 $\pi_E$，前向转移矩阵为
+设训练集键类别边缘分布为 $`\pi_E`$，前向转移矩阵为
 
-$$
-Q^t=(1-\beta_t)I+\beta_t\mathbf 1\pi_E^\top,
+```math
+Q^t=(1-\beta_t)I+\beta_t\mathbf{1}\pi_E^\top,
 \qquad
-\bar Q^t=\bar\alpha_t I+(1-\bar\alpha_t)\mathbf 1\pi_E^\top,
+\bar{Q}^t=\bar{\alpha}_t I+(1-\bar{\alpha}_t)\mathbf{1}\pi_E^\top,
 \quad
-\bar\alpha_t=\prod_{s=1}^{t}(1-\beta_s).
-$$
+\bar{\alpha}_t=\prod_{s=1}^{t}(1-\beta_s).
+```
 
 仅对无序原子对采样，再对称填充邻接张量，保持对角线无键。任意时刻的噪声图可直接从干净图获得：
 
-$$
+```math
 q(A^t\mid A^0)=\prod_{i<j}
-\operatorname{Cat}(A^t_{ij};A^0_{ij}\bar Q^t).
-$$
+\operatorname{Cat}(A^t_{ij};A^0_{ij}\bar{Q}^t).
+```
 
-基础去噪器预测干净键分布 $\widehat p^t_{ij}=\operatorname{softmax}(\ell^t_{\theta,ij})$。对于当前类别 $v$、前一时刻类别 $u$ 和干净类别 $w$，解析后验为
+基础去噪器预测干净键分布 $`\widehat{p}^t_{ij}=\operatorname{softmax}(\ell^t_{\theta,ij})`$。对于当前类别 $`v`$、前一时刻类别 $`u`$ 和干净类别 $`w`$，解析后验为
 
-$$
+```math
 q(u\mid v,w)=
-\frac{Q^t_{u,v}\bar Q^{t-1}_{w,u}}{\bar Q^t_{w,v}},
+\frac{Q^t_{u,v}\bar{Q}^{t-1}_{w,u}}{\bar{Q}^t_{w,v}},
 \qquad
 p_\theta(A^{t-1}_{ij}=u\mid A^t,S,C,u_{\mathrm{obs}},r)
-=\sum_w q(u\mid v,w)\widehat p^t_{ij}(w).
-$$
+=\sum_w q(u\mid v,w)\widehat{p}^t_{ij}(w).
+```
 
-这里 $u_{\mathrm{obs}}$ 表示实验条件，以区别于求和式中的键类别 $u$。基础反向核在给定网络预测后逐边分解，碎片证据链则进一步引入跨边耦合。
+这里 $`u_{\mathrm{obs}}`$ 表示实验条件，以区别于求和式中的键类别 $`u`$。基础反向核在给定网络预测后逐边分解，碎片证据链则进一步引入跨边耦合。
 
 ### 7.2 片段与完整母图的兼容性
 
-对于完整提议图 $G$，令其键类型为 $A(G)$，非零键邻接为 $B(G)$。槽位的软内部掩码和边界掩码分别为
+对于完整提议图 $`G`$，令其键类型为 $`A(G)`$，非零键邻接为 $`B(G)`$。槽位的软内部掩码和边界掩码分别为
 
-$$
-M_{ks,ij}=\widehat v_{ksi}\widehat v_{ksj},\qquad
-D_{ks,ij}=|\widehat v_{ksi}-\widehat v_{ksj}|,
+```math
+M_{ks,ij}=\widehat{v}_{ksi}\widehat{v}_{ksj},\qquad
+D_{ks,ij}=|\widehat{v}_{ksi}-\widehat{v}_{ksj}|,
 \quad i\ne j.
-$$
+```
 
 内部键兼容性衡量提议图与预测片段的连接一致性：
 
-$$
+```math
 e^{\mathrm{in}}_{ks}(G)
 =\frac{\sum_{i\ne j}M_{ks,ij}
-\sum_a A(G)_{ija}\log\widehat b_{ksija}}
+\sum_a A(G)_{ija}\log\widehat{b}_{ksija}}
 {\max(1,\sum_{i\ne j}M_{ks,ij})}.
-$$
+```
 
-边界切断数量记为 $c_{ks}(G)=\sum_{i<j}D_{ks,ij}B(G)_{ij}$。对其采用平方惩罚，以表达一个片段由有限断裂事件形成的偏好，而非逐条删除母体连接。软内部邻接 $W_{ks}=M_{ks}\odot B(G)$ 对应拉普拉斯矩阵 $L_{ks}=\operatorname{diag}(W_{ks}\mathbf 1)-W_{ks}$。进一步定义正定正则化连通势
+边界切断数量记为 $`c_{ks}(G)=\sum_{i<j}D_{ks,ij}B(G)_{ij}`$。对其采用平方惩罚，以表达一个片段由有限断裂事件形成的偏好，而非逐条删除母体连接。软内部邻接 $`W_{ks}=M_{ks}\odot B(G)`$ 对应拉普拉斯矩阵 $`L_{ks}=\operatorname{diag}(W_{ks}\mathbf{1})-W_{ks}`$。进一步定义正定正则化连通势
 
-$$
+```math
 e^{\mathrm{conn}}_{ks}(G)
 =\frac{\log\det(L_{ks}+R_{ks})}
-{\max(1,\sum_i\widehat v_{ksi})},
-$$
+{\max(1,\sum_i\widehat{v}_{ksi})},
+```
 
-$$
-R_{ks}=\operatorname{diag}(1-\widehat v_{ks}+\epsilon)
-+\frac{\widehat v_{ks}\widehat v_{ks}^{\top}}{n}
+```math
+R_{ks}=\operatorname{diag}(1-\widehat{v}_{ks}+\epsilon)
++\frac{\widehat{v}_{ks}\widehat{v}_{ks}^{\top}}{n}
 +\epsilon'I.
-$$
+```
 
 该项是鼓励内部连接的平滑代理，而不是严格的离散连通性证明。片段势写为
 
-$$
+```math
 e_{ks}(G)=e^{\mathrm{in}}_{ks}(G)
 -\lambda_{\mathrm{cut}}c_{ks}(G)^2
 +\lambda_{\mathrm{conn}}e^{\mathrm{conn}}_{ks}(G).
-$$
+```
 
 ### 7.3 跨峰聚合与联合反向核
 
 槽位竞争与空解释共同形成逐峰势：
 
-$$
+```math
 e_k(G)=\log\sum_s\pi_{ks}\exp[\widetilde e_{ks}(G)].
-$$
+```
 
-多个峰的软片段在共享原子及共享内部连接上形成关系项 $e_{\mathrm{rel}}(G)$。综合兼容势为
+多个峰的软片段在共享原子及共享内部连接上形成关系项 $`e_{\mathrm{rel}}(G)`$。综合兼容势为
 
-$$
+```math
 \Psi_t(G)=\frac1{K_{\mathrm{obs}}}
 \sum_{k\in\mathrm{observed}}e_k(G)
 +\lambda_{\mathrm{rel}}e_{\mathrm{rel}}(G).
-$$
+```
 
 关系项按有效峰对和预测可靠性归一化。边界平方项、连通势与跨峰项同时依赖多条边，因此该势对完整图评分，不能简化为每条边互不相关的固定偏置。
 
 证据引导后的联合反向分布定义为
 
-$$
+```math
 p_{\theta,\varphi}^{\mathrm{guide}}(G^{t-1}\mid G^t,S,C,u,r)
 =\frac{p_\theta(G^{t-1}\mid G^t,S,C,u,r)
 \exp[\lambda(t)\Psi_t(G^{t-1})]}
 {Z_t(G^t,S,C,u,r)},
-$$
+```
 
-其中 $Z_t$ 为对全部候选母图的归一化常数，时间调度为
+其中 $`Z_t`$ 为对全部候选母图的归一化常数，时间调度为
 
-$$
+```math
 \lambda(t)=\lambda_0(1-t/T)^\gamma.
-$$
+```
 
 反向过程早期噪声较强，采用较弱引导；接近干净图时逐渐增强局部证据。推理中的片段与映射均由当前状态预测，不调用真实训练候选。
 
 ### 7.4 有限提议的重要性重采样
 
-完整图空间的归一化难以精确求解。当前从基础反向核采样 $R$ 个完整图提议，
+完整图空间的归一化难以精确求解。当前从基础反向核采样 $`R`$ 个完整图提议，
 
-$$
+```math
 G_{(a)}^{t-1}\sim p_\theta(\cdot\mid G^t,S,C,u,r),\qquad
 \widetilde w_a=
 \frac{\exp[\lambda(t)\Psi_t(G_{(a)}^{t-1})]}
 {\sum_{a'}\exp[\lambda(t)\Psi_t(G_{(a')}^{t-1})]},
-$$
+```
 
-再按 $\widetilde w$ 选取下一状态。有限提议提供的是联合核的近似，提议数量会影响方差、覆盖与推理开销，应作为实验因素单独分析。
+再按 $`\widetilde w`$ 选取下一状态。有限提议提供的是联合核的近似，提议数量会影响方差、覆盖与推理开销，应作为实验因素单独分析。
 
 质量匹配目前通过候选先验和可靠性学习影响证据势，尚未在每个反向步骤显式求解离子分子式并重新施加理论质量约束。这一区别决定了当前方法不能直接解释为完整的质量守恒推断。
 
 ## 8. 联合学习目标
 
-整个模型由谱图编码器、图去噪器、片段图与动态映射分支组成，从随机初始化开始联合训练，不设置独立预训练阶段。对有效样本集合 $\mathcal D$，定义
+整个模型由谱图编码器、图去噪器、片段图与动态映射分支组成，从随机初始化开始联合训练，不设置独立预训练阶段。对有效样本集合 $`\mathcal{D}`$，定义
 
-$$
-\mathcal L_{\mathrm{diff}}
-=\mathbb E_{b\sim\mathcal D,\,t,\,A^t\sim q}
-\left[-\frac1{|\mathcal P_b|}\sum_{(i,j)\in\mathcal P_b}
-\sum_a A^0_{b,ija}\log\widehat p^t_{b,ija}\right],
-$$
+```math
+\mathcal{L}_{\mathrm{diff}}
+=\mathbb{E}_{b\sim\mathcal{D},\,t,\,A^t\sim q}
+\left[-\frac1{|\mathcal{P}_b|}\sum_{(i,j)\in\mathcal{P}_b}
+\sum_a A^0_{b,ija}\log\widehat{p}^t_{b,ija}\right],
+```
 
-其中 $\mathcal P_b$ 为有效无序原子对集合。局部监督只在有候选的峰上计算，联合目标为
+其中 $`\mathcal{P}_b`$ 为有效无序原子对集合。局部监督只在有候选的峰上计算，联合目标为
 
-$$
-\mathcal L=
-\mathcal L_{\mathrm{diff}}
-+\lambda_A\mathcal L_{\mathrm{align}}
-+\lambda_Q\mathcal L_{\mathrm{conf}}
-+\lambda_R\mathcal L_{\mathrm{rel}}
-+\lambda_{\mathrm{aux}}\mathcal L_{\mathrm{aux}}.
-$$
+```math
+\mathcal{L}=
+\mathcal{L}_{\mathrm{diff}}
++\lambda_A\mathcal{L}_{\mathrm{align}}
++\lambda_Q\mathcal{L}_{\mathrm{conf}}
++\lambda_R\mathcal{L}_{\mathrm{rel}}
++\lambda_{\mathrm{aux}}\mathcal{L}_{\mathrm{aux}}.
+```
 
-$\mathcal L_{\mathrm{aux}}$ 包含共属、内部键、母体边界和统计描述等辅助监督，用于保持引导方式对照的训练条件一致。不同模块损失按其有效监督集合归一化；完全无注释样本仅通过适用的扩散项训练。局部监督均作用于不同噪声时刻，不能只在干净图上学习映射后直接用于高噪声状态。
+$`\mathcal{L}_{\mathrm{aux}}`$ 包含共属、内部键、母体边界和统计描述等辅助监督，用于保持引导方式对照的训练条件一致。不同模块损失按其有效监督集合归一化；完全无注释样本仅通过适用的扩散项训练。局部监督均作用于不同噪声时刻，不能只在干净图上学习映射后直接用于高噪声状态。
 
 谱图全局分支学习母体生成条件，逐峰分支通过片段及映射监督保留局部语义，结构化反向核再将这些局部证据转化为完整图的采样偏好。由此，证据链建模与证据链引导分别承担“学习可用证据”和“在生成中使用证据”的作用。
 
@@ -442,30 +442,30 @@ $\mathcal L_{\mathrm{aux}}$ 包含共属、内部键、母体边界和统计描�
 
 对每张谱图生成候选，经化学合法性与完整分子式检查后，使用模型结构自一致性和预测片段兼容性排序。排序不访问参考结构。重复有效分子去重，未获得的候选排名保留为失败槽位；扩大生成预算时，各对照组必须同步调整。
 
-设参考分子为 $G_b^*$，排序候选为 $\widehat G_{b,1},\ldots,\widehat G_{b,10}$。报告 $k\in\{1,5,10\}$ 下的准确率：
+设参考分子为 $`G_b^*`$，排序候选为 $`\widehat{G}_{b,1},\ldots,\widehat{G}_{b,10}`$。报告 $`k\in\{1,5,10\}`$ 下的准确率：
 
-$$
+```math
 \operatorname{Accuracy}@k=
-\frac1N\sum_b\mathbf1[\exists j\le k:\widehat G_{b,j}\equiv G_b^*].
-$$
+\frac{1}{N}\sum_b\mathbf{1}[\exists j\le k:\widehat{G}_{b,j}\equiv G_b^*].
+```
 
 分子等价按规范 SMILES 判断。MCES 采用公共边诱导的距离
 
-$$
+```math
 d_{\mathrm{MCES}}(G,H)=|E_G|+|E_H|-2|E_{\mathrm{MCES}(G,H)}|,
 \qquad
-\operatorname{MCES}@k=\frac1N\sum_b\min_{j\le k}
-d_{\mathrm{MCES}}(\widehat G_{b,j},G_b^*).
-$$
+\operatorname{MCES}@k=\frac{1}{N}\sum_b\min_{j\le k}
+d_{\mathrm{MCES}}(\widehat{G}_{b,j},G_b^*).
+```
 
-路径指纹 Tanimoto 与 Morgan Tanimoto 分别报告前 $k$ 个候选中的最大相似度，再按谱图平均；Morgan 指纹采用半径 2、2048 位。FGSim 采用官能团计数向量的计数 Tanimoto，并取 Top-10 中的最佳值。倒数排名定义为
+路径指纹 Tanimoto 与 Morgan Tanimoto 分别报告前 $`k`$ 个候选中的最大相似度，再按谱图平均；Morgan 指纹采用半径 2、2048 位。FGSim 采用官能团计数向量的计数 Tanimoto，并取 Top-10 中的最佳值。倒数排名定义为
 
-$$
-\operatorname{MRR}@10=\frac1N\sum_b
-\frac{\mathbf1[r_b\le10]}{r_b},
-$$
+```math
+\operatorname{MRR}@10=\frac{1}{N}\sum_b
+\frac{\mathbf{1}[r_b\le10]}{r_b},
+```
 
-其中 $r_b$ 为首次正确候选的排名，未命中时贡献为零。Formula Consistency 按 Top-10 槽位统计完整分子式符合率，缺失候选计失败；Inference Time 为单谱图生成、检查、去重和排序 Top-10 的平均耗时，不包含参考结构指标计算。
+其中 $`r_b`$ 为首次正确候选的排名，未命中时贡献为零。Formula Consistency 按 Top-10 槽位统计完整分子式符合率，缺失候选计失败；Inference Time 为单谱图生成、检查、去重和排序 Top-10 的平均耗时，不包含参考结构指标计算。
 
 无效候选的指纹相似度为零，MCES 距离采用固定失败惩罚。MCES 搜索超时记为未知，不冒充精确距离，同时报告超时与参考结构覆盖情况。具体数值口径保留在评价实现中，跨论文比较前应核对同名指标的定义。
 
