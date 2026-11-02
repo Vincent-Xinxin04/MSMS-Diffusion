@@ -81,14 +81,14 @@ v_{kco,i}=\mathbf{1}[i\in o_{kco}].
 谱图编码器同时生成全局条件与逐峰表示：
 
 ```math
-(g_S,H_S)=\operatorname{SpecEnc}_\theta(S,C,u,r),\qquad
+(g_S,H_S)=\mathrm{SpecEnc}_\theta(S,C,u,r),\qquad
 H_S=\{h_k\}_{k=1}^{K}.
 ```
 
 全局向量 $`g_S`$ 描述母体结构所需的整体谱图信息，$`h_k`$ 则表征峰在谱图上下文中的潜在碎片语义。峰输入由连续质量编码、多尺度强度与可靠的中性丢失构成：
 
 ```math
-e_k=\operatorname{MLP}\!\left[
+e_k=\mathrm{MLP}\!\left[
 \psi_m(m_k),\ r_{\Delta}\psi_{\Delta}(\Delta_k),
 I_k,\sqrt{I_k},\log(1+10I_k)
 \right].
@@ -146,7 +146,7 @@ m_i^{\mathrm{loc}}=
 $`a_{ij}^t`$ 为当前存在非零键的指示量；全局分支通过带边偏置的注意力在全部有效原子间传递信息，
 
 ```math
-\alpha_{ij}=\operatorname{softmax}_j
+\alpha_{ij}=\mathrm{softmax}_j
 \left(\frac{q_i^\top k_j}{\sqrt{d}}+b_\theta(h_{ij})\right),
 \qquad m_i^{\mathrm{glob}}=\sum_j\alpha_{ij}v_j.
 ```
@@ -167,12 +167,12 @@ q_{ks}=W_qh_k+e_s,\qquad s=1,\ldots,L.
 \widehat{v}_{ksi}=\sigma\!\left(
 \frac{q_{ks}^{\top}W_vh_i^t}{\sqrt{d}}\right),
 \qquad
-\widehat{b}_{ksij}=\operatorname{softmax}
+\widehat{b}_{ksij}=\mathrm{softmax}
 \bigl(f_b(q_{ks},h_{ij}^t)\bigr),
 ```
 
 ```math
-\pi_{ks}=\operatorname{softmax}_s f_\pi(q_{ks}),\qquad
+\pi_{ks}=\mathrm{softmax}_s f_\pi(q_{ks}),\qquad
 \widehat{q}_{ks}=\sigma\!\left(f_q(q_{ks})/\tau\right).
 ```
 
@@ -189,7 +189,7 @@ D_{kcos}=\lambda_v D_v+\lambda_b D_b+\lambda_g D_g,
 ```
 
 ```math
-D_v=\frac{1}{n}\sum_i\operatorname{BCE}
+D_v=\frac{1}{n}\sum_i\mathrm{BCE}
 (\widehat{v}_{ksi},v_{kco,i}),
 ```
 
@@ -242,13 +242,13 @@ a_{kc}=p_m(k,c)\,\chi_{kc}\eta_{kc}M_{kc}^{-1/2},
 
 ```math
 \omega_{kcos}
-=\frac{\rho_{kco}\exp[-\operatorname{sg}(D_{kcos})]}
-{\sum_{c',o'}\rho_{kc'o'}\exp[-\operatorname{sg}(D_{kc'o's})]},
+=\frac{\rho_{kco}\exp[-\mathrm{sg}(D_{kcos})]}
+{\sum_{c',o'}\rho_{kc'o'}\exp[-\mathrm{sg}(D_{kc'o's})]},
 \qquad
 q^*_{ks}=\sum_{c,o}\omega_{kcos}a_{kc},
 ```
 
-并以 $`\operatorname{BCE}(\widehat{q}_{ks},q^*_{ks})`$ 训练可靠性分支。无候选峰不参与这一目标。由于 $`q^*`$ 来自弱标签，预测可靠性尚不能直接解释为候选真实概率；温度校准应使用独立验证标签，并联合考察 Brier 分数与期望校准误差。
+并以 $`\mathrm{BCE}(\widehat{q}_{ks},q^*_{ks})`$ 训练可靠性分支。无候选峰不参与这一目标。由于 $`q^*`$ 来自弱标签，预测可靠性尚不能直接解释为候选真实概率；温度校准应使用独立验证标签，并联合考察 Brier 分数与期望校准误差。
 
 对于片段与提议母图的兼容分数 $`e_{ks}(G)`$，采用带空解释的混合势函数
 
@@ -298,10 +298,10 @@ Q^t=(1-\beta_t)I+\beta_t\mathbf{1}\pi_E^\top,
 
 ```math
 q(A^t\mid A^0)=\prod_{i<j}
-\operatorname{Cat}(A^t_{ij};A^0_{ij}\bar{Q}^t).
+\mathrm{Cat}(A^t_{ij};A^0_{ij}\bar{Q}^t).
 ```
 
-基础去噪器预测干净键分布 $`\widehat{p}^t_{ij}=\operatorname{softmax}(\ell^t_{\theta,ij})`$。对于当前类别 $`v`$、前一时刻类别 $`u`$ 和干净类别 $`w`$，解析后验为
+基础去噪器预测干净键分布 $`\widehat{p}^t_{ij}=\mathrm{softmax}(\ell^t_{\theta,ij})`$。对于当前类别 $`v`$、前一时刻类别 $`u`$ 和干净类别 $`w`$，解析后验为
 
 ```math
 q(u\mid v,w)=
@@ -332,7 +332,7 @@ e^{\mathrm{in}}_{ks}(G)
 {\max(1,\sum_{i\ne j}M_{ks,ij})}.
 ```
 
-边界切断数量记为 $`c_{ks}(G)=\sum_{i<j}D_{ks,ij}B(G)_{ij}`$。对其采用平方惩罚，以表达一个片段由有限断裂事件形成的偏好，而非逐条删除母体连接。软内部邻接 $`W_{ks}=M_{ks}\odot B(G)`$ 对应拉普拉斯矩阵 $`L_{ks}=\operatorname{diag}(W_{ks}\mathbf{1})-W_{ks}`$。进一步定义正定正则化连通势
+边界切断数量记为 $`c_{ks}(G)=\sum_{i<j}D_{ks,ij}B(G)_{ij}`$。对其采用平方惩罚，以表达一个片段由有限断裂事件形成的偏好，而非逐条删除母体连接。软内部邻接 $`W_{ks}=M_{ks}\odot B(G)`$ 对应拉普拉斯矩阵 $`L_{ks}=\mathrm{diag}(W_{ks}\mathbf{1})-W_{ks}`$。进一步定义正定正则化连通势
 
 ```math
 e^{\mathrm{conn}}_{ks}(G)
@@ -341,7 +341,7 @@ e^{\mathrm{conn}}_{ks}(G)
 ```
 
 ```math
-R_{ks}=\operatorname{diag}(1-\widehat{v}_{ks}+\epsilon)
+R_{ks}=\mathrm{diag}(1-\widehat{v}_{ks}+\epsilon)
 +\frac{\widehat{v}_{ks}\widehat{v}_{ks}^{\top}}{n}
 +\epsilon'I.
 ```
@@ -445,7 +445,7 @@ $`\mathcal{L}_{\mathrm{aux}}`$ 包含共属、内部键、母体边界和统计�
 设参考分子为 $`G_b^*`$，排序候选为 $`\widehat{G}_{b,1},\ldots,\widehat{G}_{b,10}`$。报告 $`k\in\{1,5,10\}`$ 下的准确率：
 
 ```math
-\operatorname{Accuracy}@k=
+\mathrm{Accuracy}@k=
 \frac{1}{N}\sum_b\mathbf{1}[\exists j\le k:\widehat{G}_{b,j}\equiv G_b^*].
 ```
 
@@ -454,14 +454,14 @@ $`\mathcal{L}_{\mathrm{aux}}`$ 包含共属、内部键、母体边界和统计�
 ```math
 d_{\mathrm{MCES}}(G,H)=|E_G|+|E_H|-2|E_{\mathrm{MCES}(G,H)}|,
 \qquad
-\operatorname{MCES}@k=\frac{1}{N}\sum_b\min_{j\le k}
+\mathrm{MCES}@k=\frac{1}{N}\sum_b\min_{j\le k}
 d_{\mathrm{MCES}}(\widehat{G}_{b,j},G_b^*).
 ```
 
 路径指纹 Tanimoto 与 Morgan Tanimoto 分别报告前 $`k`$ 个候选中的最大相似度，再按谱图平均；Morgan 指纹采用半径 2、2048 位。FGSim 采用官能团计数向量的计数 Tanimoto，并取 Top-10 中的最佳值。倒数排名定义为
 
 ```math
-\operatorname{MRR}@10=\frac{1}{N}\sum_b
+\mathrm{MRR}@10=\frac{1}{N}\sum_b
 \frac{\mathbf{1}[r_b\le10]}{r_b},
 ```
 
