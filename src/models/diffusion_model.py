@@ -260,7 +260,7 @@ class FEGDiffModel(nn.Module):
         }
 
     def load_pretrained_spectra_encoder(self, checkpoint_path: str) -> None:
-        """Load the spectrum tower saved by src.pretrain_global_spectra."""
+        """加载旧双塔谱图权重；新原始谱图编码器尚未接入此扩散骨干。"""
         payload = torch.load(checkpoint_path, map_location="cpu")
         state = payload.get("spectra_encoder_state_dict")
         if state is None:
@@ -283,12 +283,12 @@ class FEGDiffModel(nn.Module):
         expected_layers = int(self.cfg.get("spectra_layers", 4))
         if saved_dim is not None and int(saved_dim) != self.spectra_encoder.hidden_dim:
             raise ValueError(
-                f"预训练 hidden_dim={saved_dim} 与扩散模型 "
+                f"旧谱图编码器 hidden_dim={saved_dim} 与扩散模型 "
                 f"hidden_dim={self.spectra_encoder.hidden_dim} 不一致"
             )
         if saved_layers is not None and int(saved_layers) != expected_layers:
             raise ValueError(
-                f"预训练谱图编码器层数={saved_layers} 与配置 spectra_layers="
+                f"旧谱图编码器层数={saved_layers} 与配置 spectra_layers="
                 f"{expected_layers} 不一致"
             )
         self.spectra_encoder.load_state_dict(state, strict=True)

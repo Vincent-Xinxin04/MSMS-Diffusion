@@ -1,4 +1,4 @@
-from src.models.spectra_encoder import SpectraEncoder
+from src.models.spectra_encoder import SpectraEncoder, RawSpectraEncoder
 from src.models.spectra_encoder_baseline import BaselineSpectraEncoder
 from src.models.mol_encoder_baseline import MorganFingerprintEncoder, BaselineMoleculeEncoder
 from src.models.mol_transformer import MaskedMolecularTransformer, MolecularTransformerEncoder
@@ -15,6 +15,7 @@ from src.models.pretrain_heads import (
 
 __all__ = [
     "SpectraEncoder",
+    "RawSpectraEncoder",
     "BaselineSpectraEncoder",
     "MorganFingerprintEncoder",
     "BaselineMoleculeEncoder",

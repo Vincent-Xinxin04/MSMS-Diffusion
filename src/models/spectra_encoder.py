@@ -1,8 +1,8 @@
-"""端到端谱图编码器：逐峰表示与分子式/实验条件调制的全局表示。
+"""谱图编码器：保留旧扩散接口，并提供原始 MS2 的双输出训练实现。
 
-使用原始 m/z、多尺度强度和经过可靠性检查的中性丢失。缺失前体不以
-最高峰替代。缺失实验条件显式标记；分子式质量仅从给定分子式计算。
-MSM 头保留供历史预训练工具调用，默认扩散训练不会启用该分支。
+RawSpectraEncoder 读取原始峰、分子式及观测元数据，输出逐峰和全谱表示。
+SpectraEncoder 保留旧扩散模型所需的接口及其掩码峰重构头；两个类的
+参数结构不同，不能直接交换检查点。
 """
 from __future__ import annotations
 
@@ -123,7 +123,7 @@ class SpectraEncoder(nn.Module):
         :param conditions: 可选的条件字典 (包含 adduct_id, ion_mode, energy_feat, precursor_mz 等)。
         :param precursor_mz: 可选的 (bs,) 前体荷质比。
         :param mask_prob: 掩码谱图建模随机遮蔽概率 (默认 0.15)
-        :param return_msm: 是否返回 MSM 谱峰重构字典 (供预训练自监督损失使用)
+        :param return_msm: 是否返回旧编码器的 MSM 谱峰重构字典
         :return: (h_k, g_S) 或 (h_k, g_S, msm_dict)
         """
         bs, K, _ = S.shape
@@ -250,6 +250,7 @@ class SpectraTransformerLayer(nn.Module):
         x: torch.Tensor,
         attn_mask: torch.Tensor,
         valid_mask: torch.Tensor,
+        relation_bias: torch.Tensor | None = None,
     ) -> torch.Tensor:
         bs, seq_len, d = x.shape
         qkv = self.qkv(x).reshape(bs, seq_len, 3, self.num_heads, self.head_dim)
@@ -259,6 +260,8 @@ class SpectraTransformerLayer(nn.Module):
         v = v.transpose(1, 2)
 
         attn = (q @ k.transpose(-1, -2)) / math.sqrt(self.head_dim)
+        if relation_bias is not None:
+            attn = attn + relation_bias.to(attn.dtype)
         attn = attn.masked_fill(attn_mask, float("-inf"))
         attn = F.softmax(attn, dim=-1)
         attn = attn.masked_fill(torch.isnan(attn), 0.0)
@@ -270,3 +273,137 @@ class SpectraTransformerLayer(nn.Module):
         x = x * valid_mask.unsqueeze(-1).float()
         x = self.norm2(x + F.dropout(self.mlp(x), p=self.dropout, training=self.training))
         return x * valid_mask.unsqueeze(-1).float()
+
+
+class LogFrequencyMassEmbedding(nn.Module):
+    """连续质量的宽频 Fourier 表示，同时保留 Da 级和小数位信息。"""
+
+    def __init__(self, dim: int):
+        super().__init__()
+        if dim % 2:
+            raise ValueError("质量嵌入维度必须为偶数")
+        self.register_buffer("frequency", 2 * math.pi * torch.logspace(-3, 2, dim // 2))
+
+    def forward(self, mass: torch.Tensor) -> torch.Tensor:
+        phase = mass.unsqueeze(-1) * self.frequency
+        return torch.cat([phase.sin(), phase.cos()], dim=-1)
+
+
+class RawSpectraEncoder(nn.Module):
+    """只读取原始谱图、分子式和观测条件，返回逐峰与全谱表示。
+
+    `forward` 延续原编码器的 `(h_k, g_S)` 顺序。辅助投影仅用于编码器
+    训练，推理调用不要求注释、SDF 或结构标签。
+    """
+
+    def __init__(self, hidden_dim: int = 256, num_layers: int = 4,
+                 num_heads: int = 4, dropout: float = 0.1,
+                 formula_dim: int = 120, mass_bins: int = 2049):
+        super().__init__()
+        if hidden_dim % num_heads:
+            raise ValueError("hidden_dim 必须能被 num_heads 整除")
+        self.hidden_dim = hidden_dim
+        self.mass_bins = mass_bins
+        self.mass_emb = LogFrequencyMassEmbedding(64)
+        self.diff_emb = LogFrequencyMassEmbedding(32)
+        self.peak_proj = nn.Sequential(
+            nn.Linear(64 + 32 + 4, hidden_dim), nn.GELU(),
+            nn.Linear(hidden_dim, hidden_dim),
+        )
+        self.formula_proj = nn.Sequential(
+            nn.Linear(formula_dim, hidden_dim), nn.GELU(),
+            nn.Linear(hidden_dim, hidden_dim),
+        )
+        self.precursor_proj = nn.Sequential(
+            nn.Linear(5, hidden_dim), nn.GELU(), nn.Linear(hidden_dim, hidden_dim),
+        )
+        self.instrument_embed = nn.Embedding(4, hidden_dim)
+        self.mode_embed = nn.Embedding(3, hidden_dim)
+        self.condition_proj = nn.Sequential(
+            nn.Linear(6 + 2 * hidden_dim, hidden_dim), nn.GELU(),
+            nn.Linear(hidden_dim, hidden_dim),
+        )
+        self.cls = nn.Parameter(torch.randn(1, 1, hidden_dim) * 0.02)
+        self.mask_token = nn.Parameter(torch.randn(1, 1, hidden_dim) * 0.02)
+        self.relative_proj = nn.Linear(32, num_heads, bias=False)
+        self.layers = nn.ModuleList(
+            SpectraTransformerLayer(hidden_dim, num_heads, dropout)
+            for _ in range(num_layers)
+        )
+        self.norm = nn.LayerNorm(hidden_dim)
+        self.global_head = nn.Linear(hidden_dim, hidden_dim)
+        self.context_norm = nn.LayerNorm(hidden_dim)
+        self.peak_head = nn.Linear(hidden_dim, hidden_dim)
+        self.mask_mass_head = nn.Linear(hidden_dim, mass_bins)
+        self.mask_intensity_head = nn.Linear(hidden_dim, 1)
+
+    @classmethod
+    def from_checkpoint(cls, path: str, device: str | torch.device = "cpu") -> "RawSpectraEncoder":
+        """恢复本阶段检查点；推理时只需调用返回的编码器。"""
+        payload = torch.load(path, map_location=device)
+        model = cls(**payload["config"]["model"])
+        model.load_state_dict(payload["encoder_state_dict"])
+        return model.to(device).eval()
+
+    def forward(self, S: torch.Tensor, peak_mask: torch.Tensor,
+                formula: torch.Tensor, precursor: torch.Tensor,
+                energy: torch.Tensor, instrument: torch.Tensor,
+                ion_mode: torch.Tensor, *, masked_peaks: torch.Tensor | None = None,
+                return_aux: bool = False, return_mask: bool = False):
+        batch, count, _ = S.shape
+        peak_mask = peak_mask.bool()
+        masked = (masked_peaks.bool() & peak_mask) if masked_peaks is not None else torch.zeros_like(peak_mask)
+        mz = S[..., 0]
+        intensity = S[..., 1].clamp(0, 1)
+        precursor_mz = precursor[:, :1] * 1000
+        has_precursor = precursor[:, 1:2]
+        peak_features = torch.cat([
+            self.mass_emb(mz),
+            self.diff_emb(precursor_mz - mz) * has_precursor.unsqueeze(-1),
+            intensity.unsqueeze(-1), torch.sqrt(intensity + 1e-8).unsqueeze(-1),
+            torch.log1p(10 * intensity).unsqueeze(-1),
+            has_precursor.expand(-1, count).unsqueeze(-1),
+        ], dim=-1)
+        peak_base = self.peak_proj(peak_features)
+        peak_base = torch.where(masked.unsqueeze(-1),
+                                self.mask_token.expand(batch, count, -1), peak_base)
+        peak_base = peak_base * peak_mask.unsqueeze(-1)
+        condition = self.condition_proj(torch.cat([
+            energy, self.instrument_embed(instrument), self.mode_embed(ion_mode),
+        ], dim=-1))
+        tokens = torch.cat([
+            self.cls.expand(batch, -1, -1),
+            self.formula_proj(formula).unsqueeze(1),
+            self.precursor_proj(precursor).unsqueeze(1),
+            condition.unsqueeze(1), peak_base,
+        ], dim=1)
+        valid = torch.cat([
+            torch.ones(batch, 4, dtype=torch.bool, device=S.device), peak_mask,
+        ], dim=1)
+
+        # 峰间 m/z 差仅作为观测关系；未知产物离子电荷时不称其为中性丢失。
+        differences = (mz[:, :, None] - mz[:, None, :]).abs()
+        peak_bias = self.relative_proj(self.diff_emb(differences)).permute(0, 3, 1, 2)
+        edge_valid = peak_mask & ~masked
+        peak_bias = peak_bias * (edge_valid[:, None, :, None] & edge_valid[:, None, None, :])
+        relation_bias = peak_bias.new_zeros(batch, peak_bias.shape[1], count + 4, count + 4)
+        relation_bias[:, :, 4:, 4:] = peak_bias
+        allowed = valid[:, None, :, None] & valid[:, None, None, :]
+        attn_mask = ~allowed.expand(-1, peak_bias.shape[1], -1, -1)
+        x = tokens
+        for layer in self.layers:
+            x = layer(x, attn_mask, valid, relation_bias)
+        x = self.norm(x)
+        g_s = x[:, 0]
+        h_k = x[:, 4:] * peak_mask.unsqueeze(-1)
+        if not return_aux:
+            return h_k, g_s
+        context = self.context_norm(h_k - peak_base)
+        auxiliary = {
+            "z_global": F.normalize(self.global_head(g_s), dim=-1),
+            "z_peak": F.normalize(self.peak_head(context), dim=-1) * peak_mask.unsqueeze(-1),
+        }
+        if return_mask:
+            auxiliary["mask_mass_logits"] = self.mask_mass_head(h_k)
+            auxiliary["mask_intensity"] = self.mask_intensity_head(h_k).squeeze(-1)
+        return h_k, g_s, auxiliary
