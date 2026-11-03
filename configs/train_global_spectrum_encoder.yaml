@@ -1,5 +1,5 @@
-# 原始 NIST20 MS2 谱图编码器正式训练；只读取 train/validation JSON。
-name: train_spectra_encoder
+# 全局谱图与逐峰表征编码器正式训练；只读取 train/validation JSON。
+name: train_global_spectrum_encoder
 
 data:
   train_file: "data/Processed data/NIST20_json_split_seed42/train.json"
@@ -33,10 +33,11 @@ train:
   loss_peak_aug: 0.25
   loss_peak_cross: 0.25
   loss_mask: 0.1
+  loss_metadata: 0.05  # 训练期预测实验字段；编码器推理不接收这些字段
   amp: true
   device: "cuda"
   log_every: 100
   max_steps_per_epoch: null
 
 output:
-  directory: "checkpoints/train_spectra_encoder"
+  directory: "checkpoints/global_spectrum_encoder"

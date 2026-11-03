@@ -1,4 +1,4 @@
-"""有效分子—谱图样本加载：兼容稠密旧数据及流式稀疏候选注释。
+"""流式加载有效分子—谱图样本及稀疏候选注释。
 
 默认保留有效但缺少注释的样本。真实候选、映射、来源子图和事件只供
 监督；无候选峰不作为负例。母体无效或没有有效谱峰才跳过。
@@ -10,16 +10,16 @@ import json
 import random
 from collections import OrderedDict
 from pathlib import Path
-import pickle
 from typing import Any
 
 import numpy as np
 import torch
 from torch.utils.data import IterableDataset
 
-from src.datasets.abstract_dataset import AbstractDataset
-from src.datasets.condition_vocab import SpectrumCondition
-from src.analysis.rdkit_functions import mol_to_graph, smiles_to_mol
+from src.datasets.condition_vocab import collate_formula_features
+from src.analysis.rdkit_functions import (
+    atom_element_type, mol_to_graph, molecule_formula, parse_formula_counts, smiles_to_mol,
+)
 
 
 def _iter_json_object(path: Path):
@@ -98,51 +98,54 @@ def _iter_json_object(path: Path):
                 position = 0
 
 
-class FEGDiffDataset(AbstractDataset):
-    """加载兼容旧版稠密标签 pickle/JSON 的样本。
+def collate_fegdif_batch(batch: list[dict[str, Any]]) -> dict[str, Any]:
+    """Pad graph/spectrum tensors while keeping sparse annotation labels on CPU."""
+    if not batch:
+        raise ValueError("不能批处理空样本列表")
+    max_n = max(sample["X"].shape[0] for sample in batch)
+    max_k = max(1, max(sample["S"].shape[0] for sample in batch))
+    dx = batch[0]["X"].shape[1]
+    de = batch[0]["A"].shape[2]
+    size = len(batch)
 
-    每个样本为 dict，至少包含：
-    - X: (n, dx) 原子类型 One-hot
-    - A: (n, n, de) 干净键邻接 One-hot
-    - S: (K, 2) 质谱峰 (原始 m/z/Da, 归一化强度)
-    - M_valid: (K,) 谱峰有效性掩码
-    - M_co: (K, n, n) 真实成对共属张量 M*
-    - B_cleave: (K, n, n) 真实边界断裂张量 B*
-    - A_frag: (K, n, n, de) 碎片内部键型张量 A^(F_k)
-    """
+    X = torch.zeros(size, max_n, dx)
+    A = torch.zeros(size, max_n, max_n, de)
+    S = torch.zeros(size, max_k, 2)
+    node_mask = torch.zeros(size, max_n, dtype=torch.bool)
+    peak_mask = torch.zeros(size, max_k, dtype=torch.bool)
+    for b, sample in enumerate(batch):
+        n, k = sample["X"].shape[0], sample["S"].shape[0]
+        X[b, :n] = torch.as_tensor(sample["X"], dtype=torch.float32)
+        A[b, :n, :n] = torch.as_tensor(sample["A"], dtype=torch.float32)
+        S[b, :k] = torch.as_tensor(sample["S"], dtype=torch.float32)
+        node_mask[b, :n] = True
+        peak_mask[b, :k] = True
 
-    @classmethod
-    def from_pickle(cls, path: str) -> "FEGDiffDataset":
-        with open(path, "rb") as f:
-            samples = pickle.load(f)
-        return cls(samples)
-
-    @classmethod
-    def from_json(cls, path: str) -> "FEGDiffDataset":
-        import json
-
-        with open(path, "r", encoding="utf-8") as f:
-            raw = json.load(f)
-        samples = []
-        for item in raw:
-            samples.append(
-                {
-                    "X": np.asarray(item["X"], dtype=np.float32),
-                    "A": np.asarray(item["A"], dtype=np.float32),
-                    "S": np.asarray(item["S"], dtype=np.float32),
-                    "M_valid": np.asarray(item["M_valid"], dtype=np.float32),
-                    "M_co": np.asarray(item["M_co"], dtype=np.float32),
-                    "B_cleave": np.asarray(item["B_cleave"], dtype=np.float32),
-                    "A_frag": np.asarray(item["A_frag"], dtype=np.float32),
-                }
-            )
-        return cls(samples)
+    result: dict[str, Any] = {
+        "X": X,
+        "A": A,
+        "S": S,
+        "node_mask": node_mask,
+        "peak_mask": peak_mask,
+    }
+    if all("candidate_mappings" in sample for sample in batch):
+        result["candidate_mappings"] = [sample["candidate_mappings"] for sample in batch]
+    if all("fragment_candidates" in sample for sample in batch):
+        result["fragment_candidates"] = [sample["fragment_candidates"] for sample in batch]
+    result["conditions"] = collate_formula_features(
+        [str(sample.get("formula") or "") for sample in batch]
+    )
+    result["formula"] = [sample.get("formula") for sample in batch]
+    result["sample_id"] = [sample.get("sample_id") for sample in batch]
+    if all("supervision_metadata" in sample for sample in batch):
+        result["supervision_metadata"] = [sample["supervision_metadata"] for sample in batch]
+    return result
 
 
 class FEGDiffAnnotationDataset(IterableDataset):
     """Stream samples from grouped NIST20 JSON or JSONL annotation output.
 
-    有效母体与谱图即可进入训练，注释状态仅用于可选旧筛选对照。
+    有效母体与谱图即可进入训练；是否保留无注释谱图由配置控制。
     候选与映射保留稀疏表示；来源片段图和事件元数据仅供监督。
     """
 
@@ -179,7 +182,7 @@ class FEGDiffAnnotationDataset(IterableDataset):
         self.epoch = 0
         if self.world_size < 1 or not 0 <= self.rank < self.world_size:
             raise ValueError(f"无效的数据分片参数: rank={rank}, world_size={world_size}")
-        self._graph_cache: OrderedDict[str, tuple[np.ndarray, np.ndarray]] = OrderedDict()
+        self._graph_cache: OrderedDict[str, tuple[np.ndarray, np.ndarray, str]] = OrderedDict()
         self._num_records = self._read_manifest_count()
 
     def _read_manifest_count(self) -> int:
@@ -249,42 +252,76 @@ class FEGDiffAnnotationDataset(IterableDataset):
                 if row.get("original_record") and (self.retain_unannotated or row.get("status") == "ok"):
                     yield row
 
-    def _parent_graph(self, smiles: str) -> tuple[np.ndarray, np.ndarray] | None:
+    def _parent_graph(self, smiles: str, formula: str | None) -> tuple[np.ndarray, np.ndarray] | None:
+        expected_counts = parse_formula_counts(formula or "")
+        if expected_counts is None:
+            raise ValueError(f"母体分子式缺失或无法解析: smiles={smiles!r}, formula={formula!r}")
         cached = self._graph_cache.get(smiles)
         if cached is not None:
             self._graph_cache.move_to_end(smiles)
-            return cached
+            X, A, observed_formula = cached
+            if parse_formula_counts(observed_formula) != expected_counts:
+                raise ValueError(
+                    f"母体 SMILES/分子式不一致: smiles={smiles!r}, "
+                    f"record_formula={formula!r}, smiles_formula={observed_formula!r}"
+                )
+            return X, A
         mol = smiles_to_mol(smiles)
         if mol is None:
             return None
-        if any(atom.GetSymbol() not in self.atom_types for atom in mol.GetAtoms()):
+        observed_formula = molecule_formula(mol)
+        if parse_formula_counts(observed_formula) != expected_counts:
+            raise ValueError(
+                f"母体 SMILES/分子式不一致: smiles={smiles!r}, "
+                f"record_formula={formula!r}, smiles_formula={observed_formula!r}"
+            )
+        if any(atom_element_type(atom) not in self.atom_types for atom in mol.GetAtoms()):
             return None
         X, A = mol_to_graph(mol, self.atom_types, self.num_bond_types)
-        graph = (X.numpy().astype(np.float32), A.numpy().astype(np.float32))
+        graph = (X.numpy().astype(np.float32), A.numpy().astype(np.float32), observed_formula)
         self._graph_cache[smiles] = graph
         while len(self._graph_cache) > 512:
             self._graph_cache.popitem(last=False)
-        return graph
+        return graph[0], graph[1]
 
     def _mapping_groups(self, peak: dict[str, Any], num_atoms: int) -> list[list[list[int]]]:
+        def normalize(indices: Any) -> tuple[int, ...]:
+            if not isinstance(indices, list):
+                return ()
+            valid = set()
+            for value in indices:
+                if isinstance(value, bool):
+                    continue
+                try:
+                    numeric = float(value)
+                except (TypeError, ValueError, OverflowError):
+                    continue
+                if not np.isfinite(numeric) or not numeric.is_integer():
+                    continue
+                index = int(numeric)
+                if 0 <= index < num_atoms:
+                    valid.add(index)
+            return tuple(sorted(valid))
+
         groups: list[list[list[int]]] = []
         retained = []
-        candidates = list(peak.get("candidates") or [])
+        candidates = [c for c in (peak.get("candidates") or []) if isinstance(c, dict)]
         if self.shuffle:
-            random.Random(self.seed + self.epoch * 1000003 + int(float(peak.get("mz", 0)) * 1000)).shuffle(candidates)
+            try:
+                peak_seed = int(float(peak.get("mz", 0)) * 1000)
+            except (TypeError, ValueError, OverflowError):
+                peak_seed = 0
+            random.Random(self.seed + self.epoch * 1000003 + peak_seed).shuffle(candidates)
         for candidate in candidates:
             if len(groups) >= self.max_candidates_per_peak:
                 break
-            raw_occurrences = list(candidate.get("candidate_occurrences") or [])
+            raw_occurrences = [o for o in (candidate.get("candidate_occurrences") or []) if isinstance(o, dict)]
             if self.shuffle:
                 random.Random(self.seed + self.epoch).shuffle(raw_occurrences)
             mappings: list[list[int]] = []
             seen: set[tuple[int, ...]] = set()
             for occurrence in raw_occurrences:
-                indices = occurrence.get("atom_indices_original_smiles")
-                if not isinstance(indices, list):
-                    continue
-                normalized = tuple(sorted({int(i) for i in indices if 0 <= int(i) < num_atoms}))
+                normalized = normalize(occurrence.get("atom_indices_original_smiles"))
                 if not normalized or normalized in seen:
                     continue
                 seen.add(normalized)
@@ -292,11 +329,9 @@ class FEGDiffAnnotationDataset(IterableDataset):
                 if len(mappings) >= self.max_mappings_per_candidate:
                     break
             if not mappings:
-                indices = candidate.get("atom_indices_original_smiles")
-                if isinstance(indices, list):
-                    normalized = tuple(sorted({int(i) for i in indices if 0 <= int(i) < num_atoms}))
-                    if normalized:
-                        mappings.append(list(normalized))
+                normalized = normalize(candidate.get("atom_indices_original_smiles"))
+                if normalized:
+                    mappings.append(list(normalized))
             if mappings:
                 groups.append(mappings)
                 retained.append(candidate)
@@ -305,14 +340,18 @@ class FEGDiffAnnotationDataset(IterableDataset):
 
     def _to_sample(self, row: dict[str, Any]) -> dict[str, Any] | None:
         record = row.get("original_record") or {}
+        if not isinstance(record, dict):
+            return None
         smiles = record.get("smiles") or row.get("smiles")
         if not isinstance(smiles, str) or not smiles:
             return None
-        graph = self._parent_graph(smiles)
+        formula = record.get("formula") or row.get("formula")
+        graph = self._parent_graph(smiles, formula)
         if graph is None:
             return None
         X, A = graph
-        peaks = row.get("peak_annotations") or []
+        raw_annotations = row.get("peak_annotations") or []
+        peaks = [peak for peak in raw_annotations if isinstance(peak, dict)] if isinstance(raw_annotations, list) else []
         selected = [
             peak for peak in peaks
             if peak.get("status") != "excluded_by_max_peaks"
@@ -326,8 +365,17 @@ class FEGDiffAnnotationDataset(IterableDataset):
                     selected.append({"mz": float(mz), "normalized_intensity": float(intensity), "peak_index": index})
                 except (KeyError, TypeError, ValueError, IndexError):
                     continue
-        selected = [p for p in selected if np.isfinite(float(p["mz"])) and float(p["mz"]) > 0
-                    and np.isfinite(float(p["normalized_intensity"])) and float(p["normalized_intensity"]) > 0]
+        valid_peaks = []
+        for peak in selected:
+            try:
+                mz = float(peak["mz"])
+                intensity = float(peak["normalized_intensity"])
+            except (KeyError, TypeError, ValueError, OverflowError):
+                continue
+            if np.isfinite(mz) and mz > 0 and np.isfinite(intensity) and intensity > 0:
+                peak["mz"], peak["normalized_intensity"] = mz, intensity
+                valid_peaks.append(peak)
+        selected = valid_peaks
         selected.sort(key=lambda peak: (-float(peak["normalized_intensity"]), int(peak.get("peak_index", 0))))
         selected = selected[: self.max_peaks]
         if not selected:
@@ -350,24 +398,30 @@ class FEGDiffAnnotationDataset(IterableDataset):
                 for mapping in mappings:
                     ids = np.asarray(mapping)
                     graphs.append({"atoms": X[ids].tolist(), "bonds": A[ids[:, None], ids[None, :]].tolist()})
-                metadata.append({"graphs": graphs, "formula": chosen.get("ion_formula") or chosen.get("base_formula"),
+                metadata.append({"graphs": graphs, "formula": chosen.get("base_formula"),
+                    "ion_formula": chosen.get("ion_formula"),
                     "theoretical_mz": chosen.get("theoretical_mz"), "mass_error_ppm": chosen.get("mass_error_ppm"),
                     "event": chosen.get("chemical_event_type"), "graph_edits": chosen.get("graph_edits"),
                     "complete": chosen.get("candidate_occurrences_complete", False),
                     "topology_compatible": chosen.get("is_topology_compatible"),
                     "product_smiles": chosen.get("candidate_product_smiles")})
             fragment_candidates.append(metadata)
-        M_valid = np.asarray([bool(groups) for groups in candidate_mappings], dtype=np.float32)
         return {
             "X": X,
             "A": A,
             "S": S,
-            "M_valid": M_valid,
             "candidate_mappings": candidate_mappings,
             "fragment_candidates": fragment_candidates,
-            "conditions": SpectrumCondition.from_record(record),
-            "formula": record.get("formula"),
+            "formula": formula,
             "sample_id": record.get("sample_id", row.get("spectrum_index")),
+            # Training-only labels for auxiliary condition tasks and reliable
+            # relation-target construction. They are not part of `conditions`.
+            "supervision_metadata": {
+                key: record.get(key) for key in (
+                    "precursor_type", "precursor_mz", "collision_energy",
+                    "instrument_type", "ion_mode",
+                )
+            },
         }
 
     def _iter_samples(self, shard: bool, shuffle: bool):

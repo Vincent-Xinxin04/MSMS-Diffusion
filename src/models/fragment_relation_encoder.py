@@ -1,0 +1,637 @@
+"""Peak-to-fragment local graph encoder and sparse parent-edge evidence projection."""
+from __future__ import annotations
+
+import math
+import re
+
+import torch
+from torch import nn
+from torch.nn import functional as F
+
+from src.datasets.condition_vocab import FORMULA_ATOM_TYPES, FORMULA_ELEMENTS
+
+
+FORMULA_TOKEN = re.compile(r"([A-Z][a-z]?)(\d*)")
+
+
+def _formula_vector(counts: dict[str, int]) -> tuple[int, ...]:
+    return tuple(int(counts.get(element, 0)) for element in FORMULA_ELEMENTS)
+
+
+NEUTRAL_LOSSES = {
+    "H2": _formula_vector({"H": 2}),
+    "H2O": _formula_vector({"H": 2, "O": 1}),
+    "CO": _formula_vector({"C": 1, "O": 1}),
+    "CO2": _formula_vector({"C": 1, "O": 2}),
+    "NH3": _formula_vector({"N": 1, "H": 3}),
+    "CH2O": _formula_vector({"C": 1, "H": 2, "O": 1}),
+}
+
+
+def parse_fragment_formula(value):
+    """Parse a supported fragment formula into C,N,O,S,P,F,Cl,Br,H counts."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip().replace("[", "").replace("]", "").replace("·", "")
+    text = re.sub(r"(?:\^?\d*[+-]|[+-]\d*)$", "", text)
+    parts = FORMULA_TOKEN.findall(text)
+    if not parts or "".join(element + count for element, count in parts) != text:
+        return None
+    counts = {element: 0 for element in FORMULA_ELEMENTS}
+    for element, count in parts:
+        if element not in counts:
+            return None
+        try:
+            atom_count = int(count or 1)
+        except (ValueError, OverflowError):
+            return None
+        if atom_count < 0 or atom_count > 10000:
+            return None
+        counts[element] += atom_count
+        if counts[element] > 10000:
+            return None
+    return tuple(counts[element] for element in FORMULA_ELEMENTS)
+
+
+class FragmentRelationEncoder(nn.Module):
+    """Predict a few local fragment graphs per peak and relate peaks sparsely.
+
+    Spectrum-dependent local graphs and the peak relation graph are encoded once.
+    Mapping to parent atom slots is recomputed from the current denoiser node states;
+    only top-k local-to-parent assignments and a single aggregated parent edge
+    evidence matrix are materialized.
+    """
+
+    relation_names = (
+        "shared_substructure", "left_contains_right", "right_contains_left",
+        "left_to_right_neutral_loss", "right_to_left_neutral_loss",
+    )
+
+    def __init__(
+        self,
+        hidden_dim: int,
+        atom_dim: int,
+        bond_dim: int,
+        slots: int = 4,
+        local_nodes: int = 16,
+        relation_neighbors: int = 8,
+        mapping_topk: int = 4,
+        max_local_edges: int = 24,
+        projection_peak_chunk: int = 8,
+        atom_types: list[str] | None = None,
+        confidence_temperature: float = 1.0,
+    ):
+        super().__init__()
+        if confidence_temperature <= 0 or not math.isfinite(confidence_temperature):
+            raise ValueError("confidence_temperature 必须是有限正数")
+        self.slots = max(1, int(slots))
+        self.local_nodes = max(2, int(local_nodes))
+        self.relation_neighbors = max(1, int(relation_neighbors))
+        self.mapping_topk = max(1, int(mapping_topk))
+        self.max_local_edges = max(1, min(int(max_local_edges), self.local_nodes * (self.local_nodes - 1) // 2))
+        self.projection_peak_chunk = max(1, int(projection_peak_chunk))
+        self.temperature = float(confidence_temperature)
+        self.atom_types = tuple(atom_types or FORMULA_ATOM_TYPES)
+        if self.atom_types != FORMULA_ATOM_TYPES:
+            raise ValueError(
+                "atom_types 顺序必须与 condition_vocab.FORMULA_ATOM_TYPES 一致，"
+                "以保证元素组成监督逐列对齐"
+            )
+        self.atom_dim = int(atom_dim)
+        self.bond_dim = int(bond_dim)
+        self.hidden_dim = int(hidden_dim)
+
+        self.relation_head = nn.Sequential(
+            nn.Linear(4 * hidden_dim, hidden_dim), nn.GELU(), nn.Linear(hidden_dim, 3)
+        )
+        self.relation_value = nn.ModuleList(
+            nn.Linear(hidden_dim, hidden_dim, bias=False) for _ in self.relation_names
+        )
+        self.relation_norm = nn.LayerNorm(hidden_dim)
+        self.slot_query = nn.Linear(hidden_dim, hidden_dim)
+        self.slot_seed = nn.Parameter(torch.randn(self.slots, hidden_dim) / math.sqrt(hidden_dim))
+        self.choice_head = nn.Linear(hidden_dim, 1)
+        self.confidence_head = nn.Linear(hidden_dim, 1)
+        self.local_position = nn.Parameter(
+            torch.randn(self.local_nodes, hidden_dim) / math.sqrt(hidden_dim)
+        )
+        self.local_init = nn.Sequential(nn.Linear(2 * hidden_dim, hidden_dim), nn.GELU(), nn.LayerNorm(hidden_dim))
+        self.local_atom_head = nn.Linear(hidden_dim, atom_dim)
+        self.local_active_head = nn.Linear(hidden_dim, 1)
+        self.local_boundary_head = nn.Linear(hidden_dim, 1)
+        self.local_edge_mlp = nn.Sequential(
+            nn.Linear(4 * hidden_dim, 2 * hidden_dim), nn.GELU(), nn.Linear(2 * hidden_dim, bond_dim)
+        )
+        self.local_message = nn.Linear(hidden_dim, hidden_dim, bias=False)
+        self.local_norm = nn.LayerNorm(hidden_dim)
+        self.hydrogen_head = nn.Linear(hidden_dim, 1)
+        self.parent_key = nn.Linear(hidden_dim, hidden_dim, bias=False)
+        self.local_query = nn.Linear(hidden_dim, hidden_dim, bias=False)
+        self.mapping_norm = math.sqrt(hidden_dim)
+
+        self.register_buffer("upper_local_i", torch.triu_indices(self.local_nodes, self.local_nodes, offset=1)[0])
+        self.register_buffer("upper_local_j", torch.triu_indices(self.local_nodes, self.local_nodes, offset=1)[1])
+
+    def _relation_graph(self, peaks: torch.Tensor, peak_mask: torch.Tensor):
+        batch, count, hidden = peaks.shape
+        left = peaks[:, :, None, :].expand(-1, -1, count, -1)
+        right = peaks[:, None, :, :].expand(-1, count, -1, -1)
+        raw = self.relation_head(torch.cat([left, right, left * right, (left - right).abs()], -1))
+        shared = (raw[..., 0] + raw[..., 0].transpose(1, 2)) / 2
+        logits = torch.stack([
+            shared,
+            raw[..., 1], raw[..., 1].transpose(1, 2),
+            raw[..., 2], raw[..., 2].transpose(1, 2),
+        ], -1)
+        valid = peak_mask[:, :, None] & peak_mask[:, None, :]
+        valid &= ~torch.eye(count, device=peaks.device, dtype=torch.bool)
+        probabilities = logits.sigmoid() * valid.unsqueeze(-1)
+
+        # Keep a sparse top-neighbor graph per relation channel.
+        sparse = torch.zeros_like(probabilities)
+        k = min(self.relation_neighbors, max(count - 1, 1))
+        values, indices = probabilities.topk(k, dim=2)
+        keep = torch.zeros_like(probabilities, dtype=torch.bool).scatter_(2, indices, True)
+        sparse = probabilities * keep
+        # Shared-substructure evidence is undirected.
+        shared_sparse = torch.maximum(sparse[..., 0], sparse[..., 0].transpose(1, 2))
+        sparse = torch.cat([shared_sparse.unsqueeze(-1), sparse[..., 1:]], -1)
+        sparse = sparse * valid.unsqueeze(-1)
+
+        messages = torch.zeros_like(peaks)
+        for relation_type, value_layer in enumerate(self.relation_value):
+            weights = sparse[..., relation_type]
+            values = value_layer(peaks)
+            messages = messages + torch.bmm(weights, values) / weights.sum(-1, keepdim=True).clamp_min(1.0)
+        relational_peaks = self.relation_norm(peaks + messages / len(self.relation_value))
+        relational_peaks = relational_peaks * peak_mask.unsqueeze(-1)
+        return sparse, probabilities, logits, relational_peaks
+
+    def forward(
+        self,
+        peaks: torch.Tensor,
+        parent_atom_types: torch.Tensor,
+        node_mask: torch.Tensor,
+        peak_mask: torch.Tensor | None = None,
+        parent_formula_counts: torch.Tensor | None = None,
+        use_relations: bool = True,
+    ) -> dict[str, torch.Tensor]:
+        batch, count, hidden = peaks.shape
+        n = parent_atom_types.shape[1]
+        if peak_mask is None:
+            peak_mask = torch.ones(batch, count, dtype=torch.bool, device=peaks.device)
+        sparse_relations, relations, relation_logits, relational_peaks = self._relation_graph(peaks, peak_mask)
+        if not use_relations:
+            sparse_relations = torch.zeros_like(sparse_relations)
+            relations = torch.zeros_like(relations)
+            relational_peaks = peaks * peak_mask.unsqueeze(-1)
+
+        slot = self.slot_query(relational_peaks).unsqueeze(2) + self.slot_seed
+        choice_logits = self.choice_head(slot).squeeze(-1)
+        choice = choice_logits.log_softmax(-1)
+        confidence_logits = self.confidence_head(slot).squeeze(-1)
+        confidence = (confidence_logits / self.temperature).sigmoid()
+
+        local_position = self.local_position.view(1, 1, 1, self.local_nodes, hidden)
+        local_nodes = self.local_init(torch.cat([
+            slot.unsqueeze(-2).expand(-1, -1, -1, self.local_nodes, -1),
+            local_position.expand(batch, count, self.slots, -1, -1),
+        ], -1))
+        local_atom_logits = self.local_atom_head(local_nodes)
+        local_atom_probs = local_atom_logits.softmax(-1)
+        local_active = self.local_active_head(local_nodes).squeeze(-1).sigmoid()
+        local_boundary = self.local_boundary_head(local_nodes).squeeze(-1).sigmoid()
+
+        left = local_nodes.unsqueeze(-2).expand(-1, -1, -1, -1, self.local_nodes, -1)
+        right = local_nodes.unsqueeze(-3).expand(-1, -1, -1, self.local_nodes, -1, -1)
+        slot_pair = slot[..., None, None, :].expand_as(left)
+        local_bond_logits = self.local_edge_mlp(torch.cat([left, right, left * right, slot_pair], -1))
+        local_bond_logits = (local_bond_logits + local_bond_logits.transpose(3, 4)) / 2
+        local_bond = local_bond_logits.softmax(-1)
+
+        # One local message-passing step makes the local node tokens encode their
+        # predicted internal topology before they are projected to parent nodes.
+        local_adj = local_bond[..., 1:].sum(-1) * local_active.unsqueeze(-1) * local_active.unsqueeze(-2)
+        off = ~torch.eye(self.local_nodes, device=peaks.device, dtype=torch.bool)
+        local_adj = local_adj * off
+        message = torch.einsum("bksij,bksjh->bksih", local_adj, self.local_message(local_nodes))
+        local_nodes = self.local_norm(local_nodes + message / local_adj.sum(-1, keepdim=True).clamp_min(1.0))
+        local_atom_logits = self.local_atom_head(local_nodes)
+        local_atom_probs = local_atom_logits.softmax(-1)
+        local_active = self.local_active_head(local_nodes).squeeze(-1).sigmoid()
+        local_boundary = self.local_boundary_head(local_nodes).squeeze(-1).sigmoid()
+
+        # Re-decode the local edge matrix after topology-aware node updates.
+        left = local_nodes.unsqueeze(-2).expand(-1, -1, -1, -1, self.local_nodes, -1)
+        right = local_nodes.unsqueeze(-3).expand(-1, -1, -1, self.local_nodes, -1, -1)
+        slot_pair = slot[..., None, None, :].expand_as(left)
+        local_bond_logits = self.local_edge_mlp(torch.cat([left, right, left * right, slot_pair], -1))
+        local_bond_logits = (local_bond_logits + local_bond_logits.transpose(3, 4)) / 2
+        local_bond = local_bond_logits.softmax(-1)
+        local_bond = local_bond * off.view(1, 1, 1, self.local_nodes, self.local_nodes, 1)
+        no_bond = local_bond[..., :1] + (~off).to(local_bond.dtype).view(1, 1, 1, self.local_nodes, self.local_nodes, 1)
+        local_bond = torch.cat([no_bond, local_bond[..., 1:]], -1)
+
+        active_pair = local_active.unsqueeze(-1) * local_active.unsqueeze(-2)
+        atom_profile = (local_atom_probs * local_active.unsqueeze(-1)).sum(-2) / local_active.sum(-1, keepdim=True).clamp_min(1e-6)
+        pair_weight = active_pair * off
+        bond_profile = (local_bond * pair_weight.unsqueeze(-1)).sum((-3, -2)) / pair_weight.sum((-2, -1)).unsqueeze(-1).clamp_min(1.0)
+        degree = (local_bond[..., 1:].sum(-1) * off).sum(-1)
+        degree_profile = torch.stack([
+            torch.exp(-0.5 * (degree - d) ** 2) for d in range(6)
+        ], -1).mean(-2)
+        edge_count = (local_bond[..., 1:].sum(-1) * pair_weight).sum((-2, -1)) / 2
+        size = torch.log1p(local_active.sum(-1)) / math.log(1 + self.local_nodes)
+        cycle_rank = ((edge_count - local_active.sum(-1) + 1).clamp_min(0)
+                      / local_active.sum(-1).clamp_min(1))
+        slot_descriptor = torch.cat([
+            atom_profile, bond_profile, degree_profile,
+            cycle_rank.unsqueeze(-1), size.unsqueeze(-1),
+        ], -1)
+        local_counts = torch.einsum(
+            "bkjl,bkjle->bkje", local_active,
+            local_atom_probs[..., :len(FORMULA_ELEMENTS) - 1],
+        )
+        hydrogen = F.softplus(self.hydrogen_head(slot).squeeze(-1))
+        hydrogen_index = len(FORMULA_ELEMENTS) - 1
+        if parent_formula_counts is not None and parent_formula_counts.shape[-1] > hydrogen_index:
+            hydrogen = torch.minimum(
+                hydrogen, parent_formula_counts[:, hydrogen_index].view(batch, 1, 1) + 4.0
+            )
+        formula_counts = torch.cat([local_counts, hydrogen.unsqueeze(-1)], -1)
+        formula_counts = formula_counts * peak_mask[:, :, None, None]
+
+        local_evidence = (local_active.unsqueeze(-1) * local_nodes).sum(-2) / local_active.sum(-1, keepdim=True).clamp_min(1e-6)
+        evidence = (choice.exp().unsqueeze(-1) * confidence.unsqueeze(-1) * local_evidence).sum(2)
+        evidence = evidence * peak_mask.unsqueeze(-1)
+
+        upper_i, upper_j = self.upper_local_i, self.upper_local_j
+        edge_scores = local_bond[..., upper_i, upper_j, 1:].sum(-1) * active_pair[..., upper_i, upper_j]
+        edge_count_local = min(self.max_local_edges, edge_scores.shape[-1])
+        selected_scores, selected = edge_scores.topk(edge_count_local, dim=-1)
+        local_edge_index = torch.stack([upper_i[selected], upper_j[selected]], -1)
+        gather_index = selected.unsqueeze(-1).expand(-1, -1, -1, -1, self.bond_dim)
+        local_edge_prob = torch.gather(
+            local_bond[..., upper_i, upper_j, :], -2, gather_index
+        )
+
+        return {
+            "relations": relations,
+            "sparse_relations": sparse_relations,
+            "relation_logits": relation_logits,
+            "slot_embedding": slot,
+            "choice": choice,
+            "confidence": confidence,
+            "confidence_logits": confidence_logits,
+            "local_nodes": local_nodes,
+            "local_atom_logits": local_atom_logits,
+            "local_atom_probs": local_atom_probs,
+            "local_active": local_active,
+            "local_boundary": local_boundary,
+            "local_bond": local_bond,
+            "local_edge_index": local_edge_index,
+            "local_edge_prob": local_edge_prob,
+            "local_edge_scores": selected_scores,
+            "fragment_formula_counts": formula_counts,
+            "evidence": evidence,
+            "slot_descriptor": slot_descriptor,
+            "relational_peaks": relational_peaks,
+        }
+
+    def map_to_parent(
+        self,
+        fragment: dict[str, torch.Tensor],
+        parent_nodes: torch.Tensor,
+        parent_atom_types: torch.Tensor,
+        node_mask: torch.Tensor,
+    ) -> dict[str, torch.Tensor]:
+        """Infer sparse soft mappings and aggregate local edges into one parent matrix."""
+        batch, peaks, slots, local_count, _ = fragment["local_nodes"].shape
+        n = parent_atom_types.shape[1]
+        topk = min(self.mapping_topk, n)
+        local = self.local_query(fragment["local_nodes"])
+        parent = self.parent_key(parent_nodes)
+        scores = torch.einsum("bkjlh,bnh->bkjln", local, parent) / self.mapping_norm
+        atom_compatibility = torch.einsum(
+            "bkjla,bna->bkjln", fragment["local_atom_probs"], parent_atom_types
+        ).clamp_min(1e-8)
+        scores = scores + atom_compatibility.log()
+        scores = scores.masked_fill(~node_mask[:, None, None, None, :], -1e4)
+        mapping_logits, mapping_indices = scores.topk(topk, dim=-1)
+        mapping_weights = mapping_logits.softmax(-1)
+        mapping_weights = mapping_weights * node_mask.gather(
+            1, mapping_indices.reshape(batch, -1)
+        ).reshape_as(mapping_indices).to(mapping_weights.dtype)
+        mapping_weights = mapping_weights / mapping_weights.sum(-1, keepdim=True).clamp_min(1e-8)
+
+        local_active = fragment["local_active"]
+        slot_weight = fragment["choice"].exp() * fragment["confidence"]
+        membership = parent_nodes.new_zeros(batch, peaks, slots, n)
+        boundary = parent_nodes.new_zeros(batch, peaks, slots, n)
+        membership.scatter_add_(
+            -1, mapping_indices.flatten(-2),
+            (mapping_weights * local_active.unsqueeze(-1)).flatten(-2),
+        )
+        boundary.scatter_add_(
+            -1, mapping_indices.flatten(-2),
+            (mapping_weights * local_active.unsqueeze(-1) * fragment["local_boundary"].unsqueeze(-1)).flatten(-2),
+        )
+
+        node_evidence = parent_nodes.new_zeros(batch, n, self.hidden_dim)
+        node_evidence_weight = parent_nodes.new_zeros(batch, n, 1)
+        token_scale = (slot_weight.unsqueeze(-1).unsqueeze(-1)
+                       * local_active.unsqueeze(-1) * mapping_weights)
+        # Broadcast the compressed per-peak evidence back to mapped local nodes.
+        # This makes e_k part of the parent-node evidence consumed by the edge
+        # correction module instead of leaving it as an unused diagnostic vector.
+        local_evidence_tokens = (
+            fragment["local_nodes"]
+            + fragment["evidence"].unsqueeze(2).unsqueeze(3)
+        )
+        token_values = local_evidence_tokens.unsqueeze(-2) * token_scale.unsqueeze(-1)
+        flat_indices = mapping_indices.reshape(batch, -1)
+        node_evidence.scatter_add_(
+            1, flat_indices.unsqueeze(-1).expand(-1, -1, self.hidden_dim),
+            token_values.reshape(batch, -1, self.hidden_dim),
+        )
+        node_evidence_weight.scatter_add_(
+            1, flat_indices.unsqueeze(-1), token_scale.reshape(batch, -1, 1)
+        )
+        node_evidence = node_evidence / node_evidence_weight.clamp_min(1e-6)
+
+        edge_evidence = parent_nodes.new_zeros(batch, n * n, self.bond_dim)
+        edge_support = parent_nodes.new_zeros(batch, n * n, 1)
+        local_edges = fragment["local_edge_index"]
+        local_edge_prob = fragment["local_edge_prob"]
+        local_edge_count = local_edges.shape[-2]
+        src_local, dst_local = local_edges[..., 0], local_edges[..., 1]
+        expand_map = lambda idx: idx.unsqueeze(-1).expand(-1, -1, -1, -1, topk)
+        src_map_i = mapping_indices.gather(3, expand_map(src_local))
+        dst_map_i = mapping_indices.gather(3, expand_map(dst_local))
+        src_map_w = mapping_weights.gather(3, expand_map(src_local))
+        dst_map_w = mapping_weights.gather(3, expand_map(dst_local))
+        active_src = local_active.gather(3, src_local)
+        active_dst = local_active.gather(3, dst_local)
+
+        class_ids = torch.arange(1, self.bond_dim, device=parent_nodes.device).view(1, 1, 1, 1, 1, -1)
+        for start in range(0, peaks, self.projection_peak_chunk):
+            stop = min(peaks, start + self.projection_peak_chunk)
+            src_i = src_map_i[:, start:stop]
+            dst_i = dst_map_i[:, start:stop]
+            map_weight = src_map_w[:, start:stop, ..., :, None] * dst_map_w[:, start:stop, ..., None, :]
+            pair_ids = src_i[..., :, None] * n + dst_i[..., None, :]
+            pair_valid = (src_i[..., :, None] != dst_i[..., None, :])
+            pair_weight = (
+                map_weight
+                * slot_weight[:, start:stop, :, None, None, None]
+                * active_src[:, start:stop, :, :, None, None]
+                * active_dst[:, start:stop, :, :, None, None]
+                * pair_valid
+            )
+            bond_prob = local_edge_prob[:, start:stop, ..., 1:]
+            values = pair_weight.unsqueeze(-1) * bond_prob[..., None, None, :]
+            ids = pair_ids.unsqueeze(-1) * self.bond_dim + class_ids
+            flat = edge_evidence.reshape(batch, -1)
+            flat.scatter_add_(1, ids.reshape(batch, -1), values.reshape(batch, -1))
+            reverse_ids = pair_ids.transpose(-1, -2).unsqueeze(-1) * self.bond_dim + class_ids
+            flat.scatter_add_(1, reverse_ids.reshape(batch, -1), values.transpose(-3, -2).reshape(batch, -1))
+            support_values = pair_weight * bond_prob.sum(-1)[..., None, None]
+            support_flat = edge_support.reshape(batch, -1)
+            support_flat.scatter_add_(1, pair_ids.reshape(batch, -1), support_values.reshape(batch, -1))
+            support_flat.scatter_add_(1, pair_ids.transpose(-1, -2).reshape(batch, -1), support_values.reshape(batch, -1))
+
+        edge_evidence = edge_evidence.reshape(batch, n, n, self.bond_dim)
+        edge_support = edge_support.reshape(batch, n, n, 1)
+        edge_evidence = edge_evidence / edge_support.clamp_min(1e-6)
+        edge_evidence = (edge_evidence + edge_evidence.transpose(1, 2)) / 2
+        edge_support = (edge_support + edge_support.transpose(1, 2)) / 2
+        return {
+            **fragment,
+            "mapping_indices": mapping_indices,
+            "mapping_weights": mapping_weights,
+            "membership": membership,
+            "boundary": boundary,
+            "node_evidence": node_evidence,
+            "edge_evidence": edge_evidence,
+            "edge_support": edge_support,
+        }
+
+
+def _candidate_quality(meta: dict, mappings: list, cfg) -> float:
+    ppm = meta.get("mass_error_ppm")
+    sigma = max(float(cfg.get("mass_sigma_ppm", 10.0)), 1e-3)
+    try:
+        ppm = float(ppm)
+    except (TypeError, ValueError, OverflowError):
+        ppm = float("nan")
+    if math.isfinite(ppm):
+        ratio = abs(ppm) / sigma
+        mass_logp = -0.5 * ratio * ratio if math.isfinite(ratio) and ratio < math.sqrt(60.0) else -30.0
+    else:
+        mass_logp = -2.0
+    weight = math.exp(max(mass_logp, -30.0))
+    mode = str(cfg.get("candidate_weights", "composite"))
+    if mode == "uniform":
+        return 1.0
+    if mode == "composite":
+        weight *= 1.0 if meta.get("complete") else 0.7
+        weight *= 0.25 if meta.get("topology_compatible") is False else 1.0
+        weight /= math.sqrt(max(len(mappings), 1))
+    return max(weight, 1e-12)
+
+
+def _source_graph_descriptor(x: torch.Tensor, edges: torch.Tensor, ids: torch.Tensor, bond_dim: int) -> torch.Tensor:
+    sub_x = x[ids].float()
+    sub_e = edges[ids[:, None], ids[None, :]].float()
+    atom_profile = sub_x.mean(0)
+    bond_profile = torch.zeros(bond_dim, device=x.device)
+    if ids.numel() > 1:
+        i, j = torch.triu_indices(ids.numel(), ids.numel(), offset=1, device=x.device)
+        bond_profile = F.one_hot(sub_e[i, j].argmax(-1), num_classes=bond_dim).float().mean(0)
+    adjacency = sub_e[..., 1:].sum(-1)
+    degree = adjacency.sum(-1).round().long().clamp(max=5)
+    degree_profile = F.one_hot(degree, num_classes=6).float().mean(0)
+    edge_count = torch.triu(adjacency, diagonal=1).sum()
+    cycle = ((edge_count - ids.numel() + 1).clamp_min(0) / max(ids.numel(), 1)).view(1)
+    size = torch.tensor([math.log1p(ids.numel()) / math.log(101.0)], device=x.device)
+    return torch.cat([atom_profile, bond_profile, degree_profile, cycle, size])
+
+
+def fragment_relation_loss(module, prediction, batch, cfg):
+    """Marginal supervision for local graphs, sparse mapping, boundaries and peak relations."""
+    zero = prediction["evidence"].sum() * 0.0
+    graph_terms, confidence_terms, relation_terms = [], [], []
+    metadata_batch = batch.get("fragment_candidates", [])
+    formula_weight = float(cfg.get("fragment_formula_loss_weight", 0.25))
+    boundary_weight = float(cfg.get("fragment_boundary_loss_weight", 0.5))
+    local_bond_weight = float(cfg.get("fragment_local_bond_loss_weight", 0.5))
+    atom_dim = batch["X"].shape[-1]
+    bond_dim = prediction["local_bond"].shape[-1]
+
+    for b, peaks in enumerate(batch.get("candidate_mappings", [])):
+        n = int(batch["node_mask"][b].sum())
+        x, edges = batch["X"][b, :n].float(), batch["A"][b, :n, :n].float()
+        parent_edges_padded = batch["A"][b].float()
+        adjacency = edges[..., 1:].sum(-1).clamp(max=1.0)
+        metadata = metadata_batch[b] if metadata_batch else []
+        condition_rows = batch.get("supervision_metadata", [])
+        spectrum_condition = condition_rows[b] if b < len(condition_rows) else {}
+        supervised = []
+        for k, candidate_groups in enumerate(peaks):
+            if not candidate_groups:
+                continue
+            map_losses, map_priors, map_qualities = [], [], []
+            for c, mappings in enumerate(candidate_groups):
+                meta = metadata[k][c] if k < len(metadata) and c < len(metadata[k]) else {}
+                quality = _candidate_quality(meta, mappings, cfg)
+                formula_target = parse_fragment_formula(meta.get("formula"))
+                formula_target = x.new_tensor(formula_target) if formula_target is not None else None
+                for mapping in mappings:
+                    ids = torch.as_tensor(mapping, device=x.device, dtype=torch.long)
+                    if ids.numel() == 0 or int(ids.max()) >= n:
+                        continue
+                    target_membership = x.new_zeros(n)
+                    target_membership[ids] = 1.0
+                    outside = target_membership == 0
+                    target_boundary = x.new_zeros(n)
+                    if outside.any():
+                        target_boundary[ids] = adjacency[ids][:, outside].sum(-1).gt(0).float()
+                    target_descriptor = _source_graph_descriptor(x, edges, ids, bond_dim)
+
+                    pred_membership = prediction["membership"][b, k, :, :n].float().clamp(1e-6, 1 - 1e-6)
+                    membership_loss = F.binary_cross_entropy(
+                        pred_membership,
+                        target_membership.view(1, -1).expand_as(pred_membership),
+                        reduction="none",
+                    ).mean(-1)
+                    pred_boundary = prediction["boundary"][b, k, :, :n].float().clamp(1e-6, 1 - 1e-6)
+                    pos = target_boundary.sum()
+                    neg = n - pos
+                    pos_weight = (neg / pos.clamp_min(1)).clamp(max=50.0)
+                    boundary_bce = -(
+                        pos_weight * target_boundary * pred_boundary.log()
+                        + (1 - target_boundary) * torch.log1p(-pred_boundary)
+                    )
+                    boundary_loss = boundary_bce.mean(-1)
+                    descriptor_pred = prediction["slot_descriptor"][b, k].float()
+                    descriptor_loss = F.smooth_l1_loss(
+                        descriptor_pred,
+                        target_descriptor.view(1, -1).expand_as(descriptor_pred),
+                        reduction="none",
+                    ).mean(-1)
+                    formula_loss = torch.zeros_like(descriptor_loss)
+                    if formula_target is not None and formula_target.numel() == prediction["fragment_formula_counts"].shape[-1]:
+                        formula_pred = prediction["fragment_formula_counts"][b, k].float()
+                        formula_loss = F.smooth_l1_loss(
+                            formula_pred,
+                            formula_target.view(1, -1).expand_as(formula_pred),
+                            reduction="none",
+                        ).mean(-1)
+                    # Compare the local fragment graph matrix to the source
+                    # parent subgraph through the predicted sparse mapping.
+                    map_indices = prediction["mapping_indices"][b, k]
+                    map_weights = prediction["mapping_weights"][b, k]
+                    in_candidate = torch.isin(map_indices, ids)
+                    candidate_weights = map_weights * in_candidate.to(map_weights.dtype)
+                    candidate_weights = candidate_weights / candidate_weights.sum(-1, keepdim=True).clamp_min(1e-8)
+                    local_pairs = prediction["local_edge_index"][b, k]
+                    local_pair_probs = prediction["local_edge_prob"][b, k].float().clamp_min(1e-8)
+                    local_pair_scores = prediction["local_edge_scores"][b, k].float()
+                    slot_bond_losses = []
+                    for slot_id in range(local_pairs.shape[0]):
+                        source_local = local_pairs[slot_id, :, 0]
+                        target_local = local_pairs[slot_id, :, 1]
+                        source_parent = map_indices[slot_id, source_local]
+                        target_parent = map_indices[slot_id, target_local]
+                        source_weight = candidate_weights[slot_id, source_local]
+                        target_weight = candidate_weights[slot_id, target_local]
+                        parent_labels = parent_edges_padded[
+                            source_parent.unsqueeze(-1), target_parent.unsqueeze(-2)
+                        ]
+                        edge_target = torch.einsum(
+                            "mr,mq,mrqd->md", source_weight, target_weight, parent_labels
+                        )
+                        edge_loss = -(edge_target * local_pair_probs[slot_id].log()).sum(-1)
+                        edge_weight = local_pair_scores[slot_id]
+                        slot_bond_losses.append(
+                            (edge_loss * edge_weight).sum() / edge_weight.sum().clamp_min(1e-6)
+                        )
+                    bond_loss = torch.stack(slot_bond_losses)
+                    map_losses.append(
+                        membership_loss + descriptor_loss + local_bond_weight * bond_loss
+                        + formula_weight * formula_loss + boundary_weight * boundary_loss
+                    )
+                    map_priors.append(math.log(quality) - math.log(max(len(mappings), 1)))
+                    map_qualities.append(quality)
+            if not map_losses:
+                continue
+            losses = torch.stack(map_losses)
+            log_prior = x.new_tensor(map_priors).log_softmax(0)
+            log_choice = prediction["choice"][b, k].float()
+            joint = log_prior[:, None] + log_choice[None, :] - losses
+            graph_terms.append(-torch.logsumexp(joint.reshape(-1), 0))
+            posterior = joint.detach().reshape(-1).softmax(0).reshape_as(joint)
+            slot_mass = posterior.sum(0)
+            confidence_target = (
+                (posterior * x.new_tensor(map_qualities)[:, None]).sum(0)
+                / slot_mass.clamp_min(1e-8)
+            ).clamp(0, 1)
+            confidence_terms.append(F.binary_cross_entropy(
+                prediction["confidence"][b, k].float().clamp(1e-6, 1 - 1e-6),
+                confidence_target,
+            ))
+            supervised.append((k, candidate_groups))
+
+        relation_limit = max(1, int(cfg.get("relation_pair_limit", 64)))
+        train_relations = str(cfg.get("ablation", "full")) != "no_peak_relations"
+        for left_pos, (k, left_groups) in enumerate(supervised if train_relations else []):
+            for l, right_groups in supervised[left_pos + 1:]:
+                observations = []
+                for c, left_maps in enumerate(left_groups):
+                    for d, right_maps in enumerate(right_groups):
+                        left_meta = metadata[k][c] if k < len(metadata) and c < len(metadata[k]) else {}
+                        right_meta = metadata[l][d] if l < len(metadata) and d < len(metadata[l]) else {}
+                        left_formula = parse_fragment_formula(left_meta.get("ion_formula"))
+                        right_formula = parse_fragment_formula(right_meta.get("ion_formula"))
+                        loss_left = loss_right = 0.0
+                        same_precursor_state = (
+                            bool(spectrum_condition.get("precursor_type"))
+                            and bool(spectrum_condition.get("ion_mode"))
+                        )
+                        if left_formula is not None and right_formula is not None and same_precursor_state:
+                            loss_left = float(tuple(a - b for a, b in zip(left_formula, right_formula)) in NEUTRAL_LOSSES.values())
+                            loss_right = float(tuple(a - b for a, b in zip(right_formula, left_formula)) in NEUTRAL_LOSSES.values())
+                        loss_relation_known = (
+                            left_formula is not None and right_formula is not None and same_precursor_state
+                        )
+                        for left_map in left_maps:
+                            for right_map in right_maps:
+                                a, z = set(left_map), set(right_map)
+                                observations.append([
+                                    len(a & z) / max(len(a | z), 1),
+                                    float(z.issubset(a)), float(a.issubset(z)),
+                                    loss_left, loss_right,
+                                    float(loss_relation_known),
+                                ])
+                if not observations:
+                    continue
+                if len(observations) > relation_limit:
+                    take = torch.linspace(0, len(observations) - 1, relation_limit).round().long().tolist()
+                    observations = [observations[i] for i in take]
+                target = x.new_tensor(observations).mean(0)
+                relation_mask = torch.tensor(
+                    [True, True, True, bool(target[5] > 0), bool(target[5] > 0)],
+                    device=x.device,
+                )
+                predicted = prediction["relations"][b, k, l].float().clamp(1e-6, 1 - 1e-6)
+                relation_terms.append(F.binary_cross_entropy(
+                    predicted[relation_mask], target[:5][relation_mask]
+                ))
+
+    return (
+        (torch.stack(graph_terms).mean() if graph_terms else zero)
+        + float(cfg.get("confidence_loss_weight", 0.2))
+        * (torch.stack(confidence_terms).mean() if confidence_terms else zero)
+        + float(cfg.get("fragment_relation_loss_weight", 0.2))
+        * (torch.stack(relation_terms).mean() if relation_terms else zero)
+    )

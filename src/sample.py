@@ -11,7 +11,6 @@ import datetime
 import gzip
 import json
 import os
-import pickle
 import time
 
 import numpy as np
@@ -32,8 +31,7 @@ from src.diffusion.diffusion_utils import (
 )
 from src.diffusion.noise_schedule import build_edge_transition
 from src.metrics.molecular_metrics import compute_exact_match, compute_uniqueness, compute_validity
-from src.models.fragment_alignment import compatibility
-from src.datasets.condition_vocab import SpectrumCondition, collate_conditions
+from src.datasets.condition_vocab import collate_formula_features
 from src.models.diffusion_model import ABLATION_MODES, FEGDiffModel
 from src.utils import training_run_name, experiment_signature, get_device, load_checkpoint, load_config, set_seed
 
@@ -45,10 +43,7 @@ def load_inference_samples(
     atom_types: list[str] | None = None,
 ) -> list[dict]:
     """加载推理样本：每个样本含 raw m/z/intensity 的 "S" 与分子式。"""
-    if path.endswith(".pkl"):
-        with open(path, "rb") as f:
-            samples = pickle.load(f)
-    elif path.endswith(".json"):
+    if path.endswith(".json"):
         with open(path, "r", encoding="utf-8") as f:
             samples = json.load(f)
     elif path.endswith(".jsonl") or path.endswith(".jsonl.gz"):
@@ -56,7 +51,7 @@ def load_inference_samples(
         with opener(path, "rt", encoding="utf-8") as f:
             samples = [json.loads(line) for line in f if line.strip()]
     else:
-        raise ValueError("推理样本需为 .pkl、.json 或 .jsonl[.gz]")
+        raise ValueError("推理样本需为 .json、.jsonl 或 .jsonl.gz")
 
     def flatten_records(records):
         if isinstance(records, dict):
@@ -156,7 +151,7 @@ def collate_inference(
         "S": S.to(device),
         "node_mask": node_mask.to(device),
         "peak_mask": peak_mask.to(device),
-        "conditions": collate_conditions([SpectrumCondition.from_record(s) for s in samples], device),
+        "conditions": collate_formula_features([str(s["formula"]) for s in samples], device),
         "n_per_sample": n_per_sample,
     }
     ref_smiles = [s.get("smiles") for s in samples]
@@ -194,15 +189,18 @@ def sample_molecules(
     node_mask: torch.Tensor,
     cfg,
     conditions=None,
+    encoded: dict[str, torch.Tensor] | None = None,
 ) -> torch.Tensor:
-    """反向受控采样，返回干净边 One-hot A^0 (bs, n, n, de)。"""
+    """反向采样；固定谱图/碎片表征在整条链中只编码一次。"""
     bs, n, _ = X.shape
     T = int(cfg.model.timesteps)
+    if encoded is None:
+        encoded = model.encode_condition(X, S, peak_mask, node_mask, conditions)
     E = sample_from_marginal(model.marginals, n, bs, node_mask, X.device)
 
     for t_int in range(T, 0, -1):
         t = torch.full((bs,), t_int / T, device=X.device)
-        out = model(X, E, S, peak_mask, node_mask, t, M_valid=None, conditions=conditions)
+        out = model.denoise(X, E, node_mask, t, encoded)
         p_clean = out["guided_probs"]
 
         idx = torch.full((bs,), t_int, device=X.device, dtype=torch.long)
@@ -215,20 +213,7 @@ def sample_molecules(
         Qtb = transition.get_Qt_bar(alpha_bar_t)
 
         p_prev = reverse_posterior_given_clean(p_clean, E, Qt, Qsb, Qtb)
-        structured = str(cfg.model.get("guidance", "structured")) == "structured"
-        structured = structured and model.ablation not in ("global_only", "supervision_only")
-        if structured:
-            count = max(2, int(cfg.model.get("reverse_proposals", 4)))
-            proposals = [sample_edges_from_distribution(p_prev, node_mask) for _ in range(count)]
-            # Sampling-importance-resampling on complete graphs approximates the
-            # joint reverse kernel q(G) exp(lambda(t) compatibility(G)).
-            scores = torch.stack([compatibility(g, out["alignment"], peak_mask,
-                relations=str(cfg.model.get("fragment_representation", "relations")) == "relations") for g in proposals], 1)
-            strength = float(cfg.model.lambda0) * (1-t).pow(float(cfg.model.gamma))
-            choice = torch.multinomial((scores * strength[:,None]).softmax(1), 1).squeeze(1)
-            E = torch.stack(proposals,1)[torch.arange(bs,device=X.device),choice]
-        else:
-            E = sample_edges_from_distribution(p_prev, node_mask)
+        E = sample_edges_from_distribution(p_prev, node_mask)
 
     return E
 
@@ -237,7 +222,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", type=str, default="configs/config.yaml")
     parser.add_argument("--checkpoint", type=str, required=True)
-    parser.add_argument("--samples", type=str, required=True, help="推理样本 .pkl/.json")
+    parser.add_argument("--samples", type=str, required=True, help="推理样本 .json/.jsonl[.gz]")
     parser.add_argument("--output", type=str, default=None)
     parser.add_argument("--device", type=str, default=None)
     parser.add_argument(
@@ -291,7 +276,7 @@ def main():
     model.eval()
     if device.type == "cuda": torch.cuda.synchronize()
     started = time.perf_counter()
-    generated_edges, generation_scores = [], []
+    generated_edges, diffusion_scores = [], []
     budget = int(args.samples_per_input)
     with torch.no_grad():
         # Measure each spectrum independently with the same Top-10 budget.
@@ -300,23 +285,27 @@ def main():
             x, spec = batch["X"][sl], batch["S"][sl]
             pm, nm = batch["peak_mask"][sl], batch["node_mask"][sl]
             cond = {k: v[sl] for k,v in batch["conditions"].items()}
-            edges = sample_molecules(model, schedule, transition, x, spec, pm, nm, cfg, conditions=cond)
+            encoded = model.encode_condition(x, spec, pm, nm, cond)
+            edges = sample_molecules(
+                model, schedule, transition, x, spec, pm, nm, cfg,
+                conditions=cond, encoded=encoded,
+            )
             generated_edges.append(edges)
-            final = model(x, edges, spec, pm, nm, torch.zeros(x.shape[0],device=device),conditions=cond)
+            final = model.denoise(
+                x, edges, nm, torch.zeros(x.shape[0], device=device), encoded
+            )
             off = ~torch.eye(x.shape[1],device=device,dtype=torch.bool)
             pairs = nm[:,:,None] * nm[:,None,:] * off
             fit = (edges.float() * (final["guided_probs"].float()+1e-8).log()).sum(-1)
-            score = (fit * pairs).sum((1,2)) / pairs.sum((1,2)).clamp_min(1)
-            if model.ablation != "global_only":
-                score = score + compatibility(edges, final["alignment"], pm,
-                    relations=str(cfg.model.get("fragment_representation", "relations")) == "relations")
-            generation_scores.extend(score.cpu().tolist())
+            fit = (fit * pairs).sum((1,2)) / pairs.sum((1,2)).clamp_min(1)
+            diffusion_scores.extend(fit.cpu().tolist())
         E0 = torch.cat(generated_edges)
 
     # 转换为 SMILES
     gen_smiles = []
     generated_formulas = []
     formula_matches = []
+    generation_scores = [None] * len(E0)
     for b, n in enumerate(batch["n_per_sample"]):
         mol = graph_to_mol(batch["X"][b, :n], E0[b, :n, :n], atom_types)
         generated_formula = molecule_formula(mol) if mol is not None else None
@@ -326,15 +315,24 @@ def main():
         generated_formulas.append(generated_formula)
         formula_matches.append(formula_match)
 
-    # Rank using predicted structure compatibility only. Ground truth is read
-    # later by metrics. Duplicates are removed and missing ranks count as failures.
+    # Rank only by the diffusion fit score. Ground truth is read later by
+    # metrics; duplicates are removed and missing ranks count as failures.
     for start in range(0, len(gen_smiles), budget):
-        order = sorted(range(start, start+budget), key=lambda i: (bool(gen_smiles[i]), generation_scores[i]), reverse=True)
+        end = min(start + budget, len(gen_smiles))
+        local = torch.arange(start, end, device="cpu")
+        fit_values = torch.tensor([diffusion_scores[i] for i in range(start, end)], dtype=torch.float32)
+        fit_scale = fit_values.std(unbiased=False).clamp_min(1e-6)
+        fit_values = (fit_values - fit_values.mean()) / fit_scale
+        order = sorted(
+            local.tolist(),
+            key=lambda i: (bool(gen_smiles[i]), float(fit_values[i - start])),
+            reverse=True,
+        )
         seen, unique = set(), []
         for i in order:
             if gen_smiles[i] and gen_smiles[i] not in seen:
                 seen.add(gen_smiles[i]); unique.append(i)
-        rows = [(gen_smiles[i],generated_formulas[i],formula_matches[i],generation_scores[i]) for i in unique]
+        rows = [(gen_smiles[i],generated_formulas[i],formula_matches[i],float(fit_values[i-start])) for i in unique]
         rows += [(None,None,False,None)] * (budget-len(rows))
         for offset,row in enumerate(rows):
             i=start+offset

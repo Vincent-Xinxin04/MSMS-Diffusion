@@ -11,7 +11,10 @@ from rdkit.Chem import AllChem
 from rdkit.Chem import rdMolDescriptors
 
 # 与配置中 atom_types 顺序一致
-DEFAULT_ATOM_TYPES = ["C", "N", "O", "S", "P", "F", "Cl", "Br"]
+DEFAULT_ATOM_TYPES = [
+    "C", "N", "O", "S", "P", "F", "Cl", "Br", "I", "B", "Si", "Se",
+    "As", "Ag", "Au", "Co", "Cu", "Fe", "Pt", "Sn", "V", "D",
+]
 
 # 键类别 -> RDKit 键型
 BOND_TYPE_TO_RDKIT = {
@@ -31,6 +34,13 @@ RDKIT_TO_BOND_TYPE[Chem.BondType.AROMATIC] = 4
 def atom_to_idx(symbol: str, atom_types: list[str] = DEFAULT_ATOM_TYPES) -> Optional[int]:
     """返回元素符号对应的 One-hot 索引，不在词表中返回 None。"""
     return atom_types.index(symbol) if symbol in atom_types else None
+
+
+def atom_element_type(atom: Chem.Atom) -> str:
+    """Preserve explicit deuterium as a distinct graph atom class."""
+    if atom.GetSymbol() == "H" and atom.GetIsotope() == 2:
+        return "D"
+    return atom.GetSymbol()
 
 
 def smiles_to_mol(smiles: str) -> Optional[Chem.Mol]:
@@ -68,7 +78,7 @@ def mol_to_graph(
     A[:, :, 0] = 1.0
 
     for atom in mol.GetAtoms():
-        idx = atom_to_idx(atom.GetSymbol(), atom_types)
+        idx = atom_to_idx(atom_element_type(atom), atom_types)
         if idx is not None:
             X[atom.GetIdx(), idx] = 1.0
 
@@ -113,7 +123,12 @@ def graph_to_mol(
     mol = Chem.RWMol()
     for i in range(n):
         symbol = atom_types[int(atom_idx[i])]
-        mol.AddAtom(Chem.Atom(symbol))
+        if symbol == "D":
+            atom = Chem.Atom("H")
+            atom.SetIsotope(2)
+            mol.AddAtom(atom)
+        else:
+            mol.AddAtom(Chem.Atom(symbol))
 
     for i in range(n):
         for j in range(i + 1, n):
@@ -142,6 +157,7 @@ def check_valency(mol: Chem.Mol) -> bool:
     # 常见元素最大价态
     max_valence = {
         "C": 4, "N": 4, "O": 2, "S": 6, "P": 5, "F": 1, "Cl": 1, "Br": 1,
+        "I": 1, "B": 3, "Si": 4, "Se": 6, "As": 5, "H": 1,
     }
     for atom in mol.GetAtoms():
         symbol = atom.GetSymbol()
@@ -229,7 +245,7 @@ def mol_to_formula(mol: Chem.Mol) -> str:
     """返回分子式字符串。"""
     from collections import Counter
 
-    cnt = Counter(atom.GetSymbol() for atom in mol.GetAtoms())
+    cnt = Counter(atom_element_type(atom) for atom in mol.GetAtoms())
     order = ["C", "H", "N", "O", "S", "P", "F", "Cl", "Br"]
     parts = []
     for sym in order:

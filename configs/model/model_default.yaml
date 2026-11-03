@@ -7,48 +7,42 @@ num_layers: 6
 num_heads: 8
 dropout: 0.0
 
-# 谱图编码器随扩散任务端到端训练；已有编码器检查点仅作为可选初始化。
-spectra_layers: 4
-spectra_num_heads: null
-pretrained_spectra_encoder: null
+# 第一阶段全局谱图编码器可初始化此模块；扩散阶段继续联合训练其编码主干。
+global_spectrum_layers: 4
+global_spectrum_num_heads: null
+global_spectrum_encoder_checkpoint: null
 
-# 端到端扩散消融：full | global_only | supervision_only |
-# no_fragment_supervision | no_fragment_vector | no_internal_guidance |
-# no_boundary_guidance | uniform_peak_weights
+# 端到端消融：full | global_only | no_fragment_supervision |
+# no_peak_relations | no_fragment_mapping | no_fragment_correction
 ablation: full
 
 # 离散扩散
 timesteps: 500
 noise_schedule: cosine   # cosine | custom
 
-# 反向引导强度与旧独立偏置对照参数
-lambda0: 1.0             # 引导强度基准 λ0
-gamma: 2.0               # 退火曲率指数 γ (>=1)
-beta_gate: 4.0           # 覆盖度门控陡度 β
-eta_bound: 1.0           # 边界缝合引导强度 η
+# 逐步修正反向边分布；t=1 时弱，接近 t=0 时增强
+lambda0: 1.0
+gamma: 2.0
+correction_iterations: 3
+correction_row_chunk: 16
+fragment_valence_weight: 0.1
 
-# 动态峰权重温度
-kappa1: 1.0              # 峰强度温度 κ1
-kappa2: 1.0              # 不确定性抑制温度 κ2
-
-# 联合损失权重
-loss_alpha1: 1.0         # 成对共属损失权重 α1
-loss_alpha2: 1.0         # 碎片内部键损失权重 α2
-loss_alpha3: 1.0         # 边界断裂键损失权重 α3
-loss_alpha_vector: 0.5  # 碎片组成/内部键描述向量软边缘化损失权重
-loss_max_mappings_per_candidate: 4  # 每峰每候选的映射损失上限；训练随机采样，验证固定截断
-
-# 峰—片段—母体图动态对齐；旧独立偏置作为对照。
+# 峰间关系与局部碎片图压缩
 backbone: hybrid  # transformer | mpnn | hybrid
 fragment_slots: 4
-fragment_representation: relations  # statistics | graph | mapping | relations
+fragment_local_nodes: 16
+fragment_local_edges: 24
+relation_neighbors: 8
+mapping_topk: 4
+projection_peak_chunk: 8
 candidate_weights: composite  # uniform | mass | composite
 mass_sigma_ppm: 10.0
 confidence_loss_weight: 0.2
-metadata_dropout: 0.15
-guidance: structured  # none | independent | structured
-reverse_proposals: 4
+fragment_formula_loss_weight: 0.25
+fragment_local_bond_loss_weight: 0.5
+fragment_boundary_loss_weight: 0.5
+fragment_relation_loss_weight: 0.2
+relation_pair_limit: 64
+guidance: structured  # none | structured edge-distribution correction
 
-# 只用独立验证标签拟合温度，不能使用测试集调参。
 confidence_temperature: 1.0
-conditioning: full  # full | formula_only | no_neutral_loss

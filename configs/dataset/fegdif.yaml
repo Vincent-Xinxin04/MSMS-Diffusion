@@ -1,18 +1,15 @@
 # FEG-Diff 数据集配置
 name: fegdif
 
-# 兼容预处理 pickle 数据集目录（含 train.pkl/val.pkl，可选 test.pkl）
-data_path: null
-
-# 直接读取 annotate_icicle_msms.py 输出的分子分组 JSON 或 JSONL，无需构建稠密标签文件。
-# split JSON 路径可分别指向 train_annotation.json.gz、validation_annotation.json.gz 和 test_annotation.json.gz。
+# 读取 annotate_icicle_msms.py 输出的分子分组 JSON 或 JSONL。
+# split 路径可指向 train_annotation.json.gz、validation_annotation.json.gz 和 test_annotation.json.gz。
 train_annotations: null
 val_annotations: null
 test_annotations: null
 
 # 化学元素词表（与节点 One-hot 编码顺序一致）
-atom_types: [C, N, O, S, P, F, Cl, Br]
-num_atom_types: 8
+atom_types: [C, N, O, S, P, F, Cl, Br, I, B, Si, Se, As, Ag, Au, Co, Cu, Fe, Pt, Sn, V, D]
+num_atom_types: 22
 
 # 化学键类别数：0 无键, 1 单键, 2 双键, 3 叁键, 4 芳香键
 num_bond_types: 5
@@ -24,5 +21,5 @@ max_candidates_per_peak: 16
 max_mappings_per_candidate: 16
 shuffle_buffer_size: 256
 
-# 注释缺失与无效谱图区分；false 为丢弃整条非 ok 记录的对照。
+# 注释缺失时保留有效母体与谱峰；缺失碎片关系标签按未知处理。
 retain_unannotated: true

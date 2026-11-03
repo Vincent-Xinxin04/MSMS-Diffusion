@@ -1,6 +1,6 @@
-"""直接训练原始 NIST20 MS2 谱图编码器，不使用注释、SDF 或消融模式。
+"""直接训练全局谱图表征编码器，不使用注释、SDF 或母体结构标签。
 
-运行：python -m src.train_spectra_encoder --config configs/train_spectra_encoder.yaml
+运行：python -m src.train_global_spectrum_encoder --config configs/train_global_spectrum_encoder.yaml
 输出：编码器权重、验证指标及训练状态；编码器同时返回逐峰 h_k 与全谱 g_S。
 """
 
@@ -21,12 +21,13 @@ from src.datasets.spectra_dataset import (
     RawSpectrumSplit, collate_spectrum_pairs, formula_group_order,
     iter_spectrum_batches, pair_spectra, prepare_spectrum,
 )
-from src.models.spectra_encoder import RawSpectraEncoder
+from src.datasets.condition_vocab import ADDUCT2ID, UNK_ADDUCT_ID
+from src.models.global_spectrum_encoder import GlobalSpectrumEncoder
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="训练原始 MS2 双输出谱图编码器")
-    parser.add_argument("--config", default="configs/train_spectra_encoder.yaml")
+    parser = argparse.ArgumentParser(description="训练全局谱图表征与逐峰表征编码器")
+    parser.add_argument("--config", default="configs/train_global_spectrum_encoder.yaml")
     parser.add_argument("--max-train-groups", type=int)
     parser.add_argument("--max-val-groups", type=int)
     parser.add_argument("--max-steps-per-epoch", type=int)
@@ -45,16 +46,65 @@ def tensor_batch(raw: dict, device: torch.device) -> dict:
     batch["formula_strings"] = raw["formula_strings"]
     batch["inchikeys"] = raw["inchikeys"]
     batch["duplicated"] = raw["duplicated"]
+    metadata = raw["metadata"]
+    batch["metadata_targets"] = {
+        "instrument": torch.as_tensor([int(item["instrument"]) for item in metadata], device=device),
+        "instrument_mask": torch.as_tensor(
+            [bool(item.get("instrument_type")) for item in metadata], device=device
+        ),
+        "ion_mode": torch.as_tensor([int(item["ion_mode"]) for item in metadata], device=device),
+        "ion_mode_mask": torch.as_tensor(
+            [int(item["ion_mode"]) in (1, 2) for item in metadata],
+            device=device,
+        ),
+        "adduct": torch.as_tensor([
+            ADDUCT2ID.get(str(item.get("precursor_type", "")).strip(), UNK_ADDUCT_ID)
+            for item in metadata
+        ], device=device),
+        "adduct_mask": torch.as_tensor(
+            [bool(item.get("precursor_type")) for item in metadata], device=device
+        ),
+        "energy": torch.as_tensor(np.stack([item["energy"] for item in metadata]), device=device),
+        "precursor": torch.as_tensor(np.stack([item["precursor"] for item in metadata]), device=device),
+    }
+    energy_valid = batch["metadata_targets"]["energy"][:, 3:6] > 0
+    batch["metadata_targets"]["energy_mask"] = energy_valid
+    precursor = batch["metadata_targets"]["precursor"]
+    parsed_adduct = precursor[:, 4:5].bool()
+    batch["metadata_targets"]["precursor_mask"] = torch.cat([
+        precursor[:, 1:2].bool(), torch.ones_like(precursor[:, 1:2], dtype=torch.bool),
+        parsed_adduct.expand(-1, 3),
+    ], dim=-1)
     return batch
 
 
-def forward_encoder(model: RawSpectraEncoder, batch: dict, *, masked: torch.Tensor | None = None,
-                    return_mask: bool = False) -> tuple:
+def forward_encoder(model: GlobalSpectrumEncoder, batch: dict, *, masked: torch.Tensor | None = None,
+                    return_mask: bool = False, return_metadata_aux: bool = False) -> tuple:
     return model(
-        batch["peaks"], batch["peak_mask"], batch["formula"], batch["precursor"],
-        batch["energy"], batch["instrument"], batch["ion_mode"],
+        batch["peaks"], batch["peak_mask"], batch["formula"],
         masked_peaks=masked, return_aux=True, return_mask=return_mask,
+        return_metadata_aux=return_metadata_aux,
     )
+
+
+def metadata_auxiliary_loss(predictions: dict, targets: dict) -> torch.Tensor:
+    """Train-only supervision from experimental fields; none are model inputs."""
+    losses = []
+    for name, mask_name in (("instrument_logits", "instrument_mask"),
+                            ("ion_mode_logits", "ion_mode_mask"),
+                            ("adduct_logits", "adduct_mask")):
+        mask = targets[mask_name].bool()
+        if mask.any():
+            label = targets[name.removesuffix("_logits")][mask]
+            losses.append(F.cross_entropy(predictions[name][mask].float(), label.long()))
+    for name, mask_name in (("energy", "energy_mask"), ("precursor", "precursor_mask")):
+        mask = targets[mask_name].bool()
+        if mask.any():
+            error = F.smooth_l1_loss(
+                predictions[name].float(), targets[name].float(), reduction="none"
+            )
+            losses.append((error * mask).sum() / mask.sum().clamp_min(1))
+    return torch.stack(losses).mean() if losses else next(iter(predictions.values())).sum() * 0.0
 
 
 def augment(batch: dict, dropout: float, jitter: float) -> tuple[dict, torch.Tensor]:
@@ -100,8 +150,11 @@ def global_pair_loss(z: torch.Tensor, temperature: float,
             if key_left == connectivity[right]:
                 duplicate_topology[2 * left:2 * left + 2, 2 * right:2 * right + 2] = True
                 duplicate_topology[2 * right:2 * right + 2, 2 * left:2 * left + 2] = True
-    scores = scores.masked_fill(duplicate_topology, torch.finfo(scores.dtype).min)
     target = torch.arange(len(z), device=z.device) ^ 1
+    # The paired views are positives even though they share connectivity. Mask
+    # only same-topology entries that are not the designated positive pair.
+    duplicate_topology[torch.arange(len(z), device=z.device), target] = False
+    scores = scores.masked_fill(duplicate_topology, torch.finfo(scores.dtype).min)
     return F.cross_entropy(scores.float(), target)
 
 
@@ -200,7 +253,7 @@ def choose_validation_pair(molecule: dict, max_peaks: int) -> tuple[dict, dict] 
 
 
 @torch.no_grad()
-def evaluate(model: RawSpectraEncoder, split: RawSpectrumSplit, cfg: dict,
+def evaluate(model: GlobalSpectrumEncoder, split: RawSpectrumSplit, cfg: dict,
              device: torch.device, max_groups: int | None,
              excluded_connectivity: set[str]) -> dict[str, float]:
     model.eval()
@@ -325,7 +378,7 @@ def main() -> None:
         raise FileExistsError(
             f"输出目录已有训练结果: {output}；请用 --resume latest 继续，或用 --output-dir 指定新目录"
         )
-    model = RawSpectraEncoder(**cfg["model"]).to(device)
+    model = GlobalSpectrumEncoder(**cfg["model"]).to(device)
     optimizer = torch.optim.AdamW(
         model.parameters(), lr=float(cfg["train"]["lr"]),
         weight_decay=float(cfg["train"]["weight_decay"]),
@@ -360,7 +413,7 @@ def main() -> None:
         optimizer.zero_grad(set_to_none=True)
         for epoch in range(start_epoch, int(cfg["train"]["epochs"])):
             model.train()
-            running = {"global": 0.0, "peak_aug": 0.0, "peak_cross": 0.0, "mask": 0.0}
+            running = {"global": 0.0, "peak_aug": 0.0, "peak_cross": 0.0, "mask": 0.0, "metadata": 0.0}
             batches = spectra_seen = matched_seen = 0
             generator = iter_spectrum_batches(
                 train_split, epoch=epoch, seed=seed, molecules_per_batch=groups_per_batch,
@@ -383,7 +436,9 @@ def main() -> None:
                     float(cfg["train"]["intensity_jitter"]),
                 )
                 with torch.autocast(device_type=device.type, dtype=amp_dtype, enabled=amp):
-                    _, _, original_aux = forward_encoder(model, batch)
+                    _, _, original_aux = forward_encoder(
+                        model, batch, return_metadata_aux=True
+                    )
                     _, _, augmented_aux = forward_encoder(model, augmented, masked=masked, return_mask=True)
                     global_loss = global_pair_loss(
                         original_aux["z_global"], float(cfg["train"]["temperature_global"]),
@@ -401,6 +456,9 @@ def main() -> None:
                     mask_loss = masked_peak_loss(
                         augmented_aux, batch["peaks"], masked, model.mass_bins
                     )
+                    metadata_loss = metadata_auxiliary_loss(
+                        original_aux["metadata"], batch["metadata_targets"]
+                    )
                     progress = (epoch + batch_no / max(1, batches_per_epoch)) / int(cfg["train"]["epochs"])
                     peak_scale = min(1.0, progress / max(1e-6, float(cfg["train"]["peak_warmup_fraction"])))
                     total_loss = (
@@ -408,7 +466,7 @@ def main() -> None:
                             float(cfg["train"]["loss_peak_aug"]) * peak_aug_loss +
                             float(cfg["train"]["loss_peak_cross"]) * peak_cross_loss +
                             float(cfg["train"]["loss_mask"]) * mask_loss
-                        )
+                        ) + float(cfg["train"].get("loss_metadata", 0.05)) * metadata_loss
                     )
                 scaler.scale(total_loss / accumulation).backward()
                 batches += 1
@@ -416,7 +474,8 @@ def main() -> None:
                 matched_seen += matched
                 for name, value in (
                     ("global", global_loss), ("peak_aug", peak_aug_loss),
-                    ("peak_cross", peak_cross_loss), ("mask", mask_loss)
+                    ("peak_cross", peak_cross_loss), ("mask", mask_loss),
+                    ("metadata", metadata_loss),
                 ):
                     running[name] += float(value.detach().float())
                 if batches % accumulation == 0:
