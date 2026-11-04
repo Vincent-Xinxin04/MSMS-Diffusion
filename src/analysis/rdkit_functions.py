@@ -98,11 +98,33 @@ def graph_to_mol(
     A: torch.Tensor,
     atom_types: list[str] = DEFAULT_ATOM_TYPES,
 ) -> Optional[Chem.Mol]:
-    """由离散图 (X, A) 重建 RDKit Mol（失败返回 None）。
+    """由离散图重建 RDKit Mol；需要失败原因时调用 diagnostic 版本。"""
+    molecule, _ = graph_to_mol_with_diagnostics(X, A, atom_types)
+    return molecule
 
-    :param X: (n, dx) 原子类型 One-hot（或类别索引）
-    :param A: (n, n, de) 键类型 One-hot（或类别索引）
+
+def graph_to_mol_with_diagnostics(
+    X: torch.Tensor,
+    A: torch.Tensor,
+    atom_types: list[str] = DEFAULT_ATOM_TYPES,
+) -> tuple[Optional[Chem.Mol], dict]:
+    """重建 RDKit Mol，同时保留解码、键构造和 sanitization 诊断。
+
+    诊断包含失败阶段、RDKit 错误、上三角键类别计数、原子键级和，以及
+    实际采样的稀疏边列表，便于在推理结果中定位不合法图。
     """
+    diagnostic = {
+        "stage": "input",
+        "error_type": None,
+        "error": None,
+        "n_atoms": 0,
+        "bond_type_counts": {},
+        "asymmetric_pair_count": 0,
+        "self_loop_count": 0,
+        "atom_valences": [],
+        "sampled_edges": [],
+    }
+
     if isinstance(X, torch.Tensor):
         if X.dim() == 2:
             atom_idx = X.argmax(dim=-1).tolist()
@@ -120,29 +142,180 @@ def graph_to_mol(
         bond_idx = A
 
     n = len(atom_idx)
-    mol = Chem.RWMol()
+    diagnostic["n_atoms"] = n
+    if len(bond_idx) != n or any(len(row) != n for row in bond_idx):
+        diagnostic.update({
+            "stage": "input_shape",
+            "error_type": "ValueError",
+            "error": f"bond matrix must be {n}x{n}",
+        })
+        return None, diagnostic
+
+    bond_names = {0: "none", 1: "single", 2: "double", 3: "triple", 4: "aromatic"}
+    bond_orders = {0: 0.0, 1: 1.0, 2: 2.0, 3: 3.0, 4: 1.5}
+    bond_counts = {name: 0 for name in bond_names.values()}
+    valence_sums = [0.0] * n
+    valence_neighbors = [0] * n
+    atom_symbols = []
     for i in range(n):
-        symbol = atom_types[int(atom_idx[i])]
+        try:
+            atom_type_idx = int(atom_idx[i])
+            if atom_type_idx < 0 or atom_type_idx >= len(atom_types):
+                raise ValueError(f"atom class {atom_type_idx} is outside atom_types")
+            symbol = atom_types[atom_type_idx]
+            atom_symbols.append(symbol)
+        except Exception as exc:
+            diagnostic.update({
+                "stage": "atom_construction",
+                "error_type": type(exc).__name__,
+                "error": str(exc)[:1000],
+                "atom_index": i,
+            })
+            return None, diagnostic
+
+    edge_rows = []
+    asymmetric_pairs = 0
+    self_loops = 0
+    mol = Chem.RWMol()
+    for symbol in atom_symbols:
         if symbol == "D":
             atom = Chem.Atom("H")
             atom.SetIsotope(2)
             mol.AddAtom(atom)
         else:
             mol.AddAtom(Chem.Atom(symbol))
-
     for i in range(n):
+        if int(bond_idx[i][i]) != 0:
+            self_loops += 1
         for j in range(i + 1, n):
             btype = int(bond_idx[i][j])
+            reverse_btype = int(bond_idx[j][i])
+            asymmetric_pairs += int(btype != reverse_btype)
+            bond_counts[bond_names.get(btype, "unknown")] = (
+                bond_counts.get(bond_names.get(btype, "unknown"), 0) + 1
+            )
             if btype == 0:
                 continue
-            mol.AddBond(i, j, BOND_TYPE_TO_RDKIT.get(btype, Chem.BondType.SINGLE))
+            if btype not in BOND_TYPE_TO_RDKIT:
+                diagnostic.update({
+                    "stage": "bond_construction",
+                    "error_type": "ValueError",
+                    "error": f"unknown bond class {btype} at edge ({i}, {j})",
+                })
+                return None, diagnostic
+            bond_order = bond_orders[btype]
+            valence_sums[i] += bond_order
+            valence_sums[j] += bond_order
+            valence_neighbors[i] += 1
+            valence_neighbors[j] += 1
+            edge_rows.append({"i": i, "j": j, "bond_type": bond_names[btype]})
+            try:
+                mol.AddBond(i, j, BOND_TYPE_TO_RDKIT[btype])
+            except Exception as exc:
+                diagnostic.update({
+                    "stage": "bond_construction",
+                    "error_type": type(exc).__name__,
+                    "error": str(exc)[:1000],
+                    "edge": {"i": i, "j": j, "bond_type": bond_names[btype]},
+                })
+                return None, diagnostic
+
+    diagnostic.update({
+        "stage": "sanitize",
+        "bond_type_counts": bond_counts,
+        "asymmetric_pair_count": asymmetric_pairs,
+        "self_loop_count": self_loops,
+        "atom_valences": [
+            {
+                "index": i,
+                "element": atom_symbols[i],
+                "bond_order_sum": valence_sums[i],
+                "heavy_or_explicit_neighbors": valence_neighbors[i],
+            }
+            for i in range(n)
+        ],
+        "sampled_edges": edge_rows,
+    })
 
     try:
         mol = mol.GetMol()
         Chem.SanitizeMol(mol)
-        return mol
-    except Exception:
-        return None
+    except Exception as exc:
+        diagnostic.update({
+            "stage": "sanitize",
+            "error_type": type(exc).__name__,
+            "error": str(exc)[:1000],
+        })
+        return None, diagnostic
+    try:
+        diagnostic["canonical_smiles"] = Chem.MolToSmiles(mol, canonical=True)
+        diagnostic["generated_formula"] = molecule_formula(mol)
+        diagnostic["stage"] = "complete"
+        diagnostic["error"] = None
+        return mol, diagnostic
+    except Exception as exc:
+        diagnostic.update({
+            "stage": "serialization",
+            "error_type": type(exc).__name__,
+            "error": str(exc)[:1000],
+        })
+        return None, diagnostic
+
+
+def audit_smiles_graph_roundtrip(
+    smiles: str,
+    atom_types: list[str] = DEFAULT_ATOM_TYPES,
+    num_bond_types: int = 5,
+) -> dict:
+    """检查真实 SMILES 经分子图往返后是否保持结构和分子式。"""
+    result = {
+        "ok": False,
+        "input_smiles": smiles,
+        "canonical_connectivity_smiles": None,
+        "roundtrip_connectivity_smiles": None,
+        "input_formula": None,
+        "roundtrip_formula": None,
+        "error": None,
+        "decode": None,
+    }
+    molecule = smiles_to_mol(smiles)
+    if molecule is None:
+        result["error"] = "input SMILES could not be parsed"
+        return result
+    unsupported = sorted({
+        atom_element_type(atom) for atom in molecule.GetAtoms()
+        if atom_element_type(atom) not in atom_types
+    })
+    if unsupported:
+        result["error"] = f"elements absent from atom vocabulary: {unsupported}"
+        return result
+
+    connectivity_only = Chem.Mol(molecule)
+    Chem.RemoveStereochemistry(connectivity_only)
+    result["canonical_connectivity_smiles"] = Chem.MolToSmiles(
+        connectivity_only, canonical=True
+    )
+    result["input_formula"] = molecule_formula(molecule)
+    X, A = mol_to_graph(molecule, atom_types, num_bond_types)
+    rebuilt, decode = graph_to_mol_with_diagnostics(X, A, atom_types)
+    result["decode"] = decode
+    if rebuilt is None:
+        result["error"] = decode.get("error") or "graph decoding failed"
+        return result
+
+    rebuilt_connectivity = Chem.Mol(rebuilt)
+    Chem.RemoveStereochemistry(rebuilt_connectivity)
+    result["roundtrip_connectivity_smiles"] = Chem.MolToSmiles(
+        rebuilt_connectivity, canonical=True
+    )
+    result["roundtrip_formula"] = molecule_formula(rebuilt)
+    result["ok"] = (
+        result["canonical_connectivity_smiles"] == result["roundtrip_connectivity_smiles"]
+        and result["input_formula"] == result["roundtrip_formula"]
+    )
+    if not result["ok"]:
+        result["error"] = "SMILES/graph roundtrip changed canonical structure or formula"
+    return result
 
 
 def check_valency(mol: Chem.Mol) -> bool:

@@ -11,6 +11,7 @@ import gzip
 import json
 import os
 import time
+from collections import Counter
 from pathlib import Path
 
 import numpy as np
@@ -20,7 +21,7 @@ from tqdm.auto import tqdm
 from src.analysis.rdkit_functions import (
     DEFAULT_ATOM_TYPES,
     formula_to_X,
-    graph_to_mol,
+    graph_to_mol_with_diagnostics,
     matches_formula,
     molecule_formula,
 )
@@ -291,6 +292,10 @@ def main():
         "--max-samples", type=int, default=None,
         help="最多读取多少条输入谱图，便于在固定测试 split 上做小规模评估",
     )
+    parser.add_argument(
+        "--diagnostic-graph-limit", type=int, default=100,
+        help="最多在进度文件中保存多少张失败图的完整边列表",
+    )
     parser.add_argument("--no-progress", action="store_true", help="关闭推理进度条")
     parser.add_argument("--set", nargs="*", default=[])
     parser.add_argument("--seed", type=int, default=None, help="覆盖配置随机种子")
@@ -349,8 +354,11 @@ def main():
     model.eval()
     if device.type == "cuda": torch.cuda.synchronize()
     started = time.perf_counter()
-    results, gen_smiles, formula_matches = [], [], []
+    results, sampled_smiles, formula_matches = [], [], []
     ranked_groups, references, target_formulas = [], [], []
+    decode_failure_counts = Counter()
+    detailed_failure_graphs = 0
+    diagnostic_graph_limit = max(0, int(args.diagnostic_graph_limit))
     with torch.no_grad():
         # 单谱图构造图张量，避免将整个测试集填充到最大的分子尺寸。
         for input_index, sample in enumerate(tqdm(
@@ -385,72 +393,128 @@ def main():
             fit_values = (fit_values - fit_values.mean()) / fit_values.std(unbiased=False).clamp_min(1e-6)
             candidates = []
             for index, n in enumerate(batch["n_per_sample"]):
-                mol = graph_to_mol(x[index, :n], edges[index, :n, :n], atom_types)
+                mol, decode_diagnostic = graph_to_mol_with_diagnostics(
+                    x[index, :n], edges[index, :n, :n], atom_types
+                )
                 generated_formula = molecule_formula(mol) if mol is not None else None
                 formula_match = matches_formula(mol, formulas[index])
-                smi = Chem.MolToSmiles(mol, canonical=True) if formula_match else None
-                candidates.append((smi, generated_formula, formula_match))
+                raw_smiles = Chem.MolToSmiles(mol, canonical=True) if mol is not None else None
+                accepted = raw_smiles if formula_match else None
+                diagnostic_record = {
+                    "stage": decode_diagnostic.get("stage"),
+                    "error_type": decode_diagnostic.get("error_type"),
+                    "error": decode_diagnostic.get("error"),
+                    "n_atoms": decode_diagnostic.get("n_atoms"),
+                    "bond_type_counts": decode_diagnostic.get("bond_type_counts"),
+                    "asymmetric_pair_count": decode_diagnostic.get("asymmetric_pair_count"),
+                    "self_loop_count": decode_diagnostic.get("self_loop_count"),
+                }
+                if mol is None:
+                    failure_key = (
+                        f"{decode_diagnostic.get('stage', 'unknown')}:"
+                        f"{decode_diagnostic.get('error_type') or 'unknown'}"
+                    )
+                    decode_failure_counts[failure_key] += 1
+                    if detailed_failure_graphs < diagnostic_graph_limit:
+                        diagnostic_record["atom_valences"] = decode_diagnostic.get("atom_valences")
+                        diagnostic_record["sampled_edges"] = decode_diagnostic.get("sampled_edges")
+                        detailed_failure_graphs += 1
+                candidates.append({
+                    "raw_smiles": raw_smiles,
+                    "smiles": accepted,
+                    "generated_formula": generated_formula,
+                    "formula_match": bool(formula_match),
+                    "decode_diagnostic": diagnostic_record,
+                })
 
             # 排名只使用图生成拟合分数；参考结构随后仅进入评测。
             order = sorted(
                 range(budget),
-                key=lambda index: (bool(candidates[index][0]), float(fit_values[index])),
+                key=lambda index: (
+                    bool(candidates[index]["smiles"]),
+                    bool(candidates[index]["raw_smiles"]),
+                    float(fit_values[index]),
+                ),
                 reverse=True,
             )
             seen, rows = set(), []
             for index in order:
-                smi, generated_formula, formula_match = candidates[index]
+                candidate = candidates[index]
+                smi = candidate["smiles"]
                 if smi and smi not in seen:
                     seen.add(smi)
-                    rows.append((smi, generated_formula, formula_match, float(fit_values[index])))
-            rows += [(None, None, False, None)] * (budget - len(rows))
+                    rows.append({
+                        **candidate,
+                        "ranking_score": float(fit_values[index]),
+                    })
+            rows += [{
+                "smiles": None,
+                "raw_smiles": None,
+                "generated_formula": None,
+                "formula_match": False,
+                "decode_diagnostic": None,
+                "ranking_score": None,
+            }] * (budget - len(rows))
 
+            sampled_candidates = [
+                {
+                    "candidate_index": candidate_index,
+                    "raw_smiles": candidate["raw_smiles"],
+                    "accepted_smiles": candidate["smiles"],
+                    "generated_formula": candidate["generated_formula"],
+                    "target_formula": formulas[0],
+                    "formula_match": candidate["formula_match"],
+                    "ranking_score": float(fit_values[candidate_index]),
+                    "decode_diagnostic": candidate["decode_diagnostic"],
+                }
+                for candidate_index, candidate in enumerate(candidates)
+            ]
             with open(progress_path, "a", encoding="utf-8") as progress_stream:
                 progress_stream.write(json.dumps({
                     "input_index": input_index,
                     "formula": formulas[0],
                     "reference": ref_smiles[0],
-                    "candidates": [
-                        {
-                            "candidate_index": candidate_index,
-                            "smiles": row[0],
-                            "generated_formula": row[1],
-                            "formula_match": row[2],
-                            "ranking_score": row[3],
-                        }
-                        for candidate_index, row in enumerate(rows)
-                    ],
+                    "ranked_candidates": rows,
+                    "sampled_candidates": sampled_candidates,
                 }, ensure_ascii=False) + "\n")
 
             reference, formula = ref_smiles[0], formulas[0]
             references.append(reference)
             target_formulas.append(formula)
-            ranked_groups.append([row[0] for row in rows])
-            for candidate_index, (smi, generated_formula, formula_match, score) in enumerate(rows):
-                gen_smiles.append(smi)
-                formula_matches.append(formula_match)
+            ranked_groups.append([row["smiles"] for row in rows])
+            for candidate in candidates:
+                sampled_smiles.append(candidate["raw_smiles"])
+                formula_matches.append(candidate["formula_match"])
+            for candidate_index, row in enumerate(rows):
+                smi = row["smiles"]
                 results.append({
                     "id": input_index * budget + candidate_index,
                     "input_index": input_index,
                     "candidate_index": candidate_index,
                     "formula": formula,
-                    "generated_formula": generated_formula,
-                    "formula_match": formula_match,
+                    "generated_formula": row["generated_formula"],
+                    "formula_match": row["formula_match"],
                     "smiles": smi,
+                    "raw_smiles": row["raw_smiles"],
                     "reference": reference,
-                    "ranking_score": score,
+                    "ranking_score": row["ranking_score"],
                 })
     if device.type == "cuda": torch.cuda.synchronize()
     inference_seconds = (time.perf_counter()-started) / len(samples)
     top1_smiles = [group[0] for group in ranked_groups]
-    top1_exact_match = compute_exact_match(top1_smiles, references) if any(references) else None
+    reference_indices = [index for index, reference in enumerate(references) if reference]
+    evaluated_top1 = [top1_smiles[index] for index in reference_indices]
+    evaluated_references = [references[index] for index in reference_indices]
+    top1_exact_match = (
+        compute_exact_match(evaluated_top1, evaluated_references)
+        if evaluated_references else None
+    )
     topk_exact_match = None
     candidate_exact_match = None
-    if any(references):
-        input_count = len(samples)
+    if reference_indices:
         topk_hits = 0
         candidate_hits = 0
-        for input_index in range(input_count):
+        for input_index in reference_indices:
             reference = references[input_index]
             hits = [
                 compute_exact_match([candidate], [reference]) == 1.0
@@ -458,13 +522,16 @@ def main():
             ]
             candidate_hits += sum(hits)
             topk_hits += int(any(hits))
-        topk_exact_match = topk_hits / max(input_count, 1)
-        candidate_exact_match = candidate_hits / max(len(gen_smiles), 1)
+        topk_exact_match = topk_hits / len(reference_indices)
+        candidate_exact_match = candidate_hits / max(len(reference_indices) * budget, 1)
 
     metrics = {
-        "validity": compute_validity(gen_smiles),
-        "uniqueness": compute_uniqueness(gen_smiles),
+        "validity": compute_validity(sampled_smiles),
+        "uniqueness": compute_uniqueness(sampled_smiles),
         "formula_match": sum(formula_matches) / max(len(formula_matches), 1),
+        "sampled_candidate_count": len(sampled_smiles),
+        "decode_failure_counts": dict(sorted(decode_failure_counts.items())),
+        "detailed_failure_graphs_saved": detailed_failure_graphs,
         "exact_match": top1_exact_match,
         "top1_exact_match": top1_exact_match,
         "topk_exact_match": topk_exact_match,
