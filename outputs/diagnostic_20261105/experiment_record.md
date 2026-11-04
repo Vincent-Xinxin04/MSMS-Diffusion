@@ -102,3 +102,8 @@
 - GPU4 remains idle (0%, 4 MiB). No optimizer-step output or checkpoint was found. This is still CPU-side prior preprocessing, not model training or a performance result. Keep the process unchanged while the scan advances.
 - Correction to the 03:54 source-audit note: src/train.py computes e_marginals only via train_ds.compute_edge_marginals() (line 466) and passes that same train-derived vector to the transition and model. Validation and optional test datasets are not used to compute this prior; the pilot supplies no test annotation path. The prior is a smoothed, normalized global bond-type marginal vector, later broadcast across graph edges, not a precomputed per-molecule NxN probability matrix.
 - Remote repository was clean before this log-only update at a234ae2. No model code or active-run files were changed.
+### 2026-11-05 04:15 remote pilot progress
+
+- Server check at 04:14:59 CST: PID 21970 remains live (elapsed 2:06:20, CPU about 100% on one core, RSS 4,025,456 KiB). Bond-prior scan reached 515,130 spectra (tqdm rate 40.03 spectra/s); since 471,295 at 04:03:43, this is +43,835 in 11m16s. Throughput varies; do not extrapolate completion time.
+- GPU4 remains idle at 0% / 4 MiB. No optimizer step or checkpoint was found; the run is still in CPU preprocessing. Preserve the live run because the scan counter continues to advance.
+- The prior-split audit and previous progress entry were committed as 2bd3a1d. Repository was clean at the start of this check. This update changes only the experiment log; no model code, config, or running process was changed.
