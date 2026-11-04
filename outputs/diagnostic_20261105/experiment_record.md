@@ -107,3 +107,9 @@
 - Server check at 04:14:59 CST: PID 21970 remains live (elapsed 2:06:20, CPU about 100% on one core, RSS 4,025,456 KiB). Bond-prior scan reached 515,130 spectra (tqdm rate 40.03 spectra/s); since 471,295 at 04:03:43, this is +43,835 in 11m16s. Throughput varies; do not extrapolate completion time.
 - GPU4 remains idle at 0% / 4 MiB. No optimizer step or checkpoint was found; the run is still in CPU preprocessing. Preserve the live run because the scan counter continues to advance.
 - The prior-split audit and previous progress entry were committed as 2bd3a1d. Repository was clean at the start of this check. This update changes only the experiment log; no model code, config, or running process was changed.
+### 2026-11-05 04:29 remote pilot progress and monitor-command adjustment
+
+- The combined status command completed at 04:29:35 CST. PID 21970 remains live (elapsed 2:20:55, CPU about 100% on one core, RSS 4,086,928 KiB). Bond-prior scan reached 569,453 spectra at 49.24 spectra/s; compared with 515,130 at 04:14:59, this is +54,323 in 14m36s. Progress continues; no ETA extrapolated.
+- GPU4 remains idle (0%, 4 MiB). No optimizer-step output or checkpoint path was printed; the pilot remains in CPU preprocessing, not training.
+- The recursive checkpoint search made the combined read-only status command take about 5 minutes (first printed timestamp 04:24:39, shell returned around 04:29:35). Avoid find across all of checkpoints/experiments in routine polling; inspect the known run directory or use a bounded shallow listing instead.
+- The latest committed state before this log update was e45e6fc. No model/config/process changes were made.
