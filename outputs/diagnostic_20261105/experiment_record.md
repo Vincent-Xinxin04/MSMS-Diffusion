@@ -1,0 +1,46 @@
+# FEG-Diff annotated NIST20 pilot
+
+## Registration
+- Experiment ID: FEG-NIST20-ANN-PILOT-20261105-S42
+- Status: RUNNING; currently in pre-training empirical edge prior scan. No optimizer step or validation metric confirmed yet.
+- Host/session: HKUST-GZ, project /hpc2hdd/home/qxiao183/LDX/MSMS-Diffusion
+- Branch/commit at launch: main / 699bc7a9e2d838bb30f9ce587744f469e9652
+- Environment: conda LDX_MSMS_Diffusion; Python 3.10.22; PyTorch 2.3.1+cu118; CUDA 11.8
+- Hardware observed: 8 x NVIDIA A800-SXM4-80GB; 64 CPU cores; about 2.0 TiB RAM. GPU 4 was selected when idle; recheck before any new launch.
+- Data: train_annotation.json.gz and validation_annotation.json.gz under data/Processed data/NIST20_json_split_seed42_annotation_chem/. Approximate sizes observed earlier: 51 GB train, 6 GB validation. No manifest.json found in this directory.
+- Protocol: 1 epoch, batch size 1, seed 42, model.timesteps=20. This is a pipeline pilot, not a final benchmark.
+- Launch command:
+  python -u -m src.train --train-annotations 'data/Processed data/NIST20_json_split_seed42_annotation_chem/train_annotation.json.gz' --val-annotations 'data/Processed data/NIST20_json_split_seed42_annotation_chem/validation_annotation.json.gz' --epochs 1 --batch-size 1 --seed 42 --outdir checkpoints/experiments --set model.timesteps=20
+- CUDA_VISIBLE_DEVICES=4; PID 4118891.
+- Main log: outputs/diagnostic_20261105/train_real_labeled.log
+- PID file: outputs/diagnostic_20261105/train_real_labeled.pid
+- Checkpoints/results: checkpoints/experiments/ (the trainer creates a timestamped run directory)
+
+## Event log
+- 2026-11-05: Initial direct-file launch failed before training with ModuleNotFoundError for src.datasets.fegdif_dataset. Failure retained in outputs/diagnostic_20261105/train.log.
+- 2026-11-05: Restarted with module entry python -m src.train; imports succeeded and the process entered Computing bond prior.
+- Last observed: about 2,195 spectra scanned at 12:05 elapsed; process used about 100% of one CPU core and about 705 MiB RSS; GPU 4 had not entered training. This progress is a data preprocessing status only, not model performance.
+- Smoke data contains one unannotated ethanol sample; its zero relation loss is not evidence about fragment supervision. It is excluded from this pilot.
+- Next checkpoints: (1) prior scan completes; (2) first train step logs finite total and component losses, with nonzero fragment supervision on annotated examples; (3) validation runs; (4) checkpoint and exact metrics are recorded. On failure, preserve traceback/config and stop before interpreting results.
+
+## Reproducibility and restart
+- The script launch_pilot.sh in this folder repeats this configuration, activates the named conda environment, and refuses to launch while the recorded PID is alive.
+- A rerun is a new run with the same fixed configuration and a separate timestamped stdout log. It does not overwrite the current log.
+- Before a formal result, record current commit/status, data file hashes or immutable source IDs, annotation coverage, resolved config, CUDA/GPU allocation, and all seed values. This pilot currently lacks a dataset manifest/hash and must not be presented as a final benchmark.
+
+## Parser diagnosis and recovery
+- The original full-set run was terminated with SIGTERM after its progress remained at 2,195 spectra for about 9 minutes while RSS grew from about 705 MiB to about 1.23 GiB and one CPU core stayed saturated. No GPU training step or checkpoint had started.
+- Rollback point: original parser copied to outputs/diagnostic_20261105/fegdif_dataset.pre_parser_fix.py; working branch: codex/exp-streaming-json-parser.
+- Root cause hypothesis confirmed by code inspection: the stdlib raw_decode retry path re-parsed the entire growing buffer whenever a large top-level molecule group was incomplete. This caused repeated work on large groups.
+- Fix: switched grouped JSON reading to ijson.kvitems (single-pass incremental parsing), added ijson>=3.2.3 to requirements.txt and environment.yml, installed ijson 3.6.0 in the remote conda environment.
+- Validation: py_compile passed; smoke train and validation JSON each yielded one valid group with one spectrum; real annotated train JSON yielded 72 groups and 2,532 spectra in 87.7 seconds, passing the point where the prior parser had stalled. The largest encountered group caused a visible pause, so full-split throughput and peak memory still need monitoring.
+- The initial run remains an interrupted preprocessing attempt and has no model metrics. The restarted run will have a new timestamped log from launch_pilot.sh.
+
+### Real labeled pilot retry: charged formula normalization
+
+- Run launched at 2026-11-05 01:59:45 from the parser-fixed working tree (parser commit 70b30bb4ca13035b732287beb3e0ba1f82636553; launcher metadata captured the preceding HEAD because the parser commit happened immediately after process start).
+- The run passed the prior large-JSON parsing stall and stopped at graph construction on a charged record: annotation formula C21H21O10, while RDKit rendered the SMILES formula as C21H21O10+. No optimizer step or model metric was produced.
+- Diagnosis: parse_formula_counts compared elemental formula text literally and did not strip RDKit terminal net-charge suffix. Charge does not change the element counts used for formula consistency.
+- Change: strip only a trailing +, -, +N, or -N before tokenizing the elemental formula. Graph/model/guidance behavior is unchanged.
+- Verification: python -m py_compile src/analysis/rdkit_functions.py passed; direct assertions passed for neutral, positive, negative, and +2 forms, including C21H21O10+ equals C21H21O10.
+- Next: commit this narrow fix and rerun the one-epoch full labeled pilot. Treat the prior attempt as a data-validation failure, not a model result.

@@ -400,6 +400,8 @@ def parse_formula_counts(formula: str) -> dict[str, int] | None:
     """Parse a simple neutral molecular formula into element counts."""
     if not isinstance(formula, str) or not formula:
         return None
+    # RDKit may append net charge; formula conditioning uses elemental atom counts.
+    formula = re.sub(r"[+-]\d*$", "", formula)
     tokens = re.findall(r"([A-Z][a-z]?)(\d*)", formula)
     if not tokens or "".join(sym + num for sym, num in tokens) != formula:
         return None
