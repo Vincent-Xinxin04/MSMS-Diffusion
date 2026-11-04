@@ -118,3 +118,9 @@
 - At 04:45:20 CST, the live scan showed 636,294 spectra; PID 21970 elapsed 2:36:41, CPU about 100% on one core, RSS 5,592,872 KiB. At 04:46:35 CST, the same PID remained live (elapsed 2:37:56, CPU about 100%, RSS 4,173,036 KiB) and bond-prior progress reached 639,749 spectra (tqdm 26.09 spectra/s). The latest interval advanced 3,455 records in 75 seconds; total progress since 04:29:35 was +70,296. Rate and RSS fluctuate; do not infer ETA or a memory leak from one sample.
 - GPU4 remains idle (0%, 4 MiB). No optimizer step or checkpoint was found; a bounded top-level listing of checkpoints/experiments returned total 0. The run is still CPU preprocessing and continues to advance, so keep it unchanged.
 - The recursive checkpoint scan has been removed from the monitoring command. The previous commit before this update is b7b8020. This entry changes only the experiment record.
+
+### 2026-11-05 05:03 远端 pilot 进度
+
+- 05:03:01 CST 复核：PID `21970` 仍在运行（elapsed 2:54:21，CPU 约 100% 单核，RSS 4,063,588 KiB）；bond-prior 扫描到 703,041 条。相较 04:46:35 的 639,749 条增加 63,292 条/16 分 26 秒，吞吐在不同采样窗口波动，不外推 ETA。
+- GPU4 查询显示 0% / 4 MiB；05:02 浅层检查 `checkpoints/experiments` 仍为 `total 0`。当前仍为 CPU 预处理，没有 optimizer step/checkpoint/validation 指标，也没有 test 结果；此 pilot 只用于诊断数据扫描与资源开销。保留进程，不重启。
+- 远端状态核验前 HEAD 为 `0fe47c5`，工作区仅实验记录有待提交修改；本次只追加本记录，随后执行 diff whitespace 检查并单文件提交。
