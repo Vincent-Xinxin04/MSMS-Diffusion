@@ -260,7 +260,15 @@ def run_epoch(
                     if not finite_flags.all():
                         bad_names = [name for name, grad in named_grads if not torch.isfinite(grad).all().item()]
                         raise FloatingPointError(f"Non-finite gradients in parameters: {bad_names[:30]}")
-                torch.nn.utils.clip_grad_norm_(model.parameters(), max_grad_norm, error_if_nonfinite=True)
+                grad_norm = torch.linalg.vector_norm(
+                torch.stack([torch.linalg.vector_norm(grad.detach().double(), ord=2) for _, grad in named_grads]),
+                ord=2,
+            )
+            if not torch.isfinite(grad_norm):
+                raise FloatingPointError("Global gradient norm is non-finite even with float64 accumulation")
+            clip_scale = (max_grad_norm / (grad_norm + 1e-6)).clamp(max=1.0)
+            for _, grad in named_grads:
+                grad.mul_(clip_scale.to(dtype=grad.dtype))
                 optimizer.step()
 
         for k, v in losses.items():
