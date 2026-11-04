@@ -113,3 +113,8 @@
 - GPU4 remains idle (0%, 4 MiB). No optimizer-step output or checkpoint path was printed; the pilot remains in CPU preprocessing, not training.
 - The recursive checkpoint search made the combined read-only status command take about 5 minutes (first printed timestamp 04:24:39, shell returned around 04:29:35). Avoid find across all of checkpoints/experiments in routine polling; inspect the known run directory or use a bounded shallow listing instead.
 - The latest committed state before this log update was e45e6fc. No model/config/process changes were made.
+### 2026-11-05 04:46 remote pilot progress
+
+- At 04:45:20 CST, the live scan showed 636,294 spectra; PID 21970 elapsed 2:36:41, CPU about 100% on one core, RSS 5,592,872 KiB. At 04:46:35 CST, the same PID remained live (elapsed 2:37:56, CPU about 100%, RSS 4,173,036 KiB) and bond-prior progress reached 639,749 spectra (tqdm 26.09 spectra/s). The latest interval advanced 3,455 records in 75 seconds; total progress since 04:29:35 was +70,296. Rate and RSS fluctuate; do not infer ETA or a memory leak from one sample.
+- GPU4 remains idle (0%, 4 MiB). No optimizer step or checkpoint was found; a bounded top-level listing of checkpoints/experiments returned total 0. The run is still CPU preprocessing and continues to advance, so keep it unchanged.
+- The recursive checkpoint scan has been removed from the monitoring command. The previous commit before this update is b7b8020. This entry changes only the experiment record.
