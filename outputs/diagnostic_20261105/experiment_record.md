@@ -91,3 +91,8 @@
 - Checked /proc/21970/cgroup and cgroup v2 memory limit: memory.max is max (no hard cgroup cap visible). Host reports ~2.6 TiB RAM. Thus the RSS increase warrants monitoring, but there is no evidence of an imminent enforced memory limit or a reason to kill this advancing run.
 - One auxiliary file-size command used a path spelling that does not exist and returned an error; it was read-only and did not affect the run. Do not infer input-file size from that command.
 - Operational lesson: use process RSS plus the actual cgroup limit, not host RAM alone or a single RSS delta, to assess OOM risk. Prefer monotonic progress over a noisy instantaneous tqdm rate when deciding whether to interrupt.
+
+### 2026-11-05 03:54 server progress and split audit
+- Server check 03:54:17: PID 21970 alive, elapsed 1:45:38, CPU ~100% on one core, RSS 3,899,304 KiB (~3.7 GiB). Bond-prior scan reached 443,000 spectra (tqdm: 1:45:33, 86.67 spectra/s). GPU4 remains idle at 4 MiB; no checkpoint or optimizer-step output. Prior matrix is not yet complete/available.
+- Source audit: src/train.py constructs train_ds first (line 421), val_ds second (422), and test_ds only if a test path is supplied (423-424). This pilot command passes train and validation paths, with no test path. The bond-count loop scans self._iter_records(shard=False), tied to the dataset object's annotation_path; the currently visible first scan is therefore the train_ds initialization. Continue checking whether the subsequent val_ds object also recomputes a separate prior before training; never use a validation-derived prior for model fitting.
+- GPU query confirms GPU4 stays unused while this CPU preprocessing runs. Keep run unchanged; there is no evidence of a stall or impending memory cap.
