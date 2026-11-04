@@ -1,5 +1,4 @@
-# source /hpc2hdd/home/qxiao183/miniforge3/etc/profile.d/conda.sh
-# export PYTHONNOUSERSITE=1
+### source /hpc2hdd/home/qxiao183/miniforge3/etc/profile.d/conda.sh   export PYTHONNOUSERSITE=1
 
 
 # =============================================================================
