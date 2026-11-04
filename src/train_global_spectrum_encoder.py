@@ -15,6 +15,7 @@ from pathlib import Path
 import numpy as np
 import torch
 import torch.nn.functional as F
+from torch import nn
 import yaml
 
 from src.datasets.spectra_dataset import (
@@ -33,6 +34,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--max-steps-per-epoch", type=int)
     parser.add_argument("--epochs", type=int)
     parser.add_argument("--device")
+    parser.add_argument(
+        "--data-parallel", action="store_true",
+        help="将一个小批量分到所有可见 CUDA 设备；配合 CUDA_VISIBLE_DEVICES 选择物理显卡",
+    )
     parser.add_argument("--output-dir")
     parser.add_argument("--resume", help="从 latest.pt 或指定检查点继续")
     return parser.parse_args()
@@ -68,23 +73,40 @@ def tensor_batch(raw: dict, device: torch.device) -> dict:
         "precursor": torch.as_tensor(np.stack([item["precursor"] for item in metadata]), device=device),
     }
     energy_valid = batch["metadata_targets"]["energy"][:, 3:6] > 0
-    batch["metadata_targets"]["energy_mask"] = energy_valid
+    # 前三维是有值时才回归的能量；后三维是始终可监督的存在标志。
+    batch["metadata_targets"]["energy_mask"] = torch.cat([
+        energy_valid, torch.ones_like(energy_valid),
+    ], dim=-1)
     precursor = batch["metadata_targets"]["precursor"]
     parsed_adduct = precursor[:, 4:5].bool()
     batch["metadata_targets"]["precursor_mask"] = torch.cat([
         precursor[:, 1:2].bool(), torch.ones_like(precursor[:, 1:2], dtype=torch.bool),
-        parsed_adduct.expand(-1, 3),
+        parsed_adduct.expand(-1, 2), torch.ones_like(parsed_adduct, dtype=torch.bool),
     ], dim=-1)
     return batch
 
 
-def forward_encoder(model: GlobalSpectrumEncoder, batch: dict, *, masked: torch.Tensor | None = None,
+def forward_encoder(model: nn.Module, batch: dict, *, masked: torch.Tensor | None = None,
                     return_mask: bool = False, return_metadata_aux: bool = False) -> tuple:
     return model(
         batch["peaks"], batch["peak_mask"], batch["formula"],
         masked_peaks=masked, return_aux=True, return_mask=return_mask,
         return_metadata_aux=return_metadata_aux,
     )
+
+
+class _ParallelAutocastEncoder(nn.Module):
+    """在数据并行的各 GPU 工作线程内启用相同的混合精度上下文。"""
+
+    def __init__(self, encoder: GlobalSpectrumEncoder, enabled: bool, dtype: torch.dtype):
+        super().__init__()
+        self.encoder = encoder
+        self.enabled = enabled
+        self.dtype = dtype
+
+    def forward(self, *args, **kwargs):
+        with torch.autocast(device_type="cuda", dtype=self.dtype, enabled=self.enabled):
+            return self.encoder(*args, **kwargs)
 
 
 def metadata_auxiliary_loss(predictions: dict, targets: dict) -> torch.Tensor:
@@ -99,6 +121,11 @@ def metadata_auxiliary_loss(predictions: dict, targets: dict) -> torch.Tensor:
             losses.append(F.cross_entropy(predictions[name][mask].float(), label.long()))
     for name, mask_name in (("energy", "energy_mask"), ("precursor", "precursor_mask")):
         mask = targets[mask_name].bool()
+        if predictions[name].shape != targets[name].shape or mask.shape != targets[name].shape:
+            raise ValueError(
+                f"{name} 的预测、目标与有效性掩码形状必须相同: "
+                f"{tuple(predictions[name].shape)}, {tuple(targets[name].shape)}, {tuple(mask.shape)}"
+            )
         if mask.any():
             error = F.smooth_l1_loss(
                 predictions[name].float(), targets[name].float(), reduction="none"
@@ -253,10 +280,11 @@ def choose_validation_pair(molecule: dict, max_peaks: int) -> tuple[dict, dict] 
 
 
 @torch.no_grad()
-def evaluate(model: GlobalSpectrumEncoder, split: RawSpectrumSplit, cfg: dict,
+def evaluate(model: nn.Module, split: RawSpectrumSplit, cfg: dict,
              device: torch.device, max_groups: int | None,
              excluded_connectivity: set[str]) -> dict[str, float]:
     model.eval()
+    encoder = model.module.encoder if isinstance(model, nn.DataParallel) else model
     order = formula_group_order(split.refs, int(cfg["train"]["seed"]) + 17, max_groups)
     selected = []
     excluded_count = 0
@@ -300,7 +328,7 @@ def evaluate(model: GlobalSpectrumEncoder, split: RawSpectrumSplit, cfg: dict,
                 masked[row, indices[len(indices) // 2]] = True
         if masked.any():
             _, _, masked_aux = forward_encoder(model, batch, masked=masked, return_mask=True)
-            target = batch["peaks"][..., 0].floor().long().clamp(0, model.mass_bins - 1)
+            target = batch["peaks"][..., 0].floor().long().clamp(0, encoder.mass_bins - 1)
             mask_correct += int((masked_aux["mask_mass_logits"][masked].argmax(-1) == target[masked]).sum())
             mask_total += int(masked.sum())
     q = torch.cat(query)
@@ -370,6 +398,10 @@ def main() -> None:
     device = torch.device(cfg["train"]["device"])
     if device.type == "cuda" and not torch.cuda.is_available():
         raise RuntimeError("配置要求 CUDA，但当前环境没有可用 GPU；可用 --device cpu 检查流程")
+    if args.data_parallel:
+        if device.type != "cuda" or torch.cuda.device_count() < 2:
+            raise ValueError("--data-parallel 至少需要两张可见 CUDA 显卡")
+        device = torch.device("cuda:0")
     if device.type == "cuda":
         torch.cuda.manual_seed_all(seed)
     output = Path(cfg["output"]["directory"])
@@ -385,7 +417,14 @@ def main() -> None:
     )
     amp = bool(cfg["train"]["amp"]) and device.type == "cuda"
     amp_dtype = torch.bfloat16 if amp and torch.cuda.is_bf16_supported() else torch.float16
-    scaler = torch.cuda.amp.GradScaler(enabled=amp and amp_dtype == torch.float16)
+    scaler_enabled = amp and amp_dtype == torch.float16
+    if hasattr(torch.amp, "GradScaler"):
+        try:
+            scaler = torch.amp.GradScaler("cuda", enabled=scaler_enabled)
+        except TypeError:
+            scaler = torch.amp.GradScaler(enabled=scaler_enabled)
+    else:
+        scaler = torch.cuda.amp.GradScaler(enabled=scaler_enabled)
     start_epoch = update_step = 0
     best_score = -float("inf")
     if args.resume:
@@ -397,6 +436,12 @@ def main() -> None:
         start_epoch = int(checkpoint["epoch"]) + 1
         update_step = int(checkpoint["update_step"])
         best_score = float(checkpoint["best_score"])
+    forward_model: nn.Module = (
+        nn.DataParallel(_ParallelAutocastEncoder(model, amp, amp_dtype))
+        if args.data_parallel else model
+    )
+    if args.data_parallel:
+        print(f"使用 {torch.cuda.device_count()} 张可见 GPU 进行数据并行训练与验证", flush=True)
     with RawSpectrumSplit(cfg["data"]["train_file"]) as train_split, \
             RawSpectrumSplit(cfg["data"]["validation_file"]) as val_split:
         print(f"Train: {len(train_split)} groups / {train_split.n_ms2} MS2; "
@@ -412,7 +457,7 @@ def main() -> None:
         total_updates = max(1, math.ceil(batches_per_epoch / accumulation) * int(cfg["train"]["epochs"]))
         optimizer.zero_grad(set_to_none=True)
         for epoch in range(start_epoch, int(cfg["train"]["epochs"])):
-            model.train()
+            forward_model.train()
             running = {"global": 0.0, "peak_aug": 0.0, "peak_cross": 0.0, "mask": 0.0, "metadata": 0.0}
             batches = spectra_seen = matched_seen = 0
             generator = iter_spectrum_batches(
@@ -437,9 +482,11 @@ def main() -> None:
                 )
                 with torch.autocast(device_type=device.type, dtype=amp_dtype, enabled=amp):
                     _, _, original_aux = forward_encoder(
-                        model, batch, return_metadata_aux=True
+                        forward_model, batch, return_metadata_aux=True
                     )
-                    _, _, augmented_aux = forward_encoder(model, augmented, masked=masked, return_mask=True)
+                    _, _, augmented_aux = forward_encoder(
+                        forward_model, augmented, masked=masked, return_mask=True
+                    )
                     global_loss = global_pair_loss(
                         original_aux["z_global"], float(cfg["train"]["temperature_global"]),
                         raw["inchikeys"],
@@ -516,7 +563,7 @@ def main() -> None:
                 scaler.update()
                 optimizer.zero_grad(set_to_none=True)
             metrics = evaluate(
-                model, val_split, cfg, device, cfg["data"].get("max_val_groups"),
+                forward_model, val_split, cfg, device, cfg["data"].get("max_val_groups"),
                 {ref.inchikey.split("-")[0] for ref in train_split.refs},
             )
             score = metrics["same_formula_r1"] if metrics["hard_groups"] else metrics["retrieval_r1"]
