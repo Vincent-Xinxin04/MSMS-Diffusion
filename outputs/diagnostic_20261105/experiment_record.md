@@ -136,3 +136,10 @@
 - 05:20:42 CST：PID `21970` 存活，elapsed 3:12:03，CPU 约 100% 单核，RSS 4,285,860 KiB；bond-prior 为 768,709 spectra，tqdm 约 57.72 spectra/s。对比 05:07:29 的 713,897 条，13 分 13 秒增加 54,812 条，约 69.1 条/s。GPU4 仍 0% / 4 MiB。
 - 扫描仍在 CPU 预处理阶段，训练/validation/test 尚无结果。短时内存回落到约 4.29 GiB；此前 VmHWM/VmSize 不相容的读数保持为未解决采样异常，不作泄漏结论。浅层 checkpoints 检查仍显示 `total 0`。保留原进程。
 - 本次仅追加实验记录；提交前检查 diff whitespace，远端工作区截至上一条仅该记录为改动，HEAD 为 `9deed02`。
+
+### 2026-11-05 05:34 bond prior 完成，pilot 进入训练
+
+- 05:34:08 CST 观察：PID `21970` 存活，elapsed 3:25:28，CPU 约 100%，RSS 4,085,728 KiB。此前的 `Computing bond prior` 阶段已结束；远端 stdout/log 现显示 `Train 1/1`，174 batches、约 38%，1.47 batch/s，当前 diffusion loss 0.517、fragment loss 8.460、sample loss 0.173、total loss 8.977，训练进度条报告约 4,347 MiB。
+- 新 run 目录 `checkpoints/experiments/20261105_053232_fegdif_full_hybrid_localgraph_formula0p25_localbond0p5_boundary0p5_relation0p2_concat0p2_seed42` 已出现；从启动时间 02:08:39 到训练开始约 3 小时 23 分 53 秒，作为该 pilot 的一次性 prior 初始化耗时估计（以 run 时间戳/训练进度为据，最终结束日志再核对）。浅层输出目录现有 1 个 run，需继续检查该 run 的 checkpoint/验证产物。
+- 当前仍是单 seed、单 epoch 管线 pilot，不是可与 baseline 比较的正式结果。未提供 test annotation；测试集未参与。本次只记录观察，保持进程运行并等待 epoch 与 validation 完成。
+- 本次开始前远端 HEAD `4506b8c`，工作区干净；实验记录后续单独提交。
