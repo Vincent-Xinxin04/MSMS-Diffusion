@@ -80,3 +80,8 @@
 - Server check at 03:12:19: PID 21970 alive, elapsed 1:03:41, ~100% of one CPU core, RSS ~2.23 GB.
 - Bond-prior reached 292,420 spectra. From 03:00:52 (239,727), +52,693 in ~11.5 minutes; tqdm displayed ~106.79 spectra/s. Counter is monotonic and progressing, despite variable throughput.
 - Still no optimizer step/checkpoint; GPU4 remains at 4 MiB. Keep the run untouched and continue ~10-minute checks. Current average speed does not give a safe completion ETA without a validated total record count.
+
+### 2026-11-05 03:23 server progress checkpoint
+- Server check 03:23:31: PID 21970 alive, elapsed 1:14:52, ~100% of one CPU core, RSS ~3.01 GB.
+- Bond-prior reached 338,010 spectra. From 03:12:19 (292,420), +45,590 in ~11 minutes; tqdm rate shown as 89.24 spectra/s.
+- No optimizer/checkpoint output; GPU4 still 4 MiB. RSS has grown by ~0.8 GB since the prior checkpoint, so record it and watch for continued growth or scheduler/memory limits. Counter continues advancing; no restart warranted at this point.
