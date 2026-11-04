@@ -69,3 +69,9 @@
 
 - PID 21970 remains alive at elapsed 39:36, ~100% of one CPU core, RSS 2.0 GB. Bond-prior scan reached 191,476 spectra (tqdm elapsed 39:33, latest rate 77.33 spectra/s). Compared with 132,935 at 02:35:33, this is +58,541 spectra in 12m42s (~77 spectra/s).
 - No checkpoint/optimizer-step output; GPU 4 remains idle. The process is advancing through CPU preprocessing. Continue without restart; next routine check in about 10 minutes.
+
+### 2026-11-05 03:00 server progress checkpoint
+- PID 21970 remained alive after 52:13 elapsed, using ~100% of one CPU core and ~2.14 GB RSS.
+- Bond-prior preprocessing reached 239,727 spectra at 134.13 spectra/s. Since the 02:48 checkpoint (191,476), +48,251 spectra in ~12 minutes.
+- No training/optimizer/checkpoint output yet. This phase is CPU-bound; GPU4 remains idle (4 MiB), which is expected before the preprocessing scan completes. Other GPUs are shared and busy; continue to constrain this run to GPU4.
+- Operational lesson: estimate checks from the observed scan rate and use ~10-minute intervals while the counter advances steadily. Avoid frequent terminal polling; one progress check is enough to distinguish healthy streaming from a stall. Do not infer a total ETA because the annotation JSON has no trusted total-group manifest.
