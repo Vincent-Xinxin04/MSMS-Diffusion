@@ -143,3 +143,10 @@
 - 新 run 目录 `checkpoints/experiments/20261105_053232_fegdif_full_hybrid_localgraph_formula0p25_localbond0p5_boundary0p5_relation0p2_concat0p2_seed42` 已出现；从启动时间 02:08:39 到训练开始约 3 小时 23 分 53 秒，作为该 pilot 的一次性 prior 初始化耗时估计（以 run 时间戳/训练进度为据，最终结束日志再核对）。浅层输出目录现有 1 个 run，需继续检查该 run 的 checkpoint/验证产物。
 - 当前仍是单 seed、单 epoch 管线 pilot，不是可与 baseline 比较的正式结果。未提供 test annotation；测试集未参与。本次只记录观察，保持进程运行并等待 epoch 与 validation 完成。
 - 本次开始前远端 HEAD `4506b8c`，工作区干净；实验记录后续单独提交。
+
+### 2026-11-05 05:58 pilot epoch 1 中断与证据模块时间语义
+
+- Run `20261105_053232_fegdif_full_hybrid_localgraph_formula0p25_localbond0p5_boundary0p5_relation0p2_concat0p2_seed42` 已退出。保留 `latest.pt`；只读检查其元数据为 epoch=0、batch_in_epoch=1500、global_step=1500。未生成验证指标，未输入测试标注/测试集。该 run 仍仅为 train+validation 配置的一轮 pipeline diagnostic，不能用于 baseline 比较。
+- 旧日志回溯到 `fragment_relation_loss` 的调用路径，最后 Python frame 指向 `src/models/fragment_relation_encoder.py:581` 的 `map_priors` 对数归一化；CUDA 报错是异步呈现，现阶段不把此行当作已证实根因。下一步从已保存断点恢复，并启用 `CUDA_LAUNCH_BLOCKING=1` 定位首个非法 CUDA 操作；修复前保留代码/检查点快照，先单独复现再改。
+- 架构记录：谱图侧峰表示、候选局部碎片图及峰间关系属于固定条件证据，应每条谱图编码一次；反向扩散每一步根据当前母体节点隐状态重新计算软局部到母体映射、证据投影与边修正。当前 `sample_molecules` / `encode_condition` + `denoise` 路径已采用“一次编码、逐步投影/引导”，强度使用时间步调度。整体论文术语建议为 Fragment Evidence Modeling Network，内部区分 Spectrum-to-Fragment Encoder / Local Graph Predictor 与 Time-conditioned Parent Projector / Edge Guidance；类名重构延后，避免无必要改变 checkpoint key。
+- 后续验证比较固定证据与逐步动态投影/不同引导调度；逐步从噪声图重做整套碎片证据仅作为 validation 消融，需同时报告质量收益、推理时间和显存。核心 MS/MS+分子式条件生成及碎片证据逐步引导保持不变。
