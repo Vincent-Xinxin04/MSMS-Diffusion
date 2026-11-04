@@ -254,6 +254,12 @@ def run_epoch(
                         "DIAG_AUTOGRAD_TOTAL completed; optimizer update intentionally skipped"
                     )
                 loss.backward()
+                named_grads = [(name, param.grad) for name, param in model.named_parameters() if param.grad is not None]
+                if named_grads:
+                    finite_flags = torch.stack([torch.isfinite(grad).all() for _, grad in named_grads])
+                    if not finite_flags.all():
+                        bad_names = [name for name, grad in named_grads if not torch.isfinite(grad).all().item()]
+                        raise FloatingPointError(f"Non-finite gradients in parameters: {bad_names[:30]}")
                 torch.nn.utils.clip_grad_norm_(model.parameters(), max_grad_norm, error_if_nonfinite=True)
                 optimizer.step()
 
