@@ -75,3 +75,8 @@
 - Bond-prior preprocessing reached 239,727 spectra at 134.13 spectra/s. Since the 02:48 checkpoint (191,476), +48,251 spectra in ~12 minutes.
 - No training/optimizer/checkpoint output yet. This phase is CPU-bound; GPU4 remains idle (4 MiB), which is expected before the preprocessing scan completes. Other GPUs are shared and busy; continue to constrain this run to GPU4.
 - Operational lesson: estimate checks from the observed scan rate and use ~10-minute intervals while the counter advances steadily. Avoid frequent terminal polling; one progress check is enough to distinguish healthy streaming from a stall. Do not infer a total ETA because the annotation JSON has no trusted total-group manifest.
+
+### 2026-11-05 03:12 server progress checkpoint
+- Server check at 03:12:19: PID 21970 alive, elapsed 1:03:41, ~100% of one CPU core, RSS ~2.23 GB.
+- Bond-prior reached 292,420 spectra. From 03:00:52 (239,727), +52,693 in ~11.5 minutes; tqdm displayed ~106.79 spectra/s. Counter is monotonic and progressing, despite variable throughput.
+- Still no optimizer step/checkpoint; GPU4 remains at 4 MiB. Keep the run untouched and continue ~10-minute checks. Current average speed does not give a safe completion ETA without a validated total record count.
