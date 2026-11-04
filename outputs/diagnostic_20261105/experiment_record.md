@@ -64,3 +64,8 @@
 
 - Revalidated existing PID 21970 is alive (elapsed 26:53, ~100% one CPU core, RSS 1.8 GB). The bond-prior progress line advanced from 124,501 to 132,935 spectra (tqdm elapsed 26:49; reported 167.32 spectra/s for the latest interval).
 - No checkpoint files or optimizer-step output yet; GPU 4 remains idle. Continue the same run and use the planned ~10-minute interval for the next observation.
+
+### Scheduled status check (2026-11-05 02:48:15 server time)
+
+- PID 21970 remains alive at elapsed 39:36, ~100% of one CPU core, RSS 2.0 GB. Bond-prior scan reached 191,476 spectra (tqdm elapsed 39:33, latest rate 77.33 spectra/s). Compared with 132,935 at 02:35:33, this is +58,541 spectra in 12m42s (~77 spectra/s).
+- No checkpoint/optimizer-step output; GPU 4 remains idle. The process is advancing through CPU preprocessing. Continue without restart; next routine check in about 10 minutes.
