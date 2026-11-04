@@ -17,6 +17,7 @@ import torch
 from torch.utils.data import IterableDataset
 
 from src.datasets.condition_vocab import collate_formula_features
+from src.datasets.spectra_dataset import select_peaks
 from src.analysis.rdkit_functions import (
     atom_element_type, mol_to_graph, molecule_formula, parse_formula_counts, smiles_to_mol,
 )
@@ -107,6 +108,15 @@ def collate_fegdif_batch(batch: list[dict[str, Any]]) -> dict[str, Any]:
     dx = batch[0]["X"].shape[1]
     de = batch[0]["A"].shape[2]
     size = len(batch)
+    for sample in batch:
+        n, k = sample["X"].shape[0], sample["S"].shape[0]
+        if (sample["X"].ndim != 2 or sample["X"].shape[1] != dx
+                or sample["A"].shape != (n, n, de)
+                or sample["S"].shape != (k, 2)):
+            raise ValueError(f"样本图/谱图维度不一致: {sample.get('sample_id')}")
+        for name in ("candidate_mappings", "fragment_candidates"):
+            if name in sample and len(sample[name]) != k:
+                raise ValueError(f"样本 {name} 与谱峰数量不一致: {sample.get('sample_id')}")
 
     X = torch.zeros(size, max_n, dx)
     A = torch.zeros(size, max_n, max_n, de)
@@ -376,35 +386,27 @@ class FEGDiffAnnotationDataset(IterableDataset):
                 peak["mz"], peak["normalized_intensity"] = mz, intensity
                 valid_peaks.append(peak)
         selected = valid_peaks
-        selected.sort(key=lambda peak: (-float(peak["normalized_intensity"]), int(peak.get("peak_index", 0))))
-        selected = selected[: self.max_peaks]
         if not selected:
             return None
-
-        S = np.asarray(
-            [[float(peak["mz"]), float(peak["normalized_intensity"])] for peak in selected],
-            dtype=np.float32,
+        # 与第一阶段和推理使用同一峰选择规则，并保持候选监督与峰顺序对齐。
+        S_padded, kept_mask, kept_indices = select_peaks(
+            [[peak["mz"], peak["normalized_intensity"]] for peak in selected],
+            self.max_peaks,
         )
-        S[:, 1] /= max(float(S[:, 1].max()), 1e-8)
+        selected = [selected[int(index)] for index in kept_indices[kept_mask]]
+        S = S_padded[kept_mask]
         candidate_mappings = [self._mapping_groups(peak, X.shape[0]) for peak in selected]
-        # Keep graph/event metadata alongside mappings; match by occurrence sets,
-        # never by a ranking position that can change during epoch rotation.
+        # 来源子图可由母体图和映射即时取得，无需按候选复制局部邻接矩阵。
         fragment_candidates = []
         for peak, groups in zip(selected, candidate_mappings):
             metadata = []
             for candidate_index, mappings in enumerate(groups):
                 chosen = peak["_retained_candidates"][candidate_index]
-                graphs = []
-                for mapping in mappings:
-                    ids = np.asarray(mapping)
-                    graphs.append({"atoms": X[ids].tolist(), "bonds": A[ids[:, None], ids[None, :]].tolist()})
-                metadata.append({"graphs": graphs, "formula": chosen.get("base_formula"),
+                metadata.append({"formula": chosen.get("base_formula"),
                     "ion_formula": chosen.get("ion_formula"),
-                    "theoretical_mz": chosen.get("theoretical_mz"), "mass_error_ppm": chosen.get("mass_error_ppm"),
-                    "event": chosen.get("chemical_event_type"), "graph_edits": chosen.get("graph_edits"),
+                    "mass_error_ppm": chosen.get("mass_error_ppm"),
                     "complete": chosen.get("candidate_occurrences_complete", False),
-                    "topology_compatible": chosen.get("is_topology_compatible"),
-                    "product_smiles": chosen.get("candidate_product_smiles")})
+                    "topology_compatible": chosen.get("is_topology_compatible")})
             fragment_candidates.append(metadata)
         return {
             "X": X,
@@ -457,11 +459,59 @@ class FEGDiffAnnotationDataset(IterableDataset):
     def compute_edge_marginals(self) -> torch.Tensor:
         counts = np.zeros(self.num_bond_types, dtype=np.float64)
         total = 0
-        for sample in self.iter_all():
-            edge_ids = sample["A"].argmax(axis=-1)
-            upper = edge_ids[np.triu_indices(edge_ids.shape[0], k=1)]
-            counts += np.bincount(upper, minlength=self.num_bond_types)
-            total += len(upper)
+        graph_counts: dict[tuple[str, str], tuple[np.ndarray, int] | None] = {}
+        for row in self._iter_records(shard=False):
+            record = row.get("original_record") or {}
+            smiles = record.get("smiles") or row.get("smiles")
+            formula = record.get("formula") or row.get("formula")
+            if not isinstance(smiles, str) or not smiles:
+                continue
+            key = (smiles, str(formula or ""))
+            if key not in graph_counts:
+                graph = self._parent_graph(smiles, formula)
+                if graph is None:
+                    graph_counts[key] = None
+                else:
+                    edge_ids = graph[1].argmax(axis=-1)
+                    upper = edge_ids[np.triu_indices(edge_ids.shape[0], k=1)]
+                    graph_counts[key] = (
+                        np.bincount(upper, minlength=self.num_bond_types), len(upper)
+                    )
+            cached = graph_counts[key]
+            if cached is None:
+                continue
+            # Keep the same valid-spectrum population as _to_sample without
+            # constructing candidate mappings or local fragment labels.
+            annotations = row.get("peak_annotations") or []
+            selected = [
+                (peak.get("mz"), peak.get("normalized_intensity"))
+                for peak in annotations if isinstance(peak, dict)
+                and peak.get("status") != "excluded_by_max_peaks"
+                and peak.get("mz") is not None
+                and peak.get("normalized_intensity") is not None
+            ] if isinstance(annotations, list) else []
+            if not selected:
+                for peak in record.get("peaks") or record.get("S") or []:
+                    try:
+                        mz, intensity = (
+                            (peak["mz"], peak["intensity"])
+                            if isinstance(peak, dict) else peak[:2]
+                        )
+                        selected.append((mz, intensity))
+                    except (KeyError, TypeError, ValueError, IndexError):
+                        continue
+            valid = False
+            for mz, intensity in selected:
+                try:
+                    mz, intensity = float(mz), float(intensity)
+                except (TypeError, ValueError, OverflowError):
+                    continue
+                if np.isfinite(mz) and mz > 0 and np.isfinite(intensity) and intensity > 0:
+                    valid = True
+                    break
+            if valid:
+                counts += cached[0]
+                total += cached[1]
         if total == 0:
             raise ValueError(f"没有可用的已标注分子: {self.annotation_path}")
         counts = np.maximum(counts / total, 1e-6)

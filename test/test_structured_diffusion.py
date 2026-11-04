@@ -27,6 +27,8 @@ class StructuredDiffusionTests(unittest.TestCase):
         self.assertTrue(any(p.grad is not None and p.grad.abs().sum()>0 for p in self.model.global_spectrum_encoder.parameters()))
     def test_mapping_marginal_permutation_and_no_label_leakage(self):
         self.model.eval(); b=collate_fegdif_batch([self.sample]); o=self.forward(b)
+        self.assertLessEqual(float(o['fragment_graph']['membership'].max()), 1.0)
+        self.assertLessEqual(float(o['fragment_graph']['boundary'].max()), 1.0)
         perm=apply_permutation(b,random_permutation_matrix(b['node_mask'])); other=self.forward(perm)
         self.assertTrue(torch.allclose(o['fragment_relation_loss'],other['fragment_relation_loss'],atol=1e-5))
         bare=self.forward(b,False)
@@ -43,12 +45,51 @@ class StructuredDiffusionTests(unittest.TestCase):
         with torch.no_grad():
             edges=sample_molecules(self.model,schedule,transition,b['X'],b['S'],b['peak_mask'],b['node_mask'],self.cfg,b['conditions'])
         self.assertTrue(torch.equal(edges,edges.transpose(1,2)))
+
+    def test_inference_handles_grouped_gzip_and_different_graph_sizes(self):
+        import gzip, json, sys, tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        from src.sample import load_inference_samples, main as sample_main
+        from src.utils import save_checkpoint
+        records = {
+            'first': {'formula': 'C2H6O', 'spectra': [{'peaks': [[31, 100], [45, 30]]}]},
+            'second': {'formula': 'CH4O', 'spectra': [{'peaks': [[15, 100], [31, 20]]}]},
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / 'input.json.gz'
+            checkpoint = Path(directory) / 'model.pt'
+            output = Path(directory) / 'samples.json'
+            with gzip.open(source, 'wt', encoding='utf-8') as stream:
+                json.dump(records, stream)
+            self.assertEqual(len(load_inference_samples(str(source), max_samples=1)), 1)
+            save_checkpoint(self.model, str(checkpoint))
+            arguments = [
+                'sample', '--samples', str(source), '--checkpoint', str(checkpoint),
+                '--output', str(output), '--device', 'cpu', '--samples-per-input', '2',
+                '--set', 'model.hidden_dim=32', 'model.num_layers=1', 'model.num_heads=4',
+                'model.global_spectrum_layers=1', 'model.global_spectrum_num_heads=4',
+                'model.timesteps=3',
+            ]
+            with patch.object(sys, 'argv', arguments):
+                sample_main()
+            result = json.loads(output.read_text(encoding='utf-8'))
+            self.assertEqual(len(result['results']), 4)
+            self.assertEqual([row['input_index'] for row in result['results']], [0, 0, 1, 1])
     def test_metrics_best_of_k_and_missing_failures(self):
         group=['CO',None,None,None,'CCO']+[None]*5
         r=ranked_metrics([group],['CCO'],['C2H6O'],.5)
         self.assertEqual(r['Accuracy@1'],0); self.assertEqual(r['Accuracy@5'],1)
         self.assertEqual(r['MCES@5'],0); self.assertEqual(r['Morgan Tanimoto@5'],1)
         self.assertAlmostEqual(r['MRR@10'],.2); self.assertAlmostEqual(r['Formula Consistency'],.1)
+
+    def test_deuterium_formula_matches_explicit_graph_atom(self):
+        from src.analysis.rdkit_functions import formula_to_X, matches_formula, molecule_formula
+        mol = smiles_to_mol('[2H]OC')
+        formula = molecule_formula(mol)
+        self.assertEqual(formula, 'CH3DO')
+        self.assertEqual(formula_to_X(formula).shape[0], mol_to_graph(mol)[0].shape[0])
+        self.assertTrue(matches_formula(mol, formula))
     def test_validity_not_annotation_status(self):
         import tempfile,json
         from pathlib import Path
@@ -61,6 +102,11 @@ class StructuredDiffusionTests(unittest.TestCase):
             data=FEGDiffAnnotationDataset(str(path),list(self.cfg.dataset.atom_types))
             rows=list(data.iter_all())
             self.assertEqual(len(rows),1); self.assertEqual(rows[0]['candidate_mappings'],[[]])
+            edge_ids=rows[0]['A'].argmax(axis=-1)
+            upper=edge_ids[np.triu_indices(edge_ids.shape[0],k=1)]
+            expected=np.maximum(np.bincount(upper,minlength=5)/len(upper),1e-6)
+            expected=expected/expected.sum()
+            np.testing.assert_allclose(data.compute_edge_marginals().numpy(),expected,rtol=1e-6)
             control=FEGDiffAnnotationDataset(str(path),list(self.cfg.dataset.atom_types),retain_unannotated=False)
             self.assertEqual(list(control.iter_all()),[])
 
@@ -83,9 +129,43 @@ class StructuredDiffusionTests(unittest.TestCase):
         from src.utils import training_run_name
         name=training_run_name(self.cfg,'20261102_120000')
         self.assertTrue(name.startswith('20261102_120000_fegdif_'))
-        self.assertIn('formula0p25_boundary0p5_relation0p2_confidence0p2',name)
+        self.assertIn('formula0p25_localbond0p5_boundary0p5_relation0p2_confidence0p2',name)
         self.assertIn('localgraph',training_run_name(self.cfg,'20261102_120000'))
         self.assertNotIn('/',name)
+
+    def test_experimental_metadata_masks_match_prediction_dimensions(self):
+        from src.datasets.condition_vocab import NUM_ADDUCT_CLASSES
+        from src.datasets.spectra_dataset import parse_energy, parse_precursor
+        from src.train_global_spectrum_encoder import tensor_batch, metadata_auxiliary_loss
+        rows = [
+            {'instrument': 1, 'instrument_type': 'HCD', 'ion_mode': 1,
+             'precursor_type': '[M+H]+', 'energy': parse_energy('NCE=20% 9eV'),
+             'precursor': parse_precursor({'precursor_type': '[M+H]+', 'precursor_mz': 246.9})},
+            {'instrument': 0, 'instrument_type': '', 'ion_mode': 0,
+             'precursor_type': '', 'energy': parse_energy(''), 'precursor': parse_precursor({})},
+        ]
+        raw = {
+            'peaks': np.zeros((2, 1, 2), dtype=np.float32),
+            'peak_mask': np.ones((2, 1), dtype=bool),
+            'peak_index': np.zeros((2, 1), dtype=np.int32),
+            'formula': np.zeros((2, 120), dtype=np.float32),
+            'precursor': np.stack([row['precursor'] for row in rows]),
+            'energy': np.stack([row['energy'] for row in rows]),
+            'instrument': np.array([row['instrument'] for row in rows]),
+            'ion_mode': np.array([row['ion_mode'] for row in rows]),
+            'metadata': rows, 'formula_strings': ['C', 'C'],
+            'inchikeys': ['a', 'b'], 'duplicated': np.zeros(2, dtype=bool),
+        }
+        targets = tensor_batch(raw, torch.device('cpu'))['metadata_targets']
+        self.assertEqual(tuple(targets['energy_mask'].shape), (2, 6))
+        self.assertEqual(tuple(targets['precursor_mask'].shape), (2, 5))
+        predictions = {
+            'instrument_logits': torch.zeros(2, 4),
+            'ion_mode_logits': torch.zeros(2, 3),
+            'adduct_logits': torch.zeros(2, NUM_ADDUCT_CLASSES),
+            'energy': torch.zeros(2, 6), 'precursor': torch.zeros(2, 5),
+        }
+        self.assertTrue(torch.isfinite(metadata_auxiliary_loss(predictions, targets)))
 
     def test_backbones(self):
         b=collate_fegdif_batch([self.sample])

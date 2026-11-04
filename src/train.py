@@ -370,7 +370,9 @@ def main():
         if test_annotation else None
     )
     train_sampler = val_sampler = test_sampler = None
-    loader_workers = 0
+    loader_workers = int(cfg.train.get("num_workers", 0))
+    if loader_workers != 0:
+        raise ValueError("当前流式注释数据集要求 num_workers=0，避免多个 worker 重复读取样本")
 
     batch_size = int(cfg.train.batch_size)
     collate_fn = collate_fegdif_batch

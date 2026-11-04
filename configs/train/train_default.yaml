@@ -1,10 +1,10 @@
 # 训练配置
 name: train_default
-batch_size: 64  # 每个可见设备的 batch；先短测尺寸分布与空闲显存
+batch_size: 16  # 每卡起始值；大图和局部碎片矩阵的开销随原子数平方增长，按显存实测调整
 num_epochs: 100
 lr: 1e-3
 warmup_steps: 1000
-num_workers: 4
+num_workers: 0  # 当前流式注释读取在单进程中处理，避免多 worker 重复遍历压缩文件
 save_interval: 10
 weight_decay: 1e-4
 grad_clip: 1.0

@@ -10,6 +10,7 @@ from typing import Optional
 from rdkit import Chem
 
 from src.metrics.abstract_metrics import AbstractMetric
+from src.analysis.rdkit_functions import molecule_formula, parse_formula_counts
 
 
 def compute_validity(smiles_list: list[Optional[str]]) -> float:
@@ -81,7 +82,7 @@ def ranked_metrics(candidate_groups, references, formulas, inference_seconds=Non
     """
     import numpy as np
     from rdkit import DataStructs
-    from rdkit.Chem import rdFingerprintGenerator, rdRascalMCES, Fragments, rdMolDescriptors
+    from rdkit.Chem import rdFingerprintGenerator, rdRascalMCES, Fragments
     fg = [getattr(Fragments, name) for name in sorted(dir(Fragments)) if name.startswith('fr_')]
     morgan = rdFingerprintGenerator.GetMorganGenerator(radius=2, fpSize=2048)
     options = rdRascalMCES.RascalOptions()
@@ -97,7 +98,11 @@ def ranked_metrics(candidate_groups, references, formulas, inference_seconds=Non
         truth = Chem.MolFromSmiles(ref) if ref else None
         mols = [Chem.MolFromSmiles(s) if s else None for s in group[:10]]
         mols += [None] * (10 - len(mols))
-        formula_ok.append(sum(m is not None and rdMolDescriptors.CalcMolFormula(m) == formula for m in mols) / 10)
+        target_counts = parse_formula_counts(formula)
+        formula_ok.append(sum(
+            m is not None and parse_formula_counts(molecule_formula(m)) == target_counts
+            for m in mols
+        ) / 10)
         if truth is None:
             continue
         canonical = Chem.MolToSmiles(truth)

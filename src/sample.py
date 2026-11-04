@@ -1,8 +1,7 @@
-"""只用谱图、分子式与可用实验条件生成并排序母体图。
+"""只用谱图峰列表和分子式，在反向扩散中修正边分布并生成母体图。
 
-解析反向后验提出完整母图，结构化模式按预测片段兼容性重要性重采样。
-有限提议只近似联合引导核。真实候选和映射不输入采样或排序，参考
-SMILES 只用于生成结束后的评价。Top-10 不足的有效唯一分子以失败补齐。
+真实候选和原子映射不输入采样或排序；参考 SMILES 只用于生成后的评价。
+不足的有效唯一候选按失败排名补齐。
 """
 from __future__ import annotations
 
@@ -12,6 +11,7 @@ import gzip
 import json
 import os
 import time
+from pathlib import Path
 
 import numpy as np
 import torch
@@ -32,6 +32,8 @@ from src.diffusion.diffusion_utils import (
 from src.diffusion.noise_schedule import build_edge_transition
 from src.metrics.molecular_metrics import compute_exact_match, compute_uniqueness, compute_validity
 from src.datasets.condition_vocab import collate_formula_features
+from src.datasets.fegdif_dataset import _iter_json_object
+from src.datasets.spectra_dataset import select_peaks
 from src.models.diffusion_model import ABLATION_MODES, FEGDiffModel
 from src.utils import training_run_name, experiment_signature, get_device, load_checkpoint, load_config, set_seed
 
@@ -43,16 +45,6 @@ def load_inference_samples(
     atom_types: list[str] | None = None,
 ) -> list[dict]:
     """加载推理样本：每个样本含 raw m/z/intensity 的 "S" 与分子式。"""
-    if path.endswith(".json"):
-        with open(path, "r", encoding="utf-8") as f:
-            samples = json.load(f)
-    elif path.endswith(".jsonl") or path.endswith(".jsonl.gz"):
-        opener = gzip.open if path.endswith(".gz") else open
-        with opener(path, "rt", encoding="utf-8") as f:
-            samples = [json.loads(line) for line in f if line.strip()]
-    else:
-        raise ValueError("推理样本需为 .json、.jsonl 或 .jsonl.gz")
-
     def flatten_records(records):
         if isinstance(records, dict):
             if "S" in records or "peaks" in records:
@@ -89,29 +81,59 @@ def load_inference_samples(
 
     if max_samples is not None and max_samples < 1:
         raise ValueError("max_samples 必须大于 0")
-    samples = flatten_records(samples)
+
+    def source_records():
+        if path.endswith((".jsonl", ".jsonl.gz")):
+            opener = gzip.open if path.endswith(".gz") else open
+            with opener(path, "rt", encoding="utf-8") as stream:
+                for line in stream:
+                    if line.strip():
+                        yield json.loads(line)
+            return
+        if not path.endswith((".json", ".json.gz")):
+            raise ValueError("推理样本需为 .json、.json.gz、.jsonl 或 .jsonl.gz")
+        opener = gzip.open if path.endswith(".gz") else open
+        with opener(path, "rt", encoding="utf-8") as stream:
+            first = stream.read(1024).lstrip()[:1]
+        if first == "{":
+            grouped = _iter_json_object(Path(path))
+            try:
+                first_key, first_value = next(grouped)
+            except StopIteration:
+                return
+            if isinstance(first_value, dict):
+                yield {first_key: first_value}
+                for key, value in grouped:
+                    yield {key: value}
+                return
+            grouped.close()
+        with opener(path, "rt", encoding="utf-8") as stream:
+            records = json.load(stream)
+        if isinstance(records, list):
+            yield from records
+        else:
+            yield records
 
     supported_atom_types = atom_types or DEFAULT_ATOM_TYPES
     prepared = []
-    for sample in samples:
-        if formula_to_X(sample.get("formula"), supported_atom_types) is None:
-            continue
-        peaks = []
-        for peak in sample.get("S", sample.get("peaks", [])):
-            try:
-                mz, intensity = (float(peak["mz"]),float(peak["intensity"])) if isinstance(peak,dict) else (float(peak[0]),float(peak[1]))
-                if np.isfinite(mz) and np.isfinite(intensity) and mz > 0 and intensity > 0:
-                    peaks.append((mz,intensity))
-            except (KeyError,IndexError,TypeError,ValueError,OverflowError):
+    for record in source_records():
+        for sample in flatten_records(record):
+            if formula_to_X(sample.get("formula"), supported_atom_types) is None:
                 continue
-        peaks.sort(key=lambda item:item[1],reverse=True)
-        peaks=peaks[:max_peaks]
-        if not peaks:
-            continue
-        maximum=max(i for _,i in peaks)
-        prepared.append({**sample,"S":[[mz,i/maximum] for mz,i in peaks]})
-        if max_samples is not None and len(prepared) >= max_samples:
-            break
+            peaks = []
+            for peak in sample.get("S", sample.get("peaks", [])) or []:
+                try:
+                    mz, intensity = (float(peak["mz"]),float(peak["intensity"])) if isinstance(peak,dict) else (float(peak[0]),float(peak[1]))
+                    if np.isfinite(mz) and np.isfinite(intensity) and mz > 0 and intensity > 0:
+                        peaks.append((mz,intensity))
+                except (KeyError,IndexError,TypeError,ValueError,OverflowError):
+                    continue
+            if not peaks:
+                continue
+            peak_values, peak_mask, _ = select_peaks(peaks, max_peaks)
+            prepared.append({**sample,"S":peak_values[peak_mask].tolist()})
+            if max_samples is not None and len(prepared) >= max_samples:
+                return prepared
     return prepared
 
 
@@ -222,7 +244,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", type=str, default="configs/config.yaml")
     parser.add_argument("--checkpoint", type=str, required=True)
-    parser.add_argument("--samples", type=str, required=True, help="推理样本 .json/.jsonl[.gz]")
+    parser.add_argument("--samples", type=str, required=True, help="推理样本 .json[.gz] 或 .jsonl[.gz]")
     parser.add_argument("--output", type=str, default=None)
     parser.add_argument("--device", type=str, default=None)
     parser.add_argument(
@@ -257,10 +279,9 @@ def main():
     )
     if not samples:
         raise ValueError("测试文件中没有分子式属于当前元素词表的有效谱图")
-    batch, ref_smiles, formulas = collate_inference(samples, atom_types, device)
-    batch, ref_smiles, formulas, input_indices = repeat_inference_batch(
-        batch, ref_smiles, formulas, int(args.samples_per_input)
-    )
+    budget = int(args.samples_per_input)
+    if budget < 1:
+        parser.error("--samples-per-input 必须至少为 1")
 
     # 以占位边缘分布构造模型，随后由检查点恢复真实 marginal
     de = int(cfg.dataset.num_bond_types)
@@ -276,21 +297,23 @@ def main():
     model.eval()
     if device.type == "cuda": torch.cuda.synchronize()
     started = time.perf_counter()
-    generated_edges, diffusion_scores = [], []
-    budget = int(args.samples_per_input)
+    results, gen_smiles, formula_matches = [], [], []
+    ranked_groups, references, target_formulas = [], [], []
     with torch.no_grad():
-        # Measure each spectrum independently with the same Top-10 budget.
-        for start in range(0, len(formulas), budget):
-            sl = slice(start, start + budget)
-            x, spec = batch["X"][sl], batch["S"][sl]
-            pm, nm = batch["peak_mask"][sl], batch["node_mask"][sl]
-            cond = {k: v[sl] for k,v in batch["conditions"].items()}
+        # 单谱图构造图张量，避免将整个测试集填充到最大的分子尺寸。
+        for input_index, sample in enumerate(samples):
+            batch, ref_smiles, formulas = collate_inference([sample], atom_types, device)
+            batch, ref_smiles, formulas, _ = repeat_inference_batch(
+                batch, ref_smiles, formulas, budget
+            )
+            x, spec = batch["X"], batch["S"]
+            pm, nm = batch["peak_mask"], batch["node_mask"]
+            cond = batch["conditions"]
             encoded = model.encode_condition(x, spec, pm, nm, cond)
             edges = sample_molecules(
                 model, schedule, transition, x, spec, pm, nm, cfg,
                 conditions=cond, encoded=encoded,
             )
-            generated_edges.append(edges)
             final = model.denoise(
                 x, edges, nm, torch.zeros(x.shape[0], device=device), encoded
             )
@@ -298,78 +321,63 @@ def main():
             pairs = nm[:,:,None] * nm[:,None,:] * off
             fit = (edges.float() * (final["guided_probs"].float()+1e-8).log()).sum(-1)
             fit = (fit * pairs).sum((1,2)) / pairs.sum((1,2)).clamp_min(1)
-            diffusion_scores.extend(fit.cpu().tolist())
-        E0 = torch.cat(generated_edges)
+            fit_values = fit.float().cpu()
+            fit_values = (fit_values - fit_values.mean()) / fit_values.std(unbiased=False).clamp_min(1e-6)
+            candidates = []
+            for index, n in enumerate(batch["n_per_sample"]):
+                mol = graph_to_mol(x[index, :n], edges[index, :n, :n], atom_types)
+                generated_formula = molecule_formula(mol) if mol is not None else None
+                formula_match = matches_formula(mol, formulas[index])
+                smi = Chem.MolToSmiles(mol, canonical=True) if formula_match else None
+                candidates.append((smi, generated_formula, formula_match))
 
-    # 转换为 SMILES
-    gen_smiles = []
-    generated_formulas = []
-    formula_matches = []
-    generation_scores = [None] * len(E0)
-    for b, n in enumerate(batch["n_per_sample"]):
-        mol = graph_to_mol(batch["X"][b, :n], E0[b, :n, :n], atom_types)
-        generated_formula = molecule_formula(mol) if mol is not None else None
-        formula_match = matches_formula(mol, formulas[b])
-        smi = Chem.MolToSmiles(mol, canonical=True) if formula_match else None
-        gen_smiles.append(smi)
-        generated_formulas.append(generated_formula)
-        formula_matches.append(formula_match)
+            # 排名只使用图生成拟合分数；参考结构随后仅进入评测。
+            order = sorted(
+                range(budget),
+                key=lambda index: (bool(candidates[index][0]), float(fit_values[index])),
+                reverse=True,
+            )
+            seen, rows = set(), []
+            for index in order:
+                smi, generated_formula, formula_match = candidates[index]
+                if smi and smi not in seen:
+                    seen.add(smi)
+                    rows.append((smi, generated_formula, formula_match, float(fit_values[index])))
+            rows += [(None, None, False, None)] * (budget - len(rows))
 
-    # Rank only by the diffusion fit score. Ground truth is read later by
-    # metrics; duplicates are removed and missing ranks count as failures.
-    for start in range(0, len(gen_smiles), budget):
-        end = min(start + budget, len(gen_smiles))
-        local = torch.arange(start, end, device="cpu")
-        fit_values = torch.tensor([diffusion_scores[i] for i in range(start, end)], dtype=torch.float32)
-        fit_scale = fit_values.std(unbiased=False).clamp_min(1e-6)
-        fit_values = (fit_values - fit_values.mean()) / fit_scale
-        order = sorted(
-            local.tolist(),
-            key=lambda i: (bool(gen_smiles[i]), float(fit_values[i - start])),
-            reverse=True,
-        )
-        seen, unique = set(), []
-        for i in order:
-            if gen_smiles[i] and gen_smiles[i] not in seen:
-                seen.add(gen_smiles[i]); unique.append(i)
-        rows = [(gen_smiles[i],generated_formulas[i],formula_matches[i],float(fit_values[i-start])) for i in unique]
-        rows += [(None,None,False,None)] * (budget-len(rows))
-        for offset,row in enumerate(rows):
-            i=start+offset
-            gen_smiles[i],generated_formulas[i],formula_matches[i],generation_scores[i]=row
+            reference, formula = ref_smiles[0], formulas[0]
+            references.append(reference)
+            target_formulas.append(formula)
+            ranked_groups.append([row[0] for row in rows])
+            for candidate_index, (smi, generated_formula, formula_match, score) in enumerate(rows):
+                gen_smiles.append(smi)
+                formula_matches.append(formula_match)
+                results.append({
+                    "id": input_index * budget + candidate_index,
+                    "input_index": input_index,
+                    "candidate_index": candidate_index,
+                    "formula": formula,
+                    "generated_formula": generated_formula,
+                    "formula_match": formula_match,
+                    "smiles": smi,
+                    "reference": reference,
+                    "ranking_score": score,
+                })
     if device.type == "cuda": torch.cuda.synchronize()
     inference_seconds = (time.perf_counter()-started) / len(samples)
-
-    results = []
-    for i, (smi, ref, formula) in enumerate(zip(gen_smiles, ref_smiles, formulas)):
-        results.append({
-            "id": i,
-            "input_index": input_indices[i],
-            "candidate_index": i % int(args.samples_per_input),
-            "formula": formula,
-            "generated_formula": generated_formulas[i],
-            "formula_match": formula_matches[i],
-            "smiles": smi,
-            "reference": ref,
-            "ranking_score": generation_scores[i],
-        })
-
-    top1_smiles = gen_smiles[:: int(args.samples_per_input)]
-    top1_refs = ref_smiles[:: int(args.samples_per_input)]
-    top1_exact_match = compute_exact_match(top1_smiles, top1_refs) if any(ref_smiles) else None
+    top1_smiles = [group[0] for group in ranked_groups]
+    top1_exact_match = compute_exact_match(top1_smiles, references) if any(references) else None
     topk_exact_match = None
     candidate_exact_match = None
-    if any(ref_smiles):
+    if any(references):
         input_count = len(samples)
         topk_hits = 0
         candidate_hits = 0
         for input_index in range(input_count):
-            start = input_index * int(args.samples_per_input)
-            stop = start + int(args.samples_per_input)
-            reference = ref_smiles[start]
+            reference = references[input_index]
             hits = [
                 compute_exact_match([candidate], [reference]) == 1.0
-                for candidate in gen_smiles[start:stop]
+                for candidate in ranked_groups[input_index]
             ]
             candidate_hits += sum(hits)
             topk_hits += int(any(hits))
@@ -384,12 +392,13 @@ def main():
         "top1_exact_match": top1_exact_match,
         "topk_exact_match": topk_exact_match,
         "candidate_exact_match": candidate_exact_match,
-        "samples_per_input": int(args.samples_per_input),
+        "samples_per_input": budget,
     }
 
     from src.metrics.molecular_metrics import ranked_metrics
-    metrics.update(ranked_metrics([gen_smiles[i:i+budget] for i in range(0,len(gen_smiles),budget)],
-        ref_smiles[::budget], formulas[::budget], inference_seconds if budget == 10 else None))
+    metrics.update(ranked_metrics(
+        ranked_groups, references, target_formulas, inference_seconds,
+    ))
     if args.output is None:
         stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
         args.output = os.path.join("outputs", "inference", training_run_name(cfg,stamp), "samples.json")

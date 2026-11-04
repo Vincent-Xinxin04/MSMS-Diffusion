@@ -326,16 +326,26 @@ class FragmentRelationEncoder(nn.Module):
 
         local_active = fragment["local_active"]
         slot_weight = fragment["choice"].exp() * fragment["confidence"]
-        membership = parent_nodes.new_zeros(batch, peaks, slots, n)
-        boundary = parent_nodes.new_zeros(batch, peaks, slots, n)
-        membership.scatter_add_(
+        # 多个局部节点可映射到同一母体槽位；按概率并集聚合，避免求和超过 1
+        # 后在 BCE 中被截断而失去梯度。
+        membership_contrib = (
+            mapping_weights.float() * local_active.float().unsqueeze(-1)
+        ).clamp(max=1 - 1e-6)
+        boundary_contrib = (
+            membership_contrib * fragment["local_boundary"].float().unsqueeze(-1)
+        ).clamp(max=1 - 1e-6)
+        membership_log_complement = parent_nodes.new_zeros(batch, peaks, slots, n, dtype=torch.float32)
+        boundary_log_complement = parent_nodes.new_zeros(batch, peaks, slots, n, dtype=torch.float32)
+        membership_log_complement.scatter_add_(
             -1, mapping_indices.flatten(-2),
-            (mapping_weights * local_active.unsqueeze(-1)).flatten(-2),
+            torch.log1p(-membership_contrib).flatten(-2),
         )
-        boundary.scatter_add_(
+        boundary_log_complement.scatter_add_(
             -1, mapping_indices.flatten(-2),
-            (mapping_weights * local_active.unsqueeze(-1) * fragment["local_boundary"].unsqueeze(-1)).flatten(-2),
+            torch.log1p(-boundary_contrib).flatten(-2),
         )
+        membership = -torch.expm1(membership_log_complement)
+        boundary = -torch.expm1(boundary_log_complement)
 
         node_evidence = parent_nodes.new_zeros(batch, n, self.hidden_dim)
         node_evidence_weight = parent_nodes.new_zeros(batch, n, 1)
@@ -440,7 +450,8 @@ def _candidate_quality(meta: dict, mappings: list, cfg) -> float:
     return max(weight, 1e-12)
 
 
-def _source_graph_descriptor(x: torch.Tensor, edges: torch.Tensor, ids: torch.Tensor, bond_dim: int) -> torch.Tensor:
+def _source_graph_descriptor(x: torch.Tensor, edges: torch.Tensor, ids: torch.Tensor,
+                             bond_dim: int, local_nodes: int) -> torch.Tensor:
     sub_x = x[ids].float()
     sub_e = edges[ids[:, None], ids[None, :]].float()
     atom_profile = sub_x.mean(0)
@@ -453,7 +464,7 @@ def _source_graph_descriptor(x: torch.Tensor, edges: torch.Tensor, ids: torch.Te
     degree_profile = F.one_hot(degree, num_classes=6).float().mean(0)
     edge_count = torch.triu(adjacency, diagonal=1).sum()
     cycle = ((edge_count - ids.numel() + 1).clamp_min(0) / max(ids.numel(), 1)).view(1)
-    size = torch.tensor([math.log1p(ids.numel()) / math.log(101.0)], device=x.device)
+    size = torch.tensor([math.log1p(ids.numel()) / math.log1p(local_nodes)], device=x.device)
     return torch.cat([atom_profile, bond_profile, degree_profile, cycle, size])
 
 
@@ -465,7 +476,6 @@ def fragment_relation_loss(module, prediction, batch, cfg):
     formula_weight = float(cfg.get("fragment_formula_loss_weight", 0.25))
     boundary_weight = float(cfg.get("fragment_boundary_loss_weight", 0.5))
     local_bond_weight = float(cfg.get("fragment_local_bond_loss_weight", 0.5))
-    atom_dim = batch["X"].shape[-1]
     bond_dim = prediction["local_bond"].shape[-1]
 
     for b, peaks in enumerate(batch.get("candidate_mappings", [])):
@@ -488,7 +498,7 @@ def fragment_relation_loss(module, prediction, batch, cfg):
                 formula_target = x.new_tensor(formula_target) if formula_target is not None else None
                 for mapping in mappings:
                     ids = torch.as_tensor(mapping, device=x.device, dtype=torch.long)
-                    if ids.numel() == 0 or int(ids.max()) >= n:
+                    if ids.numel() == 0 or ids.numel() > module.local_nodes or int(ids.max()) >= n:
                         continue
                     target_membership = x.new_zeros(n)
                     target_membership[ids] = 1.0
@@ -496,7 +506,9 @@ def fragment_relation_loss(module, prediction, batch, cfg):
                     target_boundary = x.new_zeros(n)
                     if outside.any():
                         target_boundary[ids] = adjacency[ids][:, outside].sum(-1).gt(0).float()
-                    target_descriptor = _source_graph_descriptor(x, edges, ids, bond_dim)
+                    target_descriptor = _source_graph_descriptor(
+                        x, edges, ids, bond_dim, module.local_nodes
+                    )
 
                     pred_membership = prediction["membership"][b, k, :, :n].float().clamp(1e-6, 1 - 1e-6)
                     membership_loss = F.binary_cross_entropy(
@@ -580,44 +592,50 @@ def fragment_relation_loss(module, prediction, batch, cfg):
                 prediction["confidence"][b, k].float().clamp(1e-6, 1 - 1e-6),
                 confidence_target,
             ))
-            supervised.append((k, candidate_groups))
+            relation_choices = []
+            for candidate_index, mappings in enumerate(candidate_groups):
+                meta = metadata[k][candidate_index] if k < len(metadata) and candidate_index < len(metadata[k]) else {}
+                ion_formula = parse_fragment_formula(meta.get("ion_formula"))
+                relation_choices.extend(
+                    (set(mapping), ion_formula) for mapping in mappings
+                    if 0 < len(mapping) <= module.local_nodes and max(mapping) < n
+                )
+            if relation_choices:
+                supervised.append((k, relation_choices))
 
         relation_limit = max(1, int(cfg.get("relation_pair_limit", 64)))
         train_relations = str(cfg.get("ablation", "full")) != "no_peak_relations"
-        for left_pos, (k, left_groups) in enumerate(supervised if train_relations else []):
-            for l, right_groups in supervised[left_pos + 1:]:
+        same_precursor_state = (
+            bool(spectrum_condition.get("precursor_type"))
+            and bool(spectrum_condition.get("ion_mode"))
+        )
+        for left_pos, (k, left_choices) in enumerate(supervised if train_relations else []):
+            for l, right_choices in supervised[left_pos + 1:]:
                 observations = []
-                for c, left_maps in enumerate(left_groups):
-                    for d, right_maps in enumerate(right_groups):
-                        left_meta = metadata[k][c] if k < len(metadata) and c < len(metadata[k]) else {}
-                        right_meta = metadata[l][d] if l < len(metadata) and d < len(metadata[l]) else {}
-                        left_formula = parse_fragment_formula(left_meta.get("ion_formula"))
-                        right_formula = parse_fragment_formula(right_meta.get("ion_formula"))
-                        loss_left = loss_right = 0.0
-                        same_precursor_state = (
-                            bool(spectrum_condition.get("precursor_type"))
-                            and bool(spectrum_condition.get("ion_mode"))
-                        )
-                        if left_formula is not None and right_formula is not None and same_precursor_state:
-                            loss_left = float(tuple(a - b for a, b in zip(left_formula, right_formula)) in NEUTRAL_LOSSES.values())
-                            loss_right = float(tuple(a - b for a, b in zip(right_formula, left_formula)) in NEUTRAL_LOSSES.values())
-                        loss_relation_known = (
-                            left_formula is not None and right_formula is not None and same_precursor_state
-                        )
-                        for left_map in left_maps:
-                            for right_map in right_maps:
-                                a, z = set(left_map), set(right_map)
-                                observations.append([
-                                    len(a & z) / max(len(a | z), 1),
-                                    float(z.issubset(a)), float(a.issubset(z)),
-                                    loss_left, loss_right,
-                                    float(loss_relation_known),
-                                ])
-                if not observations:
+                total = len(left_choices) * len(right_choices)
+                if total == 0:
                     continue
-                if len(observations) > relation_limit:
-                    take = torch.linspace(0, len(observations) - 1, relation_limit).round().long().tolist()
-                    observations = [observations[i] for i in take]
+                count = min(total, relation_limit)
+                positions = (
+                    range(total) if total <= relation_limit else
+                    [round(i * (total - 1) / max(count - 1, 1)) for i in range(count)]
+                )
+                for position in positions:
+                    a, left_formula = left_choices[position // len(right_choices)]
+                    z, right_formula = right_choices[position % len(right_choices)]
+                    loss_left = loss_right = 0.0
+                    if left_formula is not None and right_formula is not None and same_precursor_state:
+                        loss_left = float(tuple(a_i - z_i for a_i, z_i in zip(left_formula, right_formula)) in NEUTRAL_LOSSES.values())
+                        loss_right = float(tuple(z_i - a_i for a_i, z_i in zip(left_formula, right_formula)) in NEUTRAL_LOSSES.values())
+                    loss_relation_known = (
+                        left_formula is not None and right_formula is not None and same_precursor_state
+                    )
+                    observations.append([
+                        len(a & z) / max(len(a | z), 1),
+                        float(z.issubset(a)), float(a.issubset(z)),
+                        loss_left, loss_right,
+                        float(loss_relation_known),
+                    ])
                 target = x.new_tensor(observations).mean(0)
                 relation_mask = torch.tensor(
                     [True, True, True, bool(target[5] > 0), bool(target[5] > 0)],

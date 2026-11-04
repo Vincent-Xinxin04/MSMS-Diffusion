@@ -228,8 +228,14 @@ def parse_formula_counts(formula: str) -> dict[str, int] | None:
 
 
 def molecule_formula(mol: Chem.Mol) -> str:
-    """Return the RDKit molecular formula, including implicit hydrogen counts."""
-    return rdMolDescriptors.CalcMolFormula(mol)
+    """返回含隐式氢的分子式；氘单列，其他同位素按元素合并。"""
+    if not any(atom.GetIsotope() for atom in mol.GetAtoms()):
+        return rdMolDescriptors.CalcMolFormula(mol)
+    normalized = Chem.Mol(mol)
+    for atom in normalized.GetAtoms():
+        if atom.GetIsotope() and not (atom.GetSymbol() == "H" and atom.GetIsotope() == 2):
+            atom.SetIsotope(0)
+    return rdMolDescriptors.CalcMolFormula(normalized, separateIsotopes=True)
 
 
 def matches_formula(mol: Chem.Mol | None, formula: str) -> bool:

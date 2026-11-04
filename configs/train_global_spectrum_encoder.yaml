@@ -18,7 +18,7 @@ model:
 train:
   seed: 42
   epochs: 8
-  molecules_per_batch: 32
+  molecules_per_batch: 64
   grad_accumulation: 2
   lr: 3.0e-4
   min_lr: 3.0e-5
