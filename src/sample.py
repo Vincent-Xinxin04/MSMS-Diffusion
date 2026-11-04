@@ -138,6 +138,27 @@ def load_inference_samples(
     return prepared
 
 
+def load_reference_smiles(path: str) -> dict[str, str]:
+    """Load the precomputed split answer table used only by post-generation metrics."""
+    opener = gzip.open if path.endswith(".gz") else open
+    with opener(path, "rt", encoding="utf-8") as stream:
+        payload = json.load(stream)
+    structures = payload.get("structures", payload) if isinstance(payload, dict) else None
+    if not isinstance(structures, dict):
+        raise ValueError("参考答案文件必须是以 InChIKey 索引的 JSON 对象")
+    references = {}
+    for inchikey, structure in structures.items():
+        if isinstance(structure, str):
+            smiles = structure
+        elif isinstance(structure, dict):
+            smiles = structure.get("smiles")
+        else:
+            continue
+        if isinstance(smiles, str) and smiles:
+            references[str(inchikey).strip().upper()] = smiles
+    return references
+
+
 def collate_inference(
     samples: list[dict], atom_types: list[str], device: torch.device
 ) -> tuple[dict, list[str], list[str]]:
@@ -252,6 +273,10 @@ def main():
     parser.add_argument("--config", type=str, default="configs/config.yaml")
     parser.add_argument("--checkpoint", type=str, required=True)
     parser.add_argument("--samples", type=str, required=True, help="推理样本 .json[.gz] 或 .jsonl[.gz]")
+    parser.add_argument(
+        "--reference-file", type=str, default=None,
+        help="预先从 SDF 生成的 split 真实结构表；仅用于生成后的指标计算，不输入模型",
+    )
     parser.add_argument("--output", type=str, default=None)
     parser.add_argument("--device", type=str, default=None)
     parser.add_argument(
@@ -287,6 +312,18 @@ def main():
     )
     if not samples:
         raise ValueError("测试文件中没有分子式属于当前元素词表的有效谱图")
+    if args.reference_file:
+        references_by_key = load_reference_smiles(args.reference_file)
+        matched_references = 0
+        for sample in samples:
+            inchikey = str(sample.get("inchikey") or "").strip().upper()
+            sample["smiles"] = references_by_key.get(inchikey)
+            matched_references += sample["smiles"] is not None
+        print(
+            f"评估参考结构匹配：{matched_references:,}/{len(samples):,} 条谱图；"
+            "参考 SMILES 仅在生成后用于计算指标。",
+            flush=True,
+        )
     if args.output is None:
         stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
         args.output = os.path.join("outputs", "inference", training_run_name(cfg, stamp), "samples.json")
