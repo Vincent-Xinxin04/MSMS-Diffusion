@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import gzip
+import ijson
 import json
 import random
 from collections import OrderedDict
@@ -25,80 +26,15 @@ from src.analysis.rdkit_functions import (
 
 
 def _iter_json_object(path: Path):
-    """Stream a top-level JSON object as key/value pairs without loading it whole."""
-    decoder = json.JSONDecoder()
-    chunk_size = 1024 * 1024
+    """Stream a top-level JSON object with a single-pass incremental parser."""
     opener = gzip.open if path.name.lower().endswith(".json.gz") else open
-    with opener(path, "rt", encoding="utf-8", newline="") as source:
-        buffer = source.read(chunk_size)
-        position = 0
-        eof = False
-
-        def refill():
-            nonlocal buffer, position, eof
-            remainder = buffer[position:]
-            chunk = source.read(chunk_size)
-            buffer = remainder + chunk
-            position = 0
-            eof = not bool(chunk)
-
-        def skip_space():
-            nonlocal position
-            while True:
-                while position < len(buffer) and buffer[position].isspace():
-                    position += 1
-                if position < len(buffer) or eof:
-                    return
-                refill()
-
-        def decode_value():
-            nonlocal position
-            while True:
-                try:
-                    value, position = decoder.raw_decode(buffer, position)
-                    return value
-                except json.JSONDecodeError:
-                    if eof:
-                        raise
-                    refill()
-
-        skip_space()
-        if position >= len(buffer) or buffer[position] != "{":
-            raise ValueError(f"分组注释 JSON 顶层必须是对象: {path}")
-        position += 1
-        first = True
-        while True:
-            skip_space()
-            if position >= len(buffer):
-                raise ValueError(f"分组注释 JSON 对象没有闭合: {path}")
-            if buffer[position] == "}":
-                position += 1
-                skip_space()
-                if position < len(buffer):
-                    raise ValueError(f"分组注释 JSON 结束符后存在多余内容: {path}")
-                return
-            if not first:
-                if buffer[position] != ",":
-                    raise ValueError(f"分组注释 JSON 分子键之间缺少逗号: {path}")
-                position += 1
-                skip_space()
-            key = decode_value()
+    with opener(path, "rb") as source:
+        for key, molecule in ijson.kvitems(source, "", use_float=True):
             if not isinstance(key, str):
                 raise ValueError(f"分组注释 JSON 的分子键必须是字符串: {path}")
-            skip_space()
-            if position >= len(buffer) or buffer[position] != ":":
-                raise ValueError(f"分组注释 JSON 的分子键后缺少冒号: {key}")
-            position += 1
-            skip_space()
-            molecule = decode_value()
             if not isinstance(molecule, dict):
                 raise ValueError(f"分组注释 JSON 的分子值必须是对象: {key}")
             yield key, molecule
-            first = False
-            if position > chunk_size:
-                buffer = buffer[position:]
-                position = 0
-
 
 def collate_fegdif_batch(batch: list[dict[str, Any]]) -> dict[str, Any]:
     """Pad graph/spectrum tensors while keeping sparse annotation labels on CPU."""
