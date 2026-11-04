@@ -44,3 +44,10 @@
 - Change: strip only a trailing +, -, +N, or -N before tokenizing the elemental formula. Graph/model/guidance behavior is unchanged.
 - Verification: python -m py_compile src/analysis/rdkit_functions.py passed; direct assertions passed for neutral, positive, negative, and +2 forms, including C21H21O10+ equals C21H21O10.
 - Next: commit this narrow fix and rerun the one-epoch full labeled pilot. Treat the prior attempt as a data-validation failure, not a model result.
+
+### Pilot runtime observation (2026-11-05 02:11)
+
+- Charged-formula fix is committed as 2cfc05d063a2b55a721a8779ed6d0645aacc9a9; parser fix remains independently recoverable at 70b30bb4ca13035b732287beb3e0ba1f82636553.
+- Current full labeled pilot PID 21970 has passed the previous formula failure. Latest observed bond-prior scan: 12,655 spectra at 03:14 elapsed, about 116.6 spectra/s reported by tqdm; process remained alive at about 1.3 GB RSS and ~1 CPU core.
+- Source inspection: the prepass iterates spectra, deduplicates by (SMILES, formula), builds each parent RDKit graph, and stores bond-type counts in an in-memory dict. This is CPU-bound startup work; it is not a stalled GPU training step.
+- Do not change/kill this run for optimization. Follow-up candidate after collecting the baseline runtime: persist a fingerprinted bond-prior cache and benchmark it in a separate run; only retain if counts are byte/equality-equivalent and cache invalidates on data/code/schema changes.
