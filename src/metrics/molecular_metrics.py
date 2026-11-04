@@ -8,6 +8,7 @@ from __future__ import annotations
 from typing import Optional
 
 from rdkit import Chem
+from tqdm.auto import tqdm
 
 from src.metrics.abstract_metrics import AbstractMetric
 from src.analysis.rdkit_functions import molecule_formula, parse_formula_counts
@@ -73,7 +74,7 @@ class MolecularMetrics(AbstractMetric):
         }
 
 
-def ranked_metrics(candidate_groups, references, formulas, inference_seconds=None):
+def ranked_metrics(candidate_groups, references, formulas, inference_seconds=None, show_progress=True):
     """Fixed ranked Top-10 protocol. Invalid ranks are retained as failures.
 
     MCES distance = |E_ref| + |E_pred| - 2 |E_MCES|. Invalid molecules receive
@@ -94,7 +95,15 @@ def ranked_metrics(candidate_groups, references, formulas, inference_seconds=Non
     buckets = {f'{name}@{k}': [] for name in ('Accuracy','MCES','Tanimoto','Morgan Tanimoto') for k in (1,5,10)}
     rr, functional, formula_ok = [], [], []
     timeouts = 0
-    for group, ref, formula in zip(candidate_groups, references, formulas):
+    metric_rows = zip(candidate_groups, references, formulas)
+    for group, ref, formula in tqdm(
+        metric_rows,
+        total=min(len(candidate_groups), len(references), len(formulas)),
+        desc="Molecular metrics",
+        unit="spectrum",
+        dynamic_ncols=True,
+        disable=not show_progress,
+    ):
         truth = Chem.MolFromSmiles(ref) if ref else None
         mols = [Chem.MolFromSmiles(s) if s else None for s in group[:10]]
         mols += [None] * (10 - len(mols))

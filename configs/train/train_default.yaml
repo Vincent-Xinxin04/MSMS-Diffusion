@@ -6,6 +6,7 @@ lr: 1e-3
 warmup_steps: 1000
 num_workers: 0  # 当前流式注释读取在单进程中处理，避免多 worker 重复遍历压缩文件
 save_interval: 10
+checkpoint_every_steps: 100
 weight_decay: 1e-4
 grad_clip: 1.0
 amp: true

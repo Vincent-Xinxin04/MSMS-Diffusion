@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import glob
 import json
 import os
 import time
@@ -18,14 +19,27 @@ import torch.distributed as dist
 from torch.nn.parallel import DistributedDataParallel
 from omegaconf import OmegaConf
 from torch.utils.data import DataLoader
+from tqdm.auto import tqdm
 
 from src.datasets.fegdif_dataset import FEGDiffAnnotationDataset, collate_fegdif_batch
 from src.diffusion.diffusion_utils import apply_noise
 from src.diffusion.noise_schedule import build_edge_transition
 from src.models.diffusion_model import ABLATION_MODES, FEGDiffModel
-from src.utils import training_run_name, experiment_signature, get_device, load_config, load_checkpoint, save_checkpoint, set_seed
+from src.utils import training_run_name, experiment_signature, get_device, load_config, load_checkpoint, set_seed
 
 EPS = 1e-8
+
+
+def _atomic_save(payload: dict, path: str) -> None:
+    temporary = f"{path}.{os.getpid()}.tmp"
+    torch.save(payload, temporary)
+    os.replace(temporary, path)
+
+
+def _prune_step_checkpoints(run_dir: str, keep: int = 3) -> None:
+    checkpoints = sorted(glob.glob(os.path.join(run_dir, "checkpoint_step_*.pt")))
+    for old in checkpoints[:-keep]:
+        os.remove(old)
 
 
 def pair_mask(node_mask: torch.Tensor) -> torch.Tensor:
@@ -163,6 +177,10 @@ def run_epoch(
     rank: int = 0,
     distributed: bool = False,
     uneven_inputs: bool = False,
+    description: str = "",
+    progress_total: int | None = None,
+    initial_batch: int = 0,
+    step_callback=None,
 ):
     """Run one epoch with concise output and globally reduced loss summaries."""
     model.train(training)
@@ -231,9 +249,31 @@ def run_epoch(
         if training and uneven_inputs and isinstance(model, DistributedDataParallel)
         else nullcontext()
     )
+    progress_bar = tqdm(
+        total=progress_total,
+        initial=initial_batch,
+        desc=description or ("Train" if training else "Validate"),
+        unit="batch",
+        dynamic_ncols=True,
+        disable=rank != 0,
+        leave=False,
+    )
     with join_context:
-        for batch in loader:
+        for batch_index, batch in enumerate(loader):
+            if batch_index < initial_batch:
+                continue
             process_batch(batch)
+            progress_bar.update(1)
+            progress_bar.set_postfix(
+                samples=sample_count,
+                diffusion=f"{sums.get('L_diff', 0.0) / max(sample_count, 1):.3f}",
+                fragment=f"{sums.get('L_relation', 0.0) / max(sample_count, 1):.3f}",
+                total=f"{sums.get('L_total', 0.0) / max(sample_count, 1):.3f}",
+                refresh=False,
+            )
+            if training and step_callback is not None:
+                step_callback(batch_index + 1, batch_count)
+    progress_bar.close()
 
     if training and uneven_inputs and distributed:
         _sync_joined_optimizer_state(optimizer, device, batch_count)
@@ -243,12 +283,16 @@ def run_epoch(
     summary = torch.tensor(values, dtype=torch.float64, device=device)
     if distributed:
         dist.all_reduce(summary, op=dist.ReduceOp.SUM)
+    batch_summary = torch.tensor(float(batch_count), dtype=torch.float64, device=device)
+    if distributed:
+        dist.all_reduce(batch_summary, op=dist.ReduceOp.MAX)
     total_samples = float(summary[-1].item())
     denominator = max(total_samples, 1.0)
     result = {key: float(summary[index].item()) / denominator for index, key in enumerate(keys)}
     if total_samples == 0:
         raise ValueError("数据集中没有有效谱图和母体结构，无法训练或评估")
     result["n_samples"] = total_samples
+    result["n_batches"] = int(batch_summary.item())
     result["samples_per_second"] = total_samples / max(time.perf_counter() - started, 1e-6)
     result["peak_memory_gb"] = torch.cuda.max_memory_allocated(device) / 2**30 if device.type == "cuda" else 0
     return result
@@ -317,6 +361,10 @@ def main():
     parser.add_argument("--seed", type=int, default=None, help="覆盖配置随机种子，便于重复消融")
     parser.add_argument("--epochs", type=int, default=None, help="覆盖训练轮数，便于小规模试跑")
     parser.add_argument("--batch-size", type=int, default=None, help="覆盖每张 GPU 的 batch size")
+    parser.add_argument(
+        "--checkpoint-every-steps", type=int, default=None,
+        help="训练中每隔多少个 batch 保存一次可续训检查点",
+    )
     parser.add_argument("--outdir", type=str, default=None, help="覆盖训练产物根目录（默认 checkpoints）")
     parser.add_argument(
         "--ablation",
@@ -345,6 +393,13 @@ def main():
         if args.batch_size < 1:
             parser.error("--batch-size 必须大于 0")
         cfg.train.batch_size = args.batch_size
+    checkpoint_every_steps = int(
+        args.checkpoint_every_steps
+        if args.checkpoint_every_steps is not None
+        else cfg.train.get("checkpoint_every_steps", 100)
+    )
+    if checkpoint_every_steps < 1:
+        parser.error("--checkpoint-every-steps 必须大于 0")
     if args.outdir is not None:
         cfg.general.outdir = args.outdir
 
@@ -431,9 +486,17 @@ def main():
         lr=float(cfg.train.lr),
         weight_decay=float(cfg.train.get("weight_decay", 1e-4)),
     )
-    start_epoch = 0
+    start_epoch = resume_batch_in_epoch = global_step = 0
+    resume_state = {}
     if args.resume:
-        start_epoch = load_checkpoint(model, args.resume, optimizer) or 0
+        resume_state = torch.load(args.resume, map_location="cpu")
+        saved_epoch = load_checkpoint(model, args.resume, optimizer)
+        if "batch_in_epoch" in resume_state:
+            start_epoch = int(resume_state.get("epoch", 0))
+            resume_batch_in_epoch = int(resume_state.get("batch_in_epoch", 0))
+        else:
+            start_epoch = int(saved_epoch or 0)
+        global_step = int(resume_state.get("global_step", 0))
     train_model = (
         DistributedDataParallel(
             model,
@@ -476,22 +539,66 @@ def main():
             f"loss_mappings_per_candidate={cfg.model.get('loss_max_mappings_per_candidate', 4)}",
         )
 
-    best_val = float("inf")
-    best_epoch = start_epoch
-    best_validation_losses: dict[str, float] = {}
+    best_val = float(resume_state.get("best_val", float("inf")))
+    best_epoch = int(resume_state.get("best_epoch", start_epoch))
+    best_validation_losses: dict[str, float] = dict(
+        resume_state.get("best_validation_losses", {})
+    )
     num_epochs = int(cfg.train.num_epochs)
+    train_progress_total = (
+        (train_ds._manifest_total_records + world_size * batch_size - 1) // (world_size * batch_size)
+        if train_ds._manifest_total_records else None
+    )
+    val_progress_total = (
+        (val_ds._manifest_total_records + world_size * batch_size - 1) // (world_size * batch_size)
+        if val_ds._manifest_total_records else None
+    )
     for epoch in range(start_epoch, num_epochs):
         if train_sampler is not None:
             train_sampler.set_epoch(epoch)
         train_ds.set_epoch(epoch)
+
+        def save_step_checkpoint(batch_cursor: int, batches_processed: int) -> None:
+            step = global_step + batches_processed
+            if rank != 0 or step < 1 or step % checkpoint_every_steps:
+                return
+            payload = {
+                "model": model.state_dict(),
+                "optimizer": optimizer.state_dict(),
+                "epoch": epoch,
+                "batch_in_epoch": batch_cursor,
+                "global_step": step,
+                "ablation_mode": str(cfg.model.ablation),
+                "best_val": best_val,
+                "best_epoch": best_epoch,
+                "best_validation_losses": best_validation_losses,
+            }
+            _atomic_save(payload, os.path.join(run_dir, "latest.pt"))
+            step_path = os.path.join(run_dir, f"checkpoint_step_{step:08d}.pt")
+            _atomic_save(payload, step_path)
+            _prune_step_checkpoints(run_dir)
+            _log_line(
+                log_path,
+                f"中途检查点已保存: step={step}, batch={batch_cursor}",
+                echo=False,
+            )
+
         train_losses = run_epoch(
             train_model, train_loader, schedule, transition, optimizer, device, cfg,
             training=True, rank=rank, distributed=distributed,
             uneven_inputs=True,
+            description=f"Train {epoch + 1}/{num_epochs}",
+            progress_total=train_progress_total,
+            initial_batch=resume_batch_in_epoch if epoch == start_epoch else 0,
+            step_callback=save_step_checkpoint,
         )
+        global_step += int(train_losses["n_batches"])
+        resume_batch_in_epoch = 0
         val_losses = run_epoch(
             model, val_loader, schedule, transition, None, device, cfg,
             training=False, rank=rank, distributed=distributed,
+            description=f"Validation {epoch + 1}/{num_epochs}",
+            progress_total=val_progress_total,
         )
         if is_main:
             log = {f"train/{key}": value for key, value in train_losses.items()}
@@ -503,10 +610,33 @@ def main():
                 best_val = val_total
                 best_epoch = epoch + 1
                 best_validation_losses = dict(val_losses)
-                save_checkpoint(model, os.path.join(run_dir, "best.pt"), optimizer, epoch + 1)
+                best_state = {
+                    "model": model.state_dict(),
+                    "optimizer": optimizer.state_dict(),
+                    "epoch": epoch + 1,
+                    "batch_in_epoch": 0,
+                    "global_step": global_step,
+                    "ablation_mode": str(cfg.model.ablation),
+                    "best_val": best_val,
+                    "best_epoch": best_epoch,
+                    "best_validation_losses": best_validation_losses,
+                }
+                _atomic_save(best_state, os.path.join(run_dir, "best.pt"))
+            latest_state = {
+                "model": model.state_dict(),
+                "optimizer": optimizer.state_dict(),
+                "epoch": epoch + 1,
+                "batch_in_epoch": 0,
+                "global_step": global_step,
+                "ablation_mode": str(cfg.model.ablation),
+                "best_val": best_val,
+                "best_epoch": best_epoch,
+                "best_validation_losses": best_validation_losses,
+            }
+            _atomic_save(latest_state, os.path.join(run_dir, "latest.pt"))
             if (epoch + 1) % int(cfg.train.save_interval) == 0 or epoch == num_epochs - 1:
                 ckpt = os.path.join(run_dir, f"checkpoint_epoch{epoch + 1}.pt")
-                save_checkpoint(model, ckpt, optimizer, epoch + 1)
+                _atomic_save(latest_state, ckpt)
                 _log_line(log_path, f"检查点已保存: {ckpt}")
         if distributed:
             dist.barrier()

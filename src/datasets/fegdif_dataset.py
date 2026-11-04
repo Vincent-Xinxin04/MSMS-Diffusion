@@ -15,6 +15,7 @@ from typing import Any
 import numpy as np
 import torch
 from torch.utils.data import IterableDataset
+from tqdm.auto import tqdm
 
 from src.datasets.condition_vocab import collate_formula_features
 from src.datasets.spectra_dataset import select_peaks
@@ -193,18 +194,21 @@ class FEGDiffAnnotationDataset(IterableDataset):
         if self.world_size < 1 or not 0 <= self.rank < self.world_size:
             raise ValueError(f"无效的数据分片参数: rank={rank}, world_size={world_size}")
         self._graph_cache: OrderedDict[str, tuple[np.ndarray, np.ndarray, str]] = OrderedDict()
-        self._num_records = self._read_manifest_count()
+        self._num_records, self._manifest_total_records = self._read_manifest_counts()
 
-    def _read_manifest_count(self) -> int:
+    def _read_manifest_counts(self) -> tuple[int, int]:
         manifest_path = self.annotation_path.parent / "manifest.json"
         if not manifest_path.is_file():
-            return 0
+            return 0, 0
         try:
             with manifest_path.open("r", encoding="utf-8") as stream:
                 manifest = json.load(stream)
-            return int(manifest.get("counts", {}).get("spectra", {}).get("ok", 0))
+            counts = manifest.get("counts", {}).get("spectra", {})
+            successful = int(counts.get("ok", 0))
+            total = sum(int(value) for value in counts.values())
+            return successful, total
         except (OSError, ValueError, TypeError):
-            return 0
+            return 0, 0
 
     def __len__(self) -> int:
         if self.retain_unannotated or self._num_records <= 0:
@@ -460,7 +464,13 @@ class FEGDiffAnnotationDataset(IterableDataset):
         counts = np.zeros(self.num_bond_types, dtype=np.float64)
         total = 0
         graph_counts: dict[tuple[str, str], tuple[np.ndarray, int] | None] = {}
-        for row in self._iter_records(shard=False):
+        for row in tqdm(
+            self._iter_records(shard=False),
+            total=self._manifest_total_records or None,
+            desc="Computing bond prior",
+            unit="spectrum",
+            dynamic_ncols=True,
+        ):
             record = row.get("original_record") or {}
             smiles = record.get("smiles") or row.get("smiles")
             formula = record.get("formula") or row.get("formula")

@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import random
 from pathlib import Path
 
@@ -16,6 +17,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 from torch import nn
+from tqdm.auto import tqdm
 import yaml
 
 from src.datasets.spectra_dataset import (
@@ -33,6 +35,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--max-val-groups", type=int)
     parser.add_argument("--max-steps-per-epoch", type=int)
     parser.add_argument("--epochs", type=int)
+    parser.add_argument("--checkpoint-every-steps", type=int)
     parser.add_argument("--device")
     parser.add_argument(
         "--data-parallel", action="store_true",
@@ -41,6 +44,19 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--output-dir")
     parser.add_argument("--resume", help="从 latest.pt 或指定检查点继续")
     return parser.parse_args()
+
+
+def atomic_torch_save(payload: dict, path: Path) -> None:
+    """Write checkpoints through a temporary file so interruption cannot truncate them."""
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    torch.save(payload, temporary)
+    os.replace(temporary, path)
+
+
+def prune_step_checkpoints(directory: Path, keep: int = 3) -> None:
+    checkpoints = sorted(directory.glob("checkpoint_step_*.pt"))
+    for old in checkpoints[:-keep]:
+        old.unlink(missing_ok=True)
 
 
 def tensor_batch(raw: dict, device: torch.device) -> dict:
@@ -301,7 +317,15 @@ def evaluate(model: nn.Module, split: RawSpectrumSplit, cfg: dict,
     query, gallery, formulas, connectivity = [], [], [], []
     peak_correct = peak_total = mask_correct = mask_total = 0
     batch_groups = max(1, int(cfg["train"]["molecules_per_batch"]))
-    for start in range(0, len(selected), batch_groups):
+    validation_batches = range(0, len(selected), batch_groups)
+    for start in tqdm(
+        validation_batches,
+        total=math.ceil(len(selected) / batch_groups),
+        desc="Encoder validation",
+        unit="batch",
+        leave=False,
+        dynamic_ncols=True,
+    ):
         raw = collate_spectrum_pairs(selected[start:start + batch_groups])
         batch = tensor_batch(raw, device)
         _, _, aux = forward_encoder(model, batch)
@@ -387,6 +411,13 @@ def main() -> None:
         cfg["train"]["max_steps_per_epoch"] = args.max_steps_per_epoch
     if args.epochs is not None:
         cfg["train"]["epochs"] = args.epochs
+    checkpoint_every_steps = int(
+        args.checkpoint_every_steps
+        if args.checkpoint_every_steps is not None
+        else cfg["train"].get("checkpoint_every_steps", 200)
+    )
+    if checkpoint_every_steps < 1:
+        raise ValueError("checkpoint_every_steps 必须大于 0")
     if args.device is not None:
         cfg["train"]["device"] = args.device
     if args.output_dir is not None:
@@ -425,17 +456,26 @@ def main() -> None:
             scaler = torch.amp.GradScaler(enabled=scaler_enabled)
     else:
         scaler = torch.cuda.amp.GradScaler(enabled=scaler_enabled)
-    start_epoch = update_step = 0
+    start_epoch = update_step = resume_batch_in_epoch = 0
     best_score = -float("inf")
     if args.resume:
         path = output / "latest.pt" if args.resume == "latest" else Path(args.resume)
-        checkpoint = torch.load(path, map_location=device)
+        checkpoint = torch.load(path, map_location="cpu")
         model.load_state_dict(checkpoint["encoder_state_dict"])
         optimizer.load_state_dict(checkpoint["optimizer_state_dict"])
         scaler.load_state_dict(checkpoint["scaler_state_dict"])
-        start_epoch = int(checkpoint["epoch"]) + 1
+        if "batch_in_epoch" in checkpoint:
+            start_epoch = int(checkpoint["epoch"])
+            resume_batch_in_epoch = int(checkpoint.get("batch_in_epoch", 0))
+        else:
+            # Backward compatibility with epoch-only checkpoints.
+            start_epoch = int(checkpoint["epoch"]) + 1
         update_step = int(checkpoint["update_step"])
         best_score = float(checkpoint["best_score"])
+        if checkpoint.get("torch_rng_state") is not None:
+            torch.set_rng_state(checkpoint["torch_rng_state"])
+        if device.type == "cuda" and checkpoint.get("cuda_rng_states") is not None:
+            torch.cuda.set_rng_state_all(checkpoint["cuda_rng_states"])
     forward_model: nn.Module = (
         nn.DataParallel(_ParallelAutocastEncoder(model, amp, amp_dtype))
         if args.data_parallel else model
@@ -460,13 +500,25 @@ def main() -> None:
             forward_model.train()
             running = {"global": 0.0, "peak_aug": 0.0, "peak_cross": 0.0, "mask": 0.0, "metadata": 0.0}
             batches = spectra_seen = matched_seen = 0
+            epoch_start_batch = resume_batch_in_epoch if epoch == start_epoch else 0
+            last_saved_update_step = update_step
             generator = iter_spectrum_batches(
                 train_split, epoch=epoch, seed=seed, molecules_per_batch=groups_per_batch,
                 max_peaks=int(cfg["data"]["max_peaks"]), max_groups=max_groups,
             )
+            progress_bar = tqdm(
+                total=batches_per_epoch,
+                initial=epoch_start_batch,
+                desc=f"Encoder train {epoch + 1}/{int(cfg['train']['epochs'])}",
+                unit="batch",
+                dynamic_ncols=True,
+                leave=False,
+            )
             for batch_no, pairs in enumerate(generator):
                 if cfg["train"].get("max_steps_per_epoch") and batch_no >= int(cfg["train"]["max_steps_per_epoch"]):
                     break
+                if batch_no < epoch_start_batch:
+                    continue
                 raw = collate_spectrum_pairs(pairs)
                 batch = tensor_batch(raw, device)
                 # 单谱图分子需要独立第二视图，否则对比正例完全相同。
@@ -538,13 +590,40 @@ def main() -> None:
                     scaler.step(optimizer)
                     scaler.update()
                     optimizer.zero_grad(set_to_none=True)
+                progress_bar.update(1)
+                progress_bar.set_postfix(
+                    spectra=spectra_seen,
+                    global_loss=f"{running['global']/max(1,batches):.3f}",
+                    peak=f"{running['peak_cross']/max(1,batches):.3f}",
+                    lr=f"{optimizer.param_groups[0]['lr']:.2e}",
+                    refresh=False,
+                )
+                if update_step > last_saved_update_step and update_step % checkpoint_every_steps == 0:
+                    state = {
+                        "epoch": epoch,
+                        "batch_in_epoch": batch_no + 1,
+                        "update_step": update_step,
+                        "config": cfg,
+                        "encoder_state_dict": model.state_dict(),
+                        "optimizer_state_dict": optimizer.state_dict(),
+                        "scaler_state_dict": scaler.state_dict(),
+                        "best_score": best_score,
+                        "torch_rng_state": torch.get_rng_state(),
+                        "cuda_rng_states": torch.cuda.get_rng_state_all() if device.type == "cuda" else None,
+                    }
+                    atomic_torch_save(state, output / "latest.pt")
+                    atomic_torch_save(state, output / f"checkpoint_step_{update_step:08d}.pt")
+                    prune_step_checkpoints(output)
+                    last_saved_update_step = update_step
                 if batches % int(cfg["train"]["log_every"]) == 0:
-                    print(
+                    tqdm.write(
                         f"epoch={epoch + 1} batch={batches} spectra={spectra_seen} "
                         f"global={running['global']/batches:.4f} "
                         f"peak={running['peak_cross']/batches:.4f} matches={matched_seen}",
                         flush=True,
                     )
+            progress_bar.close()
+            resume_batch_in_epoch = 0
             if batches % accumulation:
                 correction = accumulation / (batches % accumulation)
                 for parameter in model.parameters():
@@ -577,17 +656,21 @@ def main() -> None:
             with (output / "metrics.jsonl").open("a", encoding="utf-8") as handle:
                 handle.write(json.dumps(record, ensure_ascii=False, allow_nan=False) + "\n")
             state = {
-                "epoch": epoch, "update_step": update_step, "config": cfg,
+                "epoch": epoch + 1, "batch_in_epoch": 0,
+                "update_step": update_step, "config": cfg,
                 "encoder_state_dict": model.state_dict(),
                 "optimizer_state_dict": optimizer.state_dict(),
                 "scaler_state_dict": scaler.state_dict(),
                 "best_score": max(best_score, score),
                 "validation": metrics,
+                "torch_rng_state": torch.get_rng_state(),
+                "cuda_rng_states": torch.cuda.get_rng_state_all() if device.type == "cuda" else None,
             }
-            torch.save(state, output / "latest.pt")
+            atomic_torch_save(state, output / "latest.pt")
             if score > best_score:
                 best_score = score
-                torch.save(state, output / "best.pt")
+                state["best_score"] = best_score
+                atomic_torch_save(state, output / "best.pt")
             print(f"epoch={epoch + 1} validation={json.dumps(metrics, ensure_ascii=False)} "
                   f"best_validation_score={best_score:.4f}", flush=True)
 

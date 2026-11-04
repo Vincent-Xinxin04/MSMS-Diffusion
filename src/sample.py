@@ -15,6 +15,7 @@ from pathlib import Path
 
 import numpy as np
 import torch
+from tqdm.auto import tqdm
 
 from src.analysis.rdkit_functions import (
     DEFAULT_ATOM_TYPES,
@@ -212,6 +213,8 @@ def sample_molecules(
     cfg,
     conditions=None,
     encoded: dict[str, torch.Tensor] | None = None,
+    show_progress: bool = False,
+    progress_desc: str = "Reverse diffusion",
 ) -> torch.Tensor:
     """反向采样；固定谱图/碎片表征在整条链中只编码一次。"""
     bs, n, _ = X.shape
@@ -220,7 +223,11 @@ def sample_molecules(
         encoded = model.encode_condition(X, S, peak_mask, node_mask, conditions)
     E = sample_from_marginal(model.marginals, n, bs, node_mask, X.device)
 
-    for t_int in range(T, 0, -1):
+    timesteps = tqdm(
+        range(T, 0, -1), desc=progress_desc, unit="step", position=1,
+        leave=False, dynamic_ncols=True, disable=not show_progress,
+    )
+    for t_int in timesteps:
         t = torch.full((bs,), t_int / T, device=X.device)
         out = model.denoise(X, E, node_mask, t, encoded)
         p_clean = out["guided_probs"]
@@ -259,6 +266,7 @@ def main():
         "--max-samples", type=int, default=None,
         help="最多读取多少条输入谱图，便于在固定测试 split 上做小规模评估",
     )
+    parser.add_argument("--no-progress", action="store_true", help="关闭推理进度条")
     parser.add_argument("--set", nargs="*", default=[])
     parser.add_argument("--seed", type=int, default=None, help="覆盖配置随机种子")
     args = parser.parse_args()
@@ -279,6 +287,13 @@ def main():
     )
     if not samples:
         raise ValueError("测试文件中没有分子式属于当前元素词表的有效谱图")
+    if args.output is None:
+        stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+        args.output = os.path.join("outputs", "inference", training_run_name(cfg, stamp), "samples.json")
+    output_dir = os.path.dirname(args.output) or "."
+    os.makedirs(output_dir, exist_ok=True)
+    progress_path = args.output + ".progress.jsonl"
+    Path(progress_path).write_text("", encoding="utf-8")
     budget = int(args.samples_per_input)
     if budget < 1:
         parser.error("--samples-per-input 必须至少为 1")
@@ -301,7 +316,13 @@ def main():
     ranked_groups, references, target_formulas = [], [], []
     with torch.no_grad():
         # 单谱图构造图张量，避免将整个测试集填充到最大的分子尺寸。
-        for input_index, sample in enumerate(samples):
+        for input_index, sample in enumerate(tqdm(
+            samples,
+            desc="Inference spectra",
+            unit="spectrum",
+            dynamic_ncols=True,
+            disable=args.no_progress,
+        )):
             batch, ref_smiles, formulas = collate_inference([sample], atom_types, device)
             batch, ref_smiles, formulas, _ = repeat_inference_batch(
                 batch, ref_smiles, formulas, budget
@@ -313,6 +334,8 @@ def main():
             edges = sample_molecules(
                 model, schedule, transition, x, spec, pm, nm, cfg,
                 conditions=cond, encoded=encoded,
+                show_progress=not args.no_progress,
+                progress_desc=f"Diffusion {input_index + 1}/{len(samples)}",
             )
             final = model.denoise(
                 x, edges, nm, torch.zeros(x.shape[0], device=device), encoded
@@ -344,6 +367,23 @@ def main():
                     seen.add(smi)
                     rows.append((smi, generated_formula, formula_match, float(fit_values[index])))
             rows += [(None, None, False, None)] * (budget - len(rows))
+
+            with open(progress_path, "a", encoding="utf-8") as progress_stream:
+                progress_stream.write(json.dumps({
+                    "input_index": input_index,
+                    "formula": formulas[0],
+                    "reference": ref_smiles[0],
+                    "candidates": [
+                        {
+                            "candidate_index": candidate_index,
+                            "smiles": row[0],
+                            "generated_formula": row[1],
+                            "formula_match": row[2],
+                            "ranking_score": row[3],
+                        }
+                        for candidate_index, row in enumerate(rows)
+                    ],
+                }, ensure_ascii=False) + "\n")
 
             reference, formula = ref_smiles[0], formulas[0]
             references.append(reference)
@@ -398,12 +438,8 @@ def main():
     from src.metrics.molecular_metrics import ranked_metrics
     metrics.update(ranked_metrics(
         ranked_groups, references, target_formulas, inference_seconds,
+        show_progress=not args.no_progress,
     ))
-    if args.output is None:
-        stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-        args.output = os.path.join("outputs", "inference", training_run_name(cfg,stamp), "samples.json")
-    output_dir = os.path.dirname(args.output) or "."
-    os.makedirs(output_dir, exist_ok=True)
     with open(args.output, "w", encoding="utf-8") as f:
         json.dump({
             "experiment": experiment_signature(cfg),
@@ -416,6 +452,7 @@ def main():
 
     print("采样指标:", json.dumps(metrics, ensure_ascii=False))
     print(f"生成 {len(results)} 条结果，已保存至 {args.output}")
+    print(f"逐谱图中间结果已保存至 {progress_path}")
 
 
 if __name__ == "__main__":

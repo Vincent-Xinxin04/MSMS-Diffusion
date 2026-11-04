@@ -37,6 +37,7 @@ train:
   amp: true
   device: "cuda"
   log_every: 100
+  checkpoint_every_steps: 200
   max_steps_per_epoch: null
 
 output:
