@@ -59,3 +59,8 @@
 - Monitoring plan: while bond prior continues progressing, check at roughly 10-minute intervals; when it transitions to the first optimizer/checkpoint stage, check once after ~2-3 minutes to catch startup errors, then use ~10-15-minute intervals for a stable epoch. Inspect sooner only on a terminal error, stalled progress across two checks, unexpected RSS growth, or GPU OOM.
 - Resume entry: connect to HKUST-GZ, cd /hpc2hdd/home/qxiao183/LDX/MSMS-Diffusion, activate LDX_MSMS_Diffusion, inspect outputs/diagnostic_20261105/train_real_labeled_20261105_020839.log and PID file before taking action. Do not relaunch while PID 21970 is alive. launch_pilot.sh is the guarded restart entry if that process has exited; capture the new log path and PID in this record.
 - Do not treat an unfinished prepass as a model result. Record wall time, scanned spectrum count, optimizer steps, checkpoint, validation metrics, and exit code separately.
+
+### Scheduled status check (2026-11-05 02:35:33 server time)
+
+- Revalidated existing PID 21970 is alive (elapsed 26:53, ~100% one CPU core, RSS 1.8 GB). The bond-prior progress line advanced from 124,501 to 132,935 spectra (tqdm elapsed 26:49; reported 167.32 spectra/s for the latest interval).
+- No checkpoint files or optimizer-step output yet; GPU 4 remains idle. Continue the same run and use the planned ~10-minute interval for the next observation.
