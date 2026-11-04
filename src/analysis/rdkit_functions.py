@@ -156,6 +156,12 @@ def graph_to_mol_with_diagnostics(
     bond_counts = {name: 0 for name in bond_names.values()}
     valence_sums = [0.0] * n
     valence_neighbors = [0] * n
+    aromatic_atoms = [False] * n
+    for i in range(n):
+        for j in range(i + 1, n):
+            if int(bond_idx[i][j]) == 4:
+                aromatic_atoms[i] = True
+                aromatic_atoms[j] = True
     atom_symbols = []
     for i in range(n):
         try:
@@ -177,13 +183,15 @@ def graph_to_mol_with_diagnostics(
     asymmetric_pairs = 0
     self_loops = 0
     mol = Chem.RWMol()
-    for symbol in atom_symbols:
+    for atom_index, symbol in enumerate(atom_symbols):
         if symbol == "D":
             atom = Chem.Atom("H")
             atom.SetIsotope(2)
-            mol.AddAtom(atom)
         else:
-            mol.AddAtom(Chem.Atom(symbol))
+            atom = Chem.Atom(symbol)
+        if aromatic_atoms[atom_index] and symbol != "D":
+            atom.SetIsAromatic(True)
+        mol.AddAtom(atom)
     for i in range(n):
         if int(bond_idx[i][i]) != 0:
             self_loops += 1
@@ -234,6 +242,7 @@ def graph_to_mol_with_diagnostics(
             }
             for i in range(n)
         ],
+        "aromatic_atom_count": sum(aromatic_atoms),
         "sampled_edges": edge_rows,
     })
 
