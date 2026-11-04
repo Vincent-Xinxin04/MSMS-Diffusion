@@ -254,7 +254,7 @@ def run_epoch(
                         "DIAG_AUTOGRAD_TOTAL completed; optimizer update intentionally skipped"
                     )
                 loss.backward()
-                torch.nn.utils.clip_grad_norm_(model.parameters(), max_grad_norm)
+                torch.nn.utils.clip_grad_norm_(model.parameters(), max_grad_norm, error_if_nonfinite=True)
                 optimizer.step()
 
         for k, v in losses.items():
