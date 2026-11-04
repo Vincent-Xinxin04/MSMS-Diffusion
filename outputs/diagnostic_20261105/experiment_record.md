@@ -51,3 +51,11 @@
 - Current full labeled pilot PID 21970 has passed the previous formula failure. Latest observed bond-prior scan: 12,655 spectra at 03:14 elapsed, about 116.6 spectra/s reported by tqdm; process remained alive at about 1.3 GB RSS and ~1 CPU core.
 - Source inspection: the prepass iterates spectra, deduplicates by (SMILES, formula), builds each parent RDKit graph, and stores bond-type counts in an in-memory dict. This is CPU-bound startup work; it is not a stalled GPU training step.
 - Do not change/kill this run for optimization. Follow-up candidate after collecting the baseline runtime: persist a fingerprinted bond-prior cache and benchmark it in a separate run; only retain if counts are byte/equality-equivalent and cache invalidates on data/code/schema changes.
+
+### Resumption and monitoring cadence (2026-11-05)
+
+- User preference: keep the remote run active; do not poll the terminal continuously. Bundle each status check into one observation and use longer intervals while a known long preprocessing stage is progressing.
+- Current run PID 21970 was revalidated live after the previous UI interruption. At 2026-11-05 02:32:30 server time, bond-prior prepass reached 124,501 spectra at 23:47 elapsed; process was RUNNING at ~1 CPU core and ~1.8 GB RSS. No checkpoint or optimizer step had appeared yet.
+- Monitoring plan: while bond prior continues progressing, check at roughly 10-minute intervals; when it transitions to the first optimizer/checkpoint stage, check once after ~2-3 minutes to catch startup errors, then use ~10-15-minute intervals for a stable epoch. Inspect sooner only on a terminal error, stalled progress across two checks, unexpected RSS growth, or GPU OOM.
+- Resume entry: connect to HKUST-GZ, cd /hpc2hdd/home/qxiao183/LDX/MSMS-Diffusion, activate LDX_MSMS_Diffusion, inspect outputs/diagnostic_20261105/train_real_labeled_20261105_020839.log and PID file before taking action. Do not relaunch while PID 21970 is alive. launch_pilot.sh is the guarded restart entry if that process has exited; capture the new log path and PID in this record.
+- Do not treat an unfinished prepass as a model result. Record wall time, scanned spectrum count, optimizer steps, checkpoint, validation metrics, and exit code separately.
