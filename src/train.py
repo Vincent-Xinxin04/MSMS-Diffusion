@@ -481,7 +481,7 @@ def main():
     )
 
     if is_main:
-        e_marginals = train_ds.compute_edge_marginals()
+        e_marginals = torch.load(args.resume, map_location="cpu")["model"]["marginals"] if args.resume else train_ds.compute_edge_marginals()
     else:
         e_marginals = torch.zeros(int(cfg.dataset.num_bond_types), dtype=torch.float32)
     if distributed:
