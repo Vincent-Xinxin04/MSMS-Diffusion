@@ -85,3 +85,9 @@
 - Server check 03:23:31: PID 21970 alive, elapsed 1:14:52, ~100% of one CPU core, RSS ~3.01 GB.
 - Bond-prior reached 338,010 spectra. From 03:12:19 (292,420), +45,590 in ~11 minutes; tqdm rate shown as 89.24 spectra/s.
 - No optimizer/checkpoint output; GPU4 still 4 MiB. RSS has grown by ~0.8 GB since the prior checkpoint, so record it and watch for continued growth or scheduler/memory limits. Counter continues advancing; no restart warranted at this point.
+
+### 2026-11-05 03:35 server progress and memory check
+- PID 21970 remained alive at elapsed 1:26:26; ~100% CPU, process RSS ~7.3 GB. Bond-prior log reached 378,394 spectra; it advanced 667 between two close reads, confirming it was still moving. No optimizer/checkpoint output; GPU4 remains idle.
+- Checked /proc/21970/cgroup and cgroup v2 memory limit: memory.max is max (no hard cgroup cap visible). Host reports ~2.6 TiB RAM. Thus the RSS increase warrants monitoring, but there is no evidence of an imminent enforced memory limit or a reason to kill this advancing run.
+- One auxiliary file-size command used a path spelling that does not exist and returned an error; it was read-only and did not affect the run. Do not infer input-file size from that command.
+- Operational lesson: use process RSS plus the actual cgroup limit, not host RAM alone or a single RSS delta, to assess OOM risk. Prefer monotonic progress over a noisy instantaneous tqdm rate when deciding whether to interrupt.
