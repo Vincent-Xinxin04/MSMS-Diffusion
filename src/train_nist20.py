@@ -477,7 +477,15 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--shard-workers", type=int, default=None,
-        help="生成扩散训练注释分片时使用的 CPU 写入进程数；默认自动使用最多 16 个",
+        help="生成扩散训练注释分片时使用的 CPU 写入进程数；默认自动配置",
+    )
+    parser.add_argument(
+        "--reader-workers", type=int, default=None,
+        help="读取扩散训练注释 gzip 时的并行解压线程数；默认自动使用最多 16 个",
+    )
+    parser.add_argument(
+        "--parser-workers", type=int, default=None,
+        help="并行解析扩散训练注释中分子 JSON 记录的 CPU 进程数；默认自动配置",
     )
     parser.add_argument("--annotation-workers", type=int, default=4)
     parser.add_argument(
@@ -528,6 +536,10 @@ def main() -> int:
         raise ValueError("--loader-workers 不能小于 0")
     if args.shard_workers is not None and args.shard_workers < 1:
         raise ValueError("--shard-workers 必须至少为 1")
+    if args.reader_workers is not None and args.reader_workers < 1:
+        raise ValueError("--reader-workers 必须至少为 1")
+    if args.parser_workers is not None and args.parser_workers < 1:
+        raise ValueError("--parser-workers 必须至少为 1")
     import yaml
     from src.utils import load_config
 
@@ -907,6 +919,10 @@ def main() -> int:
     ]
     if args.shard_workers is not None:
         phase2_arguments.extend(["--shard-workers", str(args.shard_workers)])
+    if args.reader_workers is not None:
+        phase2_arguments.extend(["--reader-workers", str(args.reader_workers)])
+    if args.parser_workers is not None:
+        phase2_arguments.extend(["--parser-workers", str(args.parser_workers)])
     if args.smoke:
         phase2_arguments.extend((
             "--max-train-batches", "2",

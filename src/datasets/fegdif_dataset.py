@@ -12,7 +12,7 @@ import json
 import os
 import random
 from collections import OrderedDict
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, as_completed, wait
 from contextlib import ExitStack
 from multiprocessing import get_context
 from pathlib import Path
@@ -25,7 +25,11 @@ from torch.utils.data import IterableDataset
 from tqdm.auto import tqdm
 
 from src.datasets.condition_vocab import collate_formula_features
-from src.datasets.annotation_shard_io import write_annotation_shard_group
+from src.datasets.annotation_shard_io import (
+    iter_grouped_json_entries,
+    parse_annotation_molecule_entry,
+    write_annotation_shard_group,
+)
 from src.datasets.spectra_dataset import select_peaks
 from src.analysis.rdkit_functions import (
     atom_element_type, formula_counts_match, mol_to_graph, molecule_formula,
@@ -140,11 +144,23 @@ def _read_ijson_value(events, first_event):
     raise ValueError("JSON 在对象或数组闭合前意外结束")
 
 
-def _iter_json_spectra(path: Path):
-    """Yield spectra one by one so a large molecule cannot stall the cache progress."""
-    opener = gzip.open if path.name.lower().endswith(".json.gz") else open
+def _iter_json_spectra(path: Path, reader_workers: int = 1):
+    """Stream spectra using parallel gzip decompression when the source is compressed."""
+    compressed = path.name.lower().endswith(".json.gz")
+    if compressed and reader_workers > 1:
+        try:
+            import rapidgzip
+        except ImportError as exc:
+            raise RuntimeError(
+                "并行读取 .json.gz 需要 rapidgzip；请在训练环境运行 "
+                "python -m pip install rapidgzip"
+            ) from exc
+        source_context = rapidgzip.open(path, parallelization=reader_workers)
+    else:
+        opener = gzip.open if compressed else open
+        source_context = opener(path, "rb")
     scalar_events = {"string", "number", "boolean", "null"}
-    with opener(path, "rb") as source:
+    with source_context as source:
         events = iter(ijson.parse(source, use_float=True))
         inchikey = None
         molecule = {}
@@ -174,10 +190,12 @@ def _iter_json_spectra(path: Path):
                 molecule = {}
 
 
-def _iter_expanded_annotation_rows(path: Path, retain_unannotated: bool):
+def _iter_expanded_annotation_rows(
+    path: Path, retain_unannotated: bool, reader_workers: int = 1
+):
     """Yield the same flat records consumed by FEGDiffAnnotationDataset."""
     if path.suffix.lower() == ".json" or path.name.lower().endswith(".json.gz"):
-        for inchikey, molecule, spectrum in _iter_json_spectra(path):
+        for inchikey, molecule, spectrum in _iter_json_spectra(path, reader_workers):
             annotation = spectrum.get("annotation")
             if not isinstance(annotation, dict):
                 annotation = {}
@@ -209,6 +227,67 @@ def _iter_expanded_annotation_rows(path: Path, retain_unannotated: bool):
                 yield row
 
 
+def _iter_parallel_grouped_annotation_rows(
+    path: Path,
+    retain_unannotated: bool,
+    reader_workers: int,
+    parser_workers: int,
+):
+    """Parallel-decompress and parse independent top-level molecule records."""
+    compressed = path.name.lower().endswith(".json.gz")
+    if compressed and reader_workers > 1:
+        try:
+            import rapidgzip
+        except ImportError as exc:
+            raise RuntimeError(
+                "并行读取 .json.gz 需要 rapidgzip；请在训练环境运行 "
+                "python -m pip install rapidgzip"
+            ) from exc
+        source_context = rapidgzip.open(str(path), parallelization=reader_workers)
+    else:
+        opener = gzip.open if compressed else open
+        source_context = opener(path, "rb")
+
+    pool = ProcessPoolExecutor(
+        max_workers=parser_workers,
+        mp_context=get_context("spawn"),
+    )
+    pending = set()
+    max_pending = parser_workers * 2
+    try:
+        with source_context as source:
+            for entry in iter_grouped_json_entries(source):
+                pending.add(pool.submit(
+                    parse_annotation_molecule_entry,
+                    entry,
+                    retain_unannotated,
+                ))
+                if len(pending) >= max_pending:
+                    completed, pending = wait(pending, return_when=FIRST_COMPLETED)
+                    for future in completed:
+                        yield from future.result()
+        while pending:
+            completed, pending = wait(pending, return_when=FIRST_COMPLETED)
+            for future in completed:
+                yield from future.result()
+    except BaseException:
+        for future in pending:
+            future.cancel()
+        raise
+    finally:
+        pool.shutdown(wait=True, cancel_futures=True)
+
+
+def _available_cpu_count() -> int:
+    affinity = getattr(os, "sched_getaffinity", None)
+    if affinity is not None:
+        try:
+            return max(1, len(affinity(0)))
+        except OSError:
+            pass
+    return max(1, os.cpu_count() or 1)
+
+
 def prepare_annotation_rank_shards(
     annotation_path: str | Path,
     num_shards: int,
@@ -217,6 +296,8 @@ def prepare_annotation_rank_shards(
     log: bool = True,
     expected_records: int | None = None,
     writer_workers: int | None = None,
+    reader_workers: int | None = None,
+    parser_workers: int | None = None,
 ) -> tuple[Path, ...]:
     """Stream the source once and write independently readable shards in parallel."""
     num_shards = int(num_shards)
@@ -226,13 +307,25 @@ def prepare_annotation_rank_shards(
         expected_records = int(expected_records)
         if expected_records < 0:
             raise ValueError("训练注释预期记录数不能小于 0")
+    cpu_count = _available_cpu_count()
+    worker_budget = max(1, min(32, cpu_count - 1))
+    if reader_workers is None:
+        reader_workers = min(16, max(1, worker_budget // 2))
+    reader_workers = max(1, int(reader_workers))
+    if parser_workers is None:
+        parser_workers = min(8, max(1, worker_budget // 3))
+    parser_workers = max(1, int(parser_workers))
     if writer_workers is None:
-        writer_workers = min(16, max(1, (os.cpu_count() or 2) - 1), num_shards)
+        writer_workers = min(
+            8,
+            max(1, worker_budget - reader_workers - parser_workers),
+            num_shards,
+        )
     writer_workers = min(num_shards, max(1, int(writer_workers)))
     source = Path(annotation_path).resolve()
     source_stat = source.stat()
     signature = {
-        "schema_version": 2,
+        "schema_version": 4,
         "source_path": str(source),
         "source_size": source_stat.st_size,
         "source_mtime_ns": source_stat.st_mtime_ns,
@@ -310,8 +403,12 @@ def prepare_annotation_rank_shards(
 
     try:
         if log:
+            compressed_source = source.name.lower().endswith(".json.gz")
             print(
-                f"训练注释分片写入进程：{writer_workers}；源文件解析进程：1",
+                f"注释数据准备并行度：gzip解压线程="
+                f"{reader_workers if compressed_source else 0}，"
+                f"JSON对象解析进程={parser_workers}，"
+                f"分片写入进程={writer_workers}",
                 flush=True,
             )
         for process in processes:
@@ -321,7 +418,10 @@ def prepare_annotation_rank_shards(
         shard_record_counts = [0] * num_shards
         total_records = 0
         progress = tqdm(
-            _iter_expanded_annotation_rows(source, retain_unannotated),
+            _iter_parallel_grouped_annotation_rows(
+                source, retain_unannotated, reader_workers, parser_workers
+            ) if source.suffix.lower() == ".json" or source.name.lower().endswith(".json.gz")
+            else _iter_expanded_annotation_rows(source, retain_unannotated),
             desc=description,
             unit="spectrum",
             total=expected_records,

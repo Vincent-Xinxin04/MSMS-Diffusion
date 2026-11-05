@@ -29,6 +29,9 @@ scikit-learn>=1.0.0
 # Incremental parser for large grouped annotation JSON
 ijson>=3.2.3
 
+# Parallel decompression of large gzip annotation files
+rapidgzip>=0.16.1
+
 # 训练配置管理与进度可视化
 omegaconf>=2.3.0
 pyyaml>=6.0
