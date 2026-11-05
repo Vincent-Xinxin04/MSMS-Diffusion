@@ -625,12 +625,6 @@ $$
 python -m src.train_nist20
 ~~~
 
-流程读取已有数据划分，生成训练和验证碎片注释，复用数据目录下的 `references/` 结构参考表（缺少时才生成），训练谱图编码器和结构扩散模型，并执行测试集候选生成与评测。默认数据目录为 `data/Processed data/NIST20_json_split_seed42/`，标注目录为 `data/Processed data/NIST20_json_split_seed42_annotation_chem/`，原始 SDF 路径为 `data/Raw data/NIST20 Data/hr_msms_nist.SDF`，参考表目录为 `data/Processed data/NIST20_json_split_seed42/references/`，训练产物写入 `checkpoints/nist20_seed42/`。这些默认路径均相对于仓库根目录；命令行传入的相对路径也按仓库根目录解析。可使用 `--data-dir`、`--annotation-dir`、`--sdf`、`--reference-dir`、`--config` 和 `--run-dir` 指定路径或配置。
+入口会检查 Python、PyTorch/CUDA 和项目依赖；当前环境不完整时，会按 `environment.yml` 准备 `LDX_MSMS_Diffusion` 环境并在其中重启。数据划分、SDF、碎片标注及参考表路径由代码按仓库根目录定位；已有参考表会直接复用。默认使用服务器 GPU 2、3、4、5，并自动接续最近的 seed 42 训练目录。需要改配置时仍可显式传入 `--gpus`、`--run-dir`、`--data-dir`、`--annotation-dir`、`--sdf`、`--reference-dir` 或 `--config`。
 
-指定 GPU 时可使用：
-
-~~~bash
-python -m src.train_nist20 --gpus 0,1,2,3,4,5,6,7
-~~~
-
-中断后，在相同仓库、数据和参数下重新运行同一入口可从已保存状态续训。更改训练参数时应使用新的 --run-dir，以保留可追溯的配置、检查点和推理进度。
+中断后再次运行同一条命令即可续训。训练入口会阻止同一运行目录被重复启动，并校验续训数据；参考表从旧运行目录迁移到数据目录时，只要其清单仍指向同一 split 和 SDF，就会继续使用原检查点。

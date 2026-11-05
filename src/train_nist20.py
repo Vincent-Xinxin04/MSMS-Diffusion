@@ -7,17 +7,14 @@ stages continue from their durable checkpoints when the same command is rerun.
 from __future__ import annotations
 
 import argparse
+import gzip
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
-
-import yaml
-
-from src.utils import load_config
-
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_RUN_DIR = ROOT / "checkpoints" / "nist20_seed42"
@@ -25,6 +22,74 @@ LEGACY_RUN_DIR = ROOT / "checkpoints" / "pipelines" / "nist20_full_seed42"
 DEFAULT_DATA_DIR = ROOT / "data" / "Processed data" / "NIST20_json_split_seed42"
 DEFAULT_ANNOTATION_DIR = Path(str(DEFAULT_DATA_DIR) + "_annotation_chem")
 DEFAULT_SDF = ROOT / "data" / "Raw data" / "NIST20 Data" / "hr_msms_nist.SDF"
+DEFAULT_GPU_IDS = ("2", "3", "4", "5")
+RUNTIME_READY_FLAG = "--runtime-ready"
+
+
+def _runtime_probe() -> str:
+    return "\n".join((
+        "import sys",
+        "if sys.version_info[:2] != (3, 10): raise SystemExit('Python 3.10 is required')",
+        "import torch, numpy, scipy, yaml, omegaconf, rdkit, ijson, tqdm",
+        "if torch.version.cuda is None: raise SystemExit('CUDA-enabled PyTorch is required')",
+    ))
+
+
+def _probe_runtime(command: list[str]) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [*command, "-c", _runtime_probe()],
+        cwd=ROOT, capture_output=True, text=True,
+    )
+
+
+def _ensure_project_runtime() -> bool:
+    """Use the project Conda environment when the current Python lacks dependencies."""
+    current = _probe_runtime([sys.executable])
+    if current.returncode == 0:
+        return True
+    if RUNTIME_READY_FLAG in sys.argv:
+        details = (current.stderr or current.stdout).strip()
+        raise RuntimeError(f"FEG-Diff 运行环境检查失败：\n{details}")
+
+    conda = os.environ.get("CONDA_EXE") or shutil.which("conda")
+    if not conda:
+        raise RuntimeError(
+            "当前 Python 环境缺少 FEG-Diff 依赖，且找不到 Conda。"
+            "请从项目的 environment.yml 创建 LDX_MSMS_Diffusion 环境后再运行。"
+        )
+    env_name = os.environ.get("FEGDIFF_CONDA_ENV", "LDX_MSMS_Diffusion")
+    env_listing = subprocess.run(
+        [conda, "env", "list", "--json"],
+        cwd=ROOT, capture_output=True, text=True, check=True,
+    )
+    env_paths = json.loads(env_listing.stdout).get("envs", [])
+    env_exists = any(Path(path).name == env_name for path in env_paths)
+    env_probe = _probe_runtime([conda, "run", "-n", env_name, "python"])
+    if not env_exists:
+        print(f"创建项目环境：{env_name}", flush=True)
+        subprocess.run(
+            [conda, "env", "create", "-y", "-f", str(ROOT / "environment.yml"), "-n", env_name],
+            cwd=ROOT, check=True,
+        )
+    elif env_probe.returncode:
+        print(f"补齐项目环境依赖：{env_name}", flush=True)
+        subprocess.run(
+            [conda, "env", "update", "-y", "-n", env_name, "-f", str(ROOT / "environment.yml")],
+            cwd=ROOT, check=True,
+        )
+
+    env_probe = _probe_runtime([conda, "run", "-n", env_name, "python"])
+    if env_probe.returncode:
+        details = (env_probe.stderr or env_probe.stdout).strip()
+        raise RuntimeError(f"项目环境 {env_name} 仍未通过依赖检查：\n{details}")
+    user_args = [arg for arg in sys.argv[1:] if arg != RUNTIME_READY_FLAG]
+    command = [
+        conda, "run", "--no-capture-output", "-n", env_name,
+        "python", "-m", "src.train_nist20", *user_args, RUNTIME_READY_FLAG,
+    ]
+    print(f"依赖检查通过，正在 {env_name} 环境中启动训练。", flush=True)
+    subprocess.run(command, cwd=ROOT, check=True)
+    return False
 
 
 def _project_path(path: Path) -> Path:
@@ -33,6 +98,33 @@ def _project_path(path: Path) -> Path:
     if path.is_absolute():
         return path.resolve()
     return (ROOT / path).resolve()
+
+
+def _default_run_dir() -> Path:
+    """Resume the newest NIST20 run when no run directory is supplied."""
+    checkpoints = ROOT / "checkpoints"
+    candidates: list[tuple[int, Path]] = []
+    if checkpoints.is_dir():
+        for directory in checkpoints.glob("nist20_seed42*"):
+            if not directory.is_dir():
+                continue
+            state_path = directory / "training_state.json"
+            if not state_path.is_file():
+                state_path = directory / "pipeline_state.json"
+            if not state_path.is_file():
+                continue
+            try:
+                state = json.loads(state_path.read_text(encoding="utf-8"))
+                if int(state.get("signature", {}).get("seed", -1)) != 42:
+                    continue
+            except (OSError, ValueError, TypeError):
+                continue
+            candidates.append((state_path.stat().st_mtime_ns, directory))
+    if candidates:
+        return max(candidates, key=lambda item: item[0])[1].resolve()
+    if LEGACY_RUN_DIR.is_dir():
+        return LEGACY_RUN_DIR.resolve()
+    return DEFAULT_RUN_DIR.resolve()
 
 
 def _sha256(path: Path) -> str:
@@ -80,6 +172,31 @@ def _atomic_json(path: Path, payload: dict) -> None:
         temporary.unlink(missing_ok=True)
 
 
+def _acquire_run_lock(run_dir: Path):
+    lock_path = run_dir / ".training.lock"
+    lock_file = lock_path.open("a+", encoding="utf-8")
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            lock_file.seek(0)
+            msvcrt.locking(lock_file.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except (OSError, BlockingIOError) as exc:
+        lock_file.close()
+        raise RuntimeError(
+            f"训练目录已有一个运行中的任务：{run_dir}。无需再次启动。"
+        ) from exc
+    lock_file.seek(0)
+    lock_file.truncate()
+    lock_file.write(f"{os.getpid()}\n")
+    lock_file.flush()
+    return lock_file
+
+
 def _run(command: list[str], env: dict[str, str]) -> None:
     print("\n$ " + " ".join(command), flush=True)
     subprocess.run(command, cwd=ROOT, check=True, env=env)
@@ -112,6 +229,8 @@ def _write_encoder_config(
     batch_size: int | None, grad_accumulation: int | None,
     learning_rate: float | None, weight_decay: float | None,
 ) -> dict:
+    import yaml
+
     with source.open("r", encoding="utf-8-sig") as stream:
         config = yaml.safe_load(stream)
     _apply_overrides(config, overrides, reserved)
@@ -150,6 +269,8 @@ def _write_encoder_config(
 
 
 def _apply_overrides(config: dict, overrides: list[str], reserved: set[str]) -> None:
+    import yaml
+
     for item in overrides:
         if "=" not in item:
             raise ValueError(f"配置覆盖必须是 key=value 格式: {item}")
@@ -210,6 +331,49 @@ def _parse_gpu_ids(value: list[str] | None) -> list[str] | None:
     return gpu_ids
 
 
+def _validate_gpu_ids(gpu_ids: list[str] | None) -> None:
+    if gpu_ids is None:
+        return
+    try:
+        result = subprocess.run(
+            ["nvidia-smi", "--query-gpu=index", "--format=csv,noheader"],
+            capture_output=True, text=True, check=False,
+        )
+    except FileNotFoundError:
+        print("未找到 nvidia-smi；GPU 可用性将由 PyTorch 在启动时检查。", flush=True)
+        return
+    if result.returncode:
+        raise RuntimeError(f"无法读取服务器 GPU 列表：{result.stderr.strip()}")
+    available = {line.strip() for line in result.stdout.splitlines() if line.strip()}
+    missing = [gpu for gpu in gpu_ids if gpu not in available]
+    if missing:
+        raise RuntimeError(
+            f"指定的 GPU 不存在：{', '.join(missing)}；服务器可见 GPU 为："
+            f"{', '.join(sorted(available, key=int))}"
+        )
+
+
+def _validate_reference_manifest(path: Path, data_dir: Path, sdf_path: Path) -> None:
+    try:
+        with gzip.open(path, "rt", encoding="utf-8") as stream:
+            manifest = json.load(stream)
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"结构参考表清单无法读取：{path}") from exc
+    expected_sources = {
+        "source_split_dir": data_dir,
+        "source_sdf": sdf_path,
+    }
+    for key, expected in expected_sources.items():
+        source = manifest.get(key)
+        if not isinstance(source, str) or _project_path(Path(source)) != expected.resolve():
+            raise ValueError(
+                f"结构参考表 {path} 与当前数据不匹配（{key}）。"
+                "请检查 references 目录，避免用错误 split 的答案评测。"
+            )
+    if not all(split in manifest.get("splits", {}) for split in ("train", "validation", "test")):
+        raise ValueError(f"结构参考表清单缺少 train/validation/test：{path}")
+
+
 def _subprocess_environment(gpu_ids: list[str] | None) -> dict[str, str]:
     env = os.environ.copy()
     for name in (
@@ -260,8 +424,8 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--run-dir", type=Path,
-        default=DEFAULT_RUN_DIR,
-        help="训练结果目录；同一路径再次运行时自动接续",
+        default=None,
+        help="训练结果目录；默认自动接续最近的 seed 42 训练目录",
     )
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--encoder-epochs", type=int, default=None)
@@ -276,7 +440,8 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--annotation-workers", type=int, default=4)
     parser.add_argument(
         "--gpus", "--gpu-ids", nargs="+", metavar="ID",
-        help="指定物理 GPU 编号，可写 --gpus 0 2、--gpus 0,2 或 --gpus 0-7",
+        default=None,
+        help="指定物理 GPU 编号；默认使用服务器 GPU 2、3、4、5",
     )
     parser.add_argument("--encoder-batch-size", type=int, default=None,
                         help="编码器每批分子组数，默认读取编码器配置")
@@ -292,12 +457,22 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--train-set", nargs="*", default=[], metavar="KEY=VALUE",
                         help="覆盖第二阶段配置，如 train.lr=0.0005 model.dropout=0.1")
     parser.add_argument("--device", default="cuda")
+    parser.add_argument(RUNTIME_READY_FLAG, action="store_true", help=argparse.SUPPRESS)
     return parser
 
 
 def main() -> int:
     args = _build_parser().parse_args()
-    gpu_ids = _parse_gpu_ids(args.gpus)
+    if not _ensure_project_runtime():
+        return 0
+    import yaml
+    from src.utils import load_config
+
+    requested_gpus = args.gpus
+    if requested_gpus is None and args.device.startswith("cuda"):
+        requested_gpus = list(DEFAULT_GPU_IDS)
+    gpu_ids = _parse_gpu_ids(requested_gpus)
+    _validate_gpu_ids(gpu_ids)
     if gpu_ids is not None and not args.device.startswith("cuda"):
         raise ValueError("指定 --gpus 时 --device 必须使用 cuda")
     device = "cuda" if gpu_ids is not None else args.device
@@ -307,15 +482,12 @@ def main() -> int:
     sdf_path = _project_path(args.sdf)
     config_path = _project_path(args.config)
     encoder_config_path = _project_path(args.encoder_config)
-    run_dir = _project_path(args.run_dir)
+    run_dir = _default_run_dir() if args.run_dir is None else _project_path(args.run_dir)
     reference_dir = (
         data_dir / "references"
         if args.reference_dir is None
         else _project_path(args.reference_dir)
     )
-    if (run_dir == DEFAULT_RUN_DIR.resolve() and not run_dir.exists()
-            and LEGACY_RUN_DIR.is_dir()):
-        run_dir = LEGACY_RUN_DIR.resolve()
 
     for split in ("train", "validation", "test"):
         split_path = data_dir / f"{split}.json"
@@ -348,6 +520,12 @@ def main() -> int:
         raise ValueError("gradient-clip 必须大于 0")
 
     run_dir.mkdir(parents=True, exist_ok=True)
+    run_lock = _acquire_run_lock(run_dir)
+    print(
+        f"训练结果目录：{run_dir}\n"
+        f"使用 GPU：{', '.join(gpu_ids) if gpu_ids else 'CPU'}",
+        flush=True,
+    )
     state_path = run_dir / "training_state.json"
     legacy_state_path = run_dir / "pipeline_state.json"
     if not state_path.exists() and legacy_state_path.is_file():
@@ -455,7 +633,7 @@ def main() -> int:
         atomic_temps = (f".{state_path.name}.", ".pipeline_state.json.", ".encoder_config.yaml.")
         existing = [
             path for path in run_dir.iterdir()
-            if path != state_path and not (
+            if path != state_path and path.name != ".training.lock" and not (
                 path.name.endswith(".tmp")
                 and any(path.name.startswith(prefix) for prefix in atomic_temps)
             )
@@ -514,19 +692,36 @@ def main() -> int:
         )
     else:
         _mark_stage(state_path, state, "references", "complete")
+    _validate_reference_manifest(reference_manifest, data_dir, sdf_path)
 
     data_state = {
         str(path): _file_state(path)
         for path in (
             data_dir / "train.json", data_dir / "validation.json", data_dir / "test.json",
-            train_annotations, validation_annotations, sdf_path, test_references,
+            train_annotations, validation_annotations, sdf_path,
         )
     }
     previous_data_state = state.get("data_state")
     if previous_data_state is not None and previous_data_state != data_state:
-        raise ValueError(
-            "训练或评测输入文件在继续训练期间发生变化；请使用新的 --run-dir。"
-        )
+        previous_reference_entries = {
+            key: value for key, value in previous_data_state.items()
+            if Path(str(value.get("path", key))).name == "test_references.json.gz"
+        }
+        previous_core_state = {
+            key: value for key, value in previous_data_state.items()
+            if Path(str(value.get("path", key))).name != "test_references.json.gz"
+        }
+        if previous_core_state != data_state:
+            raise ValueError(
+                "训练输入文件在继续训练期间发生变化；为避免混用数据，请检查 split、"
+                "标注和 SDF 文件。"
+            )
+        if previous_reference_entries:
+            print(
+                "检测到旧版本把测试参考表存放在训练目录；已验证新参考表对应相同 split 和 SDF，"
+                "继续复用原训练状态。",
+                flush=True,
+            )
     state["data_state"] = data_state
     _atomic_json(state_path, state)
 
