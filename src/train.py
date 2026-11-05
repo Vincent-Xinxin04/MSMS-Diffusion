@@ -533,6 +533,10 @@ def main():
     train_references = _resolve_train_references(args.train_references, train_annotation)
 
     device, rank, world_size, distributed = _init_distributed(str(cfg.general.device))
+    control_group = (
+        dist.new_group(backend="gloo", timeout=datetime.timedelta(hours=12))
+        if distributed else None
+    )
     set_seed(int(cfg.general.seed) + rank)
     if device.type == "cuda":
         torch.set_float32_matmul_precision("high")
@@ -577,7 +581,10 @@ def main():
                     raise
                 payload[0] = {"error": f"{type(exc).__name__}: {exc}"}
         if distributed:
-            dist.broadcast_object_list(payload, src=0)
+            # Rank 0 may spend hours building the first cache. Use a long-timeout
+            # CPU control group so the default 10-minute NCCL timeout does not
+            # terminate the other ranks while they wait for the shard manifest.
+            dist.broadcast_object_list(payload, src=0, group=control_group)
         if payload[0].get("error"):
             raise RuntimeError(f"训练注释分片准备失败: {payload[0]['error']}")
         shard_paths = tuple(Path(shard_path) for shard_path in payload[0]["paths"])
@@ -672,7 +679,7 @@ def main():
         timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S") if is_main else ""
         if distributed:
             payload = [timestamp]
-            dist.broadcast_object_list(payload, src=0)
+            dist.broadcast_object_list(payload, src=0, group=control_group)
             timestamp = payload[0]
         run_dir = os.path.join(
             base_outdir,
