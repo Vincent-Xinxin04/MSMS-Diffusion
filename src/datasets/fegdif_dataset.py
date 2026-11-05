@@ -12,11 +12,10 @@ import json
 import os
 import random
 from collections import OrderedDict
-from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, as_completed, wait
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from contextlib import ExitStack
 from multiprocessing import get_context
 from pathlib import Path
-from queue import Empty, Full
 from typing import Any
 
 import numpy as np
@@ -25,11 +24,6 @@ from torch.utils.data import IterableDataset
 from tqdm.auto import tqdm
 
 from src.datasets.condition_vocab import collate_formula_features
-from src.datasets.annotation_shard_io import (
-    iter_grouped_json_entries,
-    parse_annotation_molecule_entry,
-    write_annotation_shard_group,
-)
 from src.datasets.spectra_dataset import select_peaks
 from src.analysis.rdkit_functions import (
     atom_element_type, formula_counts_match, mol_to_graph, molecule_formula,
@@ -144,23 +138,11 @@ def _read_ijson_value(events, first_event):
     raise ValueError("JSON 在对象或数组闭合前意外结束")
 
 
-def _iter_json_spectra(path: Path, reader_workers: int = 1):
-    """Stream spectra using parallel gzip decompression when the source is compressed."""
-    compressed = path.name.lower().endswith(".json.gz")
-    if compressed and reader_workers > 1:
-        try:
-            import rapidgzip
-        except ImportError as exc:
-            raise RuntimeError(
-                "并行读取 .json.gz 需要 rapidgzip；请在训练环境运行 "
-                "python -m pip install rapidgzip"
-            ) from exc
-        source_context = rapidgzip.open(path, parallelization=reader_workers)
-    else:
-        opener = gzip.open if compressed else open
-        source_context = opener(path, "rb")
+def _iter_json_spectra(path: Path):
+    """Yield spectra one by one so a large molecule cannot stall the cache progress."""
+    opener = gzip.open if path.name.lower().endswith(".json.gz") else open
     scalar_events = {"string", "number", "boolean", "null"}
-    with source_context as source:
+    with opener(path, "rb") as source:
         events = iter(ijson.parse(source, use_float=True))
         inchikey = None
         molecule = {}
@@ -190,12 +172,10 @@ def _iter_json_spectra(path: Path, reader_workers: int = 1):
                 molecule = {}
 
 
-def _iter_expanded_annotation_rows(
-    path: Path, retain_unannotated: bool, reader_workers: int = 1
-):
+def _iter_expanded_annotation_rows(path: Path, retain_unannotated: bool):
     """Yield the same flat records consumed by FEGDiffAnnotationDataset."""
     if path.suffix.lower() == ".json" or path.name.lower().endswith(".json.gz"):
-        for inchikey, molecule, spectrum in _iter_json_spectra(path, reader_workers):
+        for inchikey, molecule, spectrum in _iter_json_spectra(path):
             annotation = spectrum.get("annotation")
             if not isinstance(annotation, dict):
                 annotation = {}
@@ -227,111 +207,26 @@ def _iter_expanded_annotation_rows(
                 yield row
 
 
-def _iter_parallel_grouped_annotation_rows(
-    path: Path,
-    retain_unannotated: bool,
-    reader_workers: int,
-    parser_workers: int,
-):
-    """Parallel-decompress and parse independent top-level molecule records."""
-    compressed = path.name.lower().endswith(".json.gz")
-    if compressed and reader_workers > 1:
-        try:
-            import rapidgzip
-        except ImportError as exc:
-            raise RuntimeError(
-                "并行读取 .json.gz 需要 rapidgzip；请在训练环境运行 "
-                "python -m pip install rapidgzip"
-            ) from exc
-        source_context = rapidgzip.open(str(path), parallelization=reader_workers)
-    else:
-        opener = gzip.open if compressed else open
-        source_context = opener(path, "rb")
-
-    pool = ProcessPoolExecutor(
-        max_workers=parser_workers,
-        mp_context=get_context("spawn"),
-    )
-    pending = set()
-    max_pending = parser_workers * 2
-    try:
-        with source_context as source:
-            for entry in iter_grouped_json_entries(source):
-                pending.add(pool.submit(
-                    parse_annotation_molecule_entry,
-                    entry,
-                    retain_unannotated,
-                ))
-                if len(pending) >= max_pending:
-                    completed, pending = wait(pending, return_when=FIRST_COMPLETED)
-                    for future in completed:
-                        yield from future.result()
-        while pending:
-            completed, pending = wait(pending, return_when=FIRST_COMPLETED)
-            for future in completed:
-                yield from future.result()
-    except BaseException:
-        for future in pending:
-            future.cancel()
-        raise
-    finally:
-        pool.shutdown(wait=True, cancel_futures=True)
-
-
-def _available_cpu_count() -> int:
-    affinity = getattr(os, "sched_getaffinity", None)
-    if affinity is not None:
-        try:
-            return max(1, len(affinity(0)))
-        except OSError:
-            pass
-    return max(1, os.cpu_count() or 1)
-
-
 def prepare_annotation_rank_shards(
     annotation_path: str | Path,
     num_shards: int,
     retain_unannotated: bool,
     description: str,
     log: bool = True,
-    expected_records: int | None = None,
-    writer_workers: int | None = None,
-    reader_workers: int | None = None,
-    parser_workers: int | None = None,
 ) -> tuple[Path, ...]:
-    """Stream the source once and write independently readable shards in parallel."""
+    """Materialize reusable, independently readable annotation shards once."""
     num_shards = int(num_shards)
     if num_shards < 1:
         raise ValueError("训练注释分片数必须至少为 1")
-    if expected_records is not None:
-        expected_records = int(expected_records)
-        if expected_records < 0:
-            raise ValueError("训练注释预期记录数不能小于 0")
-    cpu_count = _available_cpu_count()
-    worker_budget = max(1, min(32, cpu_count - 1))
-    if reader_workers is None:
-        reader_workers = min(16, max(1, worker_budget // 2))
-    reader_workers = max(1, int(reader_workers))
-    if parser_workers is None:
-        parser_workers = min(8, max(1, worker_budget // 3))
-    parser_workers = max(1, int(parser_workers))
-    if writer_workers is None:
-        writer_workers = min(
-            8,
-            max(1, worker_budget - reader_workers - parser_workers),
-            num_shards,
-        )
-    writer_workers = min(num_shards, max(1, int(writer_workers)))
     source = Path(annotation_path).resolve()
     source_stat = source.stat()
     signature = {
-        "schema_version": 4,
+        "schema_version": 1,
         "source_path": str(source),
         "source_size": source_stat.st_size,
         "source_mtime_ns": source_stat.st_mtime_ns,
         "num_shards": int(num_shards),
         "retain_unannotated": bool(retain_unannotated),
-        "expected_records": expected_records,
     }
     encoded_signature = json.dumps(signature, sort_keys=True, separators=(",", ":"))
     digest = hashlib.sha256(encoded_signature.encode("utf-8")).hexdigest()[:16]
@@ -345,17 +240,11 @@ def prepare_annotation_rank_shards(
         outputs = manifest.get("outputs", []) if isinstance(manifest, dict) else []
         valid = isinstance(manifest, dict) and manifest.get("signature") == signature
         valid = valid and isinstance(outputs, list) and len(outputs) == num_shards
-        valid = valid and isinstance(manifest.get("record_count"), int)
         for path, record in zip(shard_paths, outputs):
             if not isinstance(record, dict):
                 valid = False
                 break
             valid = valid and path.is_file() and path.stat().st_size == record.get("size")
-            valid = valid and isinstance(record.get("records"), int)
-        if valid:
-            valid = sum(record["records"] for record in outputs) == manifest["record_count"]
-            if expected_records is not None:
-                valid = valid and manifest["record_count"] == expected_records
         if valid:
             if log:
                 print(f"复用训练注释分片缓存: {cache_dir}", flush=True)
@@ -366,133 +255,38 @@ def prepare_annotation_rank_shards(
     cache_dir.mkdir(parents=True, exist_ok=True)
     manifest_path.unlink(missing_ok=True)
     temporary_paths = tuple(
-        cache_dir / f".part-{index:05d}.{os.getpid()}.tmp.gz"
+        cache_dir / f".part-{index:05d}.{os.getpid()}.tmp"
         for index in range(num_shards)
     )
-    context = get_context("spawn")
-    result_queue = context.Queue()
-    input_queues = [context.Queue(maxsize=2) for _ in range(writer_workers)]
-    shard_groups = [
-        [(index, temporary_paths[index]) for index in range(num_shards)
-         if index % writer_workers == worker_id]
-        for worker_id in range(writer_workers)
-    ]
-    processes = [
-        context.Process(
-            target=write_annotation_shard_group,
-            args=(input_queues[worker_id], result_queue, shard_groups[worker_id]),
-            name=f"annotation-shard-writer-{worker_id}",
-        )
-        for worker_id in range(writer_workers)
-    ]
-    process_started = []
-    completed_successfully = False
-
-    def send(queue, item) -> None:
-        while True:
-            try:
-                queue.put(item, timeout=1)
-                return
-            except Full:
-                stopped = [process for process in process_started if process.exitcode is not None]
-                if stopped:
-                    details = ", ".join(
-                        f"{process.name} (exit={process.exitcode})" for process in stopped
-                    )
-                    raise RuntimeError(f"注释分片写入进程提前退出: {details}")
-
     try:
-        if log:
-            compressed_source = source.name.lower().endswith(".json.gz")
-            print(
-                f"注释数据准备并行度：gzip解压线程="
-                f"{reader_workers if compressed_source else 0}，"
-                f"JSON对象解析进程={parser_workers}，"
-                f"分片写入进程={writer_workers}",
-                flush=True,
-            )
-        for process in processes:
-            process.start()
-            process_started.append(process)
-
-        shard_record_counts = [0] * num_shards
-        total_records = 0
-        progress = tqdm(
-            _iter_parallel_grouped_annotation_rows(
-                source, retain_unannotated, reader_workers, parser_workers
-            ) if source.suffix.lower() == ".json" or source.name.lower().endswith(".json.gz")
-            else _iter_expanded_annotation_rows(source, retain_unannotated),
-            desc=description,
-            unit="spectrum",
-            total=expected_records,
-            dynamic_ncols=True,
-            disable=not log,
-        )
-        try:
-            for row in progress:
-                shard_index = total_records % num_shards
-                worker_id = shard_index % writer_workers
-                send(input_queues[worker_id], (shard_index, row))
-                shard_record_counts[shard_index] += 1
-                total_records += 1
-        finally:
-            progress.close()
-
-        if expected_records is not None and total_records != expected_records:
-            raise ValueError(
-                f"训练注释分片记录数与数据清单不一致: parsed={total_records}, "
-                f"manifest={expected_records}; 请检查源注释 JSON 和 manifest 是否匹配"
-            )
-        for input_queue in input_queues:
-            send(input_queue, None)
-        writer_results = []
-        while len(writer_results) < len(process_started):
-            try:
-                writer_results.append(result_queue.get(timeout=0.5))
-            except Empty:
-                if all(process.exitcode is not None for process in process_started):
-                    break
-        for process in process_started:
-            process.join()
-        failed = [process for process in process_started if process.exitcode != 0]
-        if failed:
-            details = ", ".join(f"{process.name} (exit={process.exitcode})" for process in failed)
-            raise RuntimeError(f"注释分片写入进程失败: {details}")
-        writer_errors = [result["error"] for result in writer_results if "error" in result]
-        if writer_errors:
-            raise RuntimeError("注释分片写入进程报告错误:\n" + "\n".join(writer_errors))
-        written_counts = [0] * num_shards
-        for result in writer_results:
-            for index, count in result.get("counts", {}).items():
-                written_counts[int(index)] = int(count)
-        if written_counts != shard_record_counts:
-            raise RuntimeError(
-                "注释分片写入记录数校验失败: "
-                f"queued={shard_record_counts}, written={written_counts}"
-            )
+        with ExitStack() as stack:
+            streams = [
+                stack.enter_context(gzip.open(path, "wt", encoding="utf-8", compresslevel=1))
+                for path in temporary_paths
+            ]
+            for index, row in enumerate(tqdm(
+                _iter_expanded_annotation_rows(source, retain_unannotated),
+                desc=description,
+                unit="spectrum",
+                dynamic_ncols=True,
+                disable=not log,
+            )):
+                stream = streams[index % num_shards]
+                stream.write(json.dumps(row, ensure_ascii=False, separators=(",", ":")))
+                stream.write("\n")
 
         output_records = []
-        for temporary, path, record_count in zip(
-            temporary_paths, shard_paths, written_counts
-        ):
+        for temporary, path in zip(temporary_paths, shard_paths):
             with temporary.open("rb+") as stream:
                 os.fsync(stream.fileno())
             os.replace(temporary, path)
-            output_records.append({
-                "name": path.name,
-                "size": path.stat().st_size,
-                "records": record_count,
-            })
+            output_records.append({"name": path.name, "size": path.stat().st_size})
 
         manifest_temp = cache_dir / f".manifest.{os.getpid()}.tmp"
         try:
             with manifest_temp.open("w", encoding="utf-8") as stream:
                 json.dump(
-                    {
-                        "signature": signature,
-                        "record_count": total_records,
-                        "outputs": output_records,
-                    },
+                    {"signature": signature, "outputs": output_records},
                     stream,
                     ensure_ascii=False,
                     sort_keys=True,
@@ -502,26 +296,10 @@ def prepare_annotation_rank_shards(
             os.replace(manifest_temp, manifest_path)
         finally:
             manifest_temp.unlink(missing_ok=True)
-        completed_successfully = True
         if log:
-            print(
-                f"已生成训练注释分片缓存: {cache_dir} "
-                f"(records={total_records}, writer_processes={writer_workers})",
-                flush=True,
-            )
+            print(f"已生成训练注释分片缓存: {cache_dir}", flush=True)
         return shard_paths
     finally:
-        for process in process_started:
-            if process.is_alive():
-                process.terminate()
-            process.join()
-        for input_queue in input_queues:
-            if not completed_successfully:
-                input_queue.cancel_join_thread()
-            input_queue.close()
-            if completed_successfully:
-                input_queue.join_thread()
-        result_queue.close()
         for path in temporary_paths:
             path.unlink(missing_ok=True)
 
