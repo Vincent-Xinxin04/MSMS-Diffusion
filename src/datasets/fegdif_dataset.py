@@ -25,7 +25,8 @@ from tqdm.auto import tqdm
 from src.datasets.condition_vocab import collate_formula_features
 from src.datasets.spectra_dataset import select_peaks
 from src.analysis.rdkit_functions import (
-    atom_element_type, mol_to_graph, molecule_formula, parse_formula_counts, smiles_to_mol,
+    atom_element_type, formula_counts_match, mol_to_graph, molecule_formula,
+    parse_formula_counts, smiles_to_mol,
 )
 
 
@@ -46,11 +47,10 @@ def _count_molecule_edges(item: tuple[str, str, int]) -> tuple[np.ndarray, int]:
     if mol is None:
         return np.zeros(_EDGE_MARGINAL_WORKER_NUM_BOND_TYPES, dtype=np.int64), 0
     if formula:
-        expected_counts = parse_formula_counts(formula)
-        if expected_counts is None:
+        if parse_formula_counts(formula) is None:
             raise ValueError(f"母体分子式无法解析: smiles={smiles!r}, formula={formula!r}")
         observed_formula = molecule_formula(mol)
-        if parse_formula_counts(observed_formula) != expected_counts:
+        if not formula_counts_match(formula, observed_formula):
             raise ValueError(
                 f"母体 SMILES/分子式不一致: smiles={smiles!r}, "
                 f"record_formula={formula!r}, smiles_formula={observed_formula!r}"
@@ -286,7 +286,7 @@ class FEGDiffAnnotationDataset(IterableDataset):
         if cached is not None:
             self._graph_cache.move_to_end(smiles)
             X, A, observed_formula = cached
-            if parse_formula_counts(observed_formula) != expected_counts:
+            if not formula_counts_match(formula, observed_formula):
                 raise ValueError(
                     f"母体 SMILES/分子式不一致: smiles={smiles!r}, "
                     f"record_formula={formula!r}, smiles_formula={observed_formula!r}"
@@ -296,7 +296,7 @@ class FEGDiffAnnotationDataset(IterableDataset):
         if mol is None:
             return None
         observed_formula = molecule_formula(mol)
-        if parse_formula_counts(observed_formula) != expected_counts:
+        if not formula_counts_match(formula, observed_formula):
             raise ValueError(
                 f"母体 SMILES/分子式不一致: smiles={smiles!r}, "
                 f"record_formula={formula!r}, smiles_formula={observed_formula!r}"

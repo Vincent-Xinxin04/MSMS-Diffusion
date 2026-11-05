@@ -11,7 +11,7 @@ from rdkit import Chem
 from tqdm.auto import tqdm
 
 from src.metrics.abstract_metrics import AbstractMetric
-from src.analysis.rdkit_functions import molecule_formula, parse_formula_counts
+from src.analysis.rdkit_functions import formula_counts_match, molecule_formula
 
 
 def _canonical_valid_smiles(smiles: Optional[str]) -> Optional[str]:
@@ -124,9 +124,8 @@ def ranked_metrics(candidate_groups, references, formulas, inference_seconds=Non
         truth = Chem.MolFromSmiles(ref) if ref else None
         mols = [Chem.MolFromSmiles(s) if s else None for s in group[:10]]
         mols += [None] * (10 - len(mols))
-        target_counts = parse_formula_counts(formula)
         formula_ok.append(sum(
-            m is not None and parse_formula_counts(molecule_formula(m)) == target_counts
+            m is not None and formula_counts_match(formula, molecule_formula(m))
             for m in mols
         ) / 10)
         if truth is None:

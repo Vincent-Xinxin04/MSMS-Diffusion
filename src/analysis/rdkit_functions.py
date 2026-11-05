@@ -420,6 +420,23 @@ def parse_formula_counts(formula: str) -> dict[str, int] | None:
     return counts
 
 
+def formula_counts_match(first: str, second: str) -> bool:
+    """Compare elemental formulas while treating D as an isotope of H."""
+    first_counts = parse_formula_counts(first)
+    second_counts = parse_formula_counts(second)
+    if first_counts is None or second_counts is None:
+        return False
+
+    def combine_hydrogen_isotopes(counts: dict[str, int]) -> dict[str, int]:
+        combined = dict(counts)
+        hydrogen_total = combined.pop("H", 0) + combined.pop("D", 0)
+        if hydrogen_total:
+            combined["H"] = hydrogen_total
+        return combined
+
+    return combine_hydrogen_isotopes(first_counts) == combine_hydrogen_isotopes(second_counts)
+
+
 def molecule_formula(mol: Chem.Mol) -> str:
     """返回含隐式氢的分子式；氘单列，其他同位素按元素合并。"""
     if not any(atom.GetIsotope() for atom in mol.GetAtoms()):
@@ -435,9 +452,7 @@ def matches_formula(mol: Chem.Mol | None, formula: str) -> bool:
     """Check all element counts, including the implicit hydrogens in a graph."""
     if mol is None:
         return False
-    target = parse_formula_counts(formula)
-    generated = parse_formula_counts(molecule_formula(mol))
-    return target is not None and target == generated
+    return formula_counts_match(formula, molecule_formula(mol))
 
 
 def mol_to_formula(mol: Chem.Mol) -> str:
