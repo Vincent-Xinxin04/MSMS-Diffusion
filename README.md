@@ -211,3 +211,11 @@ python -m src.run_pipeline
 入口读取已有的固定 `train.json`、`validation.json`、`test.json` 划分，依次生成训练/验证碎片注释与三份结构参考表、训练全局谱图编码器、训练结构扩散模型，并在测试集上生成候选和指标。默认数据位置为 `data/Processed data/NIST20_json_split_seed42/`，SDF 位置为 `data/Raw data/NIST20 Data/hr_msms_nist.SDF`。可通过 `--data-dir`、`--sdf`、`--config` 和 `--run-dir` 覆盖路径或配置。
 
 中断后在相同仓库、数据和参数下重新运行同一条命令即可续训。注释阶段保留批次缓存；两个训练阶段每 25 个优化步骤写入可恢复检查点；测试推理每完成一条谱图就同步保存进度。默认中间结果与最终指标保存在 `checkpoints/pipelines/nist20_full_seed42/`。不要删除该目录中的检查点、`pipeline_state.json` 或推理进度文件；更改数据或实验参数时，请使用新的 `--run-dir`。
+
+GPU 和超参数可在同一入口指定。例如使用物理 GPU 0、2，设置扩散模型每卡 batch size 为 8、编码器 batch 为 32、两阶段 epoch 数、学习率及梯度累积：
+
+```bash
+python -m src.run_pipeline --gpus 0,2 --batch-size 8 --encoder-batch-size 32 --epochs 100 --encoder-epochs 8 --learning-rate 0.0005 --encoder-grad-accumulation 4
+```
+
+`--gpus` 指定物理卡编号；多卡时编码器启用数据并行，扩散模型启用分布式训练。`--batch-size` 是扩散模型的每卡批大小。还可用 `--weight-decay`、`--gradient-clip`、`--encoder-learning-rate`、`--encoder-weight-decay` 调整常用参数；其他配置项通过 `--train-set KEY=VALUE ...` 和 `--encoder-set KEY=VALUE ...` 覆盖，例如 `--train-set model.dropout=0.1 train.grad_clip=0.8`。

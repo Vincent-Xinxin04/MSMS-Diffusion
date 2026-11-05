@@ -16,6 +16,8 @@ from pathlib import Path
 
 import yaml
 
+from src.utils import load_config
+
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_DATA_DIR = ROOT / "data" / "Processed data" / "NIST20_json_split_seed42"
@@ -84,9 +86,9 @@ def _atomic_json(path: Path, payload: dict) -> None:
         temporary.unlink(missing_ok=True)
 
 
-def _run(command: list[str]) -> None:
+def _run(command: list[str], env: dict[str, str]) -> None:
     print("\n$ " + " ".join(command), flush=True)
-    subprocess.run(command, cwd=ROOT, check=True)
+    subprocess.run(command, cwd=ROOT, check=True, env=env)
 
 
 def _mark_stage(state_path: Path, state: dict, name: str, status: str) -> None:
@@ -96,13 +98,13 @@ def _mark_stage(state_path: Path, state: dict, name: str, status: str) -> None:
 
 def _ensure_stage(
     state_path: Path, state: dict, name: str, command: list[str],
-    outputs: tuple[Path, ...] = (),
+    env: dict[str, str], outputs: tuple[Path, ...] = (),
 ) -> None:
     if (state.get("stages", {}).get(name) == "complete"
             and all(path.is_file() for path in outputs)):
         return
     _mark_stage(state_path, state, name, "running")
-    _run(command)
+    _run(command, env)
     missing = [path for path in outputs if not path.is_file()]
     if missing:
         raise FileNotFoundError(f"阶段 {name} 结束但缺少输出文件: {missing[0]}")
@@ -111,27 +113,106 @@ def _ensure_stage(
 
 def _write_encoder_config(
     source: Path, destination: Path, data_dir: Path, output_dir: Path,
-    seed: int, epochs: int, device: str,
-) -> None:
+    seed: int, epochs: int, device: str, checkpoint_every_steps: int,
+    overrides: list[str], reserved: set[str],
+    batch_size: int | None, grad_accumulation: int | None,
+    learning_rate: float | None, weight_decay: float | None,
+) -> dict:
     with source.open("r", encoding="utf-8-sig") as stream:
         config = yaml.safe_load(stream)
+    _apply_overrides(config, overrides, reserved)
     config["data"]["train_file"] = str((data_dir / "train.json").resolve())
     config["data"]["validation_file"] = str((data_dir / "validation.json").resolve())
     config["train"]["seed"] = seed
     config["train"]["epochs"] = epochs
     config["train"]["device"] = device
+    config["train"]["checkpoint_every_steps"] = checkpoint_every_steps
+    if batch_size is not None:
+        config["train"]["molecules_per_batch"] = batch_size
+    if grad_accumulation is not None:
+        config["train"]["grad_accumulation"] = grad_accumulation
+    if learning_rate is not None:
+        config["train"]["lr"] = learning_rate
+    if weight_decay is not None:
+        config["train"]["weight_decay"] = weight_decay
     config["output"]["directory"] = str(output_dir.resolve())
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    temporary = destination.with_name(f".{destination.name}.{os.getpid()}.tmp")
-    try:
-        with temporary.open("w", encoding="utf-8", newline="\n") as stream:
-            yaml.safe_dump(config, stream, allow_unicode=True, sort_keys=False)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temporary, destination)
-        _fsync_directory(destination.parent)
-    finally:
-        temporary.unlink(missing_ok=True)
+    if destination.is_file():
+        existing_config = yaml.safe_load(destination.read_text(encoding="utf-8"))
+        if existing_config != config:
+            raise ValueError("流水线编码器配置与本次运行的参数不一致")
+    else:
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        temporary = destination.with_name(f".{destination.name}.{os.getpid()}.tmp")
+        try:
+            with temporary.open("w", encoding="utf-8", newline="\n") as stream:
+                yaml.safe_dump(config, stream, allow_unicode=True, sort_keys=False)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, destination)
+            _fsync_directory(destination.parent)
+        finally:
+            temporary.unlink(missing_ok=True)
+    return config
+
+
+def _apply_overrides(config: dict, overrides: list[str], reserved: set[str]) -> None:
+    for item in overrides:
+        if "=" not in item:
+            raise ValueError(f"配置覆盖必须是 key=value 格式: {item}")
+        key, raw_value = item.split("=", 1)
+        key = key.strip()
+        if key in reserved:
+            raise ValueError(f"{key} 由统一入口参数管理，请使用对应的 -- 参数")
+        parts = key.split(".")
+        target = config
+        for part in parts[:-1]:
+            if part not in target or not isinstance(target[part], dict):
+                raise ValueError(f"配置中没有这个字段: {key}")
+            target = target[part]
+        if parts[-1] not in target:
+            raise ValueError(f"配置中没有这个字段: {key}")
+        target[parts[-1]] = yaml.safe_load(raw_value)
+
+
+def _validate_override_fields(config, overrides: list[str], reserved: set[str]) -> None:
+    for item in overrides:
+        if "=" not in item:
+            raise ValueError(f"配置覆盖必须是 key=value 格式: {item}")
+        key = item.split("=", 1)[0].strip()
+        if key in reserved:
+            raise ValueError(f"{key} 由统一入口参数管理，请使用对应的 -- 参数")
+        target = config
+        for part in key.split("."):
+            if part not in target:
+                raise ValueError(f"配置中没有这个字段: {key}")
+            target = target[part]
+
+
+def _parse_gpu_ids(value: str | None) -> list[str] | None:
+    if value is None:
+        return None
+    gpu_ids = [item.strip() for item in value.split(",") if item.strip()]
+    if not gpu_ids or any(not item.isdecimal() for item in gpu_ids):
+        raise ValueError("--gpus 使用逗号分隔的物理 GPU 编号，例如 --gpus 0,2")
+    gpu_ids = [str(int(item)) for item in gpu_ids]
+    if len(set(gpu_ids)) != len(gpu_ids):
+        raise ValueError("--gpus 中不能重复指定同一张卡")
+    return gpu_ids
+
+
+def _subprocess_environment(gpu_ids: list[str] | None) -> dict[str, str]:
+    env = os.environ.copy()
+    for name in (
+        "RANK", "WORLD_SIZE", "LOCAL_RANK", "LOCAL_WORLD_SIZE",
+        "MASTER_ADDR", "MASTER_PORT", "GROUP_RANK", "ROLE_RANK",
+    ):
+        env.pop(name, None)
+    for name in tuple(env):
+        if name.startswith("TORCHELASTIC_"):
+            env.pop(name, None)
+    if gpu_ids is not None:
+        env["CUDA_VISIBLE_DEVICES"] = ",".join(gpu_ids)
+    return env
 
 
 def _latest_or_best(directory: Path) -> Path | None:
@@ -170,12 +251,31 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--samples-per-input", type=int, default=10)
     parser.add_argument("--checkpoint-every-steps", type=int, default=25)
     parser.add_argument("--annotation-workers", type=int, default=4)
+    parser.add_argument("--gpus", help="指定物理 GPU 编号，如 0 或 0,2；多卡自动分发训练")
+    parser.add_argument("--encoder-batch-size", type=int, default=None,
+                        help="编码器每批分子组数，默认读取编码器配置")
+    parser.add_argument("--encoder-grad-accumulation", type=int, default=None)
+    parser.add_argument("--learning-rate", type=float, default=None,
+                        help="第二阶段学习率，默认读取 configs/train/train_default.yaml")
+    parser.add_argument("--weight-decay", type=float, default=None)
+    parser.add_argument("--gradient-clip", type=float, default=None)
+    parser.add_argument("--encoder-learning-rate", type=float, default=None)
+    parser.add_argument("--encoder-weight-decay", type=float, default=None)
+    parser.add_argument("--encoder-set", nargs="*", default=[], metavar="KEY=VALUE",
+                        help="覆盖编码器配置，如 train.grad_accumulation=4 data.max_peaks=48")
+    parser.add_argument("--train-set", nargs="*", default=[], metavar="KEY=VALUE",
+                        help="覆盖第二阶段配置，如 train.lr=0.0005 model.dropout=0.1")
     parser.add_argument("--device", default="cuda")
     return parser
 
 
 def main() -> int:
     args = _build_parser().parse_args()
+    gpu_ids = _parse_gpu_ids(args.gpus)
+    if gpu_ids is not None and not args.device.startswith("cuda"):
+        raise ValueError("指定 --gpus 时 --device 必须使用 cuda")
+    device = "cuda" if gpu_ids is not None else args.device
+    environment = _subprocess_environment(gpu_ids)
     data_dir = args.data_dir.resolve()
     annotation_dir = args.annotation_dir.resolve()
     sdf_path = args.sdf.resolve()
@@ -200,12 +300,27 @@ def main() -> int:
         raise ValueError("samples-per-input 与 checkpoint-every-steps 必须大于 0")
     if args.annotation_workers < 1:
         raise ValueError("annotation-workers 必须大于 0")
+    if args.encoder_batch_size is not None and args.encoder_batch_size < 1:
+        raise ValueError("encoder-batch-size 必须大于 0")
+    if args.encoder_grad_accumulation is not None and args.encoder_grad_accumulation < 1:
+        raise ValueError("encoder-grad-accumulation 必须大于 0")
+    if any(value is not None and value <= 0 for value in (
+        args.learning_rate, args.encoder_learning_rate,
+    )):
+        raise ValueError("learning-rate 必须大于 0")
+    if any(value is not None and value < 0 for value in (
+        args.weight_decay, args.encoder_weight_decay,
+    )):
+        raise ValueError("weight-decay 不能小于 0")
+    if args.gradient_clip is not None and args.gradient_clip <= 0:
+        raise ValueError("gradient-clip 必须大于 0")
 
     run_dir.mkdir(parents=True, exist_ok=True)
     state_path = run_dir / "pipeline_state.json"
     encoder_config_out = run_dir / "encoder_config.yaml"
     encoder_dir = run_dir / "encoder"
     phase2_dir = run_dir / "phase2"
+    phase2_config_out = phase2_dir / "run_config.yaml"
     reference_dir = run_dir / "references"
     inference_path = run_dir / "inference" / "test.json"
 
@@ -214,6 +329,19 @@ def main() -> int:
     encoder_epochs = int(args.encoder_epochs or encoder_config["train"]["epochs"])
     if encoder_epochs < 1:
         raise ValueError("encoder-epochs 必须大于 0")
+    encoder_reserved = {
+        "data.train_file", "data.validation_file", "output.directory",
+        "train.seed", "train.epochs", "train.device", "train.checkpoint_every_steps",
+    }
+    phase2_reserved = {
+        "dataset.train_annotations", "dataset.val_annotations",
+        "general.seed", "general.device", "model.timesteps",
+        "model.global_spectrum_encoder_checkpoint", "train.num_epochs",
+        "train.batch_size", "train.checkpoint_every_steps",
+    }
+    _apply_overrides(encoder_config, args.encoder_set, encoder_reserved)
+    phase2_config = load_config(str(config_path.parent), config_path.name)
+    _validate_override_fields(phase2_config, args.train_set, phase2_reserved)
     run_signature = {
         "schema_version": 1,
         "code_sha256": _code_sha256(),
@@ -230,7 +358,17 @@ def main() -> int:
         "samples_per_input": args.samples_per_input,
         "checkpoint_every_steps": args.checkpoint_every_steps,
         "annotation_workers": args.annotation_workers,
-        "device": args.device,
+        "device": device,
+        "gpus": gpu_ids,
+        "encoder_batch_size": args.encoder_batch_size,
+        "encoder_grad_accumulation": args.encoder_grad_accumulation,
+        "encoder_learning_rate": args.encoder_learning_rate,
+        "encoder_weight_decay": args.encoder_weight_decay,
+        "learning_rate": args.learning_rate,
+        "weight_decay": args.weight_decay,
+        "gradient_clip": args.gradient_clip,
+        "encoder_set": args.encoder_set,
+        "train_set": args.train_set,
     }
     if state_path.exists():
         with state_path.open("r", encoding="utf-8") as stream:
@@ -274,7 +412,7 @@ def main() -> int:
         ]
         _ensure_stage(
             state_path, state, "annotations", annotation_command,
-            (train_annotations, validation_annotations),
+            environment, (train_annotations, validation_annotations),
         )
     else:
         _mark_stage(state_path, state, "annotations", "complete")
@@ -299,7 +437,7 @@ def main() -> int:
             reference_command.append("--overwrite")
         _ensure_stage(
             state_path, state, "references", reference_command,
-            (*reference_files, reference_manifest),
+            environment, (*reference_files, reference_manifest),
         )
     else:
         _mark_stage(state_path, state, "references", "complete")
@@ -319,20 +457,13 @@ def main() -> int:
     state["data_state"] = data_state
     _atomic_json(state_path, state)
 
-    if not encoder_config_out.is_file():
-        _write_encoder_config(
-            encoder_config_path, encoder_config_out, data_dir, encoder_dir,
-            args.seed, encoder_epochs, args.device,
-        )
-    else:
-        expected_config = yaml.safe_load(encoder_config_out.read_text(encoding="utf-8"))
-        if (expected_config["data"]["train_file"] != str((data_dir / "train.json").resolve())
-                or expected_config["data"]["validation_file"] != str((data_dir / "validation.json").resolve())
-                or int(expected_config["train"]["seed"]) != args.seed
-                or int(expected_config["train"]["epochs"]) != encoder_epochs
-                or str(expected_config["train"]["device"]) != args.device
-                or str(Path(expected_config["output"]["directory"]).resolve()) != str(encoder_dir.resolve())):
-            raise ValueError("流水线编码器配置与本次运行不一致")
+    encoder_config = _write_encoder_config(
+        encoder_config_path, encoder_config_out, data_dir, encoder_dir,
+        args.seed, encoder_epochs, device, args.checkpoint_every_steps,
+        args.encoder_set, encoder_reserved, args.encoder_batch_size,
+        args.encoder_grad_accumulation, args.encoder_learning_rate,
+        args.encoder_weight_decay,
+    )
 
     encoder_checkpoint = encoder_dir / "best.pt"
     if state.get("stages", {}).get("encoder") != "complete" or not encoder_checkpoint.is_file():
@@ -340,20 +471,22 @@ def main() -> int:
             python, "-m", "src.train_global_spectrum_encoder",
             "--config", str(encoder_config_out),
             "--output-dir", str(encoder_dir),
-            "--device", args.device,
+            "--device", device,
             "--checkpoint-every-steps", str(args.checkpoint_every_steps),
         ]
+        if gpu_ids is not None and len(gpu_ids) > 1:
+            encoder_command.append("--data-parallel")
         resume_checkpoint = _latest_or_best(encoder_dir)
         if resume_checkpoint is not None:
             encoder_command.extend(["--resume", str(resume_checkpoint)])
         _ensure_stage(
-            state_path, state, "encoder", encoder_command, (encoder_checkpoint,)
+            state_path, state, "encoder", encoder_command,
+            environment, (encoder_checkpoint,),
         )
     if not encoder_checkpoint.is_file():
         raise FileNotFoundError(f"编码器训练结束但没有 best checkpoint: {encoder_checkpoint}")
 
-    phase2_command = [
-        python, "-m", "src.train",
+    phase2_arguments = [
         "--config", str(config_path),
         "--train-annotations", str(train_annotations),
         "--val-annotations", str(validation_annotations),
@@ -363,15 +496,37 @@ def main() -> int:
         "--batch-size", str(args.batch_size),
         "--checkpoint-every-steps", str(args.checkpoint_every_steps),
         "--run-dir", str(phase2_dir),
-        "--set", f"model.timesteps={args.timesteps}",
-        f"general.device={args.device}",
     ]
+    phase2_overrides = list(args.train_set)
+    phase2_overrides.extend((
+        f"model.timesteps={args.timesteps}",
+        f"general.device={device}",
+    ))
+    if args.learning_rate is not None:
+        phase2_overrides.append(f"train.lr={args.learning_rate}")
+    if args.weight_decay is not None:
+        phase2_overrides.append(f"train.weight_decay={args.weight_decay}")
+    if args.gradient_clip is not None:
+        phase2_overrides.append(f"train.grad_clip={args.gradient_clip}")
+    phase2_arguments.extend(["--set", *phase2_overrides])
+    if gpu_ids is not None and len(gpu_ids) > 1:
+        phase2_command = [
+            python, "-m", "torch.distributed.run", "--standalone", "--nnodes=1",
+            f"--nproc_per_node={len(gpu_ids)}", "-m", "src.train",
+            *phase2_arguments,
+        ]
+    else:
+        phase2_command = [python, "-m", "src.train", *phase2_arguments]
     phase2_checkpoint = phase2_dir / "best.pt"
-    if state.get("stages", {}).get("phase2") != "complete" or not phase2_checkpoint.is_file():
+    if (state.get("stages", {}).get("phase2") != "complete"
+            or not phase2_checkpoint.is_file() or not phase2_config_out.is_file()):
         resume_checkpoint = _latest_or_best(phase2_dir)
         if resume_checkpoint is not None:
             phase2_command.extend(["--resume", str(resume_checkpoint)])
-        _ensure_stage(state_path, state, "phase2", phase2_command, (phase2_checkpoint,))
+        _ensure_stage(
+            state_path, state, "phase2", phase2_command,
+            environment, (phase2_checkpoint, phase2_config_out),
+        )
     if not phase2_checkpoint.is_file():
         raise FileNotFoundError(f"图扩散训练结束但没有 best checkpoint: {phase2_checkpoint}")
 
@@ -382,21 +537,21 @@ def main() -> int:
     else:
         inference_command = [
             python, "-m", "src.sample",
-            "--config", str(config_path),
+            "--config", str(phase2_config_out),
             "--checkpoint", str(phase2_checkpoint),
             "--samples", str(data_dir / "test.json"),
             "--reference-file", str(test_references),
             "--samples-per-input", str(args.samples_per_input),
             "--seed", str(args.seed),
-            "--device", args.device,
+            "--device", device,
             "--output", str(inference_path),
-            "--set", f"model.timesteps={args.timesteps}",
         ]
         if (Path(str(inference_path) + ".progress.jsonl").is_file()
                 or Path(str(inference_path) + ".state.json").is_file()):
             inference_command.append("--resume")
         _ensure_stage(
-            state_path, state, "inference", inference_command, (inference_path,)
+            state_path, state, "inference", inference_command,
+            environment, (inference_path,),
         )
 
     _mark_stage(state_path, state, "complete", "complete")
