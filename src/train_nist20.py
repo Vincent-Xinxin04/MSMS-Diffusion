@@ -475,6 +475,10 @@ def _build_parser() -> argparse.ArgumentParser:
         "--loader-workers", type=int, default=4,
         help="扩散训练每张 GPU 的 CPU 数据加载进程数，默认 4",
     )
+    parser.add_argument(
+        "--shard-workers", type=int, default=None,
+        help="生成扩散训练注释分片时使用的 CPU 写入进程数；默认自动使用最多 16 个",
+    )
     parser.add_argument("--annotation-workers", type=int, default=4)
     parser.add_argument(
         "--gpus", "--gpu-ids", nargs="+", metavar="ID",
@@ -522,6 +526,8 @@ def main() -> int:
         raise ValueError("--prior-workers 必须至少为 1")
     if args.loader_workers < 0:
         raise ValueError("--loader-workers 不能小于 0")
+    if args.shard_workers is not None and args.shard_workers < 1:
+        raise ValueError("--shard-workers 必须至少为 1")
     import yaml
     from src.utils import load_config
 
@@ -899,6 +905,8 @@ def main() -> int:
         "--loader-workers", str(args.loader_workers),
         "--run-dir", str(phase2_dir),
     ]
+    if args.shard_workers is not None:
+        phase2_arguments.extend(["--shard-workers", str(args.shard_workers)])
     if args.smoke:
         phase2_arguments.extend((
             "--max-train-batches", "2",

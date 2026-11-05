@@ -470,6 +470,10 @@ def main():
         "--loader-workers", type=int, default=None,
         help="每张 GPU 的 CPU 数据加载进程数",
     )
+    parser.add_argument(
+        "--shard-workers", type=int, default=None,
+        help="生成训练注释分片时的 CPU 写入进程数；默认自动使用最多 16 个",
+    )
     parser.add_argument("--max-train-batches", type=int, default=None)
     parser.add_argument("--max-val-batches", type=int, default=None)
     parser.add_argument("--outdir", type=str, default=None, help="覆盖训练产物根目录（默认 checkpoints）")
@@ -490,6 +494,8 @@ def main():
         parser.error("--prior-workers 必须至少为 1")
     if args.loader_workers is not None and args.loader_workers < 0:
         parser.error("--loader-workers 不能小于 0")
+    if args.shard_workers is not None and args.shard_workers < 1:
+        parser.error("--shard-workers 必须至少为 1")
     if any(value is not None and value < 1 for value in (
         args.max_train_batches, args.max_val_batches,
     )):
@@ -574,6 +580,11 @@ def main():
                     world_size * shards_per_rank,
                     dataset.retain_unannotated,
                     description,
+                    expected_records=(
+                        dataset._manifest_total_records
+                        if dataset.retain_unannotated else dataset._num_records
+                    ) or None,
+                    writer_workers=args.shard_workers,
                 )
                 payload[0] = {"paths": [str(shard_path) for shard_path in shard_paths]}
             except Exception as exc:
