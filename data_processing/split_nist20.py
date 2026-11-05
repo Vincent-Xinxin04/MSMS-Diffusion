@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import sqlite3
 import sys
 from pathlib import Path
@@ -22,19 +23,23 @@ SPLITS = ("train", "validation", "test")
 OUTPUT_FILES = tuple(f"{split}.json" for split in SPLITS) + ("invalid.json",)
 
 
-def number(value: str) -> int | float | str:
+def number(value: str) -> int | float | str | None:
     """数值字段转成 JSON 数字；非数值字段保留原文。"""
     try:
         result = float(value)
     except ValueError:
         return value
+    if not math.isfinite(result):
+        return None
     return int(result) if result.is_integer() else result
 
 
-def iter_msp(path: Path) -> Iterator[tuple[int, dict[str, str], list[list[float]]]]:
+def iter_msp(
+    path: Path,
+) -> Iterator[tuple[int, dict[str, str], list[list[float | None]]]]:
     """流式读取 MSP，避免一次性把百万条谱图载入内存。"""
     fields: dict[str, str] = {}
-    peaks: list[list[float]] = []
+    peaks: list[list[float | None]] = []
     remaining: int | None = None
     record_index = 0
 
@@ -48,7 +53,11 @@ def iter_msp(path: Path) -> Iterator[tuple[int, dict[str, str], list[list[float]
                 if len(columns) < 2:
                     raise ValueError(f"MSP 第 {line_number} 行峰数据格式错误：{stripped!r}")
                 try:
-                    peaks.append([float(columns[0]), float(columns[1])])
+                    mz, intensity = float(columns[0]), float(columns[1])
+                    peaks.append([
+                        mz if math.isfinite(mz) else None,
+                        intensity if math.isfinite(intensity) else None,
+                    ])
                 except ValueError as exc:
                     raise ValueError(f"MSP 第 {line_number} 行峰数据不是数字：{stripped!r}") from exc
                 remaining -= 1
@@ -82,7 +91,9 @@ def iter_msp(path: Path) -> Iterator[tuple[int, dict[str, str], list[list[float]
         raise ValueError("MSP 文件末尾有一条记录缺少 Num peaks 字段")
 
 
-def make_spectrum(index: int, fields: dict[str, str], peaks: list[list[float]]) -> dict:
+def make_spectrum(
+    index: int, fields: dict[str, str], peaks: list[list[float | None]]
+) -> dict:
     spectrum = {
         "id": fields.get("id") or index,
         "nistno": fields.get("nistno") or None,

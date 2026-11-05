@@ -74,17 +74,26 @@ def mol_to_graph(
 
     X = torch.zeros(n, dx)
     A = torch.zeros(n, n, de)
+    if de < 2:
+        raise ValueError("num_bond_types 必须至少包含无键和一种共价键")
     # 对角线初始化为“无键”
     A[:, :, 0] = 1.0
 
     for atom in mol.GetAtoms():
         idx = atom_to_idx(atom_element_type(atom), atom_types)
-        if idx is not None:
-            X[atom.GetIdx(), idx] = 1.0
+        if idx is None:
+            raise ValueError(
+                f"分子包含词表外元素: {atom_element_type(atom)!r}"
+            )
+        X[atom.GetIdx(), idx] = 1.0
 
     for bond in mol.GetBonds():
         i, j = bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()
-        btype = RDKIT_TO_BOND_TYPE.get(bond.GetBondType(), 1)
+        btype = RDKIT_TO_BOND_TYPE.get(bond.GetBondType())
+        if btype is None:
+            raise ValueError(f"不支持的 RDKit 键类型: {bond.GetBondType()}")
+        if btype >= de:
+            raise ValueError(f"键类别 {btype} 超出 num_bond_types={de}")
         A[i, j, 0] = 0.0
         A[j, i, 0] = 0.0
         A[i, j, btype] = 1.0

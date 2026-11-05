@@ -70,7 +70,7 @@ class PredefinedNoiseScheduleDiscrete(torch.nn.Module):
     def forward(self, t_normalized: torch.Tensor) -> torch.Tensor:
         """给定归一化时间 t_normalized ∈ [0, 1]，返回对应 beta_t。"""
         t_int = torch.round(t_normalized * self.timesteps).long().clamp(1, self.timesteps)
-        return self.betas[t_int - 1]
+        return self.betas.to(t_int.device)[t_int - 1]
 
     def get_alpha_bar(self, t_normalized: torch.Tensor) -> torch.Tensor:
         t_int = torch.round(t_normalized * self.timesteps).long().clamp(0, self.timesteps)

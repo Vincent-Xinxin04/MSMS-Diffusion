@@ -98,12 +98,16 @@ def set_seed(seed: int) -> None:
 
 def get_device(device: str) -> torch.device:
     """解析配置中的设备名，自动回退到可用的 CUDA/CPU。"""
-    if device == "cuda" and torch.cuda.is_available():
-        return torch.device("cuda")
-    if device == "cuda" and not torch.cuda.is_available():
+    requested = torch.device(device)
+    if requested.type == "cuda" and not torch.cuda.is_available():
         print("[警告] CUDA 不可用，回退到 CPU")
         return torch.device("cpu")
-    return torch.device(device)
+    if requested.type == "cuda" and requested.index is not None:
+        if requested.index >= torch.cuda.device_count():
+            raise ValueError(
+                f"请求的设备 {requested} 超出可见 CUDA 设备数 {torch.cuda.device_count()}"
+            )
+    return requested
 
 
 def save_checkpoint(
@@ -113,7 +117,7 @@ def save_checkpoint(
     epoch: Optional[int] = None,
 ) -> None:
     """保存模型（及可选优化器）检查点。"""
-    os.makedirs(os.path.dirname(path), exist_ok=True)
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     state: dict[str, Any] = {"model": model.state_dict()}
     ablation_mode = getattr(model, "ablation", None)
     if ablation_mode is not None:

@@ -255,11 +255,12 @@ def run_epoch(
                     )
                 loss.backward()
                 named_grads = [(name, param.grad) for name, param in model.named_parameters() if param.grad is not None]
-                if named_grads:
-                    finite_flags = torch.stack([torch.isfinite(grad).all() for _, grad in named_grads])
-                    if not finite_flags.all():
-                        bad_names = [name for name, grad in named_grads if not torch.isfinite(grad).all().item()]
-                        raise FloatingPointError(f"Non-finite gradients in parameters: {bad_names[:30]}")
+                if not named_grads:
+                    raise RuntimeError("当前训练批次没有任何可训练参数梯度")
+                finite_flags = torch.stack([torch.isfinite(grad).all() for _, grad in named_grads])
+                if not finite_flags.all():
+                    bad_names = [name for name, grad in named_grads if not torch.isfinite(grad).all().item()]
+                    raise FloatingPointError(f"Non-finite gradients in parameters: {bad_names[:30]}")
                 grad_norm = torch.linalg.vector_norm(
                 torch.stack([torch.linalg.vector_norm(grad.detach().double(), ord=2) for _, grad in named_grads]),
                 ord=2,
@@ -269,7 +270,7 @@ def run_epoch(
             clip_scale = (max_grad_norm / (grad_norm + 1e-6)).clamp(max=1.0)
             for _, grad in named_grads:
                 grad.mul_(clip_scale.to(dtype=grad.dtype))
-                optimizer.step()
+            optimizer.step()
 
         for k, v in losses.items():
             sums[k] = sums.get(k, 0.0) + v * bs
@@ -459,7 +460,9 @@ def main():
     train_sampler = val_sampler = test_sampler = None
     loader_workers = int(cfg.train.get("num_workers", 0))
     if loader_workers != 0:
-        raise ValueError("当前流式注释数据集要求 num_workers=0，避免多个 worker 重复读取样本")
+        raise ValueError(
+            "当前流式注释数据集要求 num_workers=0，避免每个 worker 都重新扫描完整输入文件"
+        )
 
     batch_size = int(cfg.train.batch_size)
     collate_fn = collate_fegdif_batch

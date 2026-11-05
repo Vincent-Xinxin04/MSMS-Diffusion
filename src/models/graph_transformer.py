@@ -32,6 +32,8 @@ class GraphTransformer(nn.Module):
         :param use_global_cond: 是否将全局谱表征作为条件注入 FiLM。
         """
         super().__init__()
+        if hidden_dim < 1 or num_heads < 1 or hidden_dim % num_heads:
+            raise ValueError("hidden_dim 必须为正数且能被 num_heads 整除")
         self.hidden_dim = hidden_dim
         self.backbone = backbone
         self.use_global_cond = use_global_cond

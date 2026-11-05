@@ -14,6 +14,13 @@ from src.metrics.abstract_metrics import AbstractMetric
 from src.analysis.rdkit_functions import molecule_formula, parse_formula_counts
 
 
+def _canonical_valid_smiles(smiles: Optional[str]) -> Optional[str]:
+    if not smiles:
+        return None
+    molecule = Chem.MolFromSmiles(smiles)
+    return Chem.MolToSmiles(molecule, canonical=True) if molecule is not None else None
+
+
 def compute_validity(smiles_list: list[Optional[str]]) -> float:
     """返回化学合法 SMILES 的比例。"""
     valid = 0
@@ -25,7 +32,8 @@ def compute_validity(smiles_list: list[Optional[str]]) -> float:
 
 def compute_uniqueness(smiles_list: list[Optional[str]]) -> float:
     """返回唯一（去重后）合法 SMILES 的比例。"""
-    valid = [s for s in smiles_list if s and Chem.MolFromSmiles(s) is not None]
+    valid = [canonical for s in smiles_list
+             if (canonical := _canonical_valid_smiles(s)) is not None]
     if not valid:
         return 0.0
     return len(set(valid)) / len(valid)
@@ -35,10 +43,15 @@ def compute_novelty(
     smiles_list: list[Optional[str]], train_smiles: set[str]
 ) -> float:
     """返回不在训练集中的合法 SMILES 比例。"""
-    valid = [s for s in smiles_list if s and Chem.MolFromSmiles(s) is not None]
+    valid = [canonical for s in smiles_list
+             if (canonical := _canonical_valid_smiles(s)) is not None]
     if not valid:
         return 0.0
-    novel = sum(1 for s in valid if s not in train_smiles)
+    canonical_train = {
+        canonical for s in train_smiles
+        if (canonical := _canonical_valid_smiles(s)) is not None
+    }
+    novel = sum(1 for s in valid if s not in canonical_train)
     return novel / len(valid)
 
 
@@ -46,6 +59,8 @@ def compute_exact_match(
     smiles_list: list[Optional[str]], ref_smiles: list[Optional[str]]
 ) -> float:
     """返回与参考分子完全一致的比例（可按规范 SMILES 归一）。"""
+    if len(smiles_list) != len(ref_smiles):
+        raise ValueError("生成结构与参考结构数量必须一致")
     if not smiles_list:
         return 0.0
     hits = 0
@@ -84,6 +99,8 @@ def ranked_metrics(candidate_groups, references, formulas, inference_seconds=Non
     import numpy as np
     from rdkit import DataStructs
     from rdkit.Chem import rdFingerprintGenerator, rdRascalMCES, Fragments
+    if not (len(candidate_groups) == len(references) == len(formulas)):
+        raise ValueError("候选组、参考结构和目标分子式数量必须一致")
     fg = [getattr(Fragments, name) for name in sorted(dir(Fragments)) if name.startswith('fr_')]
     morgan = rdFingerprintGenerator.GetMorganGenerator(radius=2, fpSize=2048)
     options = rdRascalMCES.RascalOptions()

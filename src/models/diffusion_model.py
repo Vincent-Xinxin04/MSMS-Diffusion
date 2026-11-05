@@ -207,20 +207,24 @@ class FEGDiffModel(nn.Module):
         max_valence = (fragment["parent_atom_types"].float() * self.max_valence.view(1, 1, -1)).sum(-1)
         valence_weight = float(self.cfg.get("fragment_valence_weight", 0.1))
         orders = self.bond_order.view(1, 1, 1, de)
+        valid = node_mask[:, :, None] & node_mask[:, None, :]
+        off = ~torch.eye(n, device=base_logits.device, dtype=torch.bool)
+        valid = valid & off
+
+        def masked_probabilities(logits: torch.Tensor) -> torch.Tensor:
+            probabilities = F.softmax(logits, dim=-1)
+            probabilities = probabilities * valid.unsqueeze(-1)
+            no_bond = probabilities[..., :1] + (~valid).to(probabilities.dtype).unsqueeze(-1)
+            return torch.cat([no_bond, probabilities[..., 1:]], -1)
+
         for _ in range(max(1, int(self.cfg.get("correction_iterations", 3)))):
-            probabilities = F.softmax(corrected_logits, dim=-1)
+            probabilities = masked_probabilities(corrected_logits)
             expected_valence = (probabilities * orders).sum(-1).sum(-1)
             excess = F.relu(expected_valence - max_valence)
             pair_penalty = (excess.unsqueeze(-1) + excess.unsqueeze(-2)).unsqueeze(-1) * orders
             corrected_logits = base_log_probs + strength[:, None, None, None] * delta - valence_weight * pair_penalty
 
-        probabilities = F.softmax(corrected_logits, dim=-1)
-        valid = node_mask[:, :, None] & node_mask[:, None, :]
-        off = ~torch.eye(n, device=base_logits.device, dtype=torch.bool)
-        valid = valid & off
-        probabilities = probabilities * valid.unsqueeze(-1)
-        no_bond = probabilities[..., :1] + (~valid).to(probabilities.dtype).unsqueeze(-1)
-        probabilities = torch.cat([no_bond, probabilities[..., 1:]], -1)
+        probabilities = masked_probabilities(corrected_logits)
         probabilities = (probabilities + probabilities.transpose(1, 2)) / 2
         probabilities = probabilities / probabilities.sum(-1, keepdim=True).clamp_min(1e-8)
         corrected_logits = probabilities.clamp_min(1e-8).log()

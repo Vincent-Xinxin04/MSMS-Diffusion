@@ -133,23 +133,29 @@ class FEGDiffAnnotationDataset(IterableDataset):
         self._num_records, self._manifest_total_records = self._read_manifest_counts()
 
     def _read_manifest_counts(self) -> tuple[int, int]:
-        manifest_path = self.annotation_path.parent / "manifest.json"
-        if not manifest_path.is_file():
-            return 0, 0
-        try:
-            with manifest_path.open("r", encoding="utf-8") as stream:
-                manifest = json.load(stream)
-            counts = manifest.get("counts", {}).get("spectra", {})
-            successful = int(counts.get("ok", 0))
-            total = sum(int(value) for value in counts.values())
-            return successful, total
-        except (OSError, ValueError, TypeError):
-            return 0, 0
+        manifest_paths = (
+            self.annotation_path.with_name(self.annotation_path.name + ".manifest.json"),
+            self.annotation_path.parent / "manifest.json",
+        )
+        for manifest_path in manifest_paths:
+            if not manifest_path.is_file():
+                continue
+            try:
+                with manifest_path.open("r", encoding="utf-8") as stream:
+                    manifest = json.load(stream)
+                counts = manifest.get("counts", {}).get("spectra", {})
+                successful = int(counts.get("ok", 0))
+                total = sum(int(value) for value in counts.values())
+                return successful, total
+            except (OSError, ValueError, TypeError):
+                continue
+        return 0, 0
 
     def __len__(self) -> int:
-        if self.retain_unannotated or self._num_records <= 0:
+        records = self._manifest_total_records if self.retain_unannotated else self._num_records
+        if records <= 0:
             raise TypeError("注释输出缺少可用的 manifest.json，无法报告数据集长度")
-        return (self._num_records + self.world_size - 1) // self.world_size
+        return (records + self.world_size - 1) // self.world_size
 
     def set_epoch(self, epoch: int) -> None:
         self.epoch = int(epoch)
@@ -160,6 +166,11 @@ class FEGDiffAnnotationDataset(IterableDataset):
         return self.annotation_path.open("r", encoding="utf-8")
 
     def _iter_records(self, shard: bool):
+        worker = torch.utils.data.get_worker_info()
+        worker_count = worker.num_workers if worker is not None else 1
+        worker_id = worker.id if worker is not None else 0
+        shard_count = self.world_size * worker_count
+        shard_index = self.rank * worker_count + worker_id
         if (self.annotation_path.suffix.lower() == ".json"
                 or self.annotation_path.name.lower().endswith(".json.gz")):
             spectrum_index = 0
@@ -174,7 +185,7 @@ class FEGDiffAnnotationDataset(IterableDataset):
                         continue
                     index = spectrum_index
                     spectrum_index += 1
-                    if shard and index % self.world_size != self.rank:
+                    if shard and index % shard_count != shard_index:
                         continue
                     record = {
                         key: value for key, value in spectrum.items()
@@ -191,7 +202,7 @@ class FEGDiffAnnotationDataset(IterableDataset):
             for line_number, line in enumerate(stream):
                 if not line.strip():
                     continue
-                if shard and line_number % self.world_size != self.rank:
+                if shard and line_number % shard_count != shard_index:
                     continue
                 try:
                     row = json.loads(line)
@@ -227,7 +238,10 @@ class FEGDiffAnnotationDataset(IterableDataset):
             )
         if any(atom_element_type(atom) not in self.atom_types for atom in mol.GetAtoms()):
             return None
-        X, A = mol_to_graph(mol, self.atom_types, self.num_bond_types)
+        try:
+            X, A = mol_to_graph(mol, self.atom_types, self.num_bond_types)
+        except ValueError:
+            return None
         graph = (X.numpy().astype(np.float32), A.numpy().astype(np.float32), observed_formula)
         self._graph_cache[smiles] = graph
         while len(self._graph_cache) > 512:

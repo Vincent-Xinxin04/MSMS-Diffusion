@@ -3936,8 +3936,8 @@ def prepare_peaks(record, max_peaks):
             if not isinstance(raw_mz, str):
                 raw_mz = None
             mz, intensity = float(peak_mz), float(intensity)
-            if not math.isfinite(mz) or not math.isfinite(intensity) or mz <= 0 or intensity < 0:
-                raise ValueError('Require finite mz>0 and intensity>=0')
+            if not math.isfinite(mz) or not math.isfinite(intensity) or mz <= 0 or intensity <= 0:
+                raise ValueError('Require finite mz>0 and intensity>0')
             if raw_mz is not None:
                 try:
                     printed_mz = Decimal(raw_mz)
@@ -3967,12 +3967,23 @@ def prepare_peaks(record, max_peaks):
         return annotations, array, [], []
     maximum = float(np.max(array[:, 1]))
     normalized = array[:, 1] / maximum if maximum > 0 else np.zeros(len(array), dtype=float)
-    ranked = np.argsort(normalized)[::-1]
-    if max_peaks and max_peaks > 0:
-        selected_local = [int(i) for i in ranked[:max_peaks]]
+    ranked = sorted(
+        range(len(array)),
+        key=lambda i: (-normalized[i], valid_indices[i]),
+    )
+    if max_peaks > 0 and len(ranked) > max_peaks:
+        top_count = max(1, 3 * max_peaks // 4)
+        selected_local = ranked[:top_count]
+        remaining = sorted(
+            ranked[top_count:], key=lambda i: (array[i, 0], valid_indices[i])
+        )
+        positions = np.linspace(
+            0, len(remaining) - 1, max_peaks - top_count, dtype=int
+        )
+        selected_local.extend(remaining[int(i)] for i in positions)
         selected_local_set = set(selected_local)
     else:
-        selected_local = list(range(len(array)))
+        selected_local = ranked
         selected_local_set = set(selected_local)
     selected = [valid_indices[i] for i in selected_local]
     for local, original in enumerate(valid_indices):
@@ -5152,9 +5163,22 @@ def export_split_annotation(db, args):
         f'errors={error_count:,}',
         flush=True,
     )
-    return {'spectra': {
+    counts = {'spectra': {
         'ok': annotated_count, 'unsupported': unsupported_count, 'error': error_count,
     }}
+    manifest_path = output_path.with_name(output_path.name + '.manifest.json')
+    temporary_manifest = manifest_path.with_name(manifest_path.name + '.tmp')
+    temporary_manifest.write_text(
+        json.dumps({
+            'schema_version': 1,
+            'split': args.split_name,
+            'annotation_file': output_path.name,
+            'counts': counts,
+        }, ensure_ascii=False, indent=2) + '\n',
+        encoding='utf-8',
+    )
+    os.replace(temporary_manifest, manifest_path)
+    return counts
 
 
 def cleanup_split_work(work_root, split_names):
@@ -5639,7 +5663,10 @@ def parse_args():
     if (args.workers < 1 or args.timeout < 0 or args.max_tree_depth < 0
             or args.max_broken_bonds < 0 or args.max_peaks < 0
             or args.mass_tolerance_ppm < 0 or args.max_rounding_tolerance_da < 0
-            or args.max_occurrences < 1):
+            or args.max_occurrences < 1
+            or not math.isfinite(args.timeout)
+            or not math.isfinite(args.mass_tolerance_ppm)
+            or not math.isfinite(args.max_rounding_tolerance_da)):
         parser.error('Invalid worker count, timeout or algorithm limits')
     for value in (args.limit_molecules, args.limit_spectra):
         if value is not None and value < 0:
