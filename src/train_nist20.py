@@ -17,12 +17,10 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_RUN_DIR = ROOT / "checkpoints" / "nist20_seed42"
 LEGACY_RUN_DIR = ROOT / "checkpoints" / "pipelines" / "nist20_full_seed42"
 DEFAULT_DATA_DIR = ROOT / "data" / "Processed data" / "NIST20_json_split_seed42"
 DEFAULT_ANNOTATION_DIR = Path(str(DEFAULT_DATA_DIR) + "_annotation_chem")
 DEFAULT_SDF = ROOT / "data" / "Raw data" / "NIST20 Data" / "hr_msms_nist.SDF"
-DEFAULT_GPU_IDS = ("2", "3", "4", "5")
 RUNTIME_READY_FLAG = "--runtime-ready"
 
 
@@ -100,12 +98,13 @@ def _project_path(path: Path) -> Path:
     return (ROOT / path).resolve()
 
 
-def _default_run_dir() -> Path:
-    """Resume the newest NIST20 run when no run directory is supplied."""
+def _default_run_dir(seed: int) -> Path:
+    """Resume the newest NIST20 run for the selected seed."""
     checkpoints = ROOT / "checkpoints"
+    run_prefix = f"nist20_seed{seed}"
     candidates: list[tuple[int, Path]] = []
     if checkpoints.is_dir():
-        for directory in checkpoints.glob("nist20_seed42*"):
+        for directory in checkpoints.glob(f"{run_prefix}*"):
             if not directory.is_dir():
                 continue
             state_path = directory / "training_state.json"
@@ -122,9 +121,9 @@ def _default_run_dir() -> Path:
             candidates.append((state_path.stat().st_mtime_ns, directory))
     if candidates:
         return max(candidates, key=lambda item: item[0])[1].resolve()
-    if LEGACY_RUN_DIR.is_dir():
+    if seed == 42 and LEGACY_RUN_DIR.is_dir():
         return LEGACY_RUN_DIR.resolve()
-    return DEFAULT_RUN_DIR.resolve()
+    return (checkpoints / run_prefix).resolve()
 
 
 def _sha256(path: Path) -> str:
@@ -425,7 +424,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--run-dir", type=Path,
         default=None,
-        help="训练结果目录；默认自动接续最近的 seed 42 训练目录",
+        help="训练结果目录；默认自动接续所选 seed 对应的最近训练目录",
     )
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--encoder-epochs", type=int, default=None)
@@ -441,7 +440,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--gpus", "--gpu-ids", nargs="+", metavar="ID",
         default=None,
-        help="指定物理 GPU 编号；默认使用服务器 GPU 2、3、4、5",
+        help="指定要使用的 GPU 编号，可写 --gpus 2 3、--gpus 2,3 或 --gpus 2-5",
     )
     parser.add_argument("--encoder-batch-size", type=int, default=None,
                         help="编码器每批分子组数，默认读取编码器配置")
@@ -469,8 +468,6 @@ def main() -> int:
     from src.utils import load_config
 
     requested_gpus = args.gpus
-    if requested_gpus is None and args.device.startswith("cuda"):
-        requested_gpus = list(DEFAULT_GPU_IDS)
     gpu_ids = _parse_gpu_ids(requested_gpus)
     _validate_gpu_ids(gpu_ids)
     if gpu_ids is not None and not args.device.startswith("cuda"):
@@ -482,7 +479,11 @@ def main() -> int:
     sdf_path = _project_path(args.sdf)
     config_path = _project_path(args.config)
     encoder_config_path = _project_path(args.encoder_config)
-    run_dir = _default_run_dir() if args.run_dir is None else _project_path(args.run_dir)
+    run_dir = (
+        _default_run_dir(args.seed)
+        if args.run_dir is None
+        else _project_path(args.run_dir)
+    )
     reference_dir = (
         data_dir / "references"
         if args.reference_dir is None

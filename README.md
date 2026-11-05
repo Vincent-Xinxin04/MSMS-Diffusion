@@ -625,6 +625,12 @@ $$
 python -m src.train_nist20
 ~~~
 
-入口会检查 Python、PyTorch/CUDA 和项目依赖；当前环境不完整时，会按 `environment.yml` 准备 `LDX_MSMS_Diffusion` 环境并在其中重启。数据划分、SDF、碎片标注及参考表路径由代码按仓库根目录定位；已有参考表会直接复用。默认使用服务器 GPU 2、3、4、5，并自动接续最近的 seed 42 训练目录。需要改配置时仍可显式传入 `--gpus`、`--run-dir`、`--data-dir`、`--annotation-dir`、`--sdf`、`--reference-dir` 或 `--config`。
+入口会检查 Python、PyTorch/CUDA 和项目依赖；当前环境不完整时，会按 `environment.yml` 准备 `LDX_MSMS_Diffusion` 环境并在其中重启。数据划分、SDF、碎片标注及参考表路径由代码按仓库根目录定位；已有参考表会直接复用。GPU 编号用 `--gpus` 指定；`--seed`、扩散模型每卡批大小 `--batch-size`、谱图编码器批大小 `--encoder-batch-size` 均可在启动命令中设置。未指定批大小时读取项目配置。入口会自动接续所选 seed 对应的最近训练目录；也可传入 `--run-dir` 明确指定目录。
+
+例如，使用 seed 42、GPU 2–5、扩散模型每卡 batch size 16、编码器 batch size 64：
+
+~~~bash
+python -m src.train_nist20 --seed 42 --gpus 2 3 4 5 --batch-size 16 --encoder-batch-size 64
+~~~
 
 中断后再次运行同一条命令即可续训。训练入口会阻止同一运行目录被重复启动，并校验续训数据；参考表从旧运行目录迁移到数据目录时，只要其清单仍指向同一 split 和 SDF，就会继续使用原检查点。
