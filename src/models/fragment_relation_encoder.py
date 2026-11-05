@@ -510,7 +510,7 @@ def fragment_relation_loss(module, prediction, batch, cfg):
                         x, edges, ids, bond_dim, module.local_nodes
                     )
 
-                    raw_pred_membership = prediction["membership"][b, k, :n].float()
+                    raw_pred_membership = prediction["membership"][b, k, :, :n].float()
                     if not torch.isfinite(raw_pred_membership).all():
                         bad = (~torch.isfinite(raw_pred_membership)).sum().item()
                         raise FloatingPointError(f"Non-finite membership predictions: batch={b}, peak={k}, nodes={n}, bad={bad}")
