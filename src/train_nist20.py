@@ -143,6 +143,15 @@ def _file_state(path: Path) -> dict:
     }
 
 
+def _normalize_optional_signature(signature: dict, defaults: dict) -> dict:
+    """Compare effective settings, so explicitly passing a config default resumes."""
+    normalized = dict(signature)
+    for key, default in defaults.items():
+        if normalized.get(key) is None:
+            normalized[key] = default
+    return normalized
+
+
 def _fsync_directory(path: Path) -> None:
     if os.name == "nt":
         return
@@ -569,6 +578,15 @@ def main() -> int:
     if args.epochs < 1 or args.batch_size < 1 or args.timesteps < 1:
         raise ValueError("epochs、batch-size 和 timesteps 必须大于 0")
     _validate_override_fields(phase2_config, args.train_set, phase2_reserved)
+    signature_defaults = {
+        "encoder_batch_size": int(encoder_config["train"]["molecules_per_batch"]),
+        "encoder_grad_accumulation": int(encoder_config["train"]["grad_accumulation"]),
+        "encoder_learning_rate": float(encoder_config["train"]["lr"]),
+        "encoder_weight_decay": float(encoder_config["train"]["weight_decay"]),
+        "learning_rate": float(phase2_config.train.lr),
+        "weight_decay": float(phase2_config.train.weight_decay),
+        "gradient_clip": float(phase2_config.train.grad_clip),
+    }
     run_signature = {
         "schema_version": 1,
         "data_dir": str(data_dir),
@@ -596,6 +614,7 @@ def main() -> int:
         "encoder_set": args.encoder_set,
         "train_set": args.train_set,
     }
+    run_signature = _normalize_optional_signature(run_signature, signature_defaults)
     if state_path.exists():
         with state_path.open("r", encoding="utf-8") as stream:
             state = json.load(stream)
@@ -604,6 +623,7 @@ def main() -> int:
             key: value for key, value in original_signature.items()
             if key != "code_sha256"
         }
+        saved_signature = _normalize_optional_signature(saved_signature, signature_defaults)
         if saved_signature != run_signature:
             changed = {
                 key for key in set(saved_signature) | set(run_signature)
@@ -623,9 +643,10 @@ def main() -> int:
                         "续训请保持相同 GPU 数量；如果要改变卡数，请使用新的 --run-dir。"
                     )
             else:
+                changed_names = ", ".join(sorted(changed))
                 raise ValueError(
-                    "这个训练目录已保存另一组参数。请用原参数继续训练，"
-                    "或通过 --run-dir 指定新的训练目录。"
+                    f"这个训练目录的参数与本次不一致（{changed_names}）。"
+                    "请用原参数继续训练，或通过 --run-dir 指定新的训练目录。"
                 )
         if original_signature != run_signature:
             state["signature"] = run_signature
