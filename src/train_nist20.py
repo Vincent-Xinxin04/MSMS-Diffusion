@@ -17,7 +17,6 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-LEGACY_RUN_DIR = ROOT / "checkpoints" / "pipelines" / "nist20_full_seed42"
 DEFAULT_DATA_DIR = ROOT / "data" / "Processed data" / "NIST20_json_split_seed42"
 DEFAULT_ANNOTATION_DIR = Path(str(DEFAULT_DATA_DIR) + "_annotation_chem")
 DEFAULT_SDF = ROOT / "data" / "Raw data" / "NIST20 Data" / "hr_msms_nist.SDF"
@@ -114,15 +113,13 @@ def _default_run_dir(seed: int) -> Path:
                 continue
             try:
                 state = json.loads(state_path.read_text(encoding="utf-8"))
-                if int(state.get("signature", {}).get("seed", -1)) != 42:
+                if int(state.get("signature", {}).get("seed", -1)) != seed:
                     continue
             except (OSError, ValueError, TypeError):
                 continue
             candidates.append((state_path.stat().st_mtime_ns, directory))
     if candidates:
         return max(candidates, key=lambda item: item[0])[1].resolve()
-    if seed == 42 and LEGACY_RUN_DIR.is_dir():
-        return LEGACY_RUN_DIR.resolve()
     return (checkpoints / run_prefix).resolve()
 
 
@@ -149,6 +146,11 @@ def _normalize_optional_signature(signature: dict, defaults: dict) -> dict:
     for key, default in defaults.items():
         if normalized.get(key) is None:
             normalized[key] = default
+    gpu_ids = normalized.get("gpus")
+    if isinstance(gpu_ids, str):
+        normalized["gpus"] = [part.strip() for part in gpu_ids.split(",") if part.strip()]
+    elif isinstance(gpu_ids, list):
+        normalized["gpus"] = [str(gpu) for gpu in gpu_ids]
     return normalized
 
 
@@ -579,6 +581,8 @@ def main() -> int:
         raise ValueError("epochs、batch-size 和 timesteps 必须大于 0")
     _validate_override_fields(phase2_config, args.train_set, phase2_reserved)
     signature_defaults = {
+        "encoder_set": [],
+        "train_set": [],
         "encoder_batch_size": int(encoder_config["train"]["molecules_per_batch"]),
         "encoder_grad_accumulation": int(encoder_config["train"]["grad_accumulation"]),
         "encoder_learning_rate": float(encoder_config["train"]["lr"]),
