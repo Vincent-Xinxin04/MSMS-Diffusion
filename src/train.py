@@ -235,6 +235,24 @@ def run_epoch(
             loss, losses = compute_losses(out, batch, cfg, training=training)
 
             if training:
+                if os.environ.get("DIAG_AUTOGRAD_TOTAL") == "1":
+                    # Diagnose a single combined backward without ever updating
+                    # parameters. This is opt-in and leaves normal training intact.
+                    with torch.autograd.detect_anomaly(check_nan=True):
+                        loss.backward()
+                    invalid_grad_names = [
+                        name for name, parameter in model.named_parameters()
+                        if parameter.grad is not None
+                        and not torch.isfinite(parameter.grad).all()
+                    ]
+                    print(
+                        "DIAG_AUTOGRAD_TOTAL_NONFINITE_GRADS="
+                        f"{invalid_grad_names}",
+                        flush=True,
+                    )
+                    raise RuntimeError(
+                        "DIAG_AUTOGRAD_TOTAL completed; optimizer update intentionally skipped"
+                    )
                 loss.backward()
                 torch.nn.utils.clip_grad_norm_(model.parameters(), max_grad_norm)
                 optimizer.step()
