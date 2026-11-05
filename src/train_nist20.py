@@ -438,6 +438,10 @@ def _build_parser() -> argparse.ArgumentParser:
         help="训练结果目录；默认自动接续所选 seed 对应的最近训练目录",
     )
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument(
+        "--smoke", action="store_true",
+        help="各阶段只跑少量批次和测试样本，用于快速验证端到端流程",
+    )
     parser.add_argument("--encoder-epochs", type=int, default=None)
     parser.add_argument("--epochs", type=int, default=None,
                         help="扩散训练轮数，默认读取 configs/train/train_default.yaml")
@@ -477,6 +481,20 @@ def _build_parser() -> argparse.ArgumentParser:
 
 def main() -> int:
     args = _build_parser().parse_args()
+    if args.smoke:
+        args.encoder_epochs = 1
+        args.epochs = 1
+        args.batch_size = 2
+        args.timesteps = 4
+        args.samples_per_input = 1
+        args.checkpoint_every_steps = 1
+        args.encoder_batch_size = 4
+        args.encoder_grad_accumulation = 1
+        args.encoder_set.extend((
+            "data.max_train_groups=16",
+            "data.max_val_groups=8",
+            "train.max_steps_per_epoch=2",
+        ))
     if not _ensure_project_runtime():
         return 0
     if args.prior_workers is not None and args.prior_workers < 1:
@@ -587,6 +605,7 @@ def main() -> int:
         raise ValueError("epochs、batch-size 和 timesteps 必须大于 0")
     _validate_override_fields(phase2_config, args.train_set, phase2_reserved)
     signature_defaults = {
+        "smoke": False,
         "encoder_set": [],
         "train_set": [],
         "encoder_batch_size": int(encoder_config["train"]["molecules_per_batch"]),
@@ -605,6 +624,7 @@ def main() -> int:
         "config_sha256": _sha256(config_path),
         "encoder_config_sha256": _sha256(encoder_config_path),
         "seed": args.seed,
+        "smoke": args.smoke,
         "encoder_epochs": encoder_epochs,
         "epochs": args.epochs,
         "batch_size": args.batch_size,
@@ -798,6 +818,11 @@ def main() -> int:
         "--checkpoint-every-steps", str(args.checkpoint_every_steps),
         "--run-dir", str(phase2_dir),
     ]
+    if args.smoke:
+        phase2_arguments.extend((
+            "--max-train-batches", "2",
+            "--max-val-batches", "1",
+        ))
     if args.prior_workers is not None:
         phase2_arguments.extend(["--prior-workers", str(args.prior_workers)])
     phase2_overrides = list(args.train_set)
@@ -849,6 +874,8 @@ def main() -> int:
             "--device", device,
             "--output", str(inference_path),
         ]
+        if args.smoke:
+            inference_command.extend(["--max-samples", "2"])
         if (Path(str(inference_path) + ".progress.jsonl").is_file()
                 or Path(str(inference_path) + ".state.json").is_file()):
             inference_command.append("--resume")

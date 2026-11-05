@@ -194,8 +194,11 @@ def run_epoch(
     progress_total: int | None = None,
     initial_batch: int = 0,
     step_callback=None,
+    max_batches: int | None = None,
 ):
     """Run one epoch with concise output and globally reduced loss summaries."""
+    if max_batches is not None:
+        progress_total = min(progress_total, max_batches) if progress_total is not None else max_batches
     model.train(training)
     started = time.perf_counter()
     if device.type == "cuda":
@@ -306,6 +309,8 @@ def run_epoch(
     )
     with join_context:
         for batch_index, batch in enumerate(loader):
+            if max_batches is not None and batch_index >= max_batches:
+                break
             if batch_index < initial_batch:
                 continue
             process_batch(batch)
@@ -440,6 +445,8 @@ def main():
         "--prior-workers", type=int, default=None,
         help="计算键类别先验时使用的 CPU 进程数，默认最多使用 8 个",
     )
+    parser.add_argument("--max-train-batches", type=int, default=None)
+    parser.add_argument("--max-val-batches", type=int, default=None)
     parser.add_argument("--outdir", type=str, default=None, help="覆盖训练产物根目录（默认 checkpoints）")
     parser.add_argument(
         "--run-dir", type=str, default=None,
@@ -456,6 +463,10 @@ def main():
     args = parser.parse_args()
     if args.prior_workers is not None and args.prior_workers < 1:
         parser.error("--prior-workers 必须至少为 1")
+    if any(value is not None and value < 1 for value in (
+        args.max_train_batches, args.max_val_batches,
+    )):
+        parser.error("--max-train-batches 和 --max-val-batches 必须大于 0")
 
     config_dir = os.path.dirname(args.config) or "configs"
     config_name = os.path.basename(args.config)
@@ -685,6 +696,7 @@ def main():
             progress_total=train_progress_total,
             initial_batch=resume_batch_in_epoch if epoch == start_epoch else 0,
             step_callback=save_step_checkpoint,
+            max_batches=args.max_train_batches,
         )
         global_step += int(train_losses["n_batches"])
         resume_batch_in_epoch = 0
@@ -693,6 +705,7 @@ def main():
             training=False, rank=rank, distributed=distributed,
             description=f"Validation {epoch + 1}/{num_epochs}",
             progress_total=val_progress_total,
+            max_batches=args.max_val_batches,
         )
         if is_main:
             log = {f"train/{key}": value for key, value in train_losses.items()}
