@@ -261,9 +261,12 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--encoder-epochs", type=int, default=None)
-    parser.add_argument("--epochs", type=int, default=100)
-    parser.add_argument("--batch-size", type=int, default=16)
-    parser.add_argument("--timesteps", type=int, default=500)
+    parser.add_argument("--epochs", type=int, default=None,
+                        help="扩散训练轮数，默认读取 configs/train/train_default.yaml")
+    parser.add_argument("--batch-size", type=int, default=None,
+                        help="扩散模型每卡 batch size，默认读取 configs/train/train_default.yaml")
+    parser.add_argument("--timesteps", type=int, default=None,
+                        help="扩散步数，默认读取 configs/model/model_default.yaml")
     parser.add_argument("--samples-per-input", type=int, default=10)
     parser.add_argument("--checkpoint-every-steps", type=int, default=25)
     parser.add_argument("--annotation-workers", type=int, default=4)
@@ -313,8 +316,6 @@ def main() -> int:
         raise FileNotFoundError(f"找不到 NIST SDF: {sdf_path}")
     if not config_path.is_file() or not encoder_config_path.is_file():
         raise FileNotFoundError("找不到训练配置文件，请从仓库根目录运行流水线")
-    if args.epochs < 1 or args.batch_size < 1 or args.timesteps < 1:
-        raise ValueError("epochs、batch-size 和 timesteps 必须大于 0")
     if args.samples_per_input < 1 or args.checkpoint_every_steps < 1:
         raise ValueError("samples-per-input 与 checkpoint-every-steps 必须大于 0")
     if args.annotation_workers < 1:
@@ -345,7 +346,10 @@ def main() -> int:
 
     with encoder_config_path.open("r", encoding="utf-8-sig") as stream:
         encoder_config = yaml.safe_load(stream)
-    encoder_epochs = int(args.encoder_epochs or encoder_config["train"]["epochs"])
+    encoder_epochs = int(
+        encoder_config["train"]["epochs"]
+        if args.encoder_epochs is None else args.encoder_epochs
+    )
     if encoder_epochs < 1:
         raise ValueError("encoder-epochs 必须大于 0")
     encoder_reserved = {
@@ -360,6 +364,17 @@ def main() -> int:
     }
     _apply_overrides(encoder_config, args.encoder_set, encoder_reserved)
     phase2_config = load_config(str(config_path.parent), config_path.name)
+    args.epochs = int(
+        phase2_config.train.num_epochs if args.epochs is None else args.epochs
+    )
+    args.batch_size = int(
+        phase2_config.train.batch_size if args.batch_size is None else args.batch_size
+    )
+    args.timesteps = int(
+        phase2_config.model.timesteps if args.timesteps is None else args.timesteps
+    )
+    if args.epochs < 1 or args.batch_size < 1 or args.timesteps < 1:
+        raise ValueError("epochs、batch-size 和 timesteps 必须大于 0")
     _validate_override_fields(phase2_config, args.train_set, phase2_reserved)
     run_signature = {
         "schema_version": 1,
