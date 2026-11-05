@@ -150,3 +150,10 @@
 - 旧日志回溯到 `fragment_relation_loss` 的调用路径，最后 Python frame 指向 `src/models/fragment_relation_encoder.py:581` 的 `map_priors` 对数归一化；CUDA 报错是异步呈现，现阶段不把此行当作已证实根因。下一步从已保存断点恢复，并启用 `CUDA_LAUNCH_BLOCKING=1` 定位首个非法 CUDA 操作；修复前保留代码/检查点快照，先单独复现再改。
 - 架构记录：谱图侧峰表示、候选局部碎片图及峰间关系属于固定条件证据，应每条谱图编码一次；反向扩散每一步根据当前母体节点隐状态重新计算软局部到母体映射、证据投影与边修正。当前 `sample_molecules` / `encode_condition` + `denoise` 路径已采用“一次编码、逐步投影/引导”，强度使用时间步调度。整体论文术语建议为 Fragment Evidence Modeling Network，内部区分 Spectrum-to-Fragment Encoder / Local Graph Predictor 与 Time-conditioned Parent Projector / Edge Guidance；类名重构延后，避免无必要改变 checkpoint key。
 - 后续验证比较固定证据与逐步动态投影/不同引导调度；逐步从噪声图重做整套碎片证据仅作为 validation 消融，需同时报告质量收益、推理时间和显存。核心 MS/MS+分子式条件生成及碎片证据逐步引导保持不变。
+
+### 2026-11-05 总损失反传复现（step 1800）
+
+- 从 `checkpoints/experiments/20261105_053232_fegdif_full_hybrid_localgraph_formula0p25_localbond0p5_boundary0p5_relation0p2_confidence0p2_correction1_valence0p1_seed42/checkpoint_step_00001800.pt` 恢复；full ablation，seed 42，batch size 1，20 个 diffusion steps，`train.amp=false`，boundary loss weight 0.005。仅传入 train/validation 标注路径，未使用 test split。
+- `DIAG_AUTOGRAD_TOTAL=1` 的整合损失 backward 正常完成，输出 `DIAG_AUTOGRAD_TOTAL_NONFINITE_GRADS=[]`。随后按诊断钩子主动抛出 `RuntimeError: DIAG_AUTOGRAD_TOTAL completed; optimizer update intentionally skipped`；该运行没有 optimizer step，也没有更改 checkpoint 权重。
+- 先前报告的 non-finite gradient 在这次使用明确的 `train.amp=false` 设置的 step 1801 复现中未出现。AMP/config 差异是待检验解释，不视为已证实根因。
+- 下一步从同一 step-1800 checkpoint 以相同配置关闭 `DIAG_AUTOGRAD_TOTAL` 做实际续训；新建独立日志和 run directory，保留原 checkpoint。若有限性检查再次失败，停止该 run 并记录首个异常参数/阶段，不覆盖此断点。
