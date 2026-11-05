@@ -631,8 +631,7 @@ def main() -> None:
                     tqdm.write(
                         f"epoch={epoch + 1} batch={batches} spectra={spectra_seen} "
                         f"global={running['global']/batches:.4f} "
-                        f"peak={running['peak_cross']/batches:.4f} matches={matched_seen}",
-                        flush=True,
+                        f"peak={running['peak_cross']/batches:.4f} matches={matched_seen}"
                     )
             progress_bar.close()
             resume_batch_in_epoch = 0
