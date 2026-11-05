@@ -11,8 +11,8 @@ import ijson
 import json
 import os
 import random
-from concurrent.futures import ProcessPoolExecutor
 from collections import OrderedDict
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from multiprocessing import get_context
 from pathlib import Path
 from typing import Any
@@ -536,11 +536,8 @@ class FEGDiffAnnotationDataset(IterableDataset):
                 initializer=_init_edge_marginal_worker,
                 initargs=(self.atom_types, self.num_bond_types),
             )
-            graph_results = pool.map(
-                _count_molecule_edges,
-                tasks,
-                chunksize=max(1, len(tasks) // (num_workers * 8)),
-            )
+            graph_futures = [pool.submit(_count_molecule_edges, task) for task in tasks]
+            graph_results = (future.result() for future in as_completed(graph_futures))
         else:
             pool = None
             graph_results = map(_count_molecule_edges, tasks)
