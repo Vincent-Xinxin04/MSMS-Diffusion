@@ -705,7 +705,8 @@ def main() -> int:
                 if saved_signature.get(key) != run_signature.get(key)
             }
             encoder_batch_fields = {
-                "encoder_batch_size_per_gpu", "encoder_batch_size_global", "encoder_world_size",
+                "encoder_batch_size", "encoder_batch_size_per_gpu",
+                "encoder_batch_size_global", "encoder_world_size",
             }
             encoder_stage_reusable = (
                 state.get("stages", {}).get("encoder") == "complete"
