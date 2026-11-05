@@ -554,7 +554,10 @@ def main():
         raise ValueError("train.num_workers 不能小于 0")
     cfg.train.num_workers = loader_workers
     shards_per_rank = max(1, loader_workers)
-    use_rank_shards = loader_workers > 0 or world_size > 1
+    bounded_smoke_run = (
+        args.max_train_batches is not None and args.max_val_batches is not None
+    )
+    use_rank_shards = loader_workers > 0 or (world_size > 1 and not bounded_smoke_run)
 
     def configure_rank_shards(dataset, path: str, description: str) -> None:
         if not use_rank_shards:
