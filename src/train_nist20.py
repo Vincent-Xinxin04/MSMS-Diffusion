@@ -455,6 +455,10 @@ def _build_parser() -> argparse.ArgumentParser:
         "--prior-workers", type=int, default=None,
         help="计算键类别先验时使用的 CPU 进程数，默认最多使用 8 个",
     )
+    parser.add_argument(
+        "--loader-workers", type=int, default=4,
+        help="扩散训练每张 GPU 的 CPU 数据加载进程数，默认 4",
+    )
     parser.add_argument("--annotation-workers", type=int, default=4)
     parser.add_argument(
         "--gpus", "--gpu-ids", nargs="+", metavar="ID",
@@ -490,6 +494,7 @@ def main() -> int:
         args.checkpoint_every_steps = 1
         args.encoder_batch_size = 4
         args.encoder_grad_accumulation = 1
+        args.loader_workers = 0
         args.encoder_set.extend((
             "data.max_train_groups=16",
             "data.max_val_groups=8",
@@ -499,6 +504,8 @@ def main() -> int:
         return 0
     if args.prior_workers is not None and args.prior_workers < 1:
         raise ValueError("--prior-workers 必须至少为 1")
+    if args.loader_workers < 0:
+        raise ValueError("--loader-workers 不能小于 0")
     import yaml
     from src.utils import load_config
 
@@ -559,7 +566,8 @@ def main() -> int:
     run_lock = _acquire_run_lock(run_dir)
     print(
         f"训练结果目录：{run_dir}\n"
-        f"使用 GPU：{', '.join(gpu_ids) if gpu_ids else 'CPU'}",
+        f"使用 GPU：{', '.join(gpu_ids) if gpu_ids else 'CPU'}\n"
+        f"扩散训练 DataLoader workers/GPU：{args.loader_workers}",
         flush=True,
     )
     state_path = run_dir / "training_state.json"
@@ -588,7 +596,7 @@ def main() -> int:
         "dataset.train_annotations", "dataset.val_annotations",
         "general.seed", "general.device", "model.timesteps",
         "model.global_spectrum_encoder_checkpoint", "train.num_epochs",
-        "train.batch_size", "train.checkpoint_every_steps",
+        "train.batch_size", "train.checkpoint_every_steps", "train.num_workers",
     }
     _apply_overrides(encoder_config, args.encoder_set, encoder_reserved)
     phase2_config = load_config(str(config_path.parent), config_path.name)
@@ -606,6 +614,7 @@ def main() -> int:
     _validate_override_fields(phase2_config, args.train_set, phase2_reserved)
     signature_defaults = {
         "smoke": False,
+        "loader_workers": 0 if args.smoke else 4,
         "encoder_set": [],
         "train_set": [],
         "encoder_batch_size": int(encoder_config["train"]["molecules_per_batch"]),
@@ -625,6 +634,7 @@ def main() -> int:
         "encoder_config_sha256": _sha256(encoder_config_path),
         "seed": args.seed,
         "smoke": args.smoke,
+        "loader_workers": args.loader_workers,
         "encoder_epochs": encoder_epochs,
         "epochs": args.epochs,
         "batch_size": args.batch_size,
@@ -816,6 +826,7 @@ def main() -> int:
         "--epochs", str(args.epochs),
         "--batch-size", str(args.batch_size),
         "--checkpoint-every-steps", str(args.checkpoint_every_steps),
+        "--loader-workers", str(args.loader_workers),
         "--run-dir", str(phase2_dir),
     ]
     if args.smoke:

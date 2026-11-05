@@ -22,7 +22,11 @@ from omegaconf import OmegaConf
 from torch.utils.data import DataLoader
 from tqdm.auto import tqdm
 
-from src.datasets.fegdif_dataset import FEGDiffAnnotationDataset, collate_fegdif_batch
+from src.datasets.fegdif_dataset import (
+    FEGDiffAnnotationDataset,
+    collate_fegdif_batch,
+    prepare_annotation_rank_shards,
+)
 from src.diffusion.diffusion_utils import apply_noise
 from src.diffusion.noise_schedule import build_edge_transition
 from src.models.diffusion_model import ABLATION_MODES, FEGDiffModel
@@ -107,7 +111,7 @@ def apply_permutation(batch: dict, P: torch.Tensor) -> dict:
 
 def compute_losses(
     out: dict, batch: dict, cfg, training: bool = False
-) -> tuple[torch.Tensor, dict[str, float]]:
+) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
     """Train the corrected graph distribution and local fragment evidence jointly."""
     node_pair_mask = pair_mask(batch["node_mask"])
     clean_edges = batch["A"]
@@ -124,10 +128,15 @@ def compute_losses(
     )
     total = loss_diffusion + loss_relation
     return total, {
-        "L_diff": float(loss_diffusion.detach()),
-        "L_relation": float(loss_relation.detach()),
-        "L_total": float(total.detach()),
+        "L_diff": loss_diffusion.detach(),
+        "L_relation": loss_relation.detach(),
+        "L_total": total.detach(),
     }
+
+
+def _initialize_data_loader_worker(_worker_id: int) -> None:
+    """Avoid each CPU loader process creating a large intra-op thread pool."""
+    torch.set_num_threads(1)
 
 
 def _sync_joined_optimizer_state(optimizer, device: torch.device, local_steps: int) -> None:
@@ -203,7 +212,7 @@ def run_epoch(
     started = time.perf_counter()
     if device.type == "cuda":
         torch.cuda.reset_peak_memory_stats(device)
-    sums: dict[str, float] = {}
+    sums: dict[str, torch.Tensor] = {}
     sample_count = 0
     batch_count = 0
     amp_enabled = bool(cfg.train.get("amp", True)) and device.type == "cuda"
@@ -294,7 +303,8 @@ def run_epoch(
                 optimizer.step()
 
         for k, v in losses.items():
-            sums[k] = sums.get(k, 0.0) + v * bs
+            value = v * bs
+            sums[k] = sums[k] + value if k in sums else value
         sample_count += bs
         batch_count += 1
 
@@ -320,13 +330,14 @@ def run_epoch(
                 continue
             process_batch(batch)
             progress_bar.update(1)
-            progress_bar.set_postfix(
-                samples=sample_count,
-                diffusion=f"{sums.get('L_diff', 0.0) / max(sample_count, 1):.3f}",
-                fragment=f"{sums.get('L_relation', 0.0) / max(sample_count, 1):.3f}",
-                total=f"{sums.get('L_total', 0.0) / max(sample_count, 1):.3f}",
-                refresh=False,
-            )
+            if batch_count % 10 == 0:
+                progress_bar.set_postfix(
+                    samples=sample_count,
+                    diffusion=f"{(sums['L_diff'] / max(sample_count, 1)).item():.3f}",
+                    fragment=f"{(sums['L_relation'] / max(sample_count, 1)).item():.3f}",
+                    total=f"{(sums['L_total'] / max(sample_count, 1)).item():.3f}",
+                    refresh=False,
+                )
             if training and step_callback is not None:
                 step_callback(batch_index + 1, batch_count)
     progress_bar.close()
@@ -335,8 +346,13 @@ def run_epoch(
         _sync_joined_optimizer_state(optimizer, device, batch_count)
 
     keys = ["L_diff", "L_relation", "L_total"]
-    values = [sums.get(key, 0.0) for key in keys] + [float(sample_count)]
-    summary = torch.tensor(values, dtype=torch.float64, device=device)
+    loss_summary = torch.stack([
+        sums[key] if key in sums else torch.zeros((), device=device)
+        for key in keys
+    ]).to(dtype=torch.float64)
+    summary = torch.cat((loss_summary, torch.tensor(
+        [float(sample_count)], dtype=torch.float64, device=device
+    )))
     if distributed:
         dist.all_reduce(summary, op=dist.ReduceOp.SUM)
     batch_summary = torch.tensor(float(batch_count), dtype=torch.float64, device=device)
@@ -450,6 +466,10 @@ def main():
         "--prior-workers", type=int, default=None,
         help="计算键类别先验时使用的 CPU 进程数，默认最多使用 8 个",
     )
+    parser.add_argument(
+        "--loader-workers", type=int, default=None,
+        help="每张 GPU 的 CPU 数据加载进程数",
+    )
     parser.add_argument("--max-train-batches", type=int, default=None)
     parser.add_argument("--max-val-batches", type=int, default=None)
     parser.add_argument("--outdir", type=str, default=None, help="覆盖训练产物根目录（默认 checkpoints）")
@@ -468,6 +488,8 @@ def main():
     args = parser.parse_args()
     if args.prior_workers is not None and args.prior_workers < 1:
         parser.error("--prior-workers 必须至少为 1")
+    if args.loader_workers is not None and args.loader_workers < 0:
+        parser.error("--loader-workers 不能小于 0")
     if any(value is not None and value < 1 for value in (
         args.max_train_batches, args.max_val_batches,
     )):
@@ -523,44 +545,67 @@ def main():
         if test_annotation else None
     )
     train_sampler = val_sampler = test_sampler = None
-    loader_workers = int(cfg.train.get("num_workers", 0))
-    if loader_workers != 0:
-        raise ValueError(
-            "当前流式注释数据集要求 num_workers=0，避免每个 worker 都重新扫描完整输入文件"
-        )
+    loader_workers = int(
+        args.loader_workers
+        if args.loader_workers is not None
+        else cfg.train.get("num_workers", 0)
+    )
+    if loader_workers < 0:
+        raise ValueError("train.num_workers 不能小于 0")
+    cfg.train.num_workers = loader_workers
+    shards_per_rank = max(1, loader_workers)
+    use_rank_shards = loader_workers > 0 or world_size > 1
+
+    def configure_rank_shards(dataset, path: str, description: str) -> None:
+        if not use_rank_shards:
+            return
+        payload = [None]
+        if is_main:
+            try:
+                shard_paths = prepare_annotation_rank_shards(
+                    path,
+                    world_size * shards_per_rank,
+                    dataset.retain_unannotated,
+                    description,
+                )
+                payload[0] = {"paths": [str(shard_path) for shard_path in shard_paths]}
+            except Exception as exc:
+                if not distributed:
+                    raise
+                payload[0] = {"error": f"{type(exc).__name__}: {exc}"}
+        if distributed:
+            dist.broadcast_object_list(payload, src=0)
+        if payload[0].get("error"):
+            raise RuntimeError(f"训练注释分片准备失败: {payload[0]['error']}")
+        shard_paths = tuple(Path(shard_path) for shard_path in payload[0]["paths"])
+        dataset.set_rank_shard_paths(shard_paths, shards_per_rank)
+
+    configure_rank_shards(train_ds, train_annotation, "Preparing train annotation shards")
+    configure_rank_shards(val_ds, val_annotation, "Preparing validation annotation shards")
+    if test_ds is not None:
+        configure_rank_shards(test_ds, test_annotation, "Preparing test annotation shards")
 
     batch_size = int(cfg.train.batch_size)
     collate_fn = collate_fegdif_batch
-    train_loader = DataLoader(
-        train_ds,
-        batch_size=batch_size,
-        sampler=train_sampler,
-        shuffle=False,
-        num_workers=loader_workers,
-        collate_fn=collate_fn,
-        pin_memory=device.type == "cuda",
-    )
-    val_loader = DataLoader(
-        val_ds,
-        batch_size=batch_size,
-        sampler=val_sampler,
-        shuffle=False,
-        num_workers=loader_workers,
-        collate_fn=collate_fn,
-        pin_memory=device.type == "cuda",
-    )
-    test_loader = (
-        DataLoader(
-            test_ds,
-            batch_size=batch_size,
-            sampler=test_sampler,
-            shuffle=False,
-            num_workers=loader_workers,
-            collate_fn=collate_fn,
-            pin_memory=device.type == "cuda",
-        )
-        if test_ds is not None else None
-    )
+
+    def make_loader(dataset, sampler, *, keep_workers: bool = False):
+        loader_kwargs = {
+            "batch_size": batch_size,
+            "sampler": sampler,
+            "shuffle": False,
+            "num_workers": loader_workers,
+            "collate_fn": collate_fn,
+            "pin_memory": device.type == "cuda",
+            "worker_init_fn": _initialize_data_loader_worker,
+        }
+        if loader_workers > 0:
+            loader_kwargs["prefetch_factor"] = 2
+            loader_kwargs["persistent_workers"] = keep_workers
+        return DataLoader(dataset, **loader_kwargs)
+
+    train_loader = make_loader(train_ds, train_sampler, keep_workers=True)
+    val_loader = make_loader(val_ds, val_sampler)
+    test_loader = make_loader(test_ds, test_sampler) if test_ds is not None else None
 
     if is_main:
         if args.resume:
@@ -637,7 +682,8 @@ def main():
         _log_line(
             log_path,
             f"启动端到端训练: ablation={cfg.model.ablation}, device={device}, world_size={world_size}, "
-            f"batch_size_per_gpu={batch_size}, train_source={train_annotation}",
+            f"batch_size_per_gpu={batch_size}, loader_workers_per_gpu={loader_workers}, "
+            f"train_source={train_annotation}",
         )
         _log_line(log_path, f"键类别先验: {e_marginals.tolist()}")
         _log_line(
