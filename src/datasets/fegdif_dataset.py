@@ -13,6 +13,7 @@ import os
 import random
 from collections import OrderedDict
 from concurrent.futures import ProcessPoolExecutor, as_completed
+from contextlib import ExitStack
 from multiprocessing import get_context
 from pathlib import Path
 from typing import Any
@@ -98,6 +99,141 @@ def _iter_json_object(path: Path):
             if not isinstance(molecule, dict):
                 raise ValueError(f"分组注释 JSON 的分子值必须是对象: {key}")
             yield key, molecule
+
+
+def _iter_expanded_annotation_rows(path: Path, retain_unannotated: bool):
+    """Yield the same flat records consumed by FEGDiffAnnotationDataset."""
+    if path.suffix.lower() == ".json" or path.name.lower().endswith(".json.gz"):
+        for inchikey, molecule in _iter_json_object(path):
+            for spectrum in molecule.get("spectra") or []:
+                if not isinstance(spectrum, dict):
+                    continue
+                annotation = spectrum.get("annotation")
+                if not isinstance(annotation, dict):
+                    annotation = {}
+                if not retain_unannotated and annotation.get("status") != "ok":
+                    continue
+                record = {
+                    key: value for key, value in spectrum.items()
+                    if key != "annotation"
+                }
+                record["smiles"] = record.get("smiles") or molecule.get("smiles")
+                record["formula"] = record.get("formula") or molecule.get("formula")
+                record["inchikey"] = record.get("inchikey") or molecule.get("inchikey") or inchikey
+                record["sample_id"] = record.get("sample_id") or record.get("spectrum_index")
+                yield {**annotation, "original_record": record}
+        return
+
+    opener = gzip.open if path.name.lower().endswith(".gz") else open
+    with opener(path, "rt", encoding="utf-8") as stream:
+        for line_number, line in enumerate(stream, start=1):
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"注释 JSONL 第 {line_number} 行无法解析: {path}") from exc
+            if row.get("original_record") and (
+                retain_unannotated or row.get("status") == "ok"
+            ):
+                yield row
+
+
+def prepare_annotation_rank_shards(
+    annotation_path: str | Path,
+    num_shards: int,
+    retain_unannotated: bool,
+    description: str,
+    log: bool = True,
+) -> tuple[Path, ...]:
+    """Materialize reusable, independently readable annotation shards once."""
+    num_shards = int(num_shards)
+    if num_shards < 1:
+        raise ValueError("训练注释分片数必须至少为 1")
+    source = Path(annotation_path).resolve()
+    source_stat = source.stat()
+    signature = {
+        "schema_version": 1,
+        "source_path": str(source),
+        "source_size": source_stat.st_size,
+        "source_mtime_ns": source_stat.st_mtime_ns,
+        "num_shards": int(num_shards),
+        "retain_unannotated": bool(retain_unannotated),
+    }
+    encoded_signature = json.dumps(signature, sort_keys=True, separators=(",", ":"))
+    digest = hashlib.sha256(encoded_signature.encode("utf-8")).hexdigest()[:16]
+    cache_dir = source.parent / ".training_shards" / f"{source.name}.{digest}"
+    manifest_path = cache_dir / "manifest.json"
+    shard_paths = tuple(cache_dir / f"part-{index:05d}.jsonl.gz" for index in range(num_shards))
+
+    try:
+        with manifest_path.open("r", encoding="utf-8") as stream:
+            manifest = json.load(stream)
+        outputs = manifest.get("outputs", []) if isinstance(manifest, dict) else []
+        valid = isinstance(manifest, dict) and manifest.get("signature") == signature
+        valid = valid and isinstance(outputs, list) and len(outputs) == num_shards
+        for path, record in zip(shard_paths, outputs):
+            if not isinstance(record, dict):
+                valid = False
+                break
+            valid = valid and path.is_file() and path.stat().st_size == record.get("size")
+        if valid:
+            if log:
+                print(f"复用训练注释分片缓存: {cache_dir}", flush=True)
+            return shard_paths
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    manifest_path.unlink(missing_ok=True)
+    temporary_paths = tuple(
+        cache_dir / f".part-{index:05d}.{os.getpid()}.tmp"
+        for index in range(num_shards)
+    )
+    try:
+        with ExitStack() as stack:
+            streams = [
+                stack.enter_context(gzip.open(path, "wt", encoding="utf-8", compresslevel=3))
+                for path in temporary_paths
+            ]
+            for index, row in enumerate(tqdm(
+                _iter_expanded_annotation_rows(source, retain_unannotated),
+                desc=description,
+                unit="spectrum",
+                dynamic_ncols=True,
+                disable=not log,
+            )):
+                stream = streams[index % num_shards]
+                stream.write(json.dumps(row, ensure_ascii=False, separators=(",", ":")))
+                stream.write("\n")
+
+        output_records = []
+        for temporary, path in zip(temporary_paths, shard_paths):
+            with temporary.open("rb+") as stream:
+                os.fsync(stream.fileno())
+            os.replace(temporary, path)
+            output_records.append({"name": path.name, "size": path.stat().st_size})
+
+        manifest_temp = cache_dir / f".manifest.{os.getpid()}.tmp"
+        try:
+            with manifest_temp.open("w", encoding="utf-8") as stream:
+                json.dump(
+                    {"signature": signature, "outputs": output_records},
+                    stream,
+                    ensure_ascii=False,
+                    sort_keys=True,
+                )
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(manifest_temp, manifest_path)
+        finally:
+            manifest_temp.unlink(missing_ok=True)
+        if log:
+            print(f"已生成训练注释分片缓存: {cache_dir}", flush=True)
+        return shard_paths
+    finally:
+        for path in temporary_paths:
+            path.unlink(missing_ok=True)
 
 def collate_fegdif_batch(batch: list[dict[str, Any]]) -> dict[str, Any]:
     """Pad graph/spectrum tensors while keeping sparse annotation labels on CPU."""
@@ -192,6 +328,9 @@ class FEGDiffAnnotationDataset(IterableDataset):
         self.retain_unannotated = retain_unannotated
         self.edge_marginal_cache = bool(edge_marginal_cache)
         self.epoch = 0
+        self._shared_epoch = torch.zeros((), dtype=torch.int64).share_memory_()
+        self._rank_shard_paths: tuple[Path, ...] | None = None
+        self._shards_per_rank = 1
         if self.world_size < 1 or not 0 <= self.rank < self.world_size:
             raise ValueError(f"无效的数据分片参数: rank={rank}, world_size={world_size}")
         self._graph_cache: OrderedDict[str, tuple[np.ndarray, np.ndarray, str]] = OrderedDict()
@@ -224,6 +363,18 @@ class FEGDiffAnnotationDataset(IterableDataset):
 
     def set_epoch(self, epoch: int) -> None:
         self.epoch = int(epoch)
+        self._shared_epoch.fill_(self.epoch)
+
+    def set_rank_shard_paths(
+        self, paths: tuple[Path, ...], shards_per_rank: int
+    ) -> None:
+        expected = self.world_size * int(shards_per_rank)
+        if shards_per_rank < 1 or len(paths) != expected:
+            raise ValueError(
+                f"注释分片数量不匹配: got={len(paths)}, expected={expected}"
+            )
+        self._rank_shard_paths = tuple(Path(path) for path in paths)
+        self._shards_per_rank = int(shards_per_rank)
 
     def _open_annotations(self):
         if self.annotation_path.suffix.lower() == ".gz":
@@ -234,6 +385,29 @@ class FEGDiffAnnotationDataset(IterableDataset):
         worker = torch.utils.data.get_worker_info()
         worker_count = worker.num_workers if worker is not None else 1
         worker_id = worker.id if worker is not None else 0
+        if shard and self._rank_shard_paths is not None:
+            shard_index = self.rank * self._shards_per_rank + worker_id
+            if worker_id >= self._shards_per_rank:
+                raise ValueError(
+                    f"DataLoader worker 数超过注释分片配置: workers={worker_count}, "
+                    f"shards_per_rank={self._shards_per_rank}"
+                )
+            shard_path = self._rank_shard_paths[shard_index]
+            with gzip.open(shard_path, "rt", encoding="utf-8") as stream:
+                for line_number, line in enumerate(stream, start=1):
+                    if not line.strip():
+                        continue
+                    try:
+                        row = json.loads(line)
+                    except json.JSONDecodeError as exc:
+                        raise ValueError(
+                            f"训练注释分片第 {line_number} 行无法解析: {shard_path}"
+                        ) from exc
+                    if row.get("original_record") and (
+                        self.retain_unannotated or row.get("status") == "ok"
+                    ):
+                        yield row
+            return
         shard_count = self.world_size * worker_count
         shard_index = self.rank * worker_count + worker_id
         if (self.annotation_path.suffix.lower() == ".json"
@@ -314,6 +488,8 @@ class FEGDiffAnnotationDataset(IterableDataset):
         return graph[0], graph[1]
 
     def _mapping_groups(self, peak: dict[str, Any], num_atoms: int) -> list[list[list[int]]]:
+        epoch = int(self._shared_epoch.item())
+
         def normalize(indices: Any) -> tuple[int, ...]:
             if not isinstance(indices, list):
                 return ()
@@ -340,13 +516,13 @@ class FEGDiffAnnotationDataset(IterableDataset):
                 peak_seed = int(float(peak.get("mz", 0)) * 1000)
             except (TypeError, ValueError, OverflowError):
                 peak_seed = 0
-            random.Random(self.seed + self.epoch * 1000003 + peak_seed).shuffle(candidates)
+            random.Random(self.seed + epoch * 1000003 + peak_seed).shuffle(candidates)
         for candidate in candidates:
             if len(groups) >= self.max_candidates_per_peak:
                 break
             raw_occurrences = [o for o in (candidate.get("candidate_occurrences") or []) if isinstance(o, dict)]
             if self.shuffle:
-                random.Random(self.seed + self.epoch).shuffle(raw_occurrences)
+                random.Random(self.seed + epoch).shuffle(raw_occurrences)
             mappings: list[list[int]] = []
             seen: set[tuple[int, ...]] = set()
             for occurrence in raw_occurrences:
@@ -450,7 +626,8 @@ class FEGDiffAnnotationDataset(IterableDataset):
         if shuffle:
             worker = torch.utils.data.get_worker_info()
             worker_id = worker.id if worker else 0
-            rng = random.Random(self.seed + self.epoch * 1_000_003 + self.rank * 97 + worker_id)
+            epoch = int(self._shared_epoch.item())
+            rng = random.Random(self.seed + epoch * 1_000_003 + self.rank * 97 + worker_id)
             buffer: list[dict[str, Any]] = []
             for record in records:
                 buffer.append(record)

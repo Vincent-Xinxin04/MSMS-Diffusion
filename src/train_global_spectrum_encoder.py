@@ -520,7 +520,11 @@ def main() -> None:
         optimizer.zero_grad(set_to_none=True)
         for epoch in range(start_epoch, int(cfg["train"]["epochs"])):
             forward_model.train()
-            running = {"global": 0.0, "peak_aug": 0.0, "peak_cross": 0.0, "mask": 0.0, "metadata": 0.0}
+            running = {
+                name: torch.zeros((), device=device, dtype=torch.float32)
+                for name in ("global", "peak_aug", "peak_cross", "mask", "metadata")
+            }
+            log_every = max(1, int(cfg["train"]["log_every"]))
             batches = spectra_seen = matched_seen = 0
             epoch_start_batch = resume_batch_in_epoch if epoch == start_epoch else 0
             last_saved_update_step = update_step
@@ -598,7 +602,7 @@ def main() -> None:
                     ("peak_cross", peak_cross_loss), ("mask", mask_loss),
                     ("metadata", metadata_loss),
                 ):
-                    running[name] += float(value.detach().float())
+                    running[name].add_(value.detach().float())
                 if batches % accumulation == 0:
                     scaler.unscale_(optimizer)
                     torch.nn.utils.clip_grad_norm_(model.parameters(), float(cfg["train"]["gradient_clip"]))
@@ -613,13 +617,16 @@ def main() -> None:
                     scaler.update()
                     optimizer.zero_grad(set_to_none=True)
                 progress_bar.update(1)
-                progress_bar.set_postfix(
-                    spectra=spectra_seen,
-                    global_loss=f"{running['global']/max(1,batches):.3f}",
-                    peak=f"{running['peak_cross']/max(1,batches):.3f}",
-                    lr=f"{optimizer.param_groups[0]['lr']:.2e}",
-                    refresh=False,
-                )
+                if batches % log_every == 0:
+                    average_global = (running["global"] / max(1, batches)).item()
+                    average_peak = (running["peak_cross"] / max(1, batches)).item()
+                    progress_bar.set_postfix(
+                        spectra=spectra_seen,
+                        global_loss=f"{average_global:.3f}",
+                        peak=f"{average_peak:.3f}",
+                        lr=f"{optimizer.param_groups[0]['lr']:.2e}",
+                        refresh=False,
+                    )
                 if update_step > last_saved_update_step and update_step % checkpoint_every_steps == 0:
                     state = {
                         "epoch": epoch,
@@ -637,11 +644,11 @@ def main() -> None:
                     atomic_torch_save(state, output / f"checkpoint_step_{update_step:08d}.pt")
                     prune_step_checkpoints(output)
                     last_saved_update_step = update_step
-                if batches % int(cfg["train"]["log_every"]) == 0:
+                if batches % log_every == 0:
                     tqdm.write(
                         f"epoch={epoch + 1} batch={batches} spectra={spectra_seen} "
-                        f"global={running['global']/batches:.4f} "
-                        f"peak={running['peak_cross']/batches:.4f} matches={matched_seen}"
+                        f"global={average_global:.4f} "
+                        f"peak={average_peak:.4f} matches={matched_seen}"
                     )
             progress_bar.close()
             resume_batch_in_epoch = 0
@@ -671,7 +678,10 @@ def main() -> None:
                 "epoch": epoch + 1, "update_step": update_step,
                 "train_batches": batches, "train_spectra_seen": spectra_seen,
                 "train_peak_matches": matched_seen,
-                "train_losses": {key: value / max(1, batches) for key, value in running.items()},
+                "train_losses": {
+                    key: float((value / max(1, batches)).item())
+                    for key, value in running.items()
+                },
                 "validation": metrics,
             }
             with (output / "metrics.jsonl").open("a", encoding="utf-8") as handle:
