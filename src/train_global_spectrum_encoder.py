@@ -116,11 +116,21 @@ def tensor_batch(raw: dict, device: torch.device) -> dict:
 
 def forward_encoder(model: nn.Module, batch: dict, *, masked: torch.Tensor | None = None,
                     return_mask: bool = False, return_metadata_aux: bool = False) -> tuple:
-    return model(
+    inputs = (
         batch["peaks"], batch["peak_mask"], batch["formula"],
-        masked_peaks=masked, return_aux=True, return_mask=return_mask,
-        return_metadata_aux=return_metadata_aux,
     )
+    kwargs = {
+        "masked_peaks": masked,
+        "return_aux": True,
+        "return_mask": return_mask,
+        "return_metadata_aux": return_metadata_aux,
+    }
+    if isinstance(model, nn.DataParallel) and len(batch["peaks"]) <= len(model.device_ids):
+        # DataParallel may create an empty final replica when a partial batch
+        # has no more samples than visible GPUs. Run that small batch on the
+        # primary GPU instead of calling replicas with no positional inputs.
+        return model.module(*inputs, **kwargs)
+    return model(*inputs, **kwargs)
 
 
 class _ParallelAutocastEncoder(nn.Module):
