@@ -215,7 +215,7 @@ python -m src.run_pipeline
 GPU 和超参数可在同一入口指定。例如使用物理 GPU 0、2，设置扩散模型每卡 batch size 为 8、编码器 batch 为 32、两阶段 epoch 数、学习率及梯度累积：
 
 ```bash
-python -m src.run_pipeline --gpus 0,2 --batch-size 8 --encoder-batch-size 32 --epochs 100 --encoder-epochs 8 --learning-rate 0.0005 --encoder-grad-accumulation 4
+python -m src.run_pipeline --gpus 1,2,3,4,5,6,7 --batch-size 8 --encoder-batch-size 32 --epochs 100 --encoder-epochs 8 --learning-rate 0.0005 --encoder-grad-accumulation 4
 ```
 
-`--gpus` 指定物理卡编号；多卡时编码器启用数据并行，扩散模型启用分布式训练。`--batch-size` 是扩散模型的每卡批大小。还可用 `--weight-decay`、`--gradient-clip`、`--encoder-learning-rate`、`--encoder-weight-decay` 调整常用参数；其他配置项通过 `--train-set KEY=VALUE ...` 和 `--encoder-set KEY=VALUE ...` 覆盖，例如 `--train-set model.dropout=0.1 train.grad_clip=0.8`。
+`--gpus` 使用逗号分隔物理 GPU 编号，并为各训练进程设置 `CUDA_VISIBLE_DEVICES`；也接受空格编号列表或连续范围 `--gpus 0-7`。例如调用全部八张卡可写 `--gpus 0,1,2,3,4,5,6,7`。多卡时编码器启用数据并行，扩散模型启用分布式训练。`--batch-size` 是扩散模型的每卡批大小。还可用 `--weight-decay`、`--gradient-clip`、`--encoder-learning-rate`、`--encoder-weight-decay` 调整常用参数；其他配置项通过 `--train-set KEY=VALUE ...` 和 `--encoder-set KEY=VALUE ...` 覆盖，例如 `--train-set model.dropout=0.1 train.grad_clip=0.8`。

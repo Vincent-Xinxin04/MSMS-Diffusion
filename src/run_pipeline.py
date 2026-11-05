@@ -188,13 +188,29 @@ def _validate_override_fields(config, overrides: list[str], reserved: set[str]) 
             target = target[part]
 
 
-def _parse_gpu_ids(value: str | None) -> list[str] | None:
+def _parse_gpu_ids(value: list[str] | None) -> list[str] | None:
     if value is None:
         return None
-    gpu_ids = [item.strip() for item in value.split(",") if item.strip()]
-    if not gpu_ids or any(not item.isdecimal() for item in gpu_ids):
-        raise ValueError("--gpus 使用逗号分隔的物理 GPU 编号，例如 --gpus 0,2")
-    gpu_ids = [str(int(item)) for item in gpu_ids]
+    gpu_ids = []
+    for value_group in value:
+        for item in value_group.split(","):
+            item = item.strip()
+            if not item:
+                continue
+            if "-" in item:
+                bounds = item.split("-")
+                if len(bounds) != 2 or not all(bound.isdecimal() for bound in bounds):
+                    raise ValueError("GPU 范围格式应为 0-7")
+                first, last = map(int, bounds)
+                if first > last:
+                    raise ValueError("GPU 范围的起始编号不能大于结束编号")
+                gpu_ids.extend(str(index) for index in range(first, last + 1))
+            elif item.isdecimal():
+                gpu_ids.append(str(int(item)))
+            else:
+                raise ValueError("GPU 编号必须是非负整数，例如 --gpus 0 2 或 --gpus 0-7")
+    if not gpu_ids:
+        raise ValueError("请在 --gpus 后指定至少一个 GPU 编号")
     if len(set(gpu_ids)) != len(gpu_ids):
         raise ValueError("--gpus 中不能重复指定同一张卡")
     return gpu_ids
@@ -251,7 +267,10 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--samples-per-input", type=int, default=10)
     parser.add_argument("--checkpoint-every-steps", type=int, default=25)
     parser.add_argument("--annotation-workers", type=int, default=4)
-    parser.add_argument("--gpus", help="指定物理 GPU 编号，如 0 或 0,2；多卡自动分发训练")
+    parser.add_argument(
+        "--gpus", "--gpu-ids", nargs="+", metavar="ID",
+        help="指定物理 GPU 编号，可写 --gpus 0 2、--gpus 0,2 或 --gpus 0-7",
+    )
     parser.add_argument("--encoder-batch-size", type=int, default=None,
                         help="编码器每批分子组数，默认读取编码器配置")
     parser.add_argument("--encoder-grad-accumulation", type=int, default=None)
