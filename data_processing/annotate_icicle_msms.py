@@ -4857,7 +4857,18 @@ def atomic_text(path, compressed=False, compression_level=None):
         stream_context = open(temporary, 'wt', encoding='utf-8', newline='')
     with stream_context as stream:
         yield stream
+    with open(temporary, 'rb') as stream:
+        os.fsync(stream.fileno())
     os.replace(temporary, path)
+    if os.name != 'nt':
+        try:
+            directory_fd = os.open(path.parent, os.O_RDONLY)
+            try:
+                os.fsync(directory_fd)
+            finally:
+                os.close(directory_fd)
+        except OSError:
+            pass
 
 
 def export_results(db, args, settings, signature):

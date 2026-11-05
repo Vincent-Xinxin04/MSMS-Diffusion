@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import gzip
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -160,7 +161,18 @@ def write_gzip_json(path: Path, value: dict, overwrite: bool) -> None:
         with gzip.open(temporary, "wt", encoding="utf-8", newline="\n") as stream:
             json.dump(value, stream, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
             stream.write("\n")
+        with temporary.open("rb") as stream:
+            os.fsync(stream.fileno())
         temporary.replace(path)
+        if os.name != "nt":
+            try:
+                directory_fd = os.open(path.parent, os.O_RDONLY)
+                try:
+                    os.fsync(directory_fd)
+                finally:
+                    os.close(directory_fd)
+            except OSError:
+                pass
     finally:
         temporary.unlink(missing_ok=True)
 

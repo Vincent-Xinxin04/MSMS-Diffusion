@@ -32,8 +32,20 @@ EPS = 1e-8
 
 def _atomic_save(payload: dict, path: str) -> None:
     temporary = f"{path}.{os.getpid()}.tmp"
-    torch.save(payload, temporary)
+    with open(temporary, "wb") as stream:
+        torch.save(payload, stream)
+        stream.flush()
+        os.fsync(stream.fileno())
     os.replace(temporary, path)
+    if os.name != "nt":
+        try:
+            directory_fd = os.open(os.path.dirname(path) or ".", os.O_RDONLY)
+            try:
+                os.fsync(directory_fd)
+            finally:
+                os.close(directory_fd)
+        except OSError:
+            pass
 
 
 def _prune_step_checkpoints(run_dir: str, keep: int = 3) -> None:
@@ -400,6 +412,10 @@ def main():
     )
     parser.add_argument("--outdir", type=str, default=None, help="覆盖训练产物根目录（默认 checkpoints）")
     parser.add_argument(
+        "--run-dir", type=str, default=None,
+        help="使用固定训练目录，供统一流水线断点续训",
+    )
+    parser.add_argument(
         "--ablation",
         choices=ABLATION_MODES,
         default=None,
@@ -545,6 +561,8 @@ def main():
     base_outdir = str(cfg.general.outdir)
     if args.resume:
         run_dir = os.path.dirname(os.path.abspath(args.resume))
+    elif args.run_dir:
+        run_dir = os.path.abspath(args.run_dir)
     else:
         timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S") if is_main else ""
         if distributed:

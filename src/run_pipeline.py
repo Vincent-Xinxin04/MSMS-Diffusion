@@ -1,0 +1,410 @@
+"""Run the complete NIST20 FEG-Diff pipeline with automatic resume.
+
+Run from the repository root with ``python -m src.run_pipeline``. Completed
+preprocessing stages are reused; interrupted annotation, training, and sampling
+stages continue from their durable checkpoints when the same command is rerun.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import yaml
+
+
+ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_DATA_DIR = ROOT / "data" / "Processed data" / "NIST20_json_split_seed42"
+DEFAULT_ANNOTATION_DIR = Path(str(DEFAULT_DATA_DIR) + "_annotation_chem")
+DEFAULT_SDF = ROOT / "data" / "Raw data" / "NIST20 Data" / "hr_msms_nist.SDF"
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _code_sha256() -> str:
+    digest = hashlib.sha256()
+    sources = sorted(
+        path
+        for source_dir in (ROOT / "src", ROOT / "data_processing")
+        for path in source_dir.rglob("*.py")
+        if "__pycache__" not in path.parts
+    )
+    for path in sources:
+        digest.update(path.relative_to(ROOT).as_posix().encode("utf-8"))
+        with path.open("rb") as stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _file_state(path: Path) -> dict:
+    stat = path.stat()
+    return {
+        "path": str(path.resolve()),
+        "size": stat.st_size,
+        "mtime_ns": stat.st_mtime_ns,
+    }
+
+
+def _fsync_directory(path: Path) -> None:
+    if os.name == "nt":
+        return
+    try:
+        directory_fd = os.open(path, os.O_RDONLY)
+        try:
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
+    except OSError:
+        pass
+
+
+def _atomic_json(path: Path, payload: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    try:
+        with temporary.open("w", encoding="utf-8", newline="\n") as stream:
+            json.dump(payload, stream, ensure_ascii=False, indent=2, allow_nan=False)
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+        _fsync_directory(path.parent)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _run(command: list[str]) -> None:
+    print("\n$ " + " ".join(command), flush=True)
+    subprocess.run(command, cwd=ROOT, check=True)
+
+
+def _mark_stage(state_path: Path, state: dict, name: str, status: str) -> None:
+    state.setdefault("stages", {})[name] = status
+    _atomic_json(state_path, state)
+
+
+def _ensure_stage(
+    state_path: Path, state: dict, name: str, command: list[str],
+    outputs: tuple[Path, ...] = (),
+) -> None:
+    if (state.get("stages", {}).get(name) == "complete"
+            and all(path.is_file() for path in outputs)):
+        return
+    _mark_stage(state_path, state, name, "running")
+    _run(command)
+    missing = [path for path in outputs if not path.is_file()]
+    if missing:
+        raise FileNotFoundError(f"阶段 {name} 结束但缺少输出文件: {missing[0]}")
+    _mark_stage(state_path, state, name, "complete")
+
+
+def _write_encoder_config(
+    source: Path, destination: Path, data_dir: Path, output_dir: Path,
+    seed: int, epochs: int, device: str,
+) -> None:
+    with source.open("r", encoding="utf-8-sig") as stream:
+        config = yaml.safe_load(stream)
+    config["data"]["train_file"] = str((data_dir / "train.json").resolve())
+    config["data"]["validation_file"] = str((data_dir / "validation.json").resolve())
+    config["train"]["seed"] = seed
+    config["train"]["epochs"] = epochs
+    config["train"]["device"] = device
+    config["output"]["directory"] = str(output_dir.resolve())
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    temporary = destination.with_name(f".{destination.name}.{os.getpid()}.tmp")
+    try:
+        with temporary.open("w", encoding="utf-8", newline="\n") as stream:
+            yaml.safe_dump(config, stream, allow_unicode=True, sort_keys=False)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, destination)
+        _fsync_directory(destination.parent)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _latest_or_best(directory: Path) -> Path | None:
+    for name in ("latest.pt", "best.pt"):
+        candidate = directory / name
+        if candidate.is_file():
+            return candidate
+    step_checkpoints = sorted(directory.glob("checkpoint_step_*.pt"), reverse=True)
+    if step_checkpoints:
+        return step_checkpoints[0]
+    return None
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Run the NIST20 FEG-Diff pipeline; rerun the same command to resume."
+    )
+    parser.add_argument("--data-dir", type=Path, default=DEFAULT_DATA_DIR)
+    parser.add_argument("--annotation-dir", type=Path, default=DEFAULT_ANNOTATION_DIR)
+    parser.add_argument("--sdf", type=Path, default=DEFAULT_SDF)
+    parser.add_argument("--config", type=Path, default=ROOT / "configs" / "config.yaml")
+    parser.add_argument(
+        "--encoder-config", type=Path,
+        default=ROOT / "configs" / "train_global_spectrum_encoder.yaml",
+    )
+    parser.add_argument(
+        "--run-dir", type=Path,
+        default=ROOT / "checkpoints" / "pipelines" / "nist20_full_seed42",
+        help="固定流水线目录；同一路径再次运行时自动接续",
+    )
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--encoder-epochs", type=int, default=None)
+    parser.add_argument("--epochs", type=int, default=100)
+    parser.add_argument("--batch-size", type=int, default=16)
+    parser.add_argument("--timesteps", type=int, default=500)
+    parser.add_argument("--samples-per-input", type=int, default=10)
+    parser.add_argument("--checkpoint-every-steps", type=int, default=25)
+    parser.add_argument("--annotation-workers", type=int, default=4)
+    parser.add_argument("--device", default="cuda")
+    return parser
+
+
+def main() -> int:
+    args = _build_parser().parse_args()
+    data_dir = args.data_dir.resolve()
+    annotation_dir = args.annotation_dir.resolve()
+    sdf_path = args.sdf.resolve()
+    config_path = args.config.resolve()
+    encoder_config_path = args.encoder_config.resolve()
+    run_dir = args.run_dir.resolve()
+
+    for split in ("train", "validation", "test"):
+        split_path = data_dir / f"{split}.json"
+        if not split_path.is_file():
+            raise FileNotFoundError(
+                f"缺少已划分的 NIST20 数据: {split_path}。"
+                "请先生成固定的 train/validation/test split。"
+            )
+    if not sdf_path.is_file():
+        raise FileNotFoundError(f"找不到 NIST SDF: {sdf_path}")
+    if not config_path.is_file() or not encoder_config_path.is_file():
+        raise FileNotFoundError("找不到训练配置文件，请从仓库根目录运行流水线")
+    if args.epochs < 1 or args.batch_size < 1 or args.timesteps < 1:
+        raise ValueError("epochs、batch-size 和 timesteps 必须大于 0")
+    if args.samples_per_input < 1 or args.checkpoint_every_steps < 1:
+        raise ValueError("samples-per-input 与 checkpoint-every-steps 必须大于 0")
+    if args.annotation_workers < 1:
+        raise ValueError("annotation-workers 必须大于 0")
+
+    run_dir.mkdir(parents=True, exist_ok=True)
+    state_path = run_dir / "pipeline_state.json"
+    encoder_config_out = run_dir / "encoder_config.yaml"
+    encoder_dir = run_dir / "encoder"
+    phase2_dir = run_dir / "phase2"
+    reference_dir = run_dir / "references"
+    inference_path = run_dir / "inference" / "test.json"
+
+    with encoder_config_path.open("r", encoding="utf-8-sig") as stream:
+        encoder_config = yaml.safe_load(stream)
+    encoder_epochs = int(args.encoder_epochs or encoder_config["train"]["epochs"])
+    if encoder_epochs < 1:
+        raise ValueError("encoder-epochs 必须大于 0")
+    run_signature = {
+        "schema_version": 1,
+        "code_sha256": _code_sha256(),
+        "data_dir": str(data_dir),
+        "annotation_dir": str(annotation_dir),
+        "sdf": str(sdf_path),
+        "config_sha256": _sha256(config_path),
+        "encoder_config_sha256": _sha256(encoder_config_path),
+        "seed": args.seed,
+        "encoder_epochs": encoder_epochs,
+        "epochs": args.epochs,
+        "batch_size": args.batch_size,
+        "timesteps": args.timesteps,
+        "samples_per_input": args.samples_per_input,
+        "checkpoint_every_steps": args.checkpoint_every_steps,
+        "annotation_workers": args.annotation_workers,
+        "device": args.device,
+    }
+    if state_path.exists():
+        with state_path.open("r", encoding="utf-8") as stream:
+            state = json.load(stream)
+        if state.get("signature") != run_signature:
+            raise ValueError(
+                f"流水线目录已绑定到不同配置: {run_dir}。"
+                "请恢复原参数续跑，或为新实验指定新的 --run-dir。"
+            )
+    else:
+        atomic_temps = (".pipeline_state.json.", ".encoder_config.yaml.")
+        existing = [
+            path for path in run_dir.iterdir()
+            if path != state_path and not (
+                path.name.endswith(".tmp")
+                and any(path.name.startswith(prefix) for prefix in atomic_temps)
+            )
+        ]
+        if existing:
+            raise FileExistsError(
+                f"流水线目录已有中间结果但缺少状态文件: {existing[0]}；请指定新的 --run-dir"
+            )
+        state = {"signature": run_signature, "stages": {}}
+        _atomic_json(state_path, state)
+
+    python = sys.executable
+    train_annotations = annotation_dir / "train_annotation.json.gz"
+    validation_annotations = annotation_dir / "validation_annotation.json.gz"
+    annotation_complete = train_annotations.is_file() and validation_annotations.is_file()
+    if not annotation_complete:
+        annotation_command = [
+            python, "-m", "data_processing.annotate_icicle_msms",
+            "--input-format", "splits",
+            "--train-json", str(data_dir / "train.json"),
+            "--validation-json", str(data_dir / "validation.json"),
+            "--sdf", str(sdf_path),
+            "--output", str(annotation_dir),
+            "--stage", "all",
+            "--workers", str(args.annotation_workers),
+            "--split-output-compression", "gzip",
+        ]
+        _ensure_stage(
+            state_path, state, "annotations", annotation_command,
+            (train_annotations, validation_annotations),
+        )
+    else:
+        _mark_stage(state_path, state, "annotations", "complete")
+
+    if not train_annotations.is_file() or not validation_annotations.is_file():
+        raise FileNotFoundError("注释阶段结束后仍缺少 train/validation annotation 文件")
+
+    reference_manifest = reference_dir / "manifest.json.gz"
+    reference_files = tuple(
+        reference_dir / f"{split}_references.json.gz"
+        for split in ("train", "validation", "test")
+    )
+    test_references = reference_dir / "test_references.json.gz"
+    if not reference_manifest.is_file() or not all(path.is_file() for path in reference_files):
+        reference_command = [
+            python, "-m", "data_processing.build_split_references",
+            "--split-dir", str(data_dir),
+            "--sdf", str(sdf_path),
+            "--output-dir", str(reference_dir),
+        ]
+        if any(reference_dir.glob("*.json.gz")):
+            reference_command.append("--overwrite")
+        _ensure_stage(
+            state_path, state, "references", reference_command,
+            (*reference_files, reference_manifest),
+        )
+    else:
+        _mark_stage(state_path, state, "references", "complete")
+
+    data_state = {
+        str(path): _file_state(path)
+        for path in (
+            data_dir / "train.json", data_dir / "validation.json", data_dir / "test.json",
+            train_annotations, validation_annotations, sdf_path, test_references,
+        )
+    }
+    previous_data_state = state.get("data_state")
+    if previous_data_state is not None and previous_data_state != data_state:
+        raise ValueError(
+            "训练/评测输入文件在流水线续跑期间发生变化；请使用新的 --run-dir。"
+        )
+    state["data_state"] = data_state
+    _atomic_json(state_path, state)
+
+    if not encoder_config_out.is_file():
+        _write_encoder_config(
+            encoder_config_path, encoder_config_out, data_dir, encoder_dir,
+            args.seed, encoder_epochs, args.device,
+        )
+    else:
+        expected_config = yaml.safe_load(encoder_config_out.read_text(encoding="utf-8"))
+        if (expected_config["data"]["train_file"] != str((data_dir / "train.json").resolve())
+                or expected_config["data"]["validation_file"] != str((data_dir / "validation.json").resolve())
+                or int(expected_config["train"]["seed"]) != args.seed
+                or int(expected_config["train"]["epochs"]) != encoder_epochs
+                or str(expected_config["train"]["device"]) != args.device
+                or str(Path(expected_config["output"]["directory"]).resolve()) != str(encoder_dir.resolve())):
+            raise ValueError("流水线编码器配置与本次运行不一致")
+
+    encoder_checkpoint = encoder_dir / "best.pt"
+    if state.get("stages", {}).get("encoder") != "complete" or not encoder_checkpoint.is_file():
+        encoder_command = [
+            python, "-m", "src.train_global_spectrum_encoder",
+            "--config", str(encoder_config_out),
+            "--output-dir", str(encoder_dir),
+            "--device", args.device,
+            "--checkpoint-every-steps", str(args.checkpoint_every_steps),
+        ]
+        resume_checkpoint = _latest_or_best(encoder_dir)
+        if resume_checkpoint is not None:
+            encoder_command.extend(["--resume", str(resume_checkpoint)])
+        _ensure_stage(
+            state_path, state, "encoder", encoder_command, (encoder_checkpoint,)
+        )
+    if not encoder_checkpoint.is_file():
+        raise FileNotFoundError(f"编码器训练结束但没有 best checkpoint: {encoder_checkpoint}")
+
+    phase2_command = [
+        python, "-m", "src.train",
+        "--config", str(config_path),
+        "--train-annotations", str(train_annotations),
+        "--val-annotations", str(validation_annotations),
+        "--global-spectrum-encoder-checkpoint", str(encoder_checkpoint),
+        "--seed", str(args.seed),
+        "--epochs", str(args.epochs),
+        "--batch-size", str(args.batch_size),
+        "--checkpoint-every-steps", str(args.checkpoint_every_steps),
+        "--run-dir", str(phase2_dir),
+        "--set", f"model.timesteps={args.timesteps}",
+        f"general.device={args.device}",
+    ]
+    phase2_checkpoint = phase2_dir / "best.pt"
+    if state.get("stages", {}).get("phase2") != "complete" or not phase2_checkpoint.is_file():
+        resume_checkpoint = _latest_or_best(phase2_dir)
+        if resume_checkpoint is not None:
+            phase2_command.extend(["--resume", str(resume_checkpoint)])
+        _ensure_stage(state_path, state, "phase2", phase2_command, (phase2_checkpoint,))
+    if not phase2_checkpoint.is_file():
+        raise FileNotFoundError(f"图扩散训练结束但没有 best checkpoint: {phase2_checkpoint}")
+
+    if inference_path.is_file():
+        with inference_path.open("r", encoding="utf-8") as stream:
+            json.load(stream)
+        _mark_stage(state_path, state, "inference", "complete")
+    else:
+        inference_command = [
+            python, "-m", "src.sample",
+            "--config", str(config_path),
+            "--checkpoint", str(phase2_checkpoint),
+            "--samples", str(data_dir / "test.json"),
+            "--reference-file", str(test_references),
+            "--samples-per-input", str(args.samples_per_input),
+            "--seed", str(args.seed),
+            "--device", args.device,
+            "--output", str(inference_path),
+            "--set", f"model.timesteps={args.timesteps}",
+        ]
+        if (Path(str(inference_path) + ".progress.jsonl").is_file()
+                or Path(str(inference_path) + ".state.json").is_file()):
+            inference_command.append("--resume")
+        _ensure_stage(
+            state_path, state, "inference", inference_command, (inference_path,)
+        )
+
+    _mark_stage(state_path, state, "complete", "complete")
+    print(f"\n流水线完成。检查点: {phase2_checkpoint}", flush=True)
+    print(f"test 预测与指标: {inference_path}", flush=True)
+    print(f"断点状态: {state_path}", flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

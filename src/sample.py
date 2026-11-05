@@ -160,6 +160,131 @@ def load_reference_smiles(path: str) -> dict[str, str]:
     return references
 
 
+def _file_signature(path: str | None) -> dict | None:
+    if path is None:
+        return None
+    resolved = Path(path).resolve()
+    stat = resolved.stat()
+    return {
+        "path": str(resolved),
+        "size": stat.st_size,
+        "mtime_ns": stat.st_mtime_ns,
+    }
+
+
+def _atomic_write_json(path: Path, payload: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    try:
+        with temporary.open("w", encoding="utf-8", newline="\n") as stream:
+            json.dump(payload, stream, ensure_ascii=False, indent=2, allow_nan=False)
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+        if os.name != "nt":
+            try:
+                directory_fd = os.open(path.parent, os.O_RDONLY)
+                try:
+                    os.fsync(directory_fd)
+                finally:
+                    os.close(directory_fd)
+            except OSError:
+                pass
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _open_resumable_progress(
+    output_path: Path, progress_path: Path, state_path: Path,
+    signature: dict, resume: bool,
+) -> list[dict]:
+    if not resume:
+        existing = [path for path in (output_path, progress_path, state_path) if path.exists()]
+        if existing:
+            raise FileExistsError(
+                f"推理输出已存在: {existing[0]}；续跑请传入 --resume，或使用新的 --output"
+            )
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        _atomic_write_json(state_path, {"signature": signature})
+        with progress_path.open("xb") as stream:
+            stream.flush()
+            os.fsync(stream.fileno())
+        if os.name != "nt":
+            try:
+                directory_fd = os.open(progress_path.parent, os.O_RDONLY)
+                try:
+                    os.fsync(directory_fd)
+                finally:
+                    os.close(directory_fd)
+            except OSError:
+                pass
+        return []
+
+    if output_path.exists():
+        raise FileExistsError(f"结果文件已完成: {output_path}")
+    if not state_path.is_file():
+        raise FileNotFoundError(
+            f"找不到可续跑的推理状态: 需要 {state_path}"
+        )
+    with state_path.open("r", encoding="utf-8") as stream:
+        saved_state = json.load(stream)
+    if saved_state.get("signature") != signature:
+        raise ValueError(
+            "推理续跑参数、输入文件或检查点与上次运行不一致；请使用新的 --output"
+        )
+
+    if not progress_path.exists():
+        with progress_path.open("xb") as stream:
+            stream.flush()
+            os.fsync(stream.fileno())
+        if os.name != "nt":
+            try:
+                directory_fd = os.open(progress_path.parent, os.O_RDONLY)
+                try:
+                    os.fsync(directory_fd)
+                finally:
+                    os.close(directory_fd)
+            except OSError:
+                pass
+
+    records = []
+    valid_end = 0
+    file_size = progress_path.stat().st_size
+    with progress_path.open("rb") as stream:
+        while True:
+            line_start = stream.tell()
+            raw_line = stream.readline()
+            if not raw_line:
+                valid_end = stream.tell()
+                break
+            is_last = stream.tell() == file_size
+            try:
+                if not raw_line.endswith(b"\n"):
+                    raise json.JSONDecodeError("incomplete progress row", "", 0)
+                record = json.loads(raw_line)
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                if is_last:
+                    valid_end = line_start
+                    break
+                raise ValueError(
+                    f"推理进度文件中间行损坏，无法安全续跑: {progress_path}:{len(records) + 1}"
+                )
+            if record.get("input_index") != len(records):
+                raise ValueError(
+                    f"推理进度索引不连续，无法安全续跑: {progress_path}:{len(records) + 1}"
+                )
+            records.append(record)
+            valid_end = stream.tell()
+
+    if valid_end != file_size:
+        with progress_path.open("r+b") as stream:
+            stream.truncate(valid_end)
+            stream.flush()
+            os.fsync(stream.fileno())
+    return records
+
+
 def collate_inference(
     samples: list[dict], atom_types: list[str], device: torch.device
 ) -> tuple[dict, list[str], list[str]]:
@@ -297,6 +422,10 @@ def main():
         help="最多在进度文件中保存多少张失败图的完整边列表",
     )
     parser.add_argument("--no-progress", action="store_true", help="关闭推理进度条")
+    parser.add_argument(
+        "--resume", action="store_true",
+        help="从逐谱图进度文件续跑；要求输入、检查点和采样参数与原运行一致",
+    )
     parser.add_argument("--set", nargs="*", default=[])
     parser.add_argument("--seed", type=int, default=None, help="覆盖配置随机种子")
     args = parser.parse_args()
@@ -332,13 +461,28 @@ def main():
     if args.output is None:
         stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
         args.output = os.path.join("outputs", "inference", training_run_name(cfg, stamp), "samples.json")
-    output_dir = os.path.dirname(args.output) or "."
-    os.makedirs(output_dir, exist_ok=True)
-    progress_path = args.output + ".progress.jsonl"
-    Path(progress_path).write_text("", encoding="utf-8")
     budget = int(args.samples_per_input)
     if budget < 1:
         parser.error("--samples-per-input 必须至少为 1")
+    output_path = Path(args.output)
+    progress_path = Path(args.output + ".progress.jsonl")
+    state_path = Path(args.output + ".state.json")
+    run_signature = {
+        "samples": _file_signature(args.samples),
+        "references": _file_signature(args.reference_file),
+        "checkpoint": _file_signature(args.checkpoint),
+        "seed": int(cfg.general.seed),
+        "samples_per_input": budget,
+        "max_samples": args.max_samples,
+        "diagnostic_graph_limit": max(0, int(args.diagnostic_graph_limit)),
+        "device": str(device),
+        "experiment": experiment_signature(cfg),
+    }
+    progress_records = _open_resumable_progress(
+        output_path, progress_path, state_path, run_signature, args.resume
+    )
+    if len(progress_records) > len(samples):
+        raise ValueError("推理进度记录多于当前输入谱图数量；请检查输入文件或使用新输出路径")
 
     # 以占位边缘分布构造模型，随后由检查点恢复真实 marginal
     de = int(cfg.dataset.num_bond_types)
@@ -352,13 +496,49 @@ def main():
     )
 
     model.eval()
-    if device.type == "cuda": torch.cuda.synchronize()
-    started = time.perf_counter()
     results, sampled_smiles, formula_matches = [], [], []
     ranked_groups, references, target_formulas = [], [], []
     decode_failure_counts = Counter()
     detailed_failure_graphs = 0
     diagnostic_graph_limit = max(0, int(args.diagnostic_graph_limit))
+    inference_seconds_total = 0.0
+    for record in progress_records:
+        input_index = int(record["input_index"])
+        formula = str(record["formula"])
+        reference = record.get("reference")
+        ranked_rows = record["ranked_candidates"]
+        sampled_candidates = record["sampled_candidates"]
+        references.append(reference)
+        target_formulas.append(formula)
+        ranked_groups.append([row.get("smiles") for row in ranked_rows])
+        inference_seconds_total += float(record.get("sample_inference_seconds", 0.0))
+        detailed_failure_graphs = max(
+            detailed_failure_graphs,
+            int(record.get("detailed_failure_graphs_total", 0)),
+        )
+        for candidate in sampled_candidates:
+            sampled_smiles.append(candidate.get("raw_smiles"))
+            formula_matches.append(bool(candidate.get("formula_match")))
+            if candidate.get("raw_smiles") is None:
+                diagnostic = candidate.get("decode_diagnostic") or {}
+                failure_key = (
+                    f"{diagnostic.get('stage', 'unknown')}:"
+                    f"{diagnostic.get('error_type') or 'unknown'}"
+                )
+                decode_failure_counts[failure_key] += 1
+        for candidate_index, row in enumerate(ranked_rows):
+            results.append({
+                "id": input_index * budget + candidate_index,
+                "input_index": input_index,
+                "candidate_index": candidate_index,
+                "formula": formula,
+                "generated_formula": row.get("generated_formula"),
+                "formula_match": bool(row.get("formula_match", False)),
+                "smiles": row.get("smiles"),
+                "raw_smiles": row.get("raw_smiles"),
+                "reference": reference,
+                "ranking_score": row.get("ranking_score"),
+            })
     with torch.no_grad():
         # 单谱图构造图张量，避免将整个测试集填充到最大的分子尺寸。
         for input_index, sample in enumerate(tqdm(
@@ -368,6 +548,14 @@ def main():
             dynamic_ncols=True,
             disable=args.no_progress,
         )):
+            if input_index < len(progress_records):
+                continue
+            # Each spectrum gets a stable RNG stream, so a resumed run reproduces
+            # the same candidates regardless of how many earlier spectra were saved.
+            set_seed((int(cfg.general.seed) + (input_index + 1) * 1_000_003) % (2**32))
+            if device.type == "cuda":
+                torch.cuda.synchronize()
+            sample_started = time.perf_counter()
             batch, ref_smiles, formulas = collate_inference([sample], atom_types, device)
             batch, ref_smiles, formulas, _ = repeat_inference_batch(
                 batch, ref_smiles, formulas, budget
@@ -469,14 +657,25 @@ def main():
                 }
                 for candidate_index, candidate in enumerate(candidates)
             ]
-            with open(progress_path, "a", encoding="utf-8") as progress_stream:
-                progress_stream.write(json.dumps({
-                    "input_index": input_index,
-                    "formula": formulas[0],
-                    "reference": ref_smiles[0],
-                    "ranked_candidates": rows,
-                    "sampled_candidates": sampled_candidates,
-                }, ensure_ascii=False) + "\n")
+            if device.type == "cuda":
+                torch.cuda.synchronize()
+            sample_elapsed = time.perf_counter() - sample_started
+            progress_record = {
+                "input_index": input_index,
+                "formula": formulas[0],
+                "reference": ref_smiles[0],
+                "ranked_candidates": rows,
+                "sampled_candidates": sampled_candidates,
+                "sample_inference_seconds": sample_elapsed,
+                "detailed_failure_graphs_total": detailed_failure_graphs,
+            }
+            with progress_path.open("ab") as progress_stream:
+                progress_stream.write(
+                    (json.dumps(progress_record, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8")
+                )
+                progress_stream.flush()
+                os.fsync(progress_stream.fileno())
+            inference_seconds_total += sample_elapsed
 
             reference, formula = ref_smiles[0], formulas[0]
             references.append(reference)
@@ -499,8 +698,7 @@ def main():
                     "reference": reference,
                     "ranking_score": row["ranking_score"],
                 })
-    if device.type == "cuda": torch.cuda.synchronize()
-    inference_seconds = (time.perf_counter()-started) / len(samples)
+    inference_seconds = inference_seconds_total / len(samples)
     top1_smiles = [group[0] for group in ranked_groups]
     reference_indices = [index for index, reference in enumerate(references) if reference]
     evaluated_top1 = [top1_smiles[index] for index in reference_indices]
@@ -544,15 +742,14 @@ def main():
         ranked_groups, references, target_formulas, inference_seconds,
         show_progress=not args.no_progress,
     ))
-    with open(args.output, "w", encoding="utf-8") as f:
-        json.dump({
-            "experiment": experiment_signature(cfg),
-            "task": "spectrum_conditioned_graph_diffusion_sampling",
-            "ablation_mode": str(cfg.model.ablation),
-            "seed": int(cfg.general.seed),
-            "results": results,
-            "metrics": metrics,
-        }, f, ensure_ascii=False, indent=2)
+    _atomic_write_json(output_path, {
+        "experiment": experiment_signature(cfg),
+        "task": "spectrum_conditioned_graph_diffusion_sampling",
+        "ablation_mode": str(cfg.model.ablation),
+        "seed": int(cfg.general.seed),
+        "results": results,
+        "metrics": metrics,
+    })
 
     print("采样指标:", json.dumps(metrics, ensure_ascii=False))
     print(f"生成 {len(results)} 条结果，已保存至 {args.output}")
