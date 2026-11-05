@@ -202,20 +202,20 @@ $$
 
 ## 9. 一键训练与断点续训
 
-在服务器仓库根目录激活项目环境后，启动完整 NIST20 流程：
+在服务器仓库根目录激活项目环境后，启动完整 NIST20 训练：
 
 ```bash
-python -m src.run_pipeline
+python -m src.train_nist20
 ```
 
 入口读取已有的固定 `train.json`、`validation.json`、`test.json` 划分，依次生成训练/验证碎片注释与三份结构参考表、训练全局谱图编码器、训练结构扩散模型，并在测试集上生成候选和指标。默认数据位置为 `data/Processed data/NIST20_json_split_seed42/`，SDF 位置为 `data/Raw data/NIST20 Data/hr_msms_nist.SDF`。可通过 `--data-dir`、`--sdf`、`--config` 和 `--run-dir` 覆盖路径或配置。
 
-中断后在相同仓库、数据和参数下重新运行同一条命令即可续训。注释阶段保留批次缓存；两个训练阶段每 25 个优化步骤写入可恢复检查点；测试推理每完成一条谱图就同步保存进度。默认中间结果与最终指标保存在 `checkpoints/pipelines/nist20_full_seed42/`。不要删除该目录中的检查点、`pipeline_state.json` 或推理进度文件；更改数据或实验参数时，请使用新的 `--run-dir`。
+中断后在相同仓库、数据和参数下重新运行同一条命令即可继续训练。注释阶段保留批次缓存；两个训练阶段每 25 个优化步骤写入检查点；测试推理每完成一条谱图就保存进度。默认结果保存在 `checkpoints/nist20_seed42/`。保留该目录中的模型检查点、`training_state.json` 和推理进度文件；更改训练参数时，请使用新的 `--run-dir`。
 
 80 GB 显存下先使用项目配置中的默认训练参数：扩散模型 batch size 为每卡 16，训练 100 个 epoch、500 个扩散步；编码器每批 64 个分子组，梯度累积 2 步、训练 8 个 epoch。学习率和其他训练细节也从配置读取。常规启动只需要列出要使用的 GPU：
 
 ```bash
-python -m src.run_pipeline --gpus 1,2,3,4,5,6,7
+python -m src.train_nist20 --gpus 1,2,3,4,5,6,7
 ```
 
 `--gpus` 使用逗号分隔物理 GPU 编号，并为各训练进程设置 `CUDA_VISIBLE_DEVICES`；也接受空格编号列表或连续范围 `--gpus 0-7`。例如调用全部八张卡可写 `--gpus 0,1,2,3,4,5,6,7`。多卡时编码器启用数据并行，扩散模型启用分布式训练。需要调整时仍可传 `--batch-size`、`--encoder-batch-size`、`--learning-rate` 等覆盖项；其他设置用 `--train-set KEY=VALUE ...` 或 `--encoder-set KEY=VALUE ...` 覆盖。
