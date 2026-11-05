@@ -6,8 +6,10 @@
 from __future__ import annotations
 
 import gzip
+import hashlib
 import ijson
 import json
+import os
 import random
 from collections import OrderedDict
 from pathlib import Path
@@ -110,6 +112,7 @@ class FEGDiffAnnotationDataset(IterableDataset):
         shuffle_buffer_size: int = 256,
         seed: int = 0,
         retain_unannotated: bool = True,
+        edge_marginal_cache: bool = True,
     ):
         super().__init__()
         self.annotation_path = Path(annotation_path)
@@ -126,6 +129,7 @@ class FEGDiffAnnotationDataset(IterableDataset):
         self.shuffle_buffer_size = max(1, int(shuffle_buffer_size))
         self.seed = int(seed)
         self.retain_unannotated = retain_unannotated
+        self.edge_marginal_cache = bool(edge_marginal_cache)
         self.epoch = 0
         if self.world_size < 1 or not 0 <= self.rank < self.world_size:
             raise ValueError(f"无效的数据分片参数: rank={rank}, world_size={world_size}")
@@ -411,6 +415,23 @@ class FEGDiffAnnotationDataset(IterableDataset):
         yield from self._iter_samples(shard=False, shuffle=False)
 
     def compute_edge_marginals(self) -> torch.Tensor:
+        cache_path = self._edge_marginal_cache_path() if self.edge_marginal_cache else None
+        if cache_path is not None and cache_path.is_file():
+            try:
+                payload = torch.load(cache_path, map_location="cpu")
+                if not isinstance(payload, dict):
+                    raise ValueError("缓存格式错误")
+                marginals = torch.as_tensor(payload["marginals"], dtype=torch.float32)
+                if (payload.get("signature") == self._edge_marginal_cache_signature()
+                        and marginals.shape == (self.num_bond_types,)
+                        and torch.isfinite(marginals).all()
+                        and (marginals >= 0).all()
+                        and marginals.sum() > 0):
+                    print(f"复用键类别先验缓存: {cache_path}", flush=True)
+                    return marginals / marginals.sum()
+            except (OSError, RuntimeError, ValueError, EOFError, KeyError, TypeError):
+                pass
+
         counts = np.zeros(self.num_bond_types, dtype=np.float64)
         total = 0
         graph_counts: dict[tuple[str, str], tuple[np.ndarray, int] | None] = {}
@@ -475,4 +496,75 @@ class FEGDiffAnnotationDataset(IterableDataset):
         if total == 0:
             raise ValueError(f"没有可用的已标注分子: {self.annotation_path}")
         counts = np.maximum(counts / total, 1e-6)
-        return torch.tensor(counts / counts.sum(), dtype=torch.float32)
+        marginals = torch.tensor(counts / counts.sum(), dtype=torch.float32)
+        self.save_edge_marginal_cache(marginals)
+        return marginals
+
+    def save_edge_marginal_cache(self, marginals: torch.Tensor) -> None:
+        """Persist a trusted checkpoint prior so later runs can reuse it."""
+        if not self.edge_marginal_cache:
+            return
+        marginals = torch.as_tensor(marginals, dtype=torch.float32).detach().cpu()
+        if (marginals.shape != (self.num_bond_types,)
+                or not torch.isfinite(marginals).all()
+                or (marginals < 0).any()
+                or marginals.sum() <= 0):
+            raise ValueError("键类别先验缓存要求有限、非负且和大于零的类别向量")
+        marginals = marginals / marginals.sum()
+        try:
+            self._save_edge_marginal_cache(self._edge_marginal_cache_path(), marginals)
+        except OSError as exc:
+            print(f"无法写入键类别先验缓存，将继续训练: {exc}", flush=True)
+
+    def _edge_marginal_cache_signature(self) -> dict[str, Any]:
+        annotation_stat = self.annotation_path.stat()
+        manifest_stats = []
+        for path in (
+            self.annotation_path.with_name(self.annotation_path.name + ".manifest.json"),
+            self.annotation_path.parent / "manifest.json",
+        ):
+            if path.is_file():
+                stat = path.stat()
+                manifest_stats.append({
+                    "name": path.name,
+                    "size": stat.st_size,
+                    "mtime_ns": stat.st_mtime_ns,
+                })
+        return {
+            "schema_version": 1,
+            "annotation_size": annotation_stat.st_size,
+            "annotation_mtime_ns": annotation_stat.st_mtime_ns,
+            "manifests": manifest_stats,
+            "atom_types": self.atom_types,
+            "num_bond_types": self.num_bond_types,
+            "retain_unannotated": self.retain_unannotated,
+        }
+
+    def _edge_marginal_cache_path(self) -> Path:
+        signature = json.dumps(
+            self._edge_marginal_cache_signature(),
+            ensure_ascii=True,
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        digest = hashlib.sha256(signature.encode("utf-8")).hexdigest()[:16]
+        return self.annotation_path.with_name(
+            f"{self.annotation_path.name}.edge_marginals_{digest}.pt"
+        )
+
+    def _save_edge_marginal_cache(self, path: Path, marginals: torch.Tensor) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+        payload = {
+            "signature": self._edge_marginal_cache_signature(),
+            "marginals": marginals.detach().cpu(),
+        }
+        try:
+            with temporary.open("wb") as stream:
+                torch.save(payload, stream)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, path)
+            print(f"已保存键类别先验缓存: {path}", flush=True)
+        finally:
+            temporary.unlink(missing_ok=True)

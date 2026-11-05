@@ -514,7 +514,14 @@ def main():
     )
 
     if is_main:
-        e_marginals = torch.load(args.resume, map_location="cpu")["model"]["marginals"] if args.resume else train_ds.compute_edge_marginals()
+        if args.resume:
+            e_marginals = torch.load(args.resume, map_location="cpu")["model"]["marginals"]
+            # Older runs already stored this prior in their checkpoints. Copy
+            # it into the shared annotation-side cache while resuming so new
+            # run directories do not need to rescan the full training split.
+            train_ds.save_edge_marginal_cache(e_marginals)
+        else:
+            e_marginals = train_ds.compute_edge_marginals()
     else:
         e_marginals = torch.zeros(int(cfg.dataset.num_bond_types), dtype=torch.float32)
     if distributed:
