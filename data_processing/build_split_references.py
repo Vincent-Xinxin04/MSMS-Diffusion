@@ -1,7 +1,7 @@
-"""从 NIST SDF 为固定 train/validation/test 划分生成一次性结构答案表。
+"""从 NIST SDF 为固定 train/validation/test 划分生成一次性结构参考表。
 
-输出按 InChIKey 索引的 canonical isomeric SMILES，仅供评估器使用；谱图模型
-仍只读取原始谱图和分子式。SDF 仅在运行本脚本时扫描一次。
+输出按 InChIKey 索引 canonical isomeric SMILES。训练参考表用于估计全局键类别
+先验；validation/test 参考表仅供生成后的评估。SDF 仅在运行本脚本时扫描一次。
 """
 from __future__ import annotations
 

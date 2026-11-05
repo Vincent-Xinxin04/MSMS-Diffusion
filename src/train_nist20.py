@@ -790,6 +790,7 @@ def main() -> int:
         "--config", str(config_path),
         "--train-annotations", str(train_annotations),
         "--val-annotations", str(validation_annotations),
+        "--train-references", str(reference_dir / "train_references.json.gz"),
         "--global-spectrum-encoder-checkpoint", str(encoder_checkpoint),
         "--seed", str(args.seed),
         "--epochs", str(args.epochs),

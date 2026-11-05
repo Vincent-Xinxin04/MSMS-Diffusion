@@ -40,20 +40,21 @@ def _init_edge_marginal_worker(atom_types: list[str], num_bond_types: int) -> No
 
 
 def _count_molecule_edges(item: tuple[str, str, int]) -> tuple[np.ndarray, int]:
-    """Build one unique parent graph in a worker process, weighted by spectra."""
-    smiles, formula, spectrum_count = item
-    expected_counts = parse_formula_counts(formula or "")
-    if expected_counts is None:
-        raise ValueError(f"母体分子式缺失或无法解析: smiles={smiles!r}, formula={formula!r}")
+    """Build a parent graph in a worker process, weighted by its occurrence count."""
+    smiles, formula, occurrence_count = item
     mol = smiles_to_mol(smiles)
     if mol is None:
         return np.zeros(_EDGE_MARGINAL_WORKER_NUM_BOND_TYPES, dtype=np.int64), 0
-    observed_formula = molecule_formula(mol)
-    if parse_formula_counts(observed_formula) != expected_counts:
-        raise ValueError(
-            f"母体 SMILES/分子式不一致: smiles={smiles!r}, "
-            f"record_formula={formula!r}, smiles_formula={observed_formula!r}"
-        )
+    if formula:
+        expected_counts = parse_formula_counts(formula)
+        if expected_counts is None:
+            raise ValueError(f"母体分子式无法解析: smiles={smiles!r}, formula={formula!r}")
+        observed_formula = molecule_formula(mol)
+        if parse_formula_counts(observed_formula) != expected_counts:
+            raise ValueError(
+                f"母体 SMILES/分子式不一致: smiles={smiles!r}, "
+                f"record_formula={formula!r}, smiles_formula={observed_formula!r}"
+            )
     if any(atom_element_type(atom) not in _EDGE_MARGINAL_WORKER_ATOM_TYPES for atom in mol.GetAtoms()):
         return np.zeros(_EDGE_MARGINAL_WORKER_NUM_BOND_TYPES, dtype=np.int64), 0
     try:
@@ -67,7 +68,24 @@ def _count_molecule_edges(item: tuple[str, str, int]) -> tuple[np.ndarray, int]:
     edge_ids = np.asarray(adjacency).argmax(axis=-1)
     upper = edge_ids[np.triu_indices(edge_ids.shape[0], k=1)]
     edge_counts = np.bincount(upper, minlength=_EDGE_MARGINAL_WORKER_NUM_BOND_TYPES)
-    return edge_counts * int(spectrum_count), len(upper) * int(spectrum_count)
+    return edge_counts * int(occurrence_count), len(upper) * int(occurrence_count)
+
+
+def _raw_spectrum_has_valid_peaks(spectrum: dict[str, Any]) -> bool:
+    if spectrum.get("spectrum_type") not in (None, "MS2"):
+        return False
+    for peak in spectrum.get("peaks") or []:
+        try:
+            mz, intensity = (
+                (peak["mz"], peak["intensity"])
+                if isinstance(peak, dict) else peak[:2]
+            )
+            mz, intensity = float(mz), float(intensity)
+        except (KeyError, TypeError, ValueError, OverflowError, IndexError):
+            continue
+        if np.isfinite(mz) and mz > 0 and np.isfinite(intensity) and intensity > 0:
+            return True
+    return False
 
 
 def _iter_json_object(path: Path):
@@ -457,15 +475,21 @@ class FEGDiffAnnotationDataset(IterableDataset):
         """Iterate the whole split once, used to compute the training edge prior."""
         yield from self._iter_samples(shard=False, shuffle=False)
 
-    def compute_edge_marginals(self, num_workers: int = 1) -> torch.Tensor:
-        cache_path = self._edge_marginal_cache_path() if self.edge_marginal_cache else None
+    def compute_edge_marginals(
+        self, num_workers: int = 1, reference_path: str | Path | None = None
+    ) -> torch.Tensor:
+        cache_signature = self._edge_marginal_cache_signature(reference_path)
+        cache_path = (
+            self._edge_marginal_cache_path(cache_signature)
+            if self.edge_marginal_cache else None
+        )
         if cache_path is not None and cache_path.is_file():
             try:
                 payload = torch.load(cache_path, map_location="cpu")
                 if not isinstance(payload, dict):
                     raise ValueError("缓存格式错误")
                 marginals = torch.as_tensor(payload["marginals"], dtype=torch.float32)
-                if (payload.get("signature") == self._edge_marginal_cache_signature()
+                if (payload.get("signature") == cache_signature
                         and marginals.shape == (self.num_bond_types,)
                         and torch.isfinite(marginals).all()
                         and (marginals >= 0).all()
@@ -478,55 +502,15 @@ class FEGDiffAnnotationDataset(IterableDataset):
         num_workers = int(num_workers)
         if num_workers < 1:
             raise ValueError("先验统计进程数必须至少为 1")
-        valid_spectrum_counts: dict[tuple[str, str], int] = {}
-        for row in tqdm(
-            self._iter_records(shard=False),
-            total=self._manifest_total_records or None,
-            desc="Scanning spectra for bond prior",
-            unit="spectrum",
-            dynamic_ncols=True,
-        ):
-            record = row.get("original_record") or {}
-            smiles = record.get("smiles") or row.get("smiles")
-            formula = record.get("formula") or row.get("formula")
-            if not isinstance(smiles, str) or not smiles:
-                continue
-            # Keep the same valid-spectrum population as _to_sample without
-            # constructing candidate mappings or local fragment labels.
-            annotations = row.get("peak_annotations") or []
-            selected = [
-                (peak.get("mz"), peak.get("normalized_intensity"))
-                for peak in annotations if isinstance(peak, dict)
-                and peak.get("status") != "excluded_by_max_peaks"
-                and peak.get("mz") is not None
-                and peak.get("normalized_intensity") is not None
-            ] if isinstance(annotations, list) else []
-            if not selected:
-                for peak in record.get("peaks") or record.get("S") or []:
-                    try:
-                        mz, intensity = (
-                            (peak["mz"], peak["intensity"])
-                            if isinstance(peak, dict) else peak[:2]
-                        )
-                        selected.append((mz, intensity))
-                    except (KeyError, TypeError, ValueError, IndexError):
-                        continue
-            valid = False
-            for mz, intensity in selected:
-                try:
-                    mz, intensity = float(mz), float(intensity)
-                except (TypeError, ValueError, OverflowError):
-                    continue
-                if np.isfinite(mz) and mz > 0 and np.isfinite(intensity) and intensity > 0:
-                    valid = True
-                    break
-            if valid:
-                key = (smiles, str(formula or ""))
-                valid_spectrum_counts[key] = valid_spectrum_counts.get(key, 0) + 1
+        molecule_occurrences = (
+            self._collect_molecules_from_references(reference_path)
+            if reference_path is not None
+            else self._collect_valid_spectra_from_annotations()
+        )
 
         tasks = [
-            (smiles, formula, count)
-            for (smiles, formula), count in valid_spectrum_counts.items()
+            (smiles, formula, occurrence_count)
+            for (smiles, formula), occurrence_count in molecule_occurrences.items()
         ]
         _init_edge_marginal_worker(self.atom_types, self.num_bond_types)
         if num_workers > 1:
@@ -558,13 +542,70 @@ class FEGDiffAnnotationDataset(IterableDataset):
             if pool is not None:
                 pool.shutdown(wait=True, cancel_futures=True)
         if total == 0:
-            raise ValueError(f"没有可用的已标注分子: {self.annotation_path}")
+            source = reference_path or self.annotation_path
+            raise ValueError(f"没有可用的训练分子: {source}")
         counts = np.maximum(counts / total, 1e-6)
         marginals = torch.tensor(counts / counts.sum(), dtype=torch.float32)
-        self.save_edge_marginal_cache(marginals)
+        self.save_edge_marginal_cache(marginals, source_path=reference_path)
         return marginals
 
-    def save_edge_marginal_cache(self, marginals: torch.Tensor) -> None:
+    def _collect_molecules_from_references(
+        self, reference_path: str | Path
+    ) -> dict[tuple[str, str], int]:
+        with gzip.open(reference_path, "rt", encoding="utf-8") as stream:
+            payload = json.load(stream)
+        if isinstance(payload, dict) and payload.get("split") not in (None, "train"):
+            raise ValueError(
+                f"键类别先验只允许读取 train 参考表，收到 split={payload.get('split')!r}: "
+                f"{reference_path}"
+            )
+        structures = payload.get("structures") if isinstance(payload, dict) else None
+        if not isinstance(structures, dict):
+            raise ValueError(f"训练参考表缺少 structures 映射: {reference_path}")
+        molecule_counts: dict[tuple[str, str], int] = {}
+        for structure in tqdm(
+            structures.values(),
+            total=len(structures),
+            desc="Reading train reference SMILES",
+            unit="molecule",
+            dynamic_ncols=True,
+        ):
+            if isinstance(structure, str):
+                smiles, formula = structure, ""
+            elif isinstance(structure, dict):
+                smiles = structure.get("smiles")
+                formula = structure.get("formula") or ""
+            else:
+                continue
+            if isinstance(smiles, str) and smiles:
+                key = (smiles, str(formula))
+                molecule_counts[key] = molecule_counts.get(key, 0) + 1
+        return molecule_counts
+
+    def _collect_valid_spectra_from_annotations(self) -> dict[tuple[str, str], int]:
+        valid_spectrum_counts: dict[tuple[str, str], int] = {}
+        for row in tqdm(
+            self._iter_records(shard=False),
+            total=self._manifest_total_records or None,
+            desc="Scanning annotated spectra for bond prior",
+            unit="spectrum",
+            dynamic_ncols=True,
+        ):
+            record = row.get("original_record") or {}
+            smiles = record.get("smiles") or row.get("smiles")
+            formula = record.get("formula") or row.get("formula")
+            if not isinstance(smiles, str) or not smiles:
+                continue
+            if _raw_spectrum_has_valid_peaks({
+                "peaks": record.get("peaks") or record.get("S") or []
+            }):
+                key = (smiles, str(formula or ""))
+                valid_spectrum_counts[key] = valid_spectrum_counts.get(key, 0) + 1
+        return valid_spectrum_counts
+
+    def save_edge_marginal_cache(
+        self, marginals: torch.Tensor, source_path: str | Path | None = None
+    ) -> None:
         """Persist a trusted checkpoint prior so later runs can reuse it."""
         if not self.edge_marginal_cache:
             return
@@ -576,37 +617,37 @@ class FEGDiffAnnotationDataset(IterableDataset):
             raise ValueError("键类别先验缓存要求有限、非负且和大于零的类别向量")
         marginals = marginals / marginals.sum()
         try:
-            self._save_edge_marginal_cache(self._edge_marginal_cache_path(), marginals)
+            signature = self._edge_marginal_cache_signature(source_path)
+            self._save_edge_marginal_cache(
+                self._edge_marginal_cache_path(signature), marginals, signature
+            )
         except OSError as exc:
             print(f"无法写入键类别先验缓存，将继续训练: {exc}", flush=True)
 
-    def _edge_marginal_cache_signature(self) -> dict[str, Any]:
-        annotation_stat = self.annotation_path.stat()
-        manifest_stats = []
-        for path in (
-            self.annotation_path.with_name(self.annotation_path.name + ".manifest.json"),
-            self.annotation_path.parent / "manifest.json",
-        ):
-            if path.is_file():
-                stat = path.stat()
-                manifest_stats.append({
-                    "name": path.name,
-                    "size": stat.st_size,
-                    "mtime_ns": stat.st_mtime_ns,
-                })
+    def _edge_marginal_cache_signature(
+        self, reference_path: str | Path | None = None
+    ) -> dict[str, Any]:
+        source = (
+            Path(reference_path).resolve()
+            if reference_path is not None
+            else self.annotation_path.resolve()
+        )
+        source_stat = source.stat()
         return {
-            "schema_version": 1,
-            "annotation_size": annotation_stat.st_size,
-            "annotation_mtime_ns": annotation_stat.st_mtime_ns,
-            "manifests": manifest_stats,
+            "schema_version": 2,
+            "source_kind": "train_references" if reference_path is not None else "annotations",
+            "source_path": str(source),
+            "source_size": source_stat.st_size,
+            "source_mtime_ns": source_stat.st_mtime_ns,
             "atom_types": self.atom_types,
             "num_bond_types": self.num_bond_types,
-            "retain_unannotated": self.retain_unannotated,
+            "retain_unannotated": self.retain_unannotated if reference_path is None else None,
         }
 
-    def _edge_marginal_cache_path(self) -> Path:
+    def _edge_marginal_cache_path(self, signature: dict[str, Any] | None = None) -> Path:
+        signature = signature or self._edge_marginal_cache_signature()
         signature = json.dumps(
-            self._edge_marginal_cache_signature(),
+            signature,
             ensure_ascii=True,
             sort_keys=True,
             separators=(",", ":"),
@@ -616,11 +657,13 @@ class FEGDiffAnnotationDataset(IterableDataset):
             f"{self.annotation_path.name}.edge_marginals_{digest}.pt"
         )
 
-    def _save_edge_marginal_cache(self, path: Path, marginals: torch.Tensor) -> None:
+    def _save_edge_marginal_cache(
+        self, path: Path, marginals: torch.Tensor, signature: dict[str, Any]
+    ) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
         payload = {
-            "signature": self._edge_marginal_cache_signature(),
+            "signature": signature,
             "marginals": marginals.detach().cpu(),
         }
         try:

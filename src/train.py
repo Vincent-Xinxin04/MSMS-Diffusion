@@ -13,6 +13,7 @@ import json
 import os
 import time
 from contextlib import nullcontext
+from pathlib import Path
 
 import torch
 import torch.distributed as dist
@@ -384,6 +385,27 @@ def _make_annotation_dataset(path, cfg, rank, world_size, shuffle):
     )
 
 
+def _resolve_train_references(reference_path: str | None, train_annotation: str) -> Path:
+    if reference_path:
+        resolved = Path(reference_path)
+    else:
+        annotation_dir = Path(train_annotation).parent
+        suffix = "_annotation_chem"
+        if not annotation_dir.name.endswith(suffix):
+            raise FileNotFoundError(
+                "未指定 --train-references，且无法从训练注释目录推断 reference 路径；"
+                "请传入 train_references.json.gz。"
+            )
+        split_dir_name = annotation_dir.name[:-len(suffix)]
+        resolved = (
+            annotation_dir.parent / split_dir_name
+            / "references" / "train_references.json.gz"
+        )
+    if not resolved.is_file():
+        raise FileNotFoundError(f"找不到训练 SMILES 参考表: {resolved}")
+    return resolved
+
+
 def _log_line(path: str, message: str, echo: bool = True) -> None:
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "a", encoding="utf-8") as stream:
@@ -398,6 +420,10 @@ def main():
     parser.add_argument("--train-annotations", type=str, default=None)
     parser.add_argument("--val-annotations", type=str, default=None)
     parser.add_argument("--test-annotations", type=str, default=None)
+    parser.add_argument(
+        "--train-references", type=str, default=None,
+        help="训练 split 的 InChIKey→SMILES 表；默认从 *_annotation_chem 目录推断",
+    )
     parser.add_argument(
         "--global-spectrum-encoder-checkpoint",
         dest="global_spectrum_encoder_checkpoint", type=str, default=None,
@@ -466,6 +492,7 @@ def main():
     cfg.dataset.test_annotations = test_annotation
     if not (train_annotation and val_annotation):
         raise ValueError("必须提供 train_annotations 与 val_annotations；当前训练入口只接受稀疏注释 JSON/JSONL")
+    train_references = _resolve_train_references(args.train_references, train_annotation)
 
     device, rank, world_size, distributed = _init_distributed(str(cfg.general.device))
     set_seed(int(cfg.general.seed) + rank)
@@ -522,13 +549,13 @@ def main():
     if is_main:
         if args.resume:
             e_marginals = torch.load(args.resume, map_location="cpu")["model"]["marginals"]
-            # Older runs already stored this prior in their checkpoints. Copy
-            # it into the shared annotation-side cache while resuming so new
-            # run directories do not need to rescan the full training split.
-            train_ds.save_edge_marginal_cache(e_marginals)
         else:
+            print(f"键类别先验 SMILES 来源: {train_references}", flush=True)
             prior_workers = args.prior_workers or min(os.cpu_count() or 1, 8)
-            e_marginals = train_ds.compute_edge_marginals(num_workers=prior_workers)
+            e_marginals = train_ds.compute_edge_marginals(
+                num_workers=prior_workers,
+                reference_path=train_references,
+            )
     else:
         e_marginals = torch.zeros(int(cfg.dataset.num_bond_types), dtype=torch.float32)
     if distributed:
