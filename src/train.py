@@ -410,6 +410,10 @@ def main():
         "--checkpoint-every-steps", type=int, default=None,
         help="训练中每隔多少个 batch 保存一次可续训检查点",
     )
+    parser.add_argument(
+        "--prior-workers", type=int, default=None,
+        help="计算键类别先验时使用的 CPU 进程数，默认最多使用 8 个",
+    )
     parser.add_argument("--outdir", type=str, default=None, help="覆盖训练产物根目录（默认 checkpoints）")
     parser.add_argument(
         "--run-dir", type=str, default=None,
@@ -424,6 +428,8 @@ def main():
     parser.add_argument("--set", nargs="*", default=[], help="配置覆盖，如 model.backbone=mpnn")
     parser.add_argument("--resume", type=str, default=None, help="检查点路径")
     args = parser.parse_args()
+    if args.prior_workers is not None and args.prior_workers < 1:
+        parser.error("--prior-workers 必须至少为 1")
 
     config_dir = os.path.dirname(args.config) or "configs"
     config_name = os.path.basename(args.config)
@@ -521,7 +527,8 @@ def main():
             # run directories do not need to rescan the full training split.
             train_ds.save_edge_marginal_cache(e_marginals)
         else:
-            e_marginals = train_ds.compute_edge_marginals()
+            prior_workers = args.prior_workers or min(os.cpu_count() or 1, 8)
+            e_marginals = train_ds.compute_edge_marginals(num_workers=prior_workers)
     else:
         e_marginals = torch.zeros(int(cfg.dataset.num_bond_types), dtype=torch.float32)
     if distributed:

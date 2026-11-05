@@ -11,7 +11,9 @@ import ijson
 import json
 import os
 import random
+from concurrent.futures import ProcessPoolExecutor
 from collections import OrderedDict
+from multiprocessing import get_context
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +27,47 @@ from src.datasets.spectra_dataset import select_peaks
 from src.analysis.rdkit_functions import (
     atom_element_type, mol_to_graph, molecule_formula, parse_formula_counts, smiles_to_mol,
 )
+
+
+_EDGE_MARGINAL_WORKER_ATOM_TYPES: tuple[str, ...] = ()
+_EDGE_MARGINAL_WORKER_NUM_BOND_TYPES = 0
+
+
+def _init_edge_marginal_worker(atom_types: list[str], num_bond_types: int) -> None:
+    global _EDGE_MARGINAL_WORKER_ATOM_TYPES, _EDGE_MARGINAL_WORKER_NUM_BOND_TYPES
+    _EDGE_MARGINAL_WORKER_ATOM_TYPES = tuple(atom_types)
+    _EDGE_MARGINAL_WORKER_NUM_BOND_TYPES = int(num_bond_types)
+
+
+def _count_molecule_edges(item: tuple[str, str, int]) -> tuple[np.ndarray, int]:
+    """Build one unique parent graph in a worker process, weighted by spectra."""
+    smiles, formula, spectrum_count = item
+    expected_counts = parse_formula_counts(formula or "")
+    if expected_counts is None:
+        raise ValueError(f"母体分子式缺失或无法解析: smiles={smiles!r}, formula={formula!r}")
+    mol = smiles_to_mol(smiles)
+    if mol is None:
+        return np.zeros(_EDGE_MARGINAL_WORKER_NUM_BOND_TYPES, dtype=np.int64), 0
+    observed_formula = molecule_formula(mol)
+    if parse_formula_counts(observed_formula) != expected_counts:
+        raise ValueError(
+            f"母体 SMILES/分子式不一致: smiles={smiles!r}, "
+            f"record_formula={formula!r}, smiles_formula={observed_formula!r}"
+        )
+    if any(atom_element_type(atom) not in _EDGE_MARGINAL_WORKER_ATOM_TYPES for atom in mol.GetAtoms()):
+        return np.zeros(_EDGE_MARGINAL_WORKER_NUM_BOND_TYPES, dtype=np.int64), 0
+    try:
+        _, adjacency = mol_to_graph(
+            mol, list(_EDGE_MARGINAL_WORKER_ATOM_TYPES), _EDGE_MARGINAL_WORKER_NUM_BOND_TYPES
+        )
+    except ValueError:
+        return np.zeros(_EDGE_MARGINAL_WORKER_NUM_BOND_TYPES, dtype=np.int64), 0
+    if isinstance(adjacency, torch.Tensor):
+        adjacency = adjacency.detach().cpu().numpy()
+    edge_ids = np.asarray(adjacency).argmax(axis=-1)
+    upper = edge_ids[np.triu_indices(edge_ids.shape[0], k=1)]
+    edge_counts = np.bincount(upper, minlength=_EDGE_MARGINAL_WORKER_NUM_BOND_TYPES)
+    return edge_counts * int(spectrum_count), len(upper) * int(spectrum_count)
 
 
 def _iter_json_object(path: Path):
@@ -414,7 +457,7 @@ class FEGDiffAnnotationDataset(IterableDataset):
         """Iterate the whole split once, used to compute the training edge prior."""
         yield from self._iter_samples(shard=False, shuffle=False)
 
-    def compute_edge_marginals(self) -> torch.Tensor:
+    def compute_edge_marginals(self, num_workers: int = 1) -> torch.Tensor:
         cache_path = self._edge_marginal_cache_path() if self.edge_marginal_cache else None
         if cache_path is not None and cache_path.is_file():
             try:
@@ -432,13 +475,14 @@ class FEGDiffAnnotationDataset(IterableDataset):
             except (OSError, RuntimeError, ValueError, EOFError, KeyError, TypeError):
                 pass
 
-        counts = np.zeros(self.num_bond_types, dtype=np.float64)
-        total = 0
-        graph_counts: dict[tuple[str, str], tuple[np.ndarray, int] | None] = {}
+        num_workers = int(num_workers)
+        if num_workers < 1:
+            raise ValueError("先验统计进程数必须至少为 1")
+        valid_spectrum_counts: dict[tuple[str, str], int] = {}
         for row in tqdm(
             self._iter_records(shard=False),
             total=self._manifest_total_records or None,
-            desc="Computing bond prior",
+            desc="Scanning spectra for bond prior",
             unit="spectrum",
             dynamic_ncols=True,
         ):
@@ -446,20 +490,6 @@ class FEGDiffAnnotationDataset(IterableDataset):
             smiles = record.get("smiles") or row.get("smiles")
             formula = record.get("formula") or row.get("formula")
             if not isinstance(smiles, str) or not smiles:
-                continue
-            key = (smiles, str(formula or ""))
-            if key not in graph_counts:
-                graph = self._parent_graph(smiles, formula)
-                if graph is None:
-                    graph_counts[key] = None
-                else:
-                    edge_ids = graph[1].argmax(axis=-1)
-                    upper = edge_ids[np.triu_indices(edge_ids.shape[0], k=1)]
-                    graph_counts[key] = (
-                        np.bincount(upper, minlength=self.num_bond_types), len(upper)
-                    )
-            cached = graph_counts[key]
-            if cached is None:
                 continue
             # Keep the same valid-spectrum population as _to_sample without
             # constructing candidate mappings or local fragment labels.
@@ -491,8 +521,45 @@ class FEGDiffAnnotationDataset(IterableDataset):
                     valid = True
                     break
             if valid:
-                counts += cached[0]
-                total += cached[1]
+                key = (smiles, str(formula or ""))
+                valid_spectrum_counts[key] = valid_spectrum_counts.get(key, 0) + 1
+
+        tasks = [
+            (smiles, formula, count)
+            for (smiles, formula), count in valid_spectrum_counts.items()
+        ]
+        _init_edge_marginal_worker(self.atom_types, self.num_bond_types)
+        if num_workers > 1:
+            pool = ProcessPoolExecutor(
+                max_workers=num_workers,
+                mp_context=get_context("spawn"),
+                initializer=_init_edge_marginal_worker,
+                initargs=(self.atom_types, self.num_bond_types),
+            )
+            graph_results = pool.map(
+                _count_molecule_edges,
+                tasks,
+                chunksize=max(1, len(tasks) // (num_workers * 8)),
+            )
+        else:
+            pool = None
+            graph_results = map(_count_molecule_edges, tasks)
+
+        counts = np.zeros(self.num_bond_types, dtype=np.float64)
+        total = 0
+        try:
+            for edge_counts, edge_total in tqdm(
+                graph_results,
+                total=len(tasks),
+                desc=f"Counting parent graphs ({num_workers} process{'es' if num_workers != 1 else ''})",
+                unit="molecule",
+                dynamic_ncols=True,
+            ):
+                counts += edge_counts
+                total += edge_total
+        finally:
+            if pool is not None:
+                pool.shutdown(wait=True, cancel_futures=True)
         if total == 0:
             raise ValueError(f"没有可用的已标注分子: {self.annotation_path}")
         counts = np.maximum(counts / total, 1e-6)

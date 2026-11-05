@@ -447,6 +447,10 @@ def _build_parser() -> argparse.ArgumentParser:
                         help="扩散步数，默认读取 configs/model/model_default.yaml")
     parser.add_argument("--samples-per-input", type=int, default=10)
     parser.add_argument("--checkpoint-every-steps", type=int, default=25)
+    parser.add_argument(
+        "--prior-workers", type=int, default=None,
+        help="计算键类别先验时使用的 CPU 进程数，默认最多使用 8 个",
+    )
     parser.add_argument("--annotation-workers", type=int, default=4)
     parser.add_argument(
         "--gpus", "--gpu-ids", nargs="+", metavar="ID",
@@ -475,6 +479,8 @@ def main() -> int:
     args = _build_parser().parse_args()
     if not _ensure_project_runtime():
         return 0
+    if args.prior_workers is not None and args.prior_workers < 1:
+        raise ValueError("--prior-workers 必须至少为 1")
     import yaml
     from src.utils import load_config
 
@@ -791,6 +797,8 @@ def main() -> int:
         "--checkpoint-every-steps", str(args.checkpoint_every_steps),
         "--run-dir", str(phase2_dir),
     ]
+    if args.prior_workers is not None:
+        phase2_arguments.extend(["--prior-workers", str(args.prior_workers)])
     phase2_overrides = list(args.train_set)
     phase2_overrides.extend((
         f"model.timesteps={args.timesteps}",
