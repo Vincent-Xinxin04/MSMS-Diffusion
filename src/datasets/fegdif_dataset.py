@@ -89,39 +89,107 @@ def _raw_spectrum_has_valid_peaks(spectrum: dict[str, Any]) -> bool:
     return False
 
 
-def _iter_json_object(path: Path):
-    """Stream a top-level JSON object with a single-pass incremental parser."""
+def _read_ijson_value(events, first_event):
+    """Build one JSON value from parser events without buffering its parent molecule."""
+    _, event, value = first_event
+    scalar_events = {"string", "number", "boolean", "null"}
+    if event in scalar_events:
+        return value
+    if event == "start_map":
+        root = {}
+    elif event == "start_array":
+        root = []
+    else:
+        raise ValueError(f"无法解析 JSON 事件: {event}")
+
+    stack = [(root, None)]
+    for _, event, value in events:
+        if event == "map_key":
+            container, _ = stack[-1]
+            if not isinstance(container, dict):
+                raise ValueError("JSON 数组中出现 map_key")
+            stack[-1] = (container, value)
+            continue
+
+        if event in scalar_events or event in ("start_map", "start_array"):
+            container, key = stack[-1]
+            if event == "start_map":
+                child = {}
+            elif event == "start_array":
+                child = []
+            else:
+                child = value
+            if isinstance(container, list):
+                container.append(child)
+            else:
+                if key is None:
+                    raise ValueError("JSON 对象字段缺少键")
+                container[key] = child
+                stack[-1] = (container, None)
+            if event in ("start_map", "start_array"):
+                stack.append((child, None))
+            continue
+
+        if event in ("end_map", "end_array"):
+            stack.pop()
+            if not stack:
+                return root
+
+    raise ValueError("JSON 在对象或数组闭合前意外结束")
+
+
+def _iter_json_spectra(path: Path):
+    """Yield spectra one by one so a large molecule cannot stall the cache progress."""
     opener = gzip.open if path.name.lower().endswith(".json.gz") else open
+    scalar_events = {"string", "number", "boolean", "null"}
     with opener(path, "rb") as source:
-        for key, molecule in ijson.kvitems(source, "", use_float=True):
-            if not isinstance(key, str):
-                raise ValueError(f"分组注释 JSON 的分子键必须是字符串: {path}")
-            if not isinstance(molecule, dict):
-                raise ValueError(f"分组注释 JSON 的分子值必须是对象: {key}")
-            yield key, molecule
+        events = iter(ijson.parse(source, use_float=True))
+        inchikey = None
+        molecule = {}
+        for prefix, event, value in events:
+            if prefix == "" and event == "map_key":
+                inchikey = value
+                molecule = {}
+                continue
+            if inchikey is None:
+                continue
+
+            if event in scalar_events:
+                for field in ("smiles", "formula", "inchikey"):
+                    if prefix == f"{inchikey}.{field}":
+                        molecule[field] = value
+                        break
+
+            spectrum_prefix = f"{inchikey}.spectra.item"
+            if prefix == spectrum_prefix and event in (
+                scalar_events | {"start_map", "start_array"}
+            ):
+                spectrum = _read_ijson_value(events, (prefix, event, value))
+                if isinstance(spectrum, dict):
+                    yield inchikey, molecule.copy(), spectrum
+            elif prefix == inchikey and event == "end_map":
+                inchikey = None
+                molecule = {}
 
 
 def _iter_expanded_annotation_rows(path: Path, retain_unannotated: bool):
     """Yield the same flat records consumed by FEGDiffAnnotationDataset."""
     if path.suffix.lower() == ".json" or path.name.lower().endswith(".json.gz"):
-        for inchikey, molecule in _iter_json_object(path):
-            for spectrum in molecule.get("spectra") or []:
-                if not isinstance(spectrum, dict):
-                    continue
-                annotation = spectrum.get("annotation")
-                if not isinstance(annotation, dict):
-                    annotation = {}
-                if not retain_unannotated and annotation.get("status") != "ok":
-                    continue
-                record = {
-                    key: value for key, value in spectrum.items()
-                    if key != "annotation"
-                }
-                record["smiles"] = record.get("smiles") or molecule.get("smiles")
-                record["formula"] = record.get("formula") or molecule.get("formula")
-                record["inchikey"] = record.get("inchikey") or molecule.get("inchikey") or inchikey
-                record["sample_id"] = record.get("sample_id") or record.get("spectrum_index")
-                yield {**annotation, "original_record": record}
+        for inchikey, molecule, spectrum in _iter_json_spectra(path):
+            annotation = spectrum.get("annotation")
+            if not isinstance(annotation, dict):
+                annotation = {}
+            if not retain_unannotated and annotation.get("status") != "ok":
+                continue
+            record = {
+                key: value for key, value in spectrum.items()
+                if key != "annotation"
+            }
+            record["smiles"] = record.get("smiles") or molecule.get("smiles")
+            record["formula"] = record.get("formula") or molecule.get("formula")
+            record["inchikey"] = record.get("inchikey") or molecule.get("inchikey") or inchikey
+            record["sample_id"] = record.get("sample_id") or record.get("spectrum_index")
+            yield {**annotation, "original_record": record}
         return
 
     opener = gzip.open if path.name.lower().endswith(".gz") else open
@@ -193,7 +261,7 @@ def prepare_annotation_rank_shards(
     try:
         with ExitStack() as stack:
             streams = [
-                stack.enter_context(gzip.open(path, "wt", encoding="utf-8", compresslevel=3))
+                stack.enter_context(gzip.open(path, "wt", encoding="utf-8", compresslevel=1))
                 for path in temporary_paths
             ]
             for index, row in enumerate(tqdm(
@@ -413,28 +481,25 @@ class FEGDiffAnnotationDataset(IterableDataset):
         if (self.annotation_path.suffix.lower() == ".json"
                 or self.annotation_path.name.lower().endswith(".json.gz")):
             spectrum_index = 0
-            for inchikey, molecule in _iter_json_object(self.annotation_path):
-                for spectrum in molecule.get("spectra") or []:
-                    if not isinstance(spectrum, dict):
-                        continue
-                    row = spectrum.get("annotation")
-                    if not isinstance(row, dict):
-                        row = {}
-                    if not self.retain_unannotated and row.get("status") != "ok":
-                        continue
-                    index = spectrum_index
-                    spectrum_index += 1
-                    if shard and index % shard_count != shard_index:
-                        continue
-                    record = {
-                        key: value for key, value in spectrum.items()
-                        if key != "annotation"
-                    }
-                    record["smiles"] = record.get("smiles") or molecule.get("smiles")
-                    record["formula"] = record.get("formula") or molecule.get("formula")
-                    record["inchikey"] = record.get("inchikey") or molecule.get("inchikey") or inchikey
-                    record["sample_id"] = record.get("sample_id") or record.get("spectrum_index")
-                    yield {**row, "original_record": record}
+            for inchikey, molecule, spectrum in _iter_json_spectra(self.annotation_path):
+                row = spectrum.get("annotation")
+                if not isinstance(row, dict):
+                    row = {}
+                if not self.retain_unannotated and row.get("status") != "ok":
+                    continue
+                index = spectrum_index
+                spectrum_index += 1
+                if shard and index % shard_count != shard_index:
+                    continue
+                record = {
+                    key: value for key, value in spectrum.items()
+                    if key != "annotation"
+                }
+                record["smiles"] = record.get("smiles") or molecule.get("smiles")
+                record["formula"] = record.get("formula") or molecule.get("formula")
+                record["inchikey"] = record.get("inchikey") or molecule.get("inchikey") or inchikey
+                record["sample_id"] = record.get("sample_id") or record.get("spectrum_index")
+                yield {**row, "original_record": record}
             return
 
         with self._open_annotations() as stream:
