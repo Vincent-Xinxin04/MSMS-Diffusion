@@ -238,6 +238,7 @@ def _write_encoder_config(
     overrides: list[str], reserved: set[str],
     batch_size: int | None, grad_accumulation: int | None,
     learning_rate: float | None, weight_decay: float | None,
+    allow_batch_size_change: bool = False,
 ) -> dict:
     import yaml
 
@@ -259,11 +260,26 @@ def _write_encoder_config(
     if weight_decay is not None:
         config["train"]["weight_decay"] = weight_decay
     config["output"]["directory"] = str(output_dir.resolve())
+    write_config = not destination.is_file()
     if destination.is_file():
         existing_config = yaml.safe_load(destination.read_text(encoding="utf-8"))
         if existing_config != config:
-            raise ValueError("编码器训练配置与本次训练参数不一致")
-    else:
+            comparable_config = yaml.safe_load(yaml.safe_dump(config))
+            batch_only_change = (
+                allow_batch_size_change
+                and isinstance(existing_config, dict)
+                and isinstance(existing_config.get("train"), dict)
+                and isinstance(comparable_config.get("train"), dict)
+            )
+            if batch_only_change:
+                comparable_config["train"]["molecules_per_batch"] = (
+                    existing_config["train"].get("molecules_per_batch")
+                )
+                batch_only_change = comparable_config == existing_config
+            if not batch_only_change:
+                raise ValueError("编码器训练配置与本次训练参数不一致")
+            write_config = True
+    if write_config:
         destination.parent.mkdir(parents=True, exist_ok=True)
         temporary = destination.with_name(f".{destination.name}.{os.getpid()}.tmp")
         try:
@@ -466,7 +482,7 @@ def _build_parser() -> argparse.ArgumentParser:
         help="指定要使用的 GPU 编号，可写 --gpus 2 3、--gpus 2,3 或 --gpus 2-5",
     )
     parser.add_argument("--encoder-batch-size", type=int, default=None,
-                        help="编码器每批分子组数，默认读取编码器配置")
+                        help="编码器每张 GPU 的分子组批大小，默认读取编码器配置")
     parser.add_argument("--encoder-grad-accumulation", type=int, default=None)
     parser.add_argument("--learning-rate", type=float, default=None,
                         help="第二阶段学习率，默认读取 configs/train/train_default.yaml")
@@ -599,6 +615,22 @@ def main() -> int:
         "train.batch_size", "train.checkpoint_every_steps", "train.num_workers",
     }
     _apply_overrides(encoder_config, args.encoder_set, encoder_reserved)
+    encoder_world_size = len(gpu_ids) if gpu_ids is not None and len(gpu_ids) > 1 else 1
+    encoder_batch_size_per_gpu = int(
+        args.encoder_batch_size
+        if args.encoder_batch_size is not None
+        else encoder_config["train"]["molecules_per_batch"]
+    )
+    if encoder_batch_size_per_gpu < 1:
+        raise ValueError("encoder-batch-size 必须大于 0")
+    encoder_batch_size_global = encoder_batch_size_per_gpu * encoder_world_size
+    print(
+        f"谱图编码器：{encoder_world_size} 个进程（每卡 1 个），"
+        f"batch/GPU={encoder_batch_size_per_gpu} 组，"
+        f"全局 batch={encoder_batch_size_global} 组，"
+        f"梯度累积={int(encoder_config['train']['grad_accumulation']) if args.encoder_grad_accumulation is None else args.encoder_grad_accumulation}",
+        flush=True,
+    )
     phase2_config = load_config(str(config_path.parent), config_path.name)
     args.epochs = int(
         phase2_config.train.num_epochs if args.epochs is None else args.epochs
@@ -645,6 +677,9 @@ def main() -> int:
         "device": device,
         "gpus": gpu_ids,
         "encoder_batch_size": args.encoder_batch_size,
+        "encoder_batch_size_per_gpu": encoder_batch_size_per_gpu,
+        "encoder_batch_size_global": encoder_batch_size_global,
+        "encoder_world_size": encoder_world_size,
         "encoder_grad_accumulation": args.encoder_grad_accumulation,
         "encoder_learning_rate": args.encoder_learning_rate,
         "encoder_weight_decay": args.encoder_weight_decay,
@@ -669,7 +704,26 @@ def main() -> int:
                 key for key in set(saved_signature) | set(run_signature)
                 if saved_signature.get(key) != run_signature.get(key)
             }
-            if changed == {"gpus"}:
+            encoder_batch_fields = {
+                "encoder_batch_size_per_gpu", "encoder_batch_size_global", "encoder_world_size",
+            }
+            encoder_stage_reusable = (
+                state.get("stages", {}).get("encoder") == "complete"
+                and (encoder_dir / "best.pt").is_file()
+            )
+            encoder_checkpoint_exists = _latest_or_best(encoder_dir) is not None
+            phase2_checkpoint_exists = _has_training_checkpoint(phase2_dir)
+            encoder_resume_batch_change = (
+                changed
+                and changed.issubset(encoder_batch_fields)
+                and encoder_checkpoint_exists
+                and not phase2_checkpoint_exists
+            )
+            if changed and changed.issubset(encoder_batch_fields) and encoder_stage_reusable:
+                state["signature"] = run_signature
+            elif encoder_resume_batch_change:
+                state["signature"] = run_signature
+            elif changed == {"gpus"}:
                 saved_gpu_count = len(saved_signature.get("gpus") or []) or 1
                 current_gpu_count = len(gpu_ids or []) or 1
                 phase2_complete = state.get("stages", {}).get("phase2") == "complete"
@@ -787,25 +841,40 @@ def main() -> int:
     state["data_state"] = data_state
     _atomic_json(state_path, state)
 
-    encoder_config = _write_encoder_config(
-        encoder_config_path, encoder_config_out, data_dir, encoder_dir,
-        args.seed, encoder_epochs, device, args.checkpoint_every_steps,
-        args.encoder_set, encoder_reserved, args.encoder_batch_size,
-        args.encoder_grad_accumulation, args.encoder_learning_rate,
-        args.encoder_weight_decay,
-    )
-
     encoder_checkpoint = encoder_dir / "best.pt"
+    encoder_already_complete = (
+        state.get("stages", {}).get("encoder") == "complete"
+        and encoder_checkpoint.is_file()
+        and encoder_config_out.is_file()
+    )
+    if encoder_already_complete:
+        with encoder_config_out.open("r", encoding="utf-8") as stream:
+            encoder_config = yaml.safe_load(stream)
+    else:
+        encoder_config = _write_encoder_config(
+            encoder_config_path, encoder_config_out, data_dir, encoder_dir,
+            args.seed, encoder_epochs, device, args.checkpoint_every_steps,
+            args.encoder_set, encoder_reserved, encoder_batch_size_global,
+            args.encoder_grad_accumulation, args.encoder_learning_rate,
+            args.encoder_weight_decay,
+            allow_batch_size_change=_latest_or_best(encoder_dir) is not None,
+        )
     if state.get("stages", {}).get("encoder") != "complete" or not encoder_checkpoint.is_file():
-        encoder_command = [
+        encoder_arguments = [
             python, "-m", "src.train_global_spectrum_encoder",
             "--config", str(encoder_config_out),
             "--output-dir", str(encoder_dir),
             "--device", device,
             "--checkpoint-every-steps", str(args.checkpoint_every_steps),
         ]
-        if gpu_ids is not None and len(gpu_ids) > 1:
-            encoder_command.append("--data-parallel")
+        if encoder_world_size > 1:
+            encoder_command = [
+                python, "-m", "torch.distributed.run", "--standalone", "--nnodes=1",
+                f"--nproc_per_node={encoder_world_size}",
+                "-m", "src.train_global_spectrum_encoder", *encoder_arguments[3:],
+            ]
+        else:
+            encoder_command = [*encoder_arguments]
         resume_checkpoint = _latest_or_best(encoder_dir)
         if resume_checkpoint is not None:
             encoder_command.extend(["--resume", str(resume_checkpoint)])

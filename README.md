@@ -744,9 +744,9 @@ $$
 python -m src.train_nist20
 ~~~
 
-入口会检查 Python、PyTorch/CUDA 和项目依赖；当前环境不完整时，会按 `environment.yml` 准备 `LDX_MSMS_Diffusion` 环境并在其中重启。数据划分、SDF、碎片标注及参考表路径由代码按仓库根目录定位；已有参考表会直接复用。GPU 编号用 `--gpus` 指定；`--seed`、扩散模型每卡批大小 `--batch-size`、谱图编码器批大小 `--encoder-batch-size` 均可在启动命令中设置。扩散训练默认每张 GPU 使用 4 个数据加载进程，可通过 `--loader-workers` 调整；首次启动会为训练注释生成 rank/worker 分片缓存，后续运行复用，避免每个 GPU 进程重复扫描整份压缩注释。smoke 模式将 worker 数设为 0，跳过分片准备。未指定批大小时读取项目配置。入口会自动接续所选 seed 对应的最近训练目录；也可传入 `--run-dir` 明确指定目录。
+入口会检查 Python、PyTorch/CUDA 和项目依赖；当前环境不完整时，会按 `environment.yml` 准备 `LDX_MSMS_Diffusion` 环境并在其中重启。数据划分、SDF、碎片标注及参考表路径由代码按仓库根目录定位；已有参考表会直接复用。GPU 编号用 `--gpus` 指定；`--seed`、扩散模型每卡批大小 `--batch-size`、谱图编码器每卡批大小 `--encoder-batch-size` 均可在启动命令中设置。谱图编码器使用 `torchrun` 启动 DDP，每张 GPU 对应一个训练进程；全谱对比损失跨卡计算。`--encoder-batch-size` 表示每张 GPU 的分子组数，全局批大小等于该值乘 GPU 数量，例如 4 张 GPU、每卡 64 组时，全局批大小为 256 组。梯度累积只在累积边界同步 DDP 梯度。扩散训练默认每张 GPU 使用 4 个数据加载进程，可通过 `--loader-workers` 调整；首次启动会为训练注释生成 rank/worker 分片缓存，后续运行复用，避免每个 GPU 进程重复扫描整份压缩注释。smoke 模式将 worker 数设为 0，跳过分片准备。未指定批大小时读取项目配置。入口会自动接续所选 seed 对应的最近训练目录；也可传入 `--run-dir` 明确指定目录。
 
-例如，使用 seed 42、GPU 2–5、扩散模型每卡 batch size 16、编码器 batch size 64：
+例如，使用 seed 42、GPU 2–5、扩散模型每卡 batch size 16、编码器每卡 batch size 64（编码器全局 batch 为 256 组）：
 
 ~~~bash
 python -m src.train_nist20 --seed 42 --gpus 2 3 4 5 --batch-size 16 --encoder-batch-size 64 --loader-workers 4
