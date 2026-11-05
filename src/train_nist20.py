@@ -27,6 +27,14 @@ DEFAULT_ANNOTATION_DIR = Path(str(DEFAULT_DATA_DIR) + "_annotation_chem")
 DEFAULT_SDF = ROOT / "data" / "Raw data" / "NIST20 Data" / "hr_msms_nist.SDF"
 
 
+def _project_path(path: Path) -> Path:
+    """Resolve relative paths from the repository root, not the caller's cwd."""
+    path = Path(path).expanduser()
+    if path.is_absolute():
+        return path.resolve()
+    return (ROOT / path).resolve()
+
+
 def _sha256(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as stream:
@@ -241,6 +249,10 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--data-dir", type=Path, default=DEFAULT_DATA_DIR)
     parser.add_argument("--annotation-dir", type=Path, default=DEFAULT_ANNOTATION_DIR)
     parser.add_argument("--sdf", type=Path, default=DEFAULT_SDF)
+    parser.add_argument(
+        "--reference-dir", type=Path, default=None,
+        help="结构参考表目录；默认复用 <data-dir>/references",
+    )
     parser.add_argument("--config", type=Path, default=ROOT / "configs" / "config.yaml")
     parser.add_argument(
         "--encoder-config", type=Path,
@@ -290,12 +302,17 @@ def main() -> int:
         raise ValueError("指定 --gpus 时 --device 必须使用 cuda")
     device = "cuda" if gpu_ids is not None else args.device
     environment = _subprocess_environment(gpu_ids)
-    data_dir = args.data_dir.resolve()
-    annotation_dir = args.annotation_dir.resolve()
-    sdf_path = args.sdf.resolve()
-    config_path = args.config.resolve()
-    encoder_config_path = args.encoder_config.resolve()
-    run_dir = args.run_dir.resolve()
+    data_dir = _project_path(args.data_dir)
+    annotation_dir = _project_path(args.annotation_dir)
+    sdf_path = _project_path(args.sdf)
+    config_path = _project_path(args.config)
+    encoder_config_path = _project_path(args.encoder_config)
+    run_dir = _project_path(args.run_dir)
+    reference_dir = (
+        data_dir / "references"
+        if args.reference_dir is None
+        else _project_path(args.reference_dir)
+    )
     if (run_dir == DEFAULT_RUN_DIR.resolve() and not run_dir.exists()
             and LEGACY_RUN_DIR.is_dir()):
         run_dir = LEGACY_RUN_DIR.resolve()
@@ -339,7 +356,6 @@ def main() -> int:
     encoder_dir = run_dir / "encoder"
     phase2_dir = run_dir / "phase2"
     phase2_config_out = phase2_dir / "run_config.yaml"
-    reference_dir = run_dir / "references"
     inference_path = run_dir / "inference" / "test.json"
 
     with encoder_config_path.open("r", encoding="utf-8-sig") as stream:
