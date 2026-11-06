@@ -536,4 +536,4 @@ python -m src.study_nist20 --gpus 2 3 4 5
 
 若 pilot 的生成有效率只有几个百分点，先运行 `python -m src.diagnose_generation`。该命令只读取 `checkpoints/pilot_nist20_seed42_gpu2` 中两组已有的逐谱图进度，不重新训练或采样；它统计无效图的失败类型、常见元素超价与芳香键情况，并检查参考 SMILES 经真实图编码和解码能否往返。摘要打印在终端，具体例子写入同目录的 `diagnosis.json`。若参考结构往返也失败，应先修复图编码/解码；若参考往返正常而生成图严重超价，再检查学习和采样分布。诊断前保留两组 `validation_inference.json.progress.jsonl`；新实验还需要旧实验的 `encoder/best.pt`。
 
-修复芳香 `[nH]` 解码和最终边候选补抽后，可在服务器运行 `python -m src.diagnose_generation --resample --gpu 2`，直接复用旧的两组检查点，对同一批 50 条谱图重新生成。输出另存为 `validation_inference_nh_final8_v1.json`，不覆盖旧记录；终端分别报告补抽前后的有效率和分子式匹配率。先确认真实结构往返恢复且复测指标合理，再启动 B.6 的四卡实验。旧模型的训练标签与参数形状未改变，因此这一复测无需重新训练。
+修复芳香 `[nH]` 解码和最终边候选补抽后，可在服务器运行 `python -m src.diagnose_generation --resample --gpu 2`，直接复用旧的两组检查点，对同一批 50 条谱图重新生成。输出另存为 `validation_inference_nh_final8_v1.json`，不覆盖旧记录；终端分别报告补抽前后的有效率和分子式匹配率。若文件已经生成，再运行同一命令会直接读取结果，统计合法图的连通分量数、与目标分子式相差的氢数，并将样例写入 `resample_diagnosis.json`，不会再次采样。先确认真实结构往返恢复且复测指标合理，再启动 B.6 的四卡实验。旧模型的训练标签与参数形状未改变，因此这一复测无需重新训练。
