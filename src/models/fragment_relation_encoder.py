@@ -496,10 +496,34 @@ def fragment_relation_loss(module, prediction, batch, cfg):
     zero = prediction["evidence"].sum() * 0.0
     graph_terms, confidence_terms, relation_terms = [], [], []
     metadata_batch = batch.get("fragment_candidates", [])
+    candidate_mappings_batch = batch.get("candidate_mappings", [])
     formula_weight = float(cfg.get("fragment_formula_loss_weight", 0.25))
     boundary_weight = float(cfg.get("fragment_boundary_loss_weight", 0.5))
     local_bond_weight = float(cfg.get("fragment_local_bond_loss_weight", 0.5))
     bond_dim = prediction["local_bond"].shape[-1]
+
+    # Pack all variable-length atom maps into one host-to-device transfer.
+    # Sending one tiny tensor per mapping creates thousands of launch/copy stalls.
+    packed_mapping_values: list[int] = []
+    mapping_offsets = []
+    for sample_peaks in candidate_mappings_batch:
+        sample_offsets = []
+        for peak in sample_peaks:
+            peak_offsets = []
+            for candidate in peak:
+                candidate_offsets = []
+                for mapping in candidate:
+                    start = len(packed_mapping_values)
+                    packed_mapping_values.extend(int(atom) for atom in mapping)
+                    candidate_offsets.append((start, len(mapping)))
+                peak_offsets.append(candidate_offsets)
+            sample_offsets.append(peak_offsets)
+        mapping_offsets.append(sample_offsets)
+    packed_mapping_indices = torch.tensor(
+        packed_mapping_values,
+        dtype=torch.long,
+        device=prediction["membership"].device,
+    )
 
     # Validate once per batch. Checking every candidate mapping below forces a
     # CUDA-to-host synchronization for each Python boolean conversion.
@@ -507,7 +531,7 @@ def fragment_relation_loss(module, prediction, batch, cfg):
         bad = (~torch.isfinite(prediction["membership"])).sum().item()
         raise FloatingPointError(f"Non-finite membership predictions: bad={bad}")
 
-    for b, peaks in enumerate(batch.get("candidate_mappings", [])):
+    for b, peaks in enumerate(candidate_mappings_batch):
         n = int(batch["num_atoms"][b]) if "num_atoms" in batch else int(batch["node_mask"][b].sum())
         x, edges = batch["X"][b, :n].float(), batch["A"][b, :n, :n].float()
         parent_edges_padded = batch["A"][b].float()
@@ -525,11 +549,12 @@ def fragment_relation_loss(module, prediction, batch, cfg):
                 quality = _candidate_quality(meta, mappings, cfg)
                 formula_target = parse_fragment_formula(meta.get("formula"))
                 formula_target = x.new_tensor(formula_target) if formula_target is not None else None
-                for mapping in mappings:
+                for mapping_index, mapping in enumerate(mappings):
                     if (not mapping or len(mapping) > module.local_nodes
                             or min(mapping) < 0 or max(mapping) >= n):
                         continue
-                    ids = torch.as_tensor(mapping, device=x.device, dtype=torch.long)
+                    start, length = mapping_offsets[b][k][c][mapping_index]
+                    ids = packed_mapping_indices.narrow(0, start, length)
                     target_membership = x.new_zeros(n)
                     target_membership[ids] = 1.0
                     outside = target_membership == 0

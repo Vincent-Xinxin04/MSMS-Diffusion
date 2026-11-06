@@ -68,26 +68,41 @@ def pair_mask(node_mask: torch.Tensor) -> torch.Tensor:
     return valid * triu.unsqueeze(0)
 
 
-def random_permutation_matrix(node_mask: torch.Tensor) -> torch.Tensor:
-    """Randomly permute real atoms while leaving padded slots outside the graph."""
+def random_atom_permutation(
+    node_mask: torch.Tensor, num_atoms: list[int] | None = None
+) -> tuple[torch.Tensor, list[list[int]]]:
+    """Build atom gather indices without CUDA nonzero or host synchronization."""
     bs, n = node_mask.shape
     device = node_mask.device
-    P = torch.zeros(bs, n, n, device=device, dtype=torch.float32)
+    permutation_cpu_batch = torch.empty(bs, n, dtype=torch.long)
+    new_to_old_by_sample = []
+    if num_atoms is None:
+        # Backward-compatible path; training batches provide host-side sizes.
+        num_atoms = node_mask.sum(-1).cpu().tolist()
     for b in range(bs):
-        valid = torch.nonzero(node_mask[b], as_tuple=False).flatten()
-        padded = torch.nonzero(~node_mask[b], as_tuple=False).flatten()
-        permuted_valid = valid[torch.randperm(valid.numel(), device=device)]
-        P[b, valid, permuted_valid] = 1.0
-        P[b, padded, padded] = 1.0
-    return P
+        count = int(num_atoms[b])
+        permutation_cpu = torch.randperm(count)
+        permutation_cpu_batch[b, :count] = permutation_cpu
+        permutation_cpu_batch[b, count:] = torch.arange(count, n)
+        new_to_old_by_sample.append(
+            permutation_cpu.tolist() + list(range(count, n))
+        )
+    return permutation_cpu_batch.to(device=device), new_to_old_by_sample
 
 
-def apply_permutation(batch: dict, P: torch.Tensor) -> dict:
-    """Synchronously permute graph tensors and sparse fragment atom mappings."""
-    X = torch.bmm(P, batch["X"])
-    A = torch.einsum("bij,bjkd->bikd", P, batch["A"])
-    A = torch.einsum("blk,bikd->bild", P, A)
-    node_mask = torch.bmm(P, batch["node_mask"].float().unsqueeze(-1)).squeeze(-1).bool()
+def apply_permutation(
+    batch: dict, permutation: torch.Tensor, new_to_old_by_sample: list[list[int]]
+) -> dict:
+    """Gather permuted graph tensors and remap sparse fragment atom indices."""
+    batch_size, node_count = permutation.shape
+    X = batch["X"].gather(
+        1, permutation.unsqueeze(-1).expand(-1, -1, batch["X"].shape[-1])
+    )
+    row_indices = permutation.unsqueeze(-1).expand(-1, -1, node_count)
+    column_indices = permutation.unsqueeze(1).expand(-1, node_count, -1)
+    batch_indices = torch.arange(batch_size, device=permutation.device)[:, None, None]
+    A = batch["A"][batch_indices, row_indices, column_indices]
+    node_mask = batch["node_mask"].gather(1, permutation)
 
     batch = dict(batch)
     batch.update(X=X, A=A, node_mask=node_mask)
@@ -95,7 +110,7 @@ def apply_permutation(batch: dict, P: torch.Tensor) -> dict:
         # P[new, old] = 1, so invert its row-wise old-index lookup.
         remapped = []
         for b, sample_peaks in enumerate(batch["candidate_mappings"]):
-            new_to_old = P[b].argmax(dim=1).tolist()
+            new_to_old = new_to_old_by_sample[b]
             old_to_new = [0] * len(new_to_old)
             for new_index, old_index in enumerate(new_to_old):
                 old_to_new[old_index] = new_index
@@ -230,8 +245,10 @@ def run_epoch(
         batch["conditions"] = {k: v.to(device) for k, v in batch.get("conditions", {}).items()}
 
         if training:
-            P = random_permutation_matrix(batch["node_mask"])
-            batch = apply_permutation(batch, P)
+            permutation, new_to_old = random_atom_permutation(
+                batch["node_mask"], batch.get("num_atoms")
+            )
+            batch = apply_permutation(batch, permutation, new_to_old)
             optimizer.zero_grad(set_to_none=True)
 
         bs = batch["X"].shape[0]
