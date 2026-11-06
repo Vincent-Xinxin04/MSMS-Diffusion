@@ -566,6 +566,18 @@ def _candidate_quality(meta: dict, mappings: list, cfg) -> float:
     return max(weight, 1e-12)
 
 
+def _loss_mapping_indices(mapping_count: int, limit: int) -> list[int]:
+    """Choose a deterministic, evenly spaced subset of source atom mappings."""
+    if mapping_count <= limit:
+        return list(range(mapping_count))
+    if limit == 1:
+        return [mapping_count // 2]
+    return [
+        round(index * (mapping_count - 1) / (limit - 1))
+        for index in range(limit)
+    ]
+
+
 def _source_graph_descriptor(x: torch.Tensor, edges: torch.Tensor, ids: torch.Tensor,
                              bond_dim: int, local_nodes: int) -> torch.Tensor:
     sub_x = x[ids].float()
@@ -593,10 +605,13 @@ def fragment_relation_loss(module, prediction, batch, cfg):
     formula_weight = float(cfg.get("fragment_formula_loss_weight", 0.25))
     boundary_weight = float(cfg.get("fragment_boundary_loss_weight", 0.5))
     local_bond_weight = float(cfg.get("fragment_local_bond_loss_weight", 0.5))
+    loss_mapping_limit = int(cfg.get("loss_max_mappings_per_candidate", 4))
+    if loss_mapping_limit < 1:
+        raise ValueError("loss_max_mappings_per_candidate 必须至少为 1")
     bond_dim = prediction["local_bond"].shape[-1]
 
-    # Pack all variable-length atom maps into one host-to-device transfer.
-    # Sending one tiny tensor per mapping creates thousands of launch/copy stalls.
+    # Pack the selected variable-length atom maps into one host-to-device
+    # transfer. Sending one tiny tensor per mapping creates launch/copy stalls.
     packed_mapping_values: list[int] = []
     mapping_offsets = []
     for sample_peaks in candidate_mappings_batch:
@@ -604,11 +619,12 @@ def fragment_relation_loss(module, prediction, batch, cfg):
         for peak in sample_peaks:
             peak_offsets = []
             for candidate in peak:
-                candidate_offsets = []
-                for mapping in candidate:
+                candidate_offsets: list[tuple[int, int] | None] = [None] * len(candidate)
+                for mapping_index in _loss_mapping_indices(len(candidate), loss_mapping_limit):
+                    mapping = candidate[mapping_index]
                     start = len(packed_mapping_values)
                     packed_mapping_values.extend(int(atom) for atom in mapping)
-                    candidate_offsets.append((start, len(mapping)))
+                    candidate_offsets[mapping_index] = (start, len(mapping))
                 peak_offsets.append(candidate_offsets)
             sample_offsets.append(peak_offsets)
         mapping_offsets.append(sample_offsets)
@@ -642,7 +658,11 @@ def fragment_relation_loss(module, prediction, batch, cfg):
                 quality = _candidate_quality(meta, mappings, cfg)
                 formula_target = parse_fragment_formula(meta.get("formula"))
                 formula_target = x.new_tensor(formula_target) if formula_target is not None else None
-                for mapping_index, mapping in enumerate(mappings):
+                selected_mapping_indices = _loss_mapping_indices(
+                    len(mappings), loss_mapping_limit
+                )
+                for mapping_index in selected_mapping_indices:
+                    mapping = mappings[mapping_index]
                     if (not mapping or len(mapping) > module.local_nodes
                             or min(mapping) < 0 or max(mapping) >= n):
                         continue
@@ -721,7 +741,9 @@ def fragment_relation_loss(module, prediction, batch, cfg):
                         membership_loss + descriptor_loss + local_bond_weight * bond_loss
                         + formula_weight * formula_loss + boundary_weight * boundary_loss
                     )
-                    map_priors.append(math.log(quality) - math.log(max(len(mappings), 1)))
+                    map_priors.append(
+                        math.log(quality) - math.log(max(len(selected_mapping_indices), 1))
+                    )
                     map_qualities.append(quality)
             if not map_losses:
                 continue
@@ -745,8 +767,12 @@ def fragment_relation_loss(module, prediction, batch, cfg):
                 meta = metadata[k][candidate_index] if k < len(metadata) and candidate_index < len(metadata[k]) else {}
                 ion_formula = parse_fragment_formula(meta.get("ion_formula"))
                 relation_choices.extend(
-                    (set(mapping), ion_formula) for mapping in mappings
-                    if 0 < len(mapping) <= module.local_nodes and max(mapping) < n
+                    (set(mappings[mapping_index]), ion_formula)
+                    for mapping_index in _loss_mapping_indices(
+                        len(mappings), loss_mapping_limit
+                    )
+                    if (0 < len(mappings[mapping_index]) <= module.local_nodes
+                        and max(mappings[mapping_index]) < n)
                 )
             if relation_choices:
                 supervised.append((k, relation_choices))

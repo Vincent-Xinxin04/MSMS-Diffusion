@@ -45,6 +45,7 @@ fragment_formula_loss_weight: 0.25
 fragment_local_bond_loss_weight: 0.5
 fragment_boundary_loss_weight: 0.5
 fragment_relation_loss_weight: 0.2
+loss_max_mappings_per_candidate: 4  # 每个候选参与损失的映射数；超出的映射仍保留在数据中
 relation_pair_limit: 64
 guidance: structured  # none | structured edge-distribution correction
 
