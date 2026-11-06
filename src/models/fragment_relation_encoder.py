@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import math
 import re
+from contextlib import nullcontext
 
 import torch
 from torch import nn
@@ -83,6 +84,7 @@ class FragmentRelationEncoder(nn.Module):
         confidence_temperature: float = 1.0,
         local_bond_peak_chunk: int = 4,
         checkpoint_local_bond: bool = True,
+        factorized_local_bond_decoder: bool = True,
     ):
         super().__init__()
         if confidence_temperature <= 0 or not math.isfinite(confidence_temperature):
@@ -95,6 +97,7 @@ class FragmentRelationEncoder(nn.Module):
         self.projection_peak_chunk = max(1, int(projection_peak_chunk))
         self.local_bond_peak_chunk = max(1, int(local_bond_peak_chunk))
         self.checkpoint_local_bond = bool(checkpoint_local_bond)
+        self.factorized_local_bond_decoder = bool(factorized_local_bond_decoder)
         self.temperature = float(confidence_temperature)
         self.atom_types = tuple(atom_types or FORMULA_ATOM_TYPES)
         if self.atom_types != FORMULA_ATOM_TYPES:
@@ -177,6 +180,8 @@ class FragmentRelationEncoder(nn.Module):
         batch, peaks, slots, local_count, _ = nodes.shape
 
         def decode(node_chunk: torch.Tensor, slot_chunk: torch.Tensor) -> torch.Tensor:
+            if self.factorized_local_bond_decoder:
+                return self._decode_factorized_local_bonds(node_chunk, slot_chunk)
             left = node_chunk.unsqueeze(-2).expand(-1, -1, -1, -1, local_count, -1)
             right = node_chunk.unsqueeze(-3).expand(-1, -1, -1, local_count, -1, -1)
             slot_pair = slot_chunk[..., None, None, :].expand_as(left)
@@ -195,6 +200,94 @@ class FragmentRelationEncoder(nn.Module):
         if not chunks:
             return nodes.new_zeros(batch, 0, slots, local_count, local_count, self.bond_dim)
         return torch.cat(chunks, dim=1)
+
+    def _decode_factorized_local_bonds(
+        self, nodes: torch.Tensor, slot: torch.Tensor
+    ) -> torch.Tensor:
+        """Evaluate the same symmetrized edge MLP with shared node projections.
+
+        The first linear layer receives [left, right, left*right, slot]. Its
+        node and slot projections are pair independent, so compute them once.
+        Pair products are evaluated for one triangle; both orientations still
+        pass through GELU and the output layer before their logits are averaged.
+        """
+        batch, peaks, slots, local_count, hidden = nodes.shape
+        linear_in, activation, linear_out = self.local_edge_mlp
+        autocast_enabled = nodes.device.type == "cuda" and torch.is_autocast_enabled()
+        feature_dtype = (
+            torch.get_autocast_gpu_dtype() if autocast_enabled else nodes.dtype
+        )
+        node_values = nodes.to(dtype=feature_dtype)
+        slot_values = slot.to(dtype=feature_dtype)
+
+        # Match autocast's input/weight quantization, then accumulate the split
+        # affine projections in FP32 before rounding once to the layer dtype.
+        weight = linear_in.weight.to(dtype=feature_dtype).float()
+        left_weight, right_weight, product_weight, slot_weight = weight.split(
+            hidden, dim=1
+        )
+        node_values_fp32 = node_values.float()
+        slot_values_fp32 = slot_values.float()
+        upper_i = self.upper_local_i
+        upper_j = self.upper_local_j
+        # Only off-diagonal pairs are consumed downstream: the diagonal is
+        # masked from message passing and explicitly forced to no-bond before
+        # the fragment loss is formed.
+        pair_i = upper_i
+        pair_j = upper_j
+        # In the original concatenation, elementwise multiplication happens
+        # before autocast reaches the first Linear. Preserve that order: form
+        # the product from the unrounded node values, then quantize it once.
+        pair_left = nodes.index_select(-2, pair_i).float()
+        pair_right = nodes.index_select(-2, pair_j).float()
+        pair_product = (pair_left * pair_right).to(dtype=feature_dtype).float()
+
+        # Run these split projections outside autocast. Inputs and weights have
+        # already been rounded to the active AMP dtype, so FP32 accumulation
+        # followed by one cast matches the original single affine layer more
+        # closely than separately autocasting and rounding each split.
+        precision_context = (
+            torch.autocast(device_type="cuda", enabled=False)
+            if nodes.device.type == "cuda" else nullcontext()
+        )
+        with precision_context:
+            left_projection = F.linear(node_values_fp32, left_weight)
+            right_projection = F.linear(node_values_fp32, right_weight)
+            slot_projection = F.linear(slot_values_fp32, slot_weight)
+            product_projection = F.linear(pair_product, product_weight)
+
+        left_i = left_projection.index_select(-2, pair_i)
+        right_i = right_projection.index_select(-2, pair_i)
+        left_j = left_projection.index_select(-2, pair_j)
+        right_j = right_projection.index_select(-2, pair_j)
+        shared = product_projection + slot_projection.unsqueeze(-2)
+        if linear_in.bias is not None:
+            shared = shared + linear_in.bias.float()
+        logits_ij = shared + left_i + right_j
+        logits_ji = shared + left_j + right_i
+        oriented = torch.stack((logits_ij, logits_ji), dim=-2).reshape(
+            batch, peaks, slots, -1, 2 * hidden
+        )
+        oriented = activation(oriented.to(dtype=feature_dtype))
+        oriented = linear_out(oriented)
+        oriented = oriented.reshape(
+            batch, peaks, slots, pair_i.numel(), 2, self.bond_dim
+        )
+        symmetric_logits = oriented.mean(dim=-2)
+
+        flat_logits = torch.zeros(
+            batch, peaks, slots, local_count * local_count, self.bond_dim,
+            device=nodes.device, dtype=feature_dtype,
+        )
+        symmetric_indices = torch.cat((
+            upper_i * local_count + upper_j,
+            upper_j * local_count + upper_i,
+        ))
+        symmetric_values = torch.cat((symmetric_logits, symmetric_logits), dim=-2)
+        flat_logits = flat_logits.index_copy(-2, symmetric_indices, symmetric_values)
+        return flat_logits.reshape(
+            batch, peaks, slots, local_count, local_count, self.bond_dim
+        )
 
     def forward(
         self,

@@ -37,6 +37,7 @@ mapping_topk: 4
 projection_peak_chunk: 8
 fragment_local_bond_chunk: 4  # 可按显存调大；仅改变局部键解码分块
 fragment_local_bond_checkpoint: true  # true 省显存；false 保留激活以减少反向重算
+fragment_local_bond_factorized: true  # 分解共享节点投影，并只解码无向原子对；不改变参数形状
 candidate_weights: composite  # uniform | mass | composite
 mass_sigma_ppm: 10.0
 confidence_loss_weight: 0.2
