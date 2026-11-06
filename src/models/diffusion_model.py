@@ -109,6 +109,7 @@ class FEGDiffModel(nn.Module):
             mapping_topk=int(self.cfg.get("mapping_topk", 4)),
             max_local_edges=int(self.cfg.get("fragment_local_edges", 24)),
             projection_peak_chunk=int(self.cfg.get("projection_peak_chunk", 8)),
+            local_bond_peak_chunk=int(self.cfg.get("fragment_local_bond_chunk", 4)),
             confidence_temperature=float(self.cfg.get("confidence_temperature", 1.0)),
             atom_types=self.atom_types,
         )

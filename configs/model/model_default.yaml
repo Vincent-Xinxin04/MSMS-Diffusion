@@ -35,6 +35,7 @@ fragment_local_edges: 64
 relation_neighbors: 8
 mapping_topk: 4
 projection_peak_chunk: 8
+fragment_local_bond_chunk: 4  # 可按显存调大；仅改变局部键解码分块
 candidate_weights: composite  # uniform | mass | composite
 mass_sigma_ppm: 10.0
 confidence_loss_weight: 0.2
