@@ -12,6 +12,7 @@ import subprocess
 import sys
 from collections import defaultdict
 from pathlib import Path
+from tqdm.auto import tqdm
 
 ROOT = Path(__file__).resolve().parents[1]
 SPLIT_DIR = ROOT / "data" / "Processed data" / "NIST20_json_split_seed42"
@@ -111,22 +112,33 @@ def _make_subset(
     rngs = {key: random.Random(int.from_bytes(hashlib.sha256(
         f"{seed}:{split}:{key}:spectra".encode("utf-8")
     ).digest()[:8], "big")) for key in keys}
-    for shard_path in shard_paths:
-        with gzip.open(shard_path, "rt", encoding="utf-8") as stream:
-            for line in stream:
-                row = json.loads(line)
-                record = row.get("original_record") or {}
-                key = str(record.get("inchikey") or "").strip().upper()
-                if key not in selected:
-                    continue
-                seen[key] += 1
-                bucket = reservoirs[key]
-                if len(bucket) < max_spectra:
-                    bucket.append(row)
-                else:
-                    index = rngs[key].randrange(seen[key])
-                    if index < max_spectra:
-                        bucket[index] = row
+    cache_manifest = json.loads((shard_paths[0].parent / "manifest.json").read_text(encoding="utf-8"))
+    total_records = cache_manifest.get("record_count") or None
+    with tqdm(total=total_records, desc=f"筛选 {split} 固定子集", unit="spectrum",
+              dynamic_ncols=True, mininterval=2) as progress:
+        pending = 0
+        for shard_path in shard_paths:
+            with gzip.open(shard_path, "rt", encoding="utf-8") as stream:
+                for line in stream:
+                    pending += 1
+                    if pending == 256:
+                        progress.update(pending)
+                        pending = 0
+                    row = json.loads(line)
+                    record = row.get("original_record") or {}
+                    key = str(record.get("inchikey") or "").strip().upper()
+                    if key not in selected:
+                        continue
+                    seen[key] += 1
+                    bucket = reservoirs[key]
+                    if len(bucket) < max_spectra:
+                        bucket.append(row)
+                    else:
+                        index = rngs[key].randrange(seen[key])
+                        if index < max_spectra:
+                            bucket[index] = row
+        if pending:
+            progress.update(pending)
 
     retained_keys = [key for key in keys if reservoirs[key]]
     if len(retained_keys) < int(0.8 * len(keys)):
