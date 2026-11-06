@@ -710,7 +710,8 @@ def main():
         _log_line(
             log_path,
             "局部碎片键预测分块: "
-            f"{model.fragment_relation_encoder.local_bond_peak_chunk} peaks/chunk",
+            f"{model.fragment_relation_encoder.local_bond_peak_chunk} peaks/chunk, "
+            f"checkpoint={model.fragment_relation_encoder.checkpoint_local_bond}",
         )
 
     best_val = float(resume_state.get("best_val", float("inf")))

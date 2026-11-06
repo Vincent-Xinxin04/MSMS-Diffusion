@@ -82,6 +82,7 @@ class FragmentRelationEncoder(nn.Module):
         atom_types: list[str] | None = None,
         confidence_temperature: float = 1.0,
         local_bond_peak_chunk: int = 4,
+        checkpoint_local_bond: bool = True,
     ):
         super().__init__()
         if confidence_temperature <= 0 or not math.isfinite(confidence_temperature):
@@ -93,6 +94,7 @@ class FragmentRelationEncoder(nn.Module):
         self.max_local_edges = max(1, min(int(max_local_edges), self.local_nodes * (self.local_nodes - 1) // 2))
         self.projection_peak_chunk = max(1, int(projection_peak_chunk))
         self.local_bond_peak_chunk = max(1, int(local_bond_peak_chunk))
+        self.checkpoint_local_bond = bool(checkpoint_local_bond)
         self.temperature = float(confidence_temperature)
         self.atom_types = tuple(atom_types or FORMULA_ATOM_TYPES)
         if self.atom_types != FORMULA_ATOM_TYPES:
@@ -186,7 +188,7 @@ class FragmentRelationEncoder(nn.Module):
             stop = min(peaks, start + self.local_bond_peak_chunk)
             node_chunk = nodes[:, start:stop]
             slot_chunk = slot[:, start:stop]
-            if self.training and torch.is_grad_enabled():
+            if self.checkpoint_local_bond and self.training and torch.is_grad_enabled():
                 chunks.append(checkpoint(decode, node_chunk, slot_chunk, use_reentrant=False))
             else:
                 chunks.append(decode(node_chunk, slot_chunk))
