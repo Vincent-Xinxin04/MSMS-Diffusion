@@ -504,3 +504,13 @@ $$
 先确认过拟合检查通过，再看 `full` 相对 `global_only` 是否在未见验证分子上稳定改善结构指标。`full` 与 `no_fragment_correction` 的差异检验逐步修正；与 `no_fragment_supervision` 的差异检验碎片标签。若结果方向随种子变化，应扩大验证集或增加重复次数，不应凭单次结果宣布有效。记录价态、分子式和局部映射失败案例，帮助定位原因。
 
 确定模型及超参数后，才对原有 test 分割做一次正式评估。训练参考 SMILES 只用于训练集键类别先验；验证和测试参考 SMILES 只用于生成后的指标，不进入模型输入、先验计算或候选排序。训练中每个 batch 只抽取一个扩散时间步，因此仅把 `timesteps=500` 调小不会按比例缩短训练；小实验的主要省时方式是减少固定子集规模和更新次数。
+
+### B.5 第一轮可直接运行的筛查
+
+仓库中的 `src.pilot_nist20` 自动顺序运行 `global_only` 与 `full`：两组分别从同一个第一阶段编码器检查点初始化，以相同 seed、数据路径、每卡 batch、每轮训练/验证 batch 上限和扩散时间步数训练；随后用各自相同步数的 `latest.pt` 对同一批 validation 谱图每条生成一个候选。默认使用 2、3、4、5 号 GPU，每组 3 轮、每轮最多 100 个训练 batch 和 10 个验证 batch，并生成前 50 条 validation 谱图。服务器仓库根目录运行：
+
+```bash
+python -m src.pilot_nist20 --gpus 2 3 4 5
+```
+
+脚本默认读取 `checkpoints/nist20_full_seed42_gpu2345/encoder/best.pt` 及本仓库现有的 NIST20 注释、训练 references 和 validation 文件。可通过 `--encoder-checkpoint` 指定另一份第一阶段检查点，通过 `--train-batches`、`--val-batches`、`--epochs`、`--eval-samples` 调整预算。结果写入 `checkpoints/pilot_nist20_seed42_gpu2_3_4_5/summary.json`，两组各有独立目录；中断后原命令会从已保存的训练检查点继续。第一轮只使用 `--max-train-batches` 截断数据流，属于快速筛查。若出现有希望的信号，应依 B.1 生成固定的分子级子集、增加种子与验证样本，再作结论。
