@@ -117,7 +117,7 @@ def main() -> None:
     parser.add_argument("--train-batches", type=int, default=100, help="每轮每卡最多训练 batch 数")
     parser.add_argument("--val-batches", type=int, default=10, help="每轮每卡最多验证 batch 数")
     parser.add_argument("--eval-samples", type=int, default=50, help="固定验证集生成谱图数")
-    parser.add_argument("--loader-workers", type=int, default=4)
+    parser.add_argument("--loader-workers", type=int, default=None)
     parser.add_argument("--prior-workers", type=int, default=8)
     parser.add_argument("--encoder-train-groups", type=int, default=4000)
     parser.add_argument("--encoder-val-groups", type=int, default=500)
@@ -128,6 +128,10 @@ def main() -> None:
     args = parser.parse_args()
     if not args.gpus or len(set(args.gpus)) != len(args.gpus) or any(gpu < 0 for gpu in args.gpus):
         parser.error("--gpus 必须是互不重复的非负 GPU 编号")
+    if args.loader_workers is None:
+        # A bounded single-GPU pilot only consumes the first few batches.
+        # Worker sharding would first repartition the entire annotation file.
+        args.loader_workers = 0 if len(args.gpus) == 1 else 4
     for name in (
         "batch_size", "epochs", "train_batches", "val_batches", "eval_samples",
         "prior_workers", "encoder_train_groups", "encoder_val_groups",
@@ -182,8 +186,28 @@ def main() -> None:
     output_dir.mkdir(parents=True, exist_ok=True)
     plan_path = output_dir / "plan.json"
     if plan_path.is_file():
-        if json.loads(plan_path.read_text(encoding="utf-8")) != plan:
-            raise ValueError(f"已有小实验参数不同，请指定新的 --output-dir: {output_dir}")
+        existing_plan = json.loads(plan_path.read_text(encoding="utf-8"))
+        if existing_plan != plan:
+            changed = {
+                key for key in set(existing_plan) | set(plan)
+                if existing_plan.get(key) != plan.get(key)
+            }
+            arm_started = any(
+                (output_dir / ablation / "run_config.yaml").is_file()
+                or (output_dir / ablation / "latest.pt").is_file()
+                for ablation in ABLATIONS
+            )
+            if (changed == {"loader_workers"}
+                    and len(args.gpus) == 1
+                    and existing_plan.get("loader_workers") == 4
+                    and args.loader_workers == 0
+                    and not arm_started):
+                plan_path.write_text(
+                    json.dumps(plan, ensure_ascii=False, indent=2), encoding="utf-8"
+                )
+                print("单卡实验改为直接读取有限 batch，复用已训练的编码器。", flush=True)
+            else:
+                raise ValueError(f"已有小实验参数不同，请指定新的 --output-dir: {output_dir}")
     else:
         plan_path.write_text(json.dumps(plan, ensure_ascii=False, indent=2), encoding="utf-8")
 
