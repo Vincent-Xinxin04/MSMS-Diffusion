@@ -704,6 +704,11 @@ def main():
             f"source_mappings_per_candidate={cfg.dataset.get('max_mappings_per_candidate', 16)}, "
             f"loss_mappings_per_candidate={cfg.model.get('loss_max_mappings_per_candidate', 4)}",
         )
+        _log_line(
+            log_path,
+            "局部碎片键预测分块: "
+            f"{model.fragment_relation_encoder.local_bond_peak_chunk} peaks/chunk",
+        )
 
     best_val = float(resume_state.get("best_val", float("inf")))
     best_epoch = int(resume_state.get("best_epoch", start_epoch))
