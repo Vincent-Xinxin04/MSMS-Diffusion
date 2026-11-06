@@ -519,7 +519,7 @@ python -m src.pilot_nist20 --gpus 2 3 4 5
 
 ### B.6 固定分子子集的主对照实验
 
-`src.pilot_nist20` 的 100 batch/轮与 50 条验证谱图只够检查流程，不能可靠判断碎片模块是否改善结构预测。主对照使用 `src.study_nist20`，默认在已有第一阶段编码器 `checkpoints/pilot_nist20_seed42_gpu2/encoder/best.pt` 的基础上运行：
+`src.pilot_nist20` 的 100 batch/轮与 50 条验证谱图只够检查流程，不能可靠判断碎片模块是否改善结构预测。主对照使用 `src.study_nist20`，默认使用 2、3、4、5 号 GPU，并在已有第一阶段编码器 `checkpoints/pilot_nist20_seed42_gpu2/encoder/best.pt` 的基础上运行：
 
 | 项目 | 默认设置 | 理由 |
 | --- | ---: | --- |
@@ -528,14 +528,14 @@ python -m src.pilot_nist20 --gpus 2 3 4 5
 | 生成指标 | 上述每个验证分子固定 1 条谱图，每条生成 5 个候选 | 比较相同输入、相同采样预算下的 Top-1 与 Top-5。 |
 | 主对照 | `global_only`、`full` | 直接检验加入碎片监督和扩散步内修正后的整体增益。 |
 
-脚本按种子对训练与验证参考分子确定性抽样，对每个分子的谱图再独立抽样，保存固定 JSONL 子集和文件签名。它只从选中的训练分子参考 SMILES 统计键类别先验；验证参考 SMILES 仅在生成后用于指标。两组使用同一编码器、数据子集、随机种子、每卡 batch、轮数和 `latest.pt` 对应的更新预算。验证生成的参考结构不送入模型。原有 test 集留待选定模型后使用。
+脚本按种子对训练与验证参考分子确定性抽样，对每个分子的谱图再独立抽样，保存固定 JSONL 子集和文件签名。首次建立子集时，它读取服务器已有且与源文件签名匹配的 `.training_shards` 注释分片，不再解压解析原始注释文件；这一步仍需遍历缓存分片一次以找出选中的分子。后续运行直接复用固定子集。若缺少完整分片缓存，脚本明确报错，不会自动重新扫描原始注释。它只从选中的训练分子参考 SMILES 统计键类别先验；验证参考 SMILES 仅在生成后用于指标。两组使用同一编码器、数据子集、随机种子、每卡 batch、轮数和 `latest.pt` 对应的更新预算。验证生成的参考结构不送入模型。原有 test 集留待选定模型后使用。
 
-服务器仓库根目录运行（默认 2 号卡）：
+服务器仓库根目录运行：
 
 ```bash
-python -m src.study_nist20 --gpu 2
+python -m src.study_nist20 --gpus 2 3 4 5
 ```
 
-结果在 `checkpoints/study_nist20_seed42_gpu2/summary.json`。其中保留采样器现有的有效率、分子式一致率、Accuracy@1/5、MCES、Tanimoto、推理耗时等指标；`paired_comparison` 对相同的 256 条验证谱图报告 `full - global_only` 的 Top-1 有效率、分子式匹配、Accuracy@1/5 差值及按分子重采样的 95% bootstrap 区间。Accuracy@5 表示 5 个候选中至少有 1 个与真实结构完全匹配。重点看有效率和 Accuracy@1/5，避免仅凭训练损失或单个相似度指标作结论。若区间跨 0，或两组都几乎不能产生有效分子，只能认为当前实验尚无足够证据支持收益；应先分析失败图和编码器/训练是否充分。单个 seed 的区间只反映验证分子的抽样不确定性，不能代替不同训练种子的重复实验。
+结果在 `checkpoints/study_nist20_seed42_gpu2_3_4_5/summary.json`。其中保留采样器现有的有效率、分子式一致率、Accuracy@1/5、MCES、Tanimoto、推理耗时等指标；`paired_comparison` 对相同的 256 条验证谱图报告 `full - global_only` 的 Top-1 有效率、分子式匹配、Accuracy@1/5 差值及按分子重采样的 95% bootstrap 区间。Accuracy@5 表示 5 个候选中至少有 1 个与真实结构完全匹配。重点看有效率和 Accuracy@1/5，避免仅凭训练损失或单个相似度指标作结论。若区间跨 0，或两组都几乎不能产生有效分子，只能认为当前实验尚无足够证据支持收益；应先分析失败图和编码器/训练是否充分。单个 seed 的区间只反映验证分子的抽样不确定性，不能代替不同训练种子的重复实验。
 
 可用 `--train-molecules`、`--val-molecules`、`--epochs`、`--batch-size`、`--samples-per-input` 调整规模；更换设置时指定新的 `--output-dir`，避免混用检查点。该实验仍共用 pilot 预训练编码器，若其表征质量有限，结果只能解释为在这个编码器条件下的对照。主对照出现稳定信号后，再增加 2 个独立训练种子，进一步运行 `no_fragment_correction` 与 `no_fragment_supervision`，区分碎片监督和逐步修正各自的作用。

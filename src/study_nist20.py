@@ -50,32 +50,70 @@ def _write_gzip_jsonl(path: Path, rows: list[dict]) -> None:
     os.replace(temporary, path)
 
 
+def _cached_annotation_shards(split: str) -> tuple[Path, ...]:
+    """Use a complete cache of already-expanded records, never parse the source SDF/JSON."""
+    source = (ANNOTATION_DIR / f"{split}_annotation.json.gz").resolve()
+    state = _source_state(source)
+    cache_root = source.parent / ".training_shards"
+    candidates = []
+    for directory in cache_root.glob(f"{source.name}.*"):
+        manifest_path = directory / "manifest.json"
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            signature = manifest["signature"]
+            outputs = manifest["outputs"]
+            if (signature.get("schema_version") != 1
+                    or signature.get("source_path") != state["path"]
+                    or signature.get("source_size") != state["size"]
+                    or signature.get("source_mtime_ns") != state["mtime_ns"]
+                    or not signature.get("retain_unannotated")
+                    or len(outputs) != signature.get("num_shards")):
+                continue
+            paths = tuple(directory / f"part-{index:05d}.jsonl.gz"
+                          for index in range(len(outputs)))
+            if not all(path.is_file() and path.stat().st_size == record.get("size")
+                       and path.name == record.get("name")
+                       for path, record in zip(paths, outputs)):
+                continue
+            candidates.append(paths)
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+            continue
+    if not candidates:
+        raise FileNotFoundError(
+            f"未找到 {split} 的完整训练注释分片缓存: {cache_root}。"
+            "请先确认服务器上已有 .training_shards；本实验不会重新扫描原始注释。"
+        )
+    selected = min(candidates, key=len)
+    print(f"从已有 {split} 注释分片抽取固定子集: {selected[0].parent}", flush=True)
+    return selected
+
+
 def _make_subset(
     split: str, keys: list[str], max_spectra: int, seed: int, directory: Path,
-    structures: dict,
+    structures: dict, shard_paths: tuple[Path, ...],
 ) -> tuple[Path, Path | None, Path | None, dict]:
-    from src.datasets.fegdif_dataset import _iter_expanded_annotation_rows
-
     selected = set(keys)
     reservoirs: dict[str, list[dict]] = {key: [] for key in keys}
     seen = defaultdict(int)
     rngs = {key: random.Random(int.from_bytes(hashlib.sha256(
         f"{seed}:{split}:{key}:spectra".encode("utf-8")
     ).digest()[:8], "big")) for key in keys}
-    source = ANNOTATION_DIR / f"{split}_annotation.json.gz"
-    for row in _iter_expanded_annotation_rows(source, retain_unannotated=True):
-        record = row.get("original_record") or {}
-        key = str(record.get("inchikey") or "").strip().upper()
-        if key not in selected:
-            continue
-        seen[key] += 1
-        bucket = reservoirs[key]
-        if len(bucket) < max_spectra:
-            bucket.append(row)
-        else:
-            index = rngs[key].randrange(seen[key])
-            if index < max_spectra:
-                bucket[index] = row
+    for shard_path in shard_paths:
+        with gzip.open(shard_path, "rt", encoding="utf-8") as stream:
+            for line in stream:
+                row = json.loads(line)
+                record = row.get("original_record") or {}
+                key = str(record.get("inchikey") or "").strip().upper()
+                if key not in selected:
+                    continue
+                seen[key] += 1
+                bucket = reservoirs[key]
+                if len(bucket) < max_spectra:
+                    bucket.append(row)
+                else:
+                    index = rngs[key].randrange(seen[key])
+                    if index < max_spectra:
+                        bucket[index] = row
 
     retained_keys = [key for key in keys if reservoirs[key]]
     if len(retained_keys) < int(0.8 * len(keys)):
@@ -115,6 +153,7 @@ def _make_subset(
     return annotation_path, reference_path, inference_path, {
         "molecules": len(retained_keys), "spectra": len(rows), "status_counts": dict(counts),
         "key_sha256": hashlib.sha256("\n".join(retained_keys).encode("utf-8")).hexdigest(),
+        "source_shard_cache": str(shard_paths[0].parent),
     }
 
 
@@ -164,7 +203,7 @@ def _paired_comparison(base: list[dict], full: list[dict], budget: int, seed: in
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--gpu", type=int, default=2)
+    parser.add_argument("--gpus", nargs="+", type=int, default=[2, 3, 4, 5])
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--train-molecules", type=int, default=1024)
     parser.add_argument("--train-spectra-per-molecule", type=int, default=4)
@@ -176,6 +215,8 @@ def main() -> None:
     parser.add_argument("--encoder-checkpoint", default="checkpoints/pilot_nist20_seed42_gpu2/encoder/best.pt")
     parser.add_argument("--output-dir", default=None)
     args = parser.parse_args()
+    if not args.gpus or len(set(args.gpus)) != len(args.gpus) or any(gpu < 0 for gpu in args.gpus):
+        parser.error("--gpus 必须是互不重复的非负 GPU 编号")
     for name in ("train_molecules", "train_spectra_per_molecule", "val_molecules",
                  "val_spectra_per_molecule", "epochs", "batch_size", "samples_per_input"):
         if getattr(args, name) < 1:
@@ -183,12 +224,13 @@ def main() -> None:
     encoder = _path(args.encoder_checkpoint)
     if not encoder.is_file():
         raise FileNotFoundError(f"请先完成小实验的第一阶段编码器: {encoder}")
-    output = _path(args.output_dir or f"checkpoints/study_nist20_seed{args.seed}_gpu{args.gpu}")
+    gpu_names = "_".join(map(str, args.gpus))
+    output = _path(args.output_dir or f"checkpoints/study_nist20_seed{args.seed}_gpu{gpu_names}")
     data_dir = output / "data"
     data_dir.mkdir(parents=True, exist_ok=True)
     sources = [ANNOTATION_DIR / f"{split}_annotation.json.gz" for split in ("train", "validation")]
     sources += [SPLIT_DIR / "references" / f"{split}_references.json.gz" for split in ("train", "validation")]
-    plan = {"seed": args.seed, "gpu": args.gpu, "train_molecules": args.train_molecules,
+    plan = {"seed": args.seed, "gpus": args.gpus, "train_molecules": args.train_molecules,
             "train_spectra_per_molecule": args.train_spectra_per_molecule,
             "val_molecules": args.val_molecules,
             "val_spectra_per_molecule": args.val_spectra_per_molecule,
@@ -215,18 +257,22 @@ def main() -> None:
         overlap = train_connectivity & {key.split("-")[0] for key in val_keys}
         if overlap:
             raise ValueError(f"训练和验证子集存在相同连接结构: {len(overlap)}")
+        train_shards = _cached_annotation_shards("train")
+        val_shards = _cached_annotation_shards("validation")
         train_ann, train_ref, _, train_stats = _make_subset(
-            "train", train_keys, args.train_spectra_per_molecule, args.seed, data_dir, train_refs
+            "train", train_keys, args.train_spectra_per_molecule, args.seed, data_dir,
+            train_refs, train_shards,
         )
         val_ann, _, val_input, val_stats = _make_subset(
-            "validation", val_keys, args.val_spectra_per_molecule, args.seed, data_dir, val_refs
+            "validation", val_keys, args.val_spectra_per_molecule, args.seed, data_dir,
+            val_refs, val_shards,
         )
         subset = {"train": train_stats, "validation": val_stats}
         subset_manifest.write_text(json.dumps(subset, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"固定子集: {subset}", flush=True)
 
     env = os.environ.copy()
-    env["CUDA_VISIBLE_DEVICES"] = str(args.gpu)
+    env["CUDA_VISIBLE_DEVICES"] = ",".join(map(str, args.gpus))
     env["OMP_NUM_THREADS"] = "1"
     train_ann = data_dir / "train_annotation.jsonl.gz"
     val_ann = data_dir / "validation_annotation.jsonl.gz"
@@ -245,7 +291,9 @@ def main() -> None:
     for ablation in ("global_only", "full"):
         arm = output / ablation
         checkpoint = arm / "latest.pt"
-        command = [sys.executable, "-m", "src.train", "--config", str(ROOT / "configs/config.yaml"),
+        command = [sys.executable, "-m", "torch.distributed.run", "--standalone",
+                   "--nnodes=1", f"--nproc_per_node={len(args.gpus)}", "-m", "src.train",
+                   "--config", str(ROOT / "configs/config.yaml"),
                    "--train-annotations", str(train_ann), "--val-annotations", str(val_ann),
                    "--train-references", str(train_ref),
                    "--global-spectrum-encoder-checkpoint", str(encoder),
