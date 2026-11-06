@@ -128,6 +128,7 @@ def main() -> None:
     args = parser.parse_args()
     if not args.gpus or len(set(args.gpus)) != len(args.gpus) or any(gpu < 0 for gpu in args.gpus):
         parser.error("--gpus 必须是互不重复的非负 GPU 编号")
+    loader_workers_unspecified = args.loader_workers is None
     if args.loader_workers is None:
         # A bounded single-GPU pilot only consumes the first few batches.
         # Worker sharding would first repartition the entire annotation file.
@@ -143,6 +144,20 @@ def main() -> None:
         parser.error("--loader-workers 不能小于 0")
 
     output_dir = _path(args.output_dir or f"checkpoints/pilot_nist20_seed{args.seed}_gpu{'_'.join(map(str, args.gpus))}")
+    existing_plan_path = output_dir / "plan.json"
+    if loader_workers_unspecified and existing_plan_path.is_file():
+        prior_plan = json.loads(existing_plan_path.read_text(encoding="utf-8"))
+        arm_started = any(
+            (output_dir / ablation / "run_config.yaml").is_file()
+            or (output_dir / ablation / "latest.pt").is_file()
+            for ablation in ABLATIONS
+        )
+        if arm_started and isinstance(prior_plan.get("loader_workers"), int):
+            args.loader_workers = prior_plan["loader_workers"]
+            print(
+                f"续跑已开始的实验，沿用数据加载进程数 {args.loader_workers}。",
+                flush=True,
+            )
     discovered_encoder = _encoder_checkpoint(args.encoder_checkpoint, args.seed)
     encoder = discovered_encoder or output_dir / "encoder" / "best.pt"
     train_annotations = ANNOTATION_DIR / "train_annotation.json.gz"

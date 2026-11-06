@@ -138,6 +138,14 @@ def _read_ijson_value(events, first_event):
     raise ValueError("JSON 在对象或数组闭合前意外结束")
 
 
+def _iter_json_object(path: Path):
+    """Stream the key/value pairs of a top-level JSON object."""
+    path = Path(path)
+    opener = gzip.open if path.name.lower().endswith(".gz") else open
+    with opener(path, "rb") as source:
+        yield from ijson.kvitems(source, "", use_float=True)
+
+
 def _iter_json_spectra(path: Path):
     """Yield spectra one by one so a large molecule cannot stall the cache progress."""
     opener = gzip.open if path.name.lower().endswith(".json.gz") else open
