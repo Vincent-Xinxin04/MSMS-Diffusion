@@ -8,11 +8,24 @@ import json
 import os
 import random
 import re
+import subprocess
 import sys
 from collections import defaultdict
 from pathlib import Path
 
-from src.pilot_nist20 import ANNOTATION_DIR, ROOT, SPLIT_DIR, _path, _run
+ROOT = Path(__file__).resolve().parents[1]
+SPLIT_DIR = ROOT / "data" / "Processed data" / "NIST20_json_split_seed42"
+ANNOTATION_DIR = Path(str(SPLIT_DIR) + "_annotation_chem")
+
+
+def _path(value: str) -> Path:
+    path = Path(value).expanduser()
+    return (path if path.is_absolute() else ROOT / path).resolve()
+
+
+def _run(command: list[str], env: dict[str, str]) -> None:
+    print("\n$ " + subprocess.list2cmdline(command), flush=True)
+    subprocess.run(command, cwd=ROOT, env=env, check=True)
 
 
 def _load_references(split: str) -> dict:
@@ -157,18 +170,25 @@ def _make_subset(
     }
 
 
-def _paired_comparison(base: list[dict], full: list[dict], budget: int, seed: int) -> dict:
+def _paired_comparison(base: list[dict], full: list[dict],
+                       base_progress: list[dict], full_progress: list[dict],
+                       budget: int, seed: int) -> dict:
     from rdkit import Chem
 
-    def indicators(rows: list[dict]) -> list[dict]:
+    def indicators(rows: list[dict], progress: list[dict]) -> list[dict]:
         grouped = defaultdict(list)
         for row in rows:
             grouped[int(row["input_index"])].append(row)
         result = []
         for index in sorted(grouped):
+            if index >= len(progress) or int(progress[index]["input_index"]) != index:
+                raise ValueError("生成进度与排名结果的验证谱图索引不一致")
             group = sorted(grouped[index], key=lambda row: row["candidate_index"])
             if len(group) != budget:
                 raise ValueError(f"输入 {index} 的候选数不等于 {budget}")
+            sampled = progress[index]["sampled_candidates"]
+            if len(sampled) != budget:
+                raise ValueError(f"输入 {index} 的原始候选数不等于 {budget}")
             ref = Chem.MolFromSmiles(group[0]["reference"]) if group[0].get("reference") else None
             truth = Chem.MolToSmiles(ref) if ref else None
             exact = []
@@ -176,14 +196,13 @@ def _paired_comparison(base: list[dict], full: list[dict], budget: int, seed: in
                 mol = Chem.MolFromSmiles(row["smiles"]) if row.get("smiles") else None
                 exact.append(int(truth is not None and mol is not None and Chem.MolToSmiles(mol) == truth))
             result.append({
-                "top1_valid": int(Chem.MolFromSmiles(group[0]["raw_smiles"]) is not None)
-                if group[0].get("raw_smiles") else 0,
-                "top1_formula": int(bool(group[0].get("formula_match"))),
+                "raw_validity": sum(bool(candidate.get("raw_smiles")) for candidate in sampled) / budget,
+                "raw_formula_match": sum(bool(candidate.get("formula_match")) for candidate in sampled) / budget,
                 "Accuracy@1": exact[0], "Accuracy@5": int(any(exact[:5])),
             })
         return result
 
-    a, b = indicators(base), indicators(full)
+    a, b = indicators(base, base_progress), indicators(full, full_progress)
     if len(a) != len(b) or not a:
         raise ValueError("两组验证谱图数量不一致，无法做配对比较")
     rng = random.Random(seed + 9137)
@@ -317,15 +336,20 @@ def main() -> None:
                 sample.append("--resume")
             _run(sample, env)
         payload = json.loads(inference.read_text(encoding="utf-8"))
+        progress = [json.loads(line) for line in Path(str(inference) + ".progress.jsonl").read_text(
+            encoding="utf-8").splitlines() if line.strip()]
         log = (arm / "train.log").read_text(encoding="utf-8")
         losses = [float(x) for x in re.findall(r"val/L_diff=([0-9.eE+-]+)", log)]
         results[ablation] = {"val_L_diff_by_epoch": losses, "metrics": payload["metrics"],
-                             "results": payload["results"]}
+                             "results": payload["results"], "progress": progress}
         (output / "summary.json").write_text(json.dumps({"plan": plan, "subset": subset,
-            "arms": {name: {key: value for key, value in result.items() if key != "results"}
+            "arms": {name: {key: value for key, value in result.items() if key not in ("results", "progress")}
                      for name, result in results.items()}}, ensure_ascii=False, indent=2), encoding="utf-8")
     comparison = _paired_comparison(results["global_only"]["results"],
-                                    results["full"]["results"], args.samples_per_input, args.seed)
+                                    results["full"]["results"],
+                                    results["global_only"]["progress"],
+                                    results["full"]["progress"],
+                                    args.samples_per_input, args.seed)
     summary_path = output / "summary.json"
     summary = json.loads(summary_path.read_text(encoding="utf-8"))
     summary["paired_comparison"] = comparison

@@ -1,0 +1,107 @@
+"""Summarize the existing pilot's generated graphs before a larger study."""
+from __future__ import annotations
+
+import argparse
+import json
+from collections import Counter
+from pathlib import Path
+
+from src.analysis.rdkit_functions import audit_smiles_graph_roundtrip
+
+
+MAX_COMMON_VALENCE = {
+    "C": 4, "N": 4, "O": 2, "F": 1, "Cl": 1, "Br": 1, "I": 1,
+    "B": 3, "Si": 4, "P": 5, "S": 6,
+}
+
+
+def diagnose(progress_path: Path) -> dict:
+    failures = Counter()
+    overfull_elements = Counter()
+    aromatic_by_failure = Counter()
+    examples = []
+    references = {}
+    spectra = candidates = valid = formula_matches = 0
+    with progress_path.open("r", encoding="utf-8") as stream:
+        for line in stream:
+            if not line.strip():
+                continue
+            row = json.loads(line)
+            spectra += 1
+            reference = row.get("reference")
+            if reference:
+                references[reference] = None
+            for candidate in row["sampled_candidates"]:
+                candidates += 1
+                valid += bool(candidate.get("raw_smiles"))
+                formula_matches += bool(candidate.get("formula_match"))
+                diagnostic = candidate.get("decode_diagnostic") or {}
+                if candidate.get("raw_smiles"):
+                    continue
+                failure = f"{diagnostic.get('stage', 'unknown')}:{diagnostic.get('error_type') or 'unknown'}"
+                failures[failure] += 1
+                bond_counts = diagnostic.get("bond_type_counts") or {}
+                if bond_counts.get("aromatic", 0):
+                    aromatic_by_failure[failure] += 1
+                for atom in diagnostic.get("atom_valences") or []:
+                    element = atom.get("element")
+                    maximum = MAX_COMMON_VALENCE.get(element)
+                    if maximum is not None and float(atom.get("bond_order_sum", 0)) > maximum:
+                        overfull_elements[element] += 1
+                if len(examples) < 12:
+                    examples.append({
+                        "input_index": row.get("input_index"),
+                        "failure": failure,
+                        "error": diagnostic.get("error"),
+                        "bond_type_counts": bond_counts,
+                        "aromatic_atom_count": diagnostic.get("aromatic_atom_count"),
+                        "atom_valences": diagnostic.get("atom_valences"),
+                    })
+    if not spectra:
+        raise ValueError(f"推理进度没有谱图记录: {progress_path}")
+    roundtrip_failures = []
+    for reference in references:
+        check = audit_smiles_graph_roundtrip(reference)
+        if not check["ok"]:
+            roundtrip_failures.append({"reference": reference, "error": check["error"]})
+    return {
+        "spectra": spectra,
+        "sampled_candidates": candidates,
+        "raw_valid_count": valid,
+        "raw_validity": valid / candidates,
+        "formula_match_count": formula_matches,
+        "formula_match_rate": formula_matches / candidates,
+        "decode_failures": dict(failures),
+        "failures_with_aromatic_bonds": dict(aromatic_by_failure),
+        "atoms_above_common_valence_limit": dict(overfull_elements),
+        "reference_roundtrip_checked": len(references),
+        "reference_roundtrip_failures": roundtrip_failures[:20],
+        "reference_roundtrip_failure_count": len(roundtrip_failures),
+        "failure_examples": examples,
+    }
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--run-dir", type=Path,
+                        default=Path("checkpoints/pilot_nist20_seed42_gpu2"))
+    args = parser.parse_args()
+    report = {}
+    for arm in ("global_only", "full"):
+        progress = args.run_dir / arm / "validation_inference.json.progress.jsonl"
+        if not progress.is_file():
+            raise FileNotFoundError(f"缺少 pilot 生成诊断文件: {progress}")
+        report[arm] = diagnose(progress)
+    output = args.run_dir / "diagnosis.json"
+    output.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    for arm, result in report.items():
+        print(f"{arm}: valid={result['raw_valid_count']}/{result['sampled_candidates']}, "
+              f"formula={result['formula_match_count']}/{result['sampled_candidates']}, "
+              f"roundtrip_failures={result['reference_roundtrip_failure_count']}/"
+              f"{result['reference_roundtrip_checked']}, "
+              f"decode_failures={result['decode_failures']}", flush=True)
+    print(f"详细诊断: {output}", flush=True)
+
+
+if __name__ == "__main__":
+    main()

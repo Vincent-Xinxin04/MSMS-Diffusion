@@ -505,21 +505,13 @@ $$
 
 确定模型及超参数后，才对原有 test 分割做一次正式评估。训练参考 SMILES 只用于训练集键类别先验；验证和测试参考 SMILES 只用于生成后的指标，不进入模型输入、先验计算或候选排序。训练中每个 batch 只抽取一个扩散时间步，因此仅把 `timesteps=500` 调小不会按比例缩短训练；小实验的主要省时方式是减少固定子集规模和更新次数。
 
-### B.5 第一轮可直接运行的筛查
+### B.5 已完成的第一轮筛查
 
-仓库中的 `src.pilot_nist20` 自动顺序运行 `global_only` 与 `full`：两组分别从同一个第一阶段编码器检查点初始化，以相同 seed、数据路径、每卡 batch、每轮训练/验证 batch 上限和扩散时间步数训练；随后用各自相同步数的 `latest.pt` 对同一批 validation 谱图每条生成一个候选。默认使用 2、3、4、5 号 GPU，每组 3 轮、每轮最多 100 个训练 batch 和 10 个验证 batch，并生成前 50 条 validation 谱图。服务器仓库根目录运行：
-
-```bash
-python -m src.pilot_nist20 --gpus 2 3 4 5
-```
-
-脚本自动查找 `checkpoints` 中与种子匹配的正式第一阶段编码器检查点（排除 smoke/pilot 目录）。若服务器没有正式检查点，就先在当前小实验目录训练一份供两组共用的编码器：默认最多读取 4,000 个训练分子组、500 个验证分子组，训练 4 轮，每轮最多 100 个 batch。此时编码器预训练预算也属于筛查预算；若结果不佳，不能排除编码器训练不足。脚本读取本仓库现有的 NIST20 注释、训练 references 和 validation 文件。可通过 `--encoder-checkpoint` 显式指定第一阶段检查点，通过 `--train-batches`、`--val-batches`、`--epochs`、`--eval-samples` 调整第二阶段预算。结果写入 `checkpoints/pilot_nist20_seed42_gpu2_3_4_5/summary.json`，两组各有独立目录；中断后原命令会从已保存的检查点继续。第一轮只使用 `--max-train-batches` 截断数据流，属于快速筛查。若出现有希望的信号，应依 B.1 生成固定的分子级子集、增加种子与验证样本，再作结论。
-
-只指定一张 GPU 时，脚本默认将数据加载进程数设为 0，直接流式读取所需的有限 batch，避免为小实验重新分配整份训练注释分片。先前版本若只完成了编码器、尚未开始任一扩散实验，重新运行同一命令会自动更新这一设置并复用编码器。
+此前的 pilot 在 2 号 GPU 上对 `global_only` 和 `full` 各训练 3 轮、每轮 100 个 batch，并对 50 条验证谱图各生成 1 个候选。这一预算只用于检查流程，不能可靠判断碎片模块的泛化收益。服务器上的编码器权重、两组检查点和逐谱图生成记录可作为实验记录保留；旧的 pilot 训练入口已移除。下一步使用 B.6 的固定分子子集实验。
 
 ### B.6 固定分子子集的主对照实验
 
-`src.pilot_nist20` 的 100 batch/轮与 50 条验证谱图只够检查流程，不能可靠判断碎片模块是否改善结构预测。主对照使用 `src.study_nist20`，默认使用 2、3、4、5 号 GPU，并在已有第一阶段编码器 `checkpoints/pilot_nist20_seed42_gpu2/encoder/best.pt` 的基础上运行：
+旧 pilot 的 100 batch/轮与 50 条验证谱图只够检查流程，不能可靠判断碎片模块是否改善结构预测。主对照使用 `src.study_nist20`，默认使用 2、3、4、5 号 GPU，并在已有第一阶段编码器 `checkpoints/pilot_nist20_seed42_gpu2/encoder/best.pt` 的基础上运行：
 
 | 项目 | 默认设置 | 理由 |
 | --- | ---: | --- |
@@ -536,6 +528,10 @@ python -m src.pilot_nist20 --gpus 2 3 4 5
 python -m src.study_nist20 --gpus 2 3 4 5
 ```
 
-结果在 `checkpoints/study_nist20_seed42_gpu2_3_4_5/summary.json`。其中保留采样器现有的有效率、分子式一致率、Accuracy@1/5、MCES、Tanimoto、推理耗时等指标；`paired_comparison` 对相同的 256 条验证谱图报告 `full - global_only` 的 Top-1 有效率、分子式匹配、Accuracy@1/5 差值及按分子重采样的 95% bootstrap 区间。Accuracy@5 表示 5 个候选中至少有 1 个与真实结构完全匹配。重点看有效率和 Accuracy@1/5，避免仅凭训练损失或单个相似度指标作结论。若区间跨 0，或两组都几乎不能产生有效分子，只能认为当前实验尚无足够证据支持收益；应先分析失败图和编码器/训练是否充分。单个 seed 的区间只反映验证分子的抽样不确定性，不能代替不同训练种子的重复实验。
+结果在 `checkpoints/study_nist20_seed42_gpu2_3_4_5/summary.json`。其中保留采样器现有的有效率、分子式一致率、Accuracy@1/5、MCES、Tanimoto、推理耗时等指标；`paired_comparison` 对相同的 256 条验证谱图报告 `full - global_only` 的原始候选有效率、原始候选分子式匹配率、Accuracy@1/5 差值及按分子重采样的 95% bootstrap 区间。有效率和分子式匹配率从每个输入的全部原始候选计算，不能从只保留分子式正确结构的排名结果计算。Accuracy@5 表示 5 个候选中至少有 1 个与真实结构完全匹配。重点看有效率和 Accuracy@1/5，避免仅凭训练损失或单个相似度指标作结论。若区间跨 0，或两组都几乎不能产生有效分子，只能认为当前实验尚无足够证据支持收益；应先分析失败图和编码器/训练是否充分。单个 seed 的区间只反映验证分子的抽样不确定性，不能代替不同训练种子的重复实验。
 
 可用 `--train-molecules`、`--val-molecules`、`--epochs`、`--batch-size`、`--samples-per-input` 调整规模；更换设置时指定新的 `--output-dir`，避免混用检查点。该实验仍共用 pilot 预训练编码器，若其表征质量有限，结果只能解释为在这个编码器条件下的对照。主对照出现稳定信号后，再增加 2 个独立训练种子，进一步运行 `no_fragment_correction` 与 `no_fragment_supervision`，区分碎片监督和逐步修正各自的作用。
+
+### B.7 低有效率时先检查已有 pilot 结果
+
+若 pilot 的生成有效率只有几个百分点，先运行 `python -m src.diagnose_generation`。该命令只读取 `checkpoints/pilot_nist20_seed42_gpu2` 中两组已有的逐谱图进度，不重新训练或采样；它统计无效图的失败类型、常见元素超价与芳香键情况，并检查参考 SMILES 经真实图编码和解码能否往返。摘要打印在终端，具体例子写入同目录的 `diagnosis.json`。若参考结构往返也失败，应先修复图编码/解码；若参考往返正常而生成图严重超价，再检查学习和采样分布。诊断前保留两组 `validation_inference.json.progress.jsonl`；新实验还需要旧实验的 `encoder/best.pt`。
