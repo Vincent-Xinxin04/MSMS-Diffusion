@@ -264,6 +264,7 @@ def prepare_annotation_rank_shards(
                 stack.enter_context(gzip.open(path, "wt", encoding="utf-8", compresslevel=1))
                 for path in temporary_paths
             ]
+            record_count = 0
             for index, row in enumerate(tqdm(
                 _iter_expanded_annotation_rows(source, retain_unannotated),
                 desc=description,
@@ -274,6 +275,7 @@ def prepare_annotation_rank_shards(
                 stream = streams[index % num_shards]
                 stream.write(json.dumps(row, ensure_ascii=False, separators=(",", ":")))
                 stream.write("\n")
+                record_count += 1
 
         output_records = []
         for temporary, path in zip(temporary_paths, shard_paths):
@@ -286,7 +288,7 @@ def prepare_annotation_rank_shards(
         try:
             with manifest_temp.open("w", encoding="utf-8") as stream:
                 json.dump(
-                    {"signature": signature, "outputs": output_records},
+                    {"signature": signature, "outputs": output_records, "record_count": record_count},
                     stream,
                     ensure_ascii=False,
                     sort_keys=True,
@@ -302,6 +304,39 @@ def prepare_annotation_rank_shards(
     finally:
         for path in temporary_paths:
             path.unlink(missing_ok=True)
+
+
+def annotation_shard_record_count(shard_paths: tuple[Path, ...]) -> int:
+    """Return the cached row count, estimating old caches from their first shard."""
+    if not shard_paths:
+        return 0
+    manifest_path = shard_paths[0].parent / "manifest.json"
+    with manifest_path.open("r", encoding="utf-8") as stream:
+        manifest = json.load(stream)
+    for key in ("record_count", "estimated_record_count"):
+        count = manifest.get(key)
+        if isinstance(count, int) and count >= 0:
+            return count
+
+    # Shards are written round-robin, so their row counts differ by at most one.
+    # This is needed only once for caches created before record_count was saved.
+    first_shard_rows = 0
+    with gzip.open(shard_paths[0], "rb") as stream:
+        while chunk := stream.read(4 * 1024 * 1024):
+            first_shard_rows += chunk.count(b"\n")
+    estimated_count = first_shard_rows * len(shard_paths)
+    manifest["estimated_record_count"] = estimated_count
+    temporary = manifest_path.with_name(f".manifest-count.{os.getpid()}.tmp")
+    try:
+        with temporary.open("w", encoding="utf-8") as stream:
+            json.dump(manifest, stream, ensure_ascii=False, sort_keys=True)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, manifest_path)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return estimated_count
+
 
 def collate_fegdif_batch(batch: list[dict[str, Any]]) -> dict[str, Any]:
     """Pad graph/spectrum tensors while keeping sparse annotation labels on CPU."""
@@ -341,6 +376,9 @@ def collate_fegdif_batch(batch: list[dict[str, Any]]) -> dict[str, Any]:
         "S": S,
         "node_mask": node_mask,
         "peak_mask": peak_mask,
+        # Keep sizes as host metadata so loss code need not synchronize CUDA
+        # just to recover the original, unpadded atom count.
+        "num_atoms": [int(sample["X"].shape[0]) for sample in batch],
     }
     if all("candidate_mappings" in sample for sample in batch):
         result["candidate_mappings"] = [sample["candidate_mappings"] for sample in batch]
@@ -399,6 +437,7 @@ class FEGDiffAnnotationDataset(IterableDataset):
         self._shared_epoch = torch.zeros((), dtype=torch.int64).share_memory_()
         self._rank_shard_paths: tuple[Path, ...] | None = None
         self._shards_per_rank = 1
+        self._prepared_record_count = 0
         if self.world_size < 1 or not 0 <= self.rank < self.world_size:
             raise ValueError(f"无效的数据分片参数: rank={rank}, world_size={world_size}")
         self._graph_cache: OrderedDict[str, tuple[np.ndarray, np.ndarray, str]] = OrderedDict()
@@ -434,7 +473,7 @@ class FEGDiffAnnotationDataset(IterableDataset):
         self._shared_epoch.fill_(self.epoch)
 
     def set_rank_shard_paths(
-        self, paths: tuple[Path, ...], shards_per_rank: int
+        self, paths: tuple[Path, ...], shards_per_rank: int, record_count: int = 0
     ) -> None:
         expected = self.world_size * int(shards_per_rank)
         if shards_per_rank < 1 or len(paths) != expected:
@@ -443,6 +482,7 @@ class FEGDiffAnnotationDataset(IterableDataset):
             )
         self._rank_shard_paths = tuple(Path(path) for path in paths)
         self._shards_per_rank = int(shards_per_rank)
+        self._prepared_record_count = int(record_count)
 
     def _open_annotations(self):
         if self.annotation_path.suffix.lower() == ".gz":

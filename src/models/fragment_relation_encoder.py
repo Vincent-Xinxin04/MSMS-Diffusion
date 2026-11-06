@@ -499,8 +499,14 @@ def fragment_relation_loss(module, prediction, batch, cfg):
     local_bond_weight = float(cfg.get("fragment_local_bond_loss_weight", 0.5))
     bond_dim = prediction["local_bond"].shape[-1]
 
+    # Validate once per batch. Checking every candidate mapping below forces a
+    # CUDA-to-host synchronization for each Python boolean conversion.
+    if not torch.isfinite(prediction["membership"]).all():
+        bad = (~torch.isfinite(prediction["membership"])).sum().item()
+        raise FloatingPointError(f"Non-finite membership predictions: bad={bad}")
+
     for b, peaks in enumerate(batch.get("candidate_mappings", [])):
-        n = int(batch["node_mask"][b].sum())
+        n = int(batch["num_atoms"][b]) if "num_atoms" in batch else int(batch["node_mask"][b].sum())
         x, edges = batch["X"][b, :n].float(), batch["A"][b, :n, :n].float()
         parent_edges_padded = batch["A"][b].float()
         adjacency = edges[..., 1:].sum(-1).clamp(max=1.0)
@@ -518,23 +524,20 @@ def fragment_relation_loss(module, prediction, batch, cfg):
                 formula_target = parse_fragment_formula(meta.get("formula"))
                 formula_target = x.new_tensor(formula_target) if formula_target is not None else None
                 for mapping in mappings:
-                    ids = torch.as_tensor(mapping, device=x.device, dtype=torch.long)
-                    if ids.numel() == 0 or ids.numel() > module.local_nodes or int(ids.max()) >= n:
+                    if (not mapping or len(mapping) > module.local_nodes
+                            or min(mapping) < 0 or max(mapping) >= n):
                         continue
+                    ids = torch.as_tensor(mapping, device=x.device, dtype=torch.long)
                     target_membership = x.new_zeros(n)
                     target_membership[ids] = 1.0
                     outside = target_membership == 0
                     target_boundary = x.new_zeros(n)
-                    if outside.any():
-                        target_boundary[ids] = adjacency[ids][:, outside].sum(-1).gt(0).float()
+                    target_boundary[ids] = adjacency[ids][:, outside].sum(-1).gt(0).float()
                     target_descriptor = _source_graph_descriptor(
                         x, edges, ids, bond_dim, module.local_nodes
                     )
 
                     raw_pred_membership = prediction["membership"][b, k, :, :n].float()
-                    if not torch.isfinite(raw_pred_membership).all():
-                        bad = (~torch.isfinite(raw_pred_membership)).sum().item()
-                        raise FloatingPointError(f"Non-finite membership predictions: batch={b}, peak={k}, nodes={n}, bad={bad}")
                     pred_membership = raw_pred_membership.clamp(1e-6, 1 - 1e-6)
                     membership_loss = F.binary_cross_entropy(
                         pred_membership,

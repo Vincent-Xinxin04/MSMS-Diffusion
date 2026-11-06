@@ -24,6 +24,7 @@ from tqdm.auto import tqdm
 
 from src.datasets.fegdif_dataset import (
     FEGDiffAnnotationDataset,
+    annotation_shard_record_count,
     collate_fegdif_batch,
     prepare_annotation_rank_shards,
 )
@@ -282,17 +283,14 @@ def run_epoch(
                 named_grads = [(name, param.grad) for name, param in model.named_parameters() if param.grad is not None]
                 if not named_grads:
                     raise RuntimeError("当前训练批次没有任何可训练参数梯度")
-                finite_flags = torch.stack([torch.isfinite(grad).all() for _, grad in named_grads])
-                if not finite_flags.all():
+                gradients = [grad for _, grad in named_grads]
+                flat_grad = torch.cat([grad.detach().reshape(-1) for grad in gradients])
+                if not torch.isfinite(flat_grad).all():
                     bad_names = [name for name, grad in named_grads if not torch.isfinite(grad).all().item()]
                     raise FloatingPointError(f"Non-finite gradients in parameters: {bad_names[:30]}")
-                grad_norm = torch.linalg.vector_norm(
-                    torch.stack([
-                        torch.linalg.vector_norm(grad.detach().double(), ord=2)
-                        for _, grad in named_grads
-                    ]),
-                    ord=2,
-                )
+                # A single FP64 reduction preserves the robust global norm
+                # while avoiding a separate conversion/reduction kernel per tensor.
+                grad_norm = torch.linalg.vector_norm(flat_grad.double(), ord=2)
                 if not torch.isfinite(grad_norm):
                     raise FloatingPointError(
                         "Global gradient norm is non-finite even with float64 accumulation"
@@ -575,7 +573,10 @@ def main():
                     dataset.retain_unannotated,
                     description,
                 )
-                payload[0] = {"paths": [str(shard_path) for shard_path in shard_paths]}
+                payload[0] = {
+                    "paths": [str(shard_path) for shard_path in shard_paths],
+                    "record_count": annotation_shard_record_count(shard_paths),
+                }
             except Exception as exc:
                 if not distributed:
                     raise
@@ -588,7 +589,9 @@ def main():
         if payload[0].get("error"):
             raise RuntimeError(f"训练注释分片准备失败: {payload[0]['error']}")
         shard_paths = tuple(Path(shard_path) for shard_path in payload[0]["paths"])
-        dataset.set_rank_shard_paths(shard_paths, shards_per_rank)
+        dataset.set_rank_shard_paths(
+            shard_paths, shards_per_rank, payload[0]["record_count"]
+        )
 
     configure_rank_shards(train_ds, train_annotation, "Preparing train annotation shards")
     configure_rank_shards(val_ds, val_annotation, "Preparing validation annotation shards")
@@ -716,14 +719,21 @@ def main():
         resume_state.get("best_validation_losses", {})
     )
     num_epochs = int(cfg.train.num_epochs)
-    train_progress_total = (
-        (train_ds._manifest_total_records + world_size * batch_size - 1) // (world_size * batch_size)
-        if train_ds._manifest_total_records else None
-    )
-    val_progress_total = (
-        (val_ds._manifest_total_records + world_size * batch_size - 1) // (world_size * batch_size)
-        if val_ds._manifest_total_records else None
-    )
+    def progress_batches(dataset):
+        records = dataset._prepared_record_count or (
+            dataset._manifest_total_records if dataset.retain_unannotated
+            else dataset._num_records
+        )
+        if not records:
+            return None
+        if dataset._rank_shard_paths is not None:
+            shard_count = len(dataset._rank_shard_paths)
+            rows_per_shard = (records + shard_count - 1) // shard_count
+            return ((rows_per_shard + batch_size - 1) // batch_size) * shards_per_rank
+        return (records + world_size * batch_size - 1) // (world_size * batch_size)
+
+    train_progress_total = progress_batches(train_ds)
+    val_progress_total = progress_batches(val_ds)
     for epoch in range(start_epoch, num_epochs):
         if train_sampler is not None:
             train_sampler.set_epoch(epoch)
