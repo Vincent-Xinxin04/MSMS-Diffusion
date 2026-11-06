@@ -21,7 +21,7 @@ def _path(value: str) -> Path:
     return (path if path.is_absolute() else ROOT / path).resolve()
 
 
-def _encoder_checkpoint(requested: str | None, seed: int) -> Path:
+def _encoder_checkpoint(requested: str | None, seed: int) -> Path | None:
     if requested:
         path = _path(requested)
         if not path.is_file():
@@ -35,14 +35,65 @@ def _encoder_checkpoint(requested: str | None, seed: int) -> Path:
         and not any("smoke" in part.lower() or "pilot" in part.lower() for part in path.parts)
     ]
     if not matching:
-        found = "\n".join(str(path) for path in sorted(candidates)) or "（未找到）"
-        raise FileNotFoundError(
-            f"未找到 seed={seed} 的正式谱图编码器检查点。已找到:\n{found}\n"
-            "可用 --encoder-checkpoint 指定检查点；smoke 检查点不适合方法对照。"
-        )
+        print("未找到正式谱图编码器检查点；先训练一份两组共用的小实验编码器。", flush=True)
+        return None
     selected = max(matching, key=lambda path: path.stat().st_mtime).resolve()
     print(f"使用谱图编码器检查点: {selected}", flush=True)
     return selected
+
+
+def _prepare_pilot_encoder(
+    output_dir: Path, seed: int, env: dict[str, str],
+    train_groups: int, val_groups: int, epochs: int, steps_per_epoch: int,
+) -> Path:
+    import yaml
+
+    encoder_dir = output_dir / "encoder"
+    encoder_dir.mkdir(parents=True, exist_ok=True)
+    config_path = output_dir / "encoder_config.yaml"
+    with (ROOT / "configs" / "train_global_spectrum_encoder.yaml").open(
+        "r", encoding="utf-8-sig"
+    ) as stream:
+        config = yaml.safe_load(stream)
+    config["data"]["train_file"] = str(SPLIT_DIR / "train.json")
+    config["data"]["validation_file"] = str(SPLIT_DIR / "validation.json")
+    config["data"]["max_train_groups"] = train_groups
+    config["data"]["max_val_groups"] = val_groups
+    config["train"]["seed"] = seed
+    config["train"]["epochs"] = epochs
+    config["train"]["max_steps_per_epoch"] = steps_per_epoch
+    config["train"]["checkpoint_every_steps"] = 25
+    config["train"]["device"] = "cuda"
+    config["output"]["directory"] = str(encoder_dir)
+    if config_path.is_file():
+        if yaml.safe_load(config_path.read_text(encoding="utf-8")) != config:
+            raise ValueError(f"已有编码器配置不同，请指定新的 --output-dir: {output_dir}")
+    else:
+        config_path.write_text(
+            yaml.safe_dump(config, allow_unicode=True, sort_keys=False), encoding="utf-8"
+        )
+
+    checkpoint = encoder_dir / "best.pt"
+    metrics_path = encoder_dir / "metrics.jsonl"
+    completed_epochs = 0
+    if metrics_path.is_file():
+        for line in metrics_path.read_text(encoding="utf-8").splitlines():
+            if line.strip():
+                completed_epochs = max(completed_epochs, int(json.loads(line)["epoch"]))
+    if checkpoint.is_file() and completed_epochs >= epochs:
+        print(f"复用已完成的小实验编码器: {checkpoint}", flush=True)
+        return checkpoint
+    command = [
+        sys.executable, "-m", "src.train_global_spectrum_encoder",
+        "--config", str(config_path), "--output-dir", str(encoder_dir),
+        "--device", "cuda", "--checkpoint-every-steps", "25",
+    ]
+    if (encoder_dir / "latest.pt").is_file():
+        command.extend(("--resume", "latest"))
+    _run(command, env)
+    if not checkpoint.is_file():
+        raise FileNotFoundError(f"小实验编码器训练结束但缺少检查点: {checkpoint}")
+    return checkpoint
 
 
 def _run(command: list[str], env: dict[str, str]) -> None:
@@ -68,25 +119,36 @@ def main() -> None:
     parser.add_argument("--eval-samples", type=int, default=50, help="固定验证集生成谱图数")
     parser.add_argument("--loader-workers", type=int, default=4)
     parser.add_argument("--prior-workers", type=int, default=8)
+    parser.add_argument("--encoder-train-groups", type=int, default=4000)
+    parser.add_argument("--encoder-val-groups", type=int, default=500)
+    parser.add_argument("--encoder-epochs", type=int, default=4)
+    parser.add_argument("--encoder-steps-per-epoch", type=int, default=100)
     parser.add_argument("--encoder-checkpoint", type=str, default=None)
     parser.add_argument("--output-dir", type=str, default=None)
     args = parser.parse_args()
     if not args.gpus or len(set(args.gpus)) != len(args.gpus) or any(gpu < 0 for gpu in args.gpus):
         parser.error("--gpus 必须是互不重复的非负 GPU 编号")
-    for name in ("batch_size", "epochs", "train_batches", "val_batches", "eval_samples", "prior_workers"):
+    for name in (
+        "batch_size", "epochs", "train_batches", "val_batches", "eval_samples",
+        "prior_workers", "encoder_train_groups", "encoder_val_groups",
+        "encoder_epochs", "encoder_steps_per_epoch",
+    ):
         if getattr(args, name) < 1:
             parser.error(f"--{name.replace('_', '-')} 必须大于 0")
     if args.loader_workers < 0:
         parser.error("--loader-workers 不能小于 0")
 
     output_dir = _path(args.output_dir or f"checkpoints/pilot_nist20_seed{args.seed}_gpu{'_'.join(map(str, args.gpus))}")
-    encoder = _encoder_checkpoint(args.encoder_checkpoint, args.seed)
+    discovered_encoder = _encoder_checkpoint(args.encoder_checkpoint, args.seed)
+    encoder = discovered_encoder or output_dir / "encoder" / "best.pt"
     train_annotations = ANNOTATION_DIR / "train_annotation.json.gz"
     val_annotations = ANNOTATION_DIR / "validation_annotation.json.gz"
     train_references = SPLIT_DIR / "references" / "train_references.json.gz"
     val_references = SPLIT_DIR / "references" / "validation_references.json.gz"
     val_samples = SPLIT_DIR / "validation.json"
-    required = (encoder, train_annotations, val_annotations, train_references, val_references, val_samples)
+    required = (train_annotations, val_annotations, train_references, val_references, val_samples)
+    if discovered_encoder is None:
+        required += (SPLIT_DIR / "train.json", SPLIT_DIR / "validation.json")
     missing = [str(path) for path in required if not path.is_file()]
     if missing:
         raise FileNotFoundError("小实验所需文件不存在:\n" + "\n".join(missing))
@@ -110,6 +172,12 @@ def main() -> None:
         "val_samples": str(val_samples),
         "val_references": str(val_references),
         "timesteps": 500,
+        "encoder_pretraining": None if discovered_encoder is not None else {
+            "train_groups": args.encoder_train_groups,
+            "val_groups": args.encoder_val_groups,
+            "epochs": args.encoder_epochs,
+            "steps_per_epoch": args.encoder_steps_per_epoch,
+        },
     }
     output_dir.mkdir(parents=True, exist_ok=True)
     plan_path = output_dir / "plan.json"
@@ -122,6 +190,11 @@ def main() -> None:
     env = os.environ.copy()
     env["CUDA_VISIBLE_DEVICES"] = ",".join(map(str, args.gpus))
     env["OMP_NUM_THREADS"] = "1"
+    if discovered_encoder is None:
+        _prepare_pilot_encoder(
+            output_dir, args.seed, env, args.encoder_train_groups,
+            args.encoder_val_groups, args.encoder_epochs, args.encoder_steps_per_epoch,
+        )
     summary = {"plan": plan, "results": {}}
     for ablation in ABLATIONS:
         arm_dir = output_dir / ablation
