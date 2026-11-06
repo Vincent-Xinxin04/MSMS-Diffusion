@@ -513,4 +513,4 @@ $$
 python -m src.pilot_nist20 --gpus 2 3 4 5
 ```
 
-脚本默认读取 `checkpoints/nist20_full_seed42_gpu2345/encoder/best.pt` 及本仓库现有的 NIST20 注释、训练 references 和 validation 文件。可通过 `--encoder-checkpoint` 指定另一份第一阶段检查点，通过 `--train-batches`、`--val-batches`、`--epochs`、`--eval-samples` 调整预算。结果写入 `checkpoints/pilot_nist20_seed42_gpu2_3_4_5/summary.json`，两组各有独立目录；中断后原命令会从已保存的训练检查点继续。第一轮只使用 `--max-train-batches` 截断数据流，属于快速筛查。若出现有希望的信号，应依 B.1 生成固定的分子级子集、增加种子与验证样本，再作结论。
+脚本自动查找 `checkpoints` 中与种子匹配的正式第一阶段编码器检查点（排除 smoke/pilot 目录），并读取本仓库现有的 NIST20 注释、训练 references 和 validation 文件。可通过 `--encoder-checkpoint` 显式指定另一份第一阶段检查点，通过 `--train-batches`、`--val-batches`、`--epochs`、`--eval-samples` 调整预算。结果写入 `checkpoints/pilot_nist20_seed42_gpu2_3_4_5/summary.json`，两组各有独立目录；中断后原命令会从已保存的训练检查点继续。第一轮只使用 `--max-train-batches` 截断数据流，属于快速筛查。若出现有希望的信号，应依 B.1 生成固定的分子级子集、增加种子与验证样本，再作结论。

@@ -21,6 +21,30 @@ def _path(value: str) -> Path:
     return (path if path.is_absolute() else ROOT / path).resolve()
 
 
+def _encoder_checkpoint(requested: str | None, seed: int) -> Path:
+    if requested:
+        path = _path(requested)
+        if not path.is_file():
+            raise FileNotFoundError(f"指定的谱图编码器检查点不存在: {path}")
+        return path
+
+    candidates = list((ROOT / "checkpoints").rglob("encoder/best.pt"))
+    matching = [
+        path for path in candidates
+        if f"seed{seed}" in str(path).lower()
+        and not any("smoke" in part.lower() or "pilot" in part.lower() for part in path.parts)
+    ]
+    if not matching:
+        found = "\n".join(str(path) for path in sorted(candidates)) or "（未找到）"
+        raise FileNotFoundError(
+            f"未找到 seed={seed} 的正式谱图编码器检查点。已找到:\n{found}\n"
+            "可用 --encoder-checkpoint 指定检查点；smoke 检查点不适合方法对照。"
+        )
+    selected = max(matching, key=lambda path: path.stat().st_mtime).resolve()
+    print(f"使用谱图编码器检查点: {selected}", flush=True)
+    return selected
+
+
 def _run(command: list[str], env: dict[str, str]) -> None:
     print("\n$ " + subprocess.list2cmdline(command), flush=True)
     subprocess.run(command, cwd=ROOT, env=env, check=True)
@@ -44,10 +68,7 @@ def main() -> None:
     parser.add_argument("--eval-samples", type=int, default=50, help="固定验证集生成谱图数")
     parser.add_argument("--loader-workers", type=int, default=4)
     parser.add_argument("--prior-workers", type=int, default=8)
-    parser.add_argument(
-        "--encoder-checkpoint", type=str,
-        default="checkpoints/nist20_full_seed42_gpu2345/encoder/best.pt",
-    )
+    parser.add_argument("--encoder-checkpoint", type=str, default=None)
     parser.add_argument("--output-dir", type=str, default=None)
     args = parser.parse_args()
     if not args.gpus or len(set(args.gpus)) != len(args.gpus) or any(gpu < 0 for gpu in args.gpus):
@@ -59,7 +80,7 @@ def main() -> None:
         parser.error("--loader-workers 不能小于 0")
 
     output_dir = _path(args.output_dir or f"checkpoints/pilot_nist20_seed{args.seed}_gpu{'_'.join(map(str, args.gpus))}")
-    encoder = _path(args.encoder_checkpoint)
+    encoder = _encoder_checkpoint(args.encoder_checkpoint, args.seed)
     train_annotations = ANNOTATION_DIR / "train_annotation.json.gz"
     val_annotations = ANNOTATION_DIR / "validation_annotation.json.gz"
     train_references = SPLIT_DIR / "references" / "train_references.json.gz"
