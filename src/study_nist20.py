@@ -196,6 +196,10 @@ def _paired_comparison(base: list[dict], full: list[dict],
                 mol = Chem.MolFromSmiles(row["smiles"]) if row.get("smiles") else None
                 exact.append(int(truth is not None and mol is not None and Chem.MolToSmiles(mol) == truth))
             result.append({
+                "initial_raw_validity": sum(bool(candidate.get("initial_raw_valid"))
+                                             for candidate in sampled) / budget,
+                "initial_formula_match": sum(bool(candidate.get("initial_formula_match"))
+                                              for candidate in sampled) / budget,
                 "raw_validity": sum(bool(candidate.get("raw_smiles")) for candidate in sampled) / budget,
                 "raw_formula_match": sum(bool(candidate.get("formula_match")) for candidate in sampled) / budget,
                 "Accuracy@1": exact[0], "Accuracy@5": int(any(exact[:5])),
@@ -228,6 +232,7 @@ def main() -> None:
     parser.add_argument("--train-spectra-per-molecule", type=int, default=4)
     parser.add_argument("--val-molecules", type=int, default=256)
     parser.add_argument("--val-spectra-per-molecule", type=int, default=2)
+    parser.add_argument("--eval-molecules", type=int, default=128)
     parser.add_argument("--epochs", type=int, default=8)
     parser.add_argument("--batch-size", type=int, default=16)
     parser.add_argument("--samples-per-input", type=int, default=5)
@@ -238,10 +243,12 @@ def main() -> None:
     if not args.gpus or len(set(args.gpus)) != len(args.gpus) or any(gpu < 0 for gpu in args.gpus):
         parser.error("--gpus 必须是互不重复的非负 GPU 编号")
     for name in ("train_molecules", "train_spectra_per_molecule", "val_molecules",
-                 "val_spectra_per_molecule", "epochs", "batch_size", "samples_per_input",
+                 "val_spectra_per_molecule", "eval_molecules", "epochs", "batch_size", "samples_per_input",
                  "final_step_attempts"):
         if getattr(args, name) < 1:
             parser.error(f"--{name.replace('_', '-')} 必须大于 0")
+    if args.eval_molecules > args.val_molecules:
+        parser.error("--eval-molecules 不能超过 --val-molecules")
     encoder = _path(args.encoder_checkpoint)
     if not encoder.is_file():
         raise FileNotFoundError(f"请先完成小实验的第一阶段编码器: {encoder}")
@@ -255,6 +262,7 @@ def main() -> None:
             "train_spectra_per_molecule": args.train_spectra_per_molecule,
             "val_molecules": args.val_molecules,
             "val_spectra_per_molecule": args.val_spectra_per_molecule,
+            "eval_molecules": args.eval_molecules,
             "epochs": args.epochs, "batch_size": args.batch_size,
             "samples_per_input": args.samples_per_input,
             "final_step_attempts": args.final_step_attempts,
@@ -292,6 +300,8 @@ def main() -> None:
         subset = {"train": train_stats, "validation": val_stats}
         subset_manifest.write_text(json.dumps(subset, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"固定子集: {subset}", flush=True)
+    if subset["validation"]["molecules"] < args.eval_molecules:
+        raise ValueError("固定验证子集的有效分子数少于 --eval-molecules")
 
     env = os.environ.copy()
     env["CUDA_VISIBLE_DEVICES"] = ",".join(map(str, args.gpus))
@@ -335,7 +345,8 @@ def main() -> None:
                       "--reference-file", str(SPLIT_DIR / "references/validation_references.json.gz"),
                       "--output", str(inference), "--device", "cuda", "--seed", str(args.seed),
                       "--samples-per-input", str(args.samples_per_input),
-                      "--final-step-attempts", str(args.final_step_attempts)]
+                      "--final-step-attempts", str(args.final_step_attempts),
+                      "--max-samples", str(args.eval_molecules)]
             if Path(str(inference) + ".state.json").is_file():
                 sample.append("--resume")
             _run(sample, env)
@@ -343,8 +354,17 @@ def main() -> None:
         progress = [json.loads(line) for line in Path(str(inference) + ".progress.jsonl").read_text(
             encoding="utf-8").splitlines() if line.strip()]
         log = (arm / "train.log").read_text(encoding="utf-8")
-        losses = [float(x) for x in re.findall(r"val/L_diff=([0-9.eE+-]+)", log)]
-        results[ablation] = {"val_L_diff_by_epoch": losses, "metrics": payload["metrics"],
+        diagnostic_names = ("L_diff", "L_diff_bond", "L_diff_none",
+                            "bond_presence_precision", "bond_presence_recall",
+                            "bond_type_accuracy", "true_bonds_per_molecule",
+                            "pred_bonds_per_molecule", "expected_bonds_per_molecule")
+        diagnostics = {
+            phase: {name: [float(value) for value in re.findall(
+                rf"{phase}/{name}=([0-9.eE+-]+)", log)] for name in diagnostic_names}
+            for phase in ("train", "val")
+        }
+        results[ablation] = {"edge_diagnostics_by_epoch": diagnostics,
+                             "metrics": payload["metrics"],
                              "results": payload["results"], "progress": progress}
         (output / "summary.json").write_text(json.dumps({"plan": plan, "subset": subset,
             "arms": {name: {key: value for key, value in result.items() if key not in ("results", "progress")}

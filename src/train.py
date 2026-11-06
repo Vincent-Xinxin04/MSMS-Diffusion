@@ -138,6 +138,23 @@ def compute_losses(
     loss_diffusion = (edge_nll * node_pair_mask).sum() / node_pair_mask.sum().clamp(min=1)
     loss_diffusion = loss_diffusion + out.get("parameter_anchor", loss_diffusion * 0)
 
+    # Diagnose the dominant no-bond class separately. These metrics do not
+    # change the optimization objective and use only upper-triangle atom pairs.
+    true_bond = clean_edges[..., 0] < 0.5
+    predicted_class = out["guided_probs"].detach().argmax(-1)
+    predicted_bond = predicted_class != 0
+    true_positive = (true_bond & predicted_bond & node_pair_mask).sum()
+    predicted_count = (predicted_bond & node_pair_mask).sum()
+    true_count = (true_bond & node_pair_mask).sum()
+    class_correct = ((predicted_class == clean_edges.argmax(-1))
+                     & true_bond & node_pair_mask).sum()
+    bond_loss = (edge_nll * true_bond * node_pair_mask).sum() / true_count.clamp(min=1)
+    no_bond_count = (node_pair_mask & ~true_bond).sum()
+    no_bond_loss = (edge_nll * ~true_bond * node_pair_mask).sum() / no_bond_count.clamp(min=1)
+    batch_size = clean_edges.shape[0]
+    expected_bonds = ((1 - out["guided_probs"].detach()[..., 0])
+                      * node_pair_mask).sum() / batch_size
+
     loss_relation = (
         out.get("fragment_relation_loss", loss_diffusion * 0)
         if use_fragment_supervision else loss_diffusion * 0
@@ -145,6 +162,14 @@ def compute_losses(
     total = loss_diffusion + loss_relation
     return total, {
         "L_diff": loss_diffusion.detach(),
+        "L_diff_bond": bond_loss.detach(),
+        "L_diff_none": no_bond_loss.detach(),
+        "bond_presence_precision": (true_positive / predicted_count.clamp(min=1)).float(),
+        "bond_presence_recall": (true_positive / true_count.clamp(min=1)).float(),
+        "bond_type_accuracy": (class_correct / true_count.clamp(min=1)).float(),
+        "true_bonds_per_molecule": (true_count / batch_size).float(),
+        "pred_bonds_per_molecule": (predicted_count / batch_size).float(),
+        "expected_bonds_per_molecule": expected_bonds.detach(),
         "L_relation": loss_relation.detach(),
         "L_total": total.detach(),
     }
@@ -360,7 +385,10 @@ def run_epoch(
     if training and uneven_inputs and distributed:
         _sync_joined_optimizer_state(optimizer, device, batch_count)
 
-    keys = ["L_diff", "L_relation", "L_total"]
+    keys = ["L_diff", "L_diff_bond", "L_diff_none",
+            "bond_presence_precision", "bond_presence_recall", "bond_type_accuracy",
+            "true_bonds_per_molecule", "pred_bonds_per_molecule",
+            "expected_bonds_per_molecule", "L_relation", "L_total"]
     loss_summary = torch.stack([
         sums[key] if key in sums else torch.zeros((), device=device)
         for key in keys

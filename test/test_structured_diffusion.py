@@ -24,6 +24,9 @@ class StructuredDiffusionTests(unittest.TestCase):
         b=collate_fegdif_batch([s]); o=self.forward(b)
         loss,values=compute_losses(o,b,self.cfg,training=True); loss.backward()
         self.assertTrue(torch.isfinite(loss)); self.assertEqual(values['L_relation'],0)
+        self.assertEqual(float(values['true_bonds_per_molecule']), 2.0)
+        self.assertTrue(torch.isfinite(values['L_diff_bond']))
+        self.assertTrue(torch.isfinite(values['L_diff_none']))
         self.assertTrue(any(p.grad is not None and p.grad.abs().sum()>0 for p in self.model.global_spectrum_encoder.parameters()))
     def test_mapping_marginal_permutation_and_no_label_leakage(self):
         self.model.eval(); b=collate_fegdif_batch([self.sample]); o=self.forward(b)
