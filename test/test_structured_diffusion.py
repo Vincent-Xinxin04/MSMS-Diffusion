@@ -76,6 +76,8 @@ class StructuredDiffusionTests(unittest.TestCase):
             result = json.loads(output.read_text(encoding='utf-8'))
             self.assertEqual(len(result['results']), 4)
             self.assertEqual([row['input_index'] for row in result['results']], [0, 0, 1, 1])
+            self.assertIn('initial_validity', result['metrics'])
+            self.assertEqual(result['metrics']['final_step_attempts_per_candidate'], 8)
     def test_metrics_best_of_k_and_missing_failures(self):
         group=['CO',None,None,None,'CCO']+[None]*5
         r=ranked_metrics([group],['CCO'],['C2H6O'],.5)
@@ -90,6 +92,18 @@ class StructuredDiffusionTests(unittest.TestCase):
         self.assertEqual(formula, 'CH3DO')
         self.assertEqual(formula_to_X(formula).shape[0], mol_to_graph(mol)[0].shape[0])
         self.assertTrue(matches_formula(mol, formula))
+    def test_aromatic_nh_reference_roundtrip(self):
+        from src.analysis.rdkit_functions import audit_smiles_graph_roundtrip
+        smiles = 'O=C(O)C1C(O)CC[C@H]2CN3CCc4c([nH]c5ccccc45)C3CC12'
+        audit = audit_smiles_graph_roundtrip(smiles)
+        self.assertTrue(audit['ok'], audit['error'])
+        self.assertEqual(audit['input_formula'], audit['roundtrip_formula'])
+        self.assertTrue(audit['decode']['inferred_aromatic_nh_indices'])
+    def test_aromatic_n_without_h_roundtrip(self):
+        from src.analysis.rdkit_functions import audit_smiles_graph_roundtrip
+        audit = audit_smiles_graph_roundtrip('c1ccncc1')
+        self.assertTrue(audit['ok'], audit['error'])
+        self.assertEqual(audit['decode']['inferred_aromatic_nh_indices'], [])
     def test_validity_not_annotation_status(self):
         import tempfile,json
         from pathlib import Path

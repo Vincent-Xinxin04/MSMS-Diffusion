@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from itertools import combinations
 from typing import Optional
 
 import numpy as np
@@ -116,6 +117,7 @@ def graph_to_mol_with_diagnostics(
     X: torch.Tensor,
     A: torch.Tensor,
     atom_types: list[str] = DEFAULT_ATOM_TYPES,
+    target_formula: str | None = None,
 ) -> tuple[Optional[Chem.Mol], dict]:
     """重建 RDKit Mol，同时保留解码、键构造和 sanitization 诊断。
 
@@ -255,16 +257,49 @@ def graph_to_mol_with_diagnostics(
         "sampled_edges": edge_rows,
     })
 
-    try:
-        mol = mol.GetMol()
-        Chem.SanitizeMol(mol)
-    except Exception as exc:
+    unsanitized = mol.GetMol()
+    aromatic_nitrogens = [i for i, symbol in enumerate(atom_symbols)
+                          if symbol == "N" and aromatic_atoms[i]
+                          and sum(int(bond_idx[i][j]) == 4 for j in range(n)) == 2
+                          and valence_neighbors[i] == 2]
+    first_valid = None
+    first_error = None
+    chosen_hydrogens: tuple[int, ...] = ()
+    # The element/edge graph does not encode pyrrolic [nH]. Try only the
+    # ambiguous two-neighbour aromatic nitrogens, using the known formula to
+    # select an assignment. Keep the unmodified graph if no assignment works.
+    candidate_indices = aromatic_nitrogens[:6]
+    assignments = (indices for size in range(len(candidate_indices) + 1)
+                   for indices in combinations(candidate_indices, size))
+    for hydrogen_indices in assignments:
+        candidate = Chem.Mol(unsanitized)
+        for atom_index in hydrogen_indices:
+            atom = candidate.GetAtomWithIdx(atom_index)
+            atom.SetNumExplicitHs(1)
+            atom.SetNoImplicit(True)
+        try:
+            Chem.SanitizeMol(candidate)
+        except Exception as exc:
+            if first_error is None:
+                first_error = exc
+            continue
+        if first_valid is None:
+            first_valid = candidate
+            chosen_hydrogens = hydrogen_indices
+        if target_formula is None or matches_formula(candidate, target_formula):
+            first_valid = candidate
+            chosen_hydrogens = hydrogen_indices
+            break
+    if first_valid is None:
+        exc = first_error or ValueError("no valid aromatic nitrogen H assignment")
         diagnostic.update({
             "stage": "sanitize",
             "error_type": type(exc).__name__,
             "error": str(exc)[:1000],
         })
         return None, diagnostic
+    mol = first_valid
+    diagnostic["inferred_aromatic_nh_indices"] = list(chosen_hydrogens)
     try:
         diagnostic["canonical_smiles"] = Chem.MolToSmiles(mol, canonical=True)
         diagnostic["generated_formula"] = molecule_formula(mol)
@@ -315,7 +350,9 @@ def audit_smiles_graph_roundtrip(
     )
     result["input_formula"] = molecule_formula(molecule)
     X, A = mol_to_graph(molecule, atom_types, num_bond_types)
-    rebuilt, decode = graph_to_mol_with_diagnostics(X, A, atom_types)
+    rebuilt, decode = graph_to_mol_with_diagnostics(
+        X, A, atom_types, target_formula=result["input_formula"]
+    )
     result["decode"] = decode
     if rebuilt is None:
         result["error"] = decode.get("error") or "graph decoding failed"

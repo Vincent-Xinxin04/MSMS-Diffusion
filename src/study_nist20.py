@@ -231,13 +231,15 @@ def main() -> None:
     parser.add_argument("--epochs", type=int, default=8)
     parser.add_argument("--batch-size", type=int, default=16)
     parser.add_argument("--samples-per-input", type=int, default=5)
+    parser.add_argument("--final-step-attempts", type=int, default=8)
     parser.add_argument("--encoder-checkpoint", default="checkpoints/pilot_nist20_seed42_gpu2/encoder/best.pt")
     parser.add_argument("--output-dir", default=None)
     args = parser.parse_args()
     if not args.gpus or len(set(args.gpus)) != len(args.gpus) or any(gpu < 0 for gpu in args.gpus):
         parser.error("--gpus 必须是互不重复的非负 GPU 编号")
     for name in ("train_molecules", "train_spectra_per_molecule", "val_molecules",
-                 "val_spectra_per_molecule", "epochs", "batch_size", "samples_per_input"):
+                 "val_spectra_per_molecule", "epochs", "batch_size", "samples_per_input",
+                 "final_step_attempts"):
         if getattr(args, name) < 1:
             parser.error(f"--{name.replace('_', '-')} 必须大于 0")
     encoder = _path(args.encoder_checkpoint)
@@ -255,6 +257,7 @@ def main() -> None:
             "val_spectra_per_molecule": args.val_spectra_per_molecule,
             "epochs": args.epochs, "batch_size": args.batch_size,
             "samples_per_input": args.samples_per_input,
+            "final_step_attempts": args.final_step_attempts,
             "encoder": _source_state(encoder), "sources": [_source_state(path) for path in sources]}
     plan_path = output / "plan.json"
     if plan_path.is_file() and json.loads(plan_path.read_text(encoding="utf-8")) != plan:
@@ -331,7 +334,8 @@ def main() -> None:
                       "--checkpoint", str(checkpoint), "--samples", str(val_input),
                       "--reference-file", str(SPLIT_DIR / "references/validation_references.json.gz"),
                       "--output", str(inference), "--device", "cuda", "--seed", str(args.seed),
-                      "--samples-per-input", str(args.samples_per_input)]
+                      "--samples-per-input", str(args.samples_per_input),
+                      "--final-step-attempts", str(args.final_step_attempts)]
             if Path(str(inference) + ".state.json").is_file():
                 sample.append("--resume")
             _run(sample, env)

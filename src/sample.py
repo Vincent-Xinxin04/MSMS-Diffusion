@@ -25,7 +25,7 @@ from src.analysis.rdkit_functions import (
     matches_formula,
     molecule_formula,
 )
-from rdkit import Chem
+from rdkit import Chem, rdBase
 from src.diffusion.diffusion_utils import (
     reverse_posterior_given_clean,
     sample_edges_from_distribution,
@@ -414,6 +414,10 @@ def main():
         help="每条谱图独立生成的分子图数量，用于 Top-k 评估",
     )
     parser.add_argument(
+        "--final-step-attempts", type=int, default=8,
+        help="每个候选最多从最终边分布抽取的图数；仅用分子式和化学合法性选图",
+    )
+    parser.add_argument(
         "--max-samples", type=int, default=None,
         help="最多读取多少条输入谱图，便于在固定测试 split 上做小规模评估",
     )
@@ -464,6 +468,8 @@ def main():
     budget = int(args.samples_per_input)
     if budget < 1:
         parser.error("--samples-per-input 必须至少为 1")
+    if args.final_step_attempts < 1:
+        parser.error("--final-step-attempts 必须至少为 1")
     output_path = Path(args.output)
     progress_path = Path(args.output + ".progress.jsonl")
     state_path = Path(args.output + ".state.json")
@@ -473,6 +479,7 @@ def main():
         "checkpoint": _file_signature(args.checkpoint),
         "seed": int(cfg.general.seed),
         "samples_per_input": budget,
+        "final_step_attempts": args.final_step_attempts,
         "max_samples": args.max_samples,
         "diagnostic_graph_limit": max(0, int(args.diagnostic_graph_limit)),
         "device": str(device),
@@ -499,6 +506,8 @@ def main():
     results, sampled_smiles, formula_matches = [], [], []
     ranked_groups, references, target_formulas = [], [], []
     decode_failure_counts = Counter()
+    initial_decode_failure_counts = Counter()
+    initial_valid_count = initial_formula_match_count = 0
     detailed_failure_graphs = 0
     diagnostic_graph_limit = max(0, int(args.diagnostic_graph_limit))
     inference_seconds_total = 0.0
@@ -519,6 +528,10 @@ def main():
         for candidate in sampled_candidates:
             sampled_smiles.append(candidate.get("raw_smiles"))
             formula_matches.append(bool(candidate.get("formula_match")))
+            initial_valid_count += int(bool(candidate.get("initial_raw_valid")))
+            initial_formula_match_count += int(bool(candidate.get("initial_formula_match")))
+            if candidate.get("initial_failure"):
+                initial_decode_failure_counts[candidate["initial_failure"]] += 1
             if candidate.get("raw_smiles") is None:
                 diagnostic = candidate.get("decode_diagnostic") or {}
                 failure_key = (
@@ -573,17 +586,35 @@ def main():
             final = model.denoise(
                 x, edges, nm, torch.zeros(x.shape[0], device=device), encoded
             )
-            off = ~torch.eye(x.shape[1],device=device,dtype=torch.bool)
-            pairs = nm[:,:,None] * nm[:,None,:] * off
-            fit = (edges.float() * (final["guided_probs"].float()+1e-8).log()).sum(-1)
-            fit = (fit * pairs).sum((1,2)) / pairs.sum((1,2)).clamp_min(1)
-            fit_values = fit.float().cpu()
-            fit_values = (fit_values - fit_values.mean()) / fit_values.std(unbiased=False).clamp_min(1e-6)
+            final_probs = final["guided_probs"].float()
             candidates = []
+            selected_edges = []
             for index, n in enumerate(batch["n_per_sample"]):
-                mol, decode_diagnostic = graph_to_mol_with_diagnostics(
-                    x[index, :n], edges[index, :n, :n], atom_types
-                )
+                with rdBase.BlockLogs():
+                    initial_mol, initial_diagnostic = graph_to_mol_with_diagnostics(
+                        x[index, :n], edges[index, :n, :n], atom_types,
+                        target_formula=formulas[index],
+                    )
+                mol, decode_diagnostic = initial_mol, initial_diagnostic
+                chosen_edge = edges[index]
+                attempts_used = 1
+                if not matches_formula(mol, formulas[index]):
+                    for attempt in range(1, args.final_step_attempts):
+                        alternative = sample_edges_from_distribution(
+                            final_probs[index:index + 1], nm[index:index + 1]
+                        )[0]
+                        with rdBase.BlockLogs():
+                            other_mol, other_diagnostic = graph_to_mol_with_diagnostics(
+                                x[index, :n], alternative[:n, :n], atom_types,
+                                target_formula=formulas[index],
+                            )
+                        attempts_used = attempt + 1
+                        if matches_formula(other_mol, formulas[index]):
+                            mol, decode_diagnostic, chosen_edge = other_mol, other_diagnostic, alternative
+                            break
+                        if mol is None and other_mol is not None:
+                            mol, decode_diagnostic, chosen_edge = other_mol, other_diagnostic, alternative
+                selected_edges.append(chosen_edge)
                 generated_formula = molecule_formula(mol) if mol is not None else None
                 formula_match = matches_formula(mol, formulas[index])
                 raw_smiles = Chem.MolToSmiles(mol, canonical=True) if mol is not None else None
@@ -596,6 +627,7 @@ def main():
                     "bond_type_counts": decode_diagnostic.get("bond_type_counts"),
                     "asymmetric_pair_count": decode_diagnostic.get("asymmetric_pair_count"),
                     "self_loop_count": decode_diagnostic.get("self_loop_count"),
+                    "inferred_aromatic_nh_indices": decode_diagnostic.get("inferred_aromatic_nh_indices", []),
                 }
                 if mol is None:
                     failure_key = (
@@ -613,7 +645,21 @@ def main():
                     "generated_formula": generated_formula,
                     "formula_match": bool(formula_match),
                     "decode_diagnostic": diagnostic_record,
+                    "initial_raw_valid": initial_mol is not None,
+                    "initial_formula_match": matches_formula(initial_mol, formulas[index]),
+                    "initial_failure": (f"{initial_diagnostic.get('stage')}:"
+                                        f"{initial_diagnostic.get('error_type') or 'unknown'}")
+                    if initial_mol is None else None,
+                    "final_step_attempts_used": attempts_used,
                 })
+
+            off = ~torch.eye(x.shape[1], device=device, dtype=torch.bool)
+            pairs = nm[:, :, None] & nm[:, None, :] & off
+            chosen = torch.stack(selected_edges)
+            fit = (chosen.float() * (final_probs + 1e-8).log()).sum(-1)
+            fit = (fit * pairs).sum((1, 2)) / pairs.sum((1, 2)).clamp_min(1)
+            fit_values = fit.float().cpu()
+            fit_values = (fit_values - fit_values.mean()) / fit_values.std(unbiased=False).clamp_min(1e-6)
 
             # 排名只使用图生成拟合分数；参考结构随后仅进入评测。
             order = sorted(
@@ -654,6 +700,10 @@ def main():
                     "formula_match": candidate["formula_match"],
                     "ranking_score": float(fit_values[candidate_index]),
                     "decode_diagnostic": candidate["decode_diagnostic"],
+                    "initial_raw_valid": candidate["initial_raw_valid"],
+                    "initial_formula_match": candidate["initial_formula_match"],
+                    "initial_failure": candidate["initial_failure"],
+                    "final_step_attempts_used": candidate["final_step_attempts_used"],
                 }
                 for candidate_index, candidate in enumerate(candidates)
             ]
@@ -684,6 +734,10 @@ def main():
             for candidate in candidates:
                 sampled_smiles.append(candidate["raw_smiles"])
                 formula_matches.append(candidate["formula_match"])
+                initial_valid_count += int(candidate["initial_raw_valid"])
+                initial_formula_match_count += int(candidate["initial_formula_match"])
+                if candidate["initial_failure"]:
+                    initial_decode_failure_counts[candidate["initial_failure"]] += 1
             for candidate_index, row in enumerate(rows):
                 smi = row["smiles"]
                 results.append({
@@ -728,6 +782,10 @@ def main():
         "uniqueness": compute_uniqueness(sampled_smiles),
         "formula_match": sum(formula_matches) / max(len(formula_matches), 1),
         "sampled_candidate_count": len(sampled_smiles),
+        "final_step_attempts_per_candidate": args.final_step_attempts,
+        "initial_validity": initial_valid_count / max(len(sampled_smiles), 1),
+        "initial_formula_match": initial_formula_match_count / max(len(sampled_smiles), 1),
+        "initial_decode_failure_counts": dict(sorted(initial_decode_failure_counts.items())),
         "decode_failure_counts": dict(sorted(decode_failure_counts.items())),
         "detailed_failure_graphs_saved": detailed_failure_graphs,
         "exact_match": top1_exact_match,

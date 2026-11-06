@@ -3,6 +3,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import subprocess
+import sys
 from collections import Counter
 from pathlib import Path
 
@@ -85,7 +88,37 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run-dir", type=Path,
                         default=Path("checkpoints/pilot_nist20_seed42_gpu2"))
+    parser.add_argument("--resample", action="store_true",
+                        help="复用已有检查点，在同一批 50 条验证谱图上检验修复后的采样")
+    parser.add_argument("--gpu", type=int, default=2)
     args = parser.parse_args()
+    if args.resample:
+        root = Path(__file__).resolve().parents[1]
+        split = root / "data" / "Processed data" / "NIST20_json_split_seed42"
+        env = os.environ.copy()
+        env["CUDA_VISIBLE_DEVICES"] = str(args.gpu)
+        for arm in ("global_only", "full"):
+            arm_dir = args.run_dir / arm
+            output = arm_dir / "validation_inference_nh_final8_v1.json"
+            if not output.is_file():
+                command = [sys.executable, "-m", "src.sample",
+                           "--config", str(arm_dir / "run_config.yaml"),
+                           "--checkpoint", str(arm_dir / "latest.pt"),
+                           "--samples", str(split / "validation.json"),
+                           "--reference-file", str(split / "references" / "validation_references.json.gz"),
+                           "--output", str(output), "--device", "cuda", "--seed", "42",
+                           "--samples-per-input", "1", "--final-step-attempts", "8",
+                           "--max-samples", "50"]
+                if Path(str(output) + ".state.json").is_file():
+                    command.append("--resume")
+                subprocess.run(command, cwd=root, env=env, check=True)
+            metrics = json.loads(output.read_text(encoding="utf-8"))["metrics"]
+            print(f"{arm} 复测: 初始有效率={metrics['initial_validity']:.3f}, "
+                  f"补抽后有效率={metrics['validity']:.3f}, "
+                  f"初始分子式匹配={metrics['initial_formula_match']:.3f}, "
+                  f"补抽后分子式匹配={metrics['formula_match']:.3f}, "
+                  f"Accuracy@1={metrics['Accuracy@1']:.3f}", flush=True)
+        return
     report = {}
     for arm in ("global_only", "full"):
         progress = args.run_dir / arm / "validation_inference.json.progress.jsonl"
