@@ -252,6 +252,105 @@ def prepare_annotation_rank_shards(
     except (OSError, ValueError, TypeError, AttributeError):
         pass
 
+    # GPU count / loader worker changes alter the desired shard count. Reuse a
+    # valid cache for the same source and repartition its JSONL records instead
+    # of parsing and expanding the large annotation source again.
+    cache_root = cache_dir.parent
+    source_signature = {
+        key: value for key, value in signature.items() if key != "num_shards"
+    }
+    compatible_caches = []
+    if cache_root.is_dir():
+        for candidate_dir in cache_root.glob(f"{source.name}.*"):
+            if candidate_dir == cache_dir or not candidate_dir.is_dir():
+                continue
+            candidate_manifest_path = candidate_dir / "manifest.json"
+            try:
+                with candidate_manifest_path.open("r", encoding="utf-8") as stream:
+                    candidate_manifest = json.load(stream)
+                candidate_signature = candidate_manifest.get("signature", {})
+                outputs = candidate_manifest.get("outputs", [])
+                old_shard_count = int(candidate_signature.get("num_shards", 0))
+                if (any(candidate_signature.get(key) != value
+                        for key, value in source_signature.items())
+                        or old_shard_count < 1 or old_shard_count == num_shards
+                        or not isinstance(outputs, list)
+                        or len(outputs) != old_shard_count):
+                    continue
+                old_paths = tuple(
+                    candidate_dir / f"part-{index:05d}.jsonl.gz"
+                    for index in range(old_shard_count)
+                )
+                valid = True
+                for old_path, output in zip(old_paths, outputs):
+                    if (not isinstance(output, dict) or not old_path.is_file()
+                            or old_path.stat().st_size != output.get("size")):
+                        valid = False
+                        break
+                if valid:
+                    compatible_caches.append((old_shard_count, candidate_dir, old_paths))
+            except (OSError, ValueError, TypeError, AttributeError):
+                continue
+
+    if compatible_caches:
+        _, old_cache_dir, old_shard_paths = max(compatible_caches, key=lambda item: item[0])
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        manifest_path.unlink(missing_ok=True)
+        temporary_paths = tuple(
+            cache_dir / f".part-{index:05d}.{os.getpid()}.tmp"
+            for index in range(num_shards)
+        )
+        try:
+            with ExitStack() as stack:
+                writers = [
+                    stack.enter_context(gzip.open(path, "wb", compresslevel=1))
+                    for path in temporary_paths
+                ]
+                record_count = 0
+                for old_path in old_shard_paths:
+                    with gzip.open(old_path, "rb") as reader:
+                        for line in tqdm(
+                            reader,
+                            desc=f"Repartitioning cached shards ({description})",
+                            unit="spectrum",
+                            dynamic_ncols=True,
+                            disable=not log,
+                        ):
+                            writers[record_count % num_shards].write(line)
+                            record_count += 1
+
+            output_records = []
+            for temporary, path in zip(temporary_paths, shard_paths):
+                with temporary.open("rb+") as stream:
+                    os.fsync(stream.fileno())
+                os.replace(temporary, path)
+                output_records.append({"name": path.name, "size": path.stat().st_size})
+
+            manifest_temp = cache_dir / f".manifest.{os.getpid()}.tmp"
+            try:
+                with manifest_temp.open("w", encoding="utf-8") as stream:
+                    json.dump(
+                        {"signature": signature, "outputs": output_records,
+                         "record_count": record_count},
+                        stream,
+                        ensure_ascii=False,
+                        sort_keys=True,
+                    )
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                os.replace(manifest_temp, manifest_path)
+            finally:
+                manifest_temp.unlink(missing_ok=True)
+            if log:
+                print(
+                    f"复用并重新分配已有训练注释分片缓存: {old_cache_dir} -> {cache_dir}",
+                    flush=True,
+                )
+            return shard_paths
+        finally:
+            for path in temporary_paths:
+                path.unlink(missing_ok=True)
+
     cache_dir.mkdir(parents=True, exist_ok=True)
     manifest_path.unlink(missing_ok=True)
     temporary_paths = tuple(
