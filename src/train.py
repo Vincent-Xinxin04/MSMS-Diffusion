@@ -500,7 +500,13 @@ def main():
     )
     parser.add_argument("--set", nargs="*", default=[], help="配置覆盖，如 model.backbone=mpnn")
     parser.add_argument("--resume", type=str, default=None, help="检查点路径")
+    parser.add_argument(
+        "--resume-restart-epoch", action="store_true",
+        help="从检查点恢复权重与优化器，但从当前轮开头重新遍历数据",
+    )
     args = parser.parse_args()
+    if args.resume_restart_epoch and not args.resume:
+        parser.error("--resume-restart-epoch 必须与 --resume 一起使用")
     if args.prior_workers is not None and args.prior_workers < 1:
         parser.error("--prior-workers 必须至少为 1")
     if args.loader_workers is not None and args.loader_workers < 0:
@@ -680,6 +686,13 @@ def main():
         else:
             start_epoch = int(saved_epoch or 0)
         global_step = int(resume_state.get("global_step", 0))
+        if args.resume_restart_epoch and resume_batch_in_epoch:
+            if rank == 0:
+                print(
+                    "续训从当前轮开头重新遍历数据；当前检查点之后已处理的样本会再次训练。",
+                    flush=True,
+                )
+            resume_batch_in_epoch = 0
     train_model = (
         DistributedDataParallel(
             model,
