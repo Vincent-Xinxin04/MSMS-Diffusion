@@ -13,6 +13,7 @@ import os
 import time
 from collections import Counter
 from pathlib import Path
+from typing import Callable
 
 import numpy as np
 import torch
@@ -362,6 +363,7 @@ def sample_molecules(
     encoded: dict[str, torch.Tensor] | None = None,
     show_progress: bool = False,
     progress_desc: str = "Reverse diffusion",
+    trace_callback: Callable[[int, torch.Tensor, dict, torch.Tensor], None] | None = None,
 ) -> torch.Tensor:
     """反向采样；固定谱图/碎片表征在整条链中只编码一次。"""
     bs, n, _ = X.shape
@@ -389,7 +391,10 @@ def sample_molecules(
         Qtb = transition.get_Qt_bar(alpha_bar_t)
 
         p_prev = reverse_posterior_given_clean(p_clean, E, Qt, Qsb, Qtb)
-        E = sample_edges_from_distribution(p_prev, node_mask)
+        next_E = sample_edges_from_distribution(p_prev, node_mask)
+        if trace_callback is not None:
+            trace_callback(t_int, E, out, next_E)
+        E = next_E
 
     return E
 

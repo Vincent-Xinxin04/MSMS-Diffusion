@@ -46,8 +46,14 @@ class StructuredDiffusionTests(unittest.TestCase):
         self.assertTrue(torch.isfinite(o['guided_probs']).all())
         schedule,transition=build_edge_transition('cosine',3,torch.ones(5)/5)
         with torch.no_grad():
+            torch.manual_seed(123)
             edges=sample_molecules(self.model,schedule,transition,b['X'],b['S'],b['peak_mask'],b['node_mask'],self.cfg,b['conditions'])
+            steps=[]
+            torch.manual_seed(123)
+            traced=sample_molecules(self.model,schedule,transition,b['X'],b['S'],b['peak_mask'],b['node_mask'],self.cfg,b['conditions'],trace_callback=lambda step,before,heads,after: steps.append(step))
         self.assertTrue(torch.equal(edges,edges.transpose(1,2)))
+        self.assertTrue(torch.equal(edges,traced))
+        self.assertEqual(steps,[3,2,1])
 
     def test_inference_handles_grouped_gzip_and_different_graph_sizes(self):
         import gzip, json, sys, tempfile
