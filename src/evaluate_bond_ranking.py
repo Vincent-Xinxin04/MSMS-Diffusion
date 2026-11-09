@@ -280,6 +280,12 @@ def main() -> None:
         print(f"t={step}: AP global={ap['global_only']:.4f} full={ap['full']:.4f} "
               f"差={ap['full_minus_global_only']:+.4f}; "
               f"Top-M global={recall['global_only']:.4f} full={recall['full']:.4f}", flush=True)
+        if args.decompose_guidance:
+            variants = report["components"][step]
+            print(f"  full AP: base={variants['full_base']['average_precision']:.4f} "
+                  f"仅学习修正={variants['full_delta_only']['average_precision']:.4f} "
+                  f"仅价态投影={variants['full_valence_only']['average_precision']:.4f} "
+                  f"两者共同={variants['full']['average_precision']:.4f}", flush=True)
 
 
 if __name__ == "__main__":

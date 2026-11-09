@@ -214,6 +214,20 @@ def main() -> None:
         if Path(str(inference) + ".state.json").is_file():
             command.append("--resume")
         _run(command, env)
+    for step in MILESTONES:
+        epoch = step // (MOLECULES // BATCH_SIZE)
+        inference = full_dir / f"train8_step{step}_valence_only.json"
+        if inference.is_file():
+            continue
+        command = [sys.executable, "-m", "src.sample", "--config", str(full_dir / "run_config.yaml"),
+                   "--checkpoint", str(full_dir / f"checkpoint_epoch{epoch}.pt"),
+                   "--samples", str(inputs), "--reference-file", str(references),
+                   "--output", str(inference), "--device", "cuda", "--seed", str(args.seed),
+                   "--samples-per-input", "1", "--final-step-attempts", "8",
+                   "--max-samples", "8", "--set", "model.lambda0=0"]
+        if Path(str(inference) + ".state.json").is_file():
+            command.append("--resume")
+        _run(command, env)
     diagnostic = output / "diagnostics"
     diagnostic.mkdir(parents=True, exist_ok=True)
     for step in MILESTONES:
@@ -260,6 +274,8 @@ def main() -> None:
                 encoding="utf-8"))["metrics"] for arm in ARMS},
             "full_no_correction_inference": json.loads((full_dir / f"train8_step{step}_no_correction.json").read_text(
                 encoding="utf-8"))["metrics"],
+            "full_valence_only_inference": json.loads((full_dir / f"train8_step{step}_valence_only.json").read_text(
+                encoding="utf-8"))["metrics"],
         }
     path = output / "summary.json"
     path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -281,9 +297,11 @@ def main() -> None:
                   f"两者共同={variants['full']['average_precision']:.4f}", flush=True)
         guided = result["inference"]["full"]
         bypass = result["full_no_correction_inference"]
+        valence = result["full_valence_only_inference"]
         print(f"  full 训练样本生成: 原修正 validity={guided['validity']:.3f} "
               f"formula={guided['formula_match']:.3f}; 关闭修正 validity={bypass['validity']:.3f} "
-              f"formula={bypass['formula_match']:.3f}", flush=True)
+              f"formula={bypass['formula_match']:.3f}; 仅价态投影 validity={valence['validity']:.3f} "
+              f"formula={valence['formula_match']:.3f}", flush=True)
 
 
 if __name__ == "__main__":
