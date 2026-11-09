@@ -605,6 +605,16 @@ python -m src.compare_guidance_nist20 --gpu 2
 
 验证参考 SMILES 读取原始 split 的 `data/Processed data/NIST20_json_split_seed42/references/validation_references.json.gz`，仅用于生成后计算指标；study 子目录本身不包含该文件。
 
+### B.9 对已有生成图做原始结构分析
+
+当前严格评测只将分子式匹配的合法图保存在候选排名中，因此分子式不匹配时 Tanimoto=0、MCES=1000 不能说明所有合法图与参考结构毫无相似性。四组采样的逐谱图 `.progress.jsonl` 仍保存每个候选的 `raw_smiles`。运行：
+
+```bash
+python -m src.analyze_raw_generation
+```
+
+脚本不调用模型或 GPU，只读取 study 中 `global_only`、`full`、仅价态投影和无修正的现有进度文件。它对每条谱图的五个原始候选按化学合法性与模型拟合分数排序，无效候选相似度记 0；计算未经分子式筛选的 Morgan/RDKit Tanimoto@1/5、候选级与谱图级 Formula@5、合法图连通性、生成与目标氢数差、重元素分子式差和键数差。`full` 对其他组的差值按分子配对 bootstrap。结果在 `diagnostics/guidance_inference/raw_structure_analysis.json`。这些原始结构指标是诊断，不替代原有严格 Accuracy、MCES 和 Tanimoto；参考结构只参与生成后的评估，不参与候选排序。
+
 #### B.8.3 共享的化学约束选边（排名有效但生成失败时进行）
 
 保持两组模型权重不变，在同一批 128 个未见验证分子上对比原有采样与相同的约束选边后处理。约束方案以模型给出的键类别概率为分数，在无向原子对的上三角矩阵上选择边，同时限制允许价态、要求单个连通分量，并检查目标分子式；若约束不可满足，记录失败，不得用参考结构修补。两组模型使用相同候选数、随机种子与运算预算。分别报告原始与约束后的有效率、分子式匹配率、Accuracy@1/5、结构相似度、推理时间、约束成功率及每图改动的边数。约束选边属于共同的推理算法改动，必须同时作用于两组，不能只给 `full` 使用。
