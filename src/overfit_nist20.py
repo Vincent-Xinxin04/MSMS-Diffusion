@@ -235,6 +235,15 @@ def main() -> None:
                   "--gpu", "0", "--seed", str(args.seed), "--draws", "1",
                   "--max-molecules", str(MOLECULES), "--include-components",
                   "--output", str(components)], env)
+        guidance = diagnostic / f"guidance_step{step}.json"
+        if not guidance.is_file():
+            _run([sys.executable, "-m", "src.evaluate_bond_ranking", "--study-dir", str(output),
+                  "--annotation", str(annotation),
+                  "--global-checkpoint", str(output / "global_only" / f"checkpoint_epoch{epoch}.pt"),
+                  "--full-checkpoint", str(output / "full" / f"checkpoint_epoch{epoch}.pt"),
+                  "--gpu", "0", "--seed", str(args.seed), "--draws", "1",
+                  "--max-molecules", str(MOLECULES), "--decompose-guidance",
+                  "--output", str(guidance)], env)
     report = {"protocol": "train_set_memorization_only; train_equals_validation",
               "plan": plan, "molecules": keys, "milestones": {}}
     for step in MILESTONES:
@@ -242,6 +251,8 @@ def main() -> None:
         report["milestones"][str(step)] = {
             "bond_ranking": rank["summary"],
             "components": json.loads((diagnostic / f"components_step{step}.json").read_text(
+                encoding="utf-8"))["components"],
+            "guidance_decomposition": json.loads((diagnostic / f"guidance_step{step}.json").read_text(
                 encoding="utf-8"))["components"],
             "training": {arm: _training_metrics(output / arm / "train.log", step // 4)
                          for arm in ARMS},
@@ -263,6 +274,11 @@ def main() -> None:
                   f"global={components['global_only']['average_precision']:.4f} "
                   f"full_base={components['full_base']['average_precision']:.4f} "
                   f"full_guided={components['full']['average_precision']:.4f}", flush=True)
+        for t, variants in result["guidance_decomposition"].items():
+            print(f"  t={t} 修正拆解 AP: base={variants['full_base']['average_precision']:.4f} "
+                  f"仅学习修正={variants['full_delta_only']['average_precision']:.4f} "
+                  f"仅价态投影={variants['full_valence_only']['average_precision']:.4f} "
+                  f"两者共同={variants['full']['average_precision']:.4f}", flush=True)
         guided = result["inference"]["full"]
         bypass = result["full_no_correction_inference"]
         print(f"  full 训练样本生成: 原修正 validity={guided['validity']:.3f} "

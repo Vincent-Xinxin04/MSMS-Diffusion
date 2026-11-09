@@ -121,7 +121,11 @@ def main() -> None:
     parser.add_argument("--output", type=Path)
     parser.add_argument("--include-components", action="store_true",
                         help="额外记录加噪输入和 full 修正前的键排名")
+    parser.add_argument("--decompose-guidance", action="store_true",
+                        help="进一步单独评估 full 的学习修正与价态投影")
     args = parser.parse_args()
+    if args.decompose_guidance:
+        args.include_components = True
     if args.draws < 1 or args.max_molecules < 1 or args.gpu < 0:
         parser.error("--draws、--max-molecules 必须为正数，--gpu 不得为负数")
     study = args.study_dir.resolve()
@@ -138,6 +142,8 @@ def main() -> None:
                  "max_molecules": args.max_molecules}
     if args.include_components:
         signature["include_components"] = True
+    if args.decompose_guidance:
+        signature["decompose_guidance"] = True
     output = (args.output or study / "diagnostics/bond_ranking.json").resolve()
     progress = output.with_name(output.name + ".progress.jsonl")
     state_path = output.with_name(output.name + ".state.json")
@@ -210,6 +216,8 @@ def main() -> None:
                 step_result = {arm: [] for arm in ARMS}
                 if args.include_components:
                     step_result.update(noisy_input=[], full_base=[])
+                if args.decompose_guidance:
+                    step_result.update(full_delta_only=[], full_valence_only=[])
                 for draw in range(args.draws):
                     torch.manual_seed(args.seed + len(seen) * 100003 + step * 101 + draw)
                     noisy = apply_noise(A, alpha, transition, node_mask)
@@ -225,6 +233,19 @@ def main() -> None:
                             base = output_heads["base_logits"].float().softmax(-1)
                             step_result["full_base"].append(bond_metrics(
                                 base[0, :n, :n].cpu().numpy(), truth))
+                        if args.decompose_guidance and arm == "full":
+                            for variant, parameter in (("full_delta_only", "fragment_valence_weight"),
+                                                       ("full_valence_only", "lambda0")):
+                                original = model.cfg[parameter]
+                                model.cfg[parameter] = 0.0
+                                try:
+                                    _, variant_probs, _ = model._correct_edge_distribution(
+                                        output_heads["base_logits"], output_heads["parent_nodes"],
+                                        node_mask, t, output_heads["fragment_graph"])
+                                finally:
+                                    model.cfg[parameter] = original
+                                step_result[variant].append(bond_metrics(
+                                    variant_probs[0, :n, :n].float().cpu().numpy(), truth))
                 result["timesteps"][str(step)] = step_result
             rows.append(result)
             with progress.open("a", encoding="utf-8") as stream:
@@ -245,7 +266,10 @@ def main() -> None:
                         np.mean([draw[metric] for draw in row["timesteps"][str(step)][name]])
                         for row in rows
                     ])) for metric in ("average_precision", "top_m_recall", "degree_mae")
-                } for name in ("noisy_input", "global_only", "full_base", "full")
+                } for name in (("noisy_input", "global_only", "full_base",
+                                "full_delta_only", "full_valence_only", "full")
+                               if args.decompose_guidance else
+                               ("noisy_input", "global_only", "full_base", "full"))
             } for step in args.timesteps
         }
     output.write_text(json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
