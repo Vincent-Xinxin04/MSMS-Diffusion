@@ -1,0 +1,231 @@
+"""Paired, teacher-forced bond-ranking diagnostic for an existing NIST20 study.
+
+This reads the fixed validation subset and checkpoints; it never trains or
+decodes a molecule. Ground-truth bonds define evaluation labels only.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+
+import numpy as np
+import torch
+from tqdm.auto import tqdm
+
+from src.datasets.fegdif_dataset import FEGDiffAnnotationDataset, collate_fegdif_batch
+from src.diffusion.diffusion_utils import apply_noise
+from src.diffusion.noise_schedule import build_edge_transition
+from src.models.diffusion_model import FEGDiffModel
+from src.utils import load_checkpoint, load_config
+
+
+ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_STUDY = ROOT / "checkpoints/study_nist20_seed42_gpu2_3_4_5"
+ARMS = ("global_only", "full")
+METRICS = ("average_precision", "top_m_recall", "degree_mae", "prevalence", "random_top_m_recall")
+
+
+def _file_state(path: Path) -> dict:
+    if not path.is_file():
+        raise FileNotFoundError(path)
+    stat = path.stat()
+    return {"path": str(path.resolve()), "size": stat.st_size, "mtime_ns": stat.st_mtime_ns}
+
+
+def average_precision(labels: np.ndarray, scores: np.ndarray) -> float:
+    """Average precision with score ties handled as one threshold."""
+    labels = np.asarray(labels, dtype=np.bool_)
+    scores = np.asarray(scores, dtype=np.float64)
+    positives = int(labels.sum())
+    if not positives or not np.isfinite(scores).all():
+        raise ValueError("AP 需要至少一个真实键和有限预测分数")
+    order = np.argsort(-scores, kind="stable")
+    sorted_scores, sorted_labels = scores[order], labels[order]
+    ends = np.r_[np.flatnonzero(sorted_scores[1:] != sorted_scores[:-1]), len(scores) - 1]
+    true_positives = np.cumsum(sorted_labels, dtype=np.int64)[ends]
+    precision = true_positives / (ends + 1)
+    recall_steps = np.diff(np.r_[0, true_positives]) / positives
+    return float(np.sum(precision * recall_steps))
+
+
+def bond_metrics(probabilities: np.ndarray, true_classes: np.ndarray) -> dict[str, float]:
+    """Evaluate upper-triangle bond presence; M is used only inside this diagnostic."""
+    n = true_classes.shape[0]
+    if probabilities.shape[:2] != (n, n) or probabilities.shape[-1] < 2:
+        raise ValueError("预测概率与真实邻接矩阵维度不一致")
+    upper = np.triu_indices(n, k=1)
+    labels = true_classes[upper] != 0
+    scores = 1.0 - probabilities[upper][:, 0]
+    m, pairs = int(labels.sum()), len(labels)
+    if not m or not pairs:
+        raise ValueError("分子没有可评估的真实键")
+    top = np.argsort(-scores, kind="stable")[:m]
+    expected_degree = (1.0 - probabilities[..., 0]).sum(axis=1) - (1.0 - probabilities[np.arange(n), np.arange(n), 0])
+    true_degree = (true_classes != 0).sum(axis=1) - (true_classes[np.arange(n), np.arange(n)] != 0)
+    return {
+        "average_precision": average_precision(labels, scores),
+        "top_m_recall": float(labels[top].sum() / m),
+        "degree_mae": float(np.abs(expected_degree - true_degree).mean()),
+        "prevalence": m / pairs,
+        "random_top_m_recall": m / pairs,
+        "true_bonds": m,
+        "atom_pairs": pairs,
+    }
+
+
+def _load_model(arm: Path, device: torch.device):
+    cfg_path = arm / "run_config.yaml"
+    cfg = load_config(str(cfg_path.parent), cfg_path.name)
+    model = FEGDiffModel(cfg, torch.full((int(cfg.dataset.num_bond_types),),
+                                        1.0 / int(cfg.dataset.num_bond_types)), device).to(device)
+    load_checkpoint(model, str(arm / "latest.pt"))
+    model.eval()
+    return cfg, model
+
+
+def _summary(rows: list[dict], times: list[int], seed: int) -> dict:
+    rng = np.random.default_rng(seed + 9137)
+    summary = {"molecules": len(rows), "by_timestep": {}}
+    for step in times:
+        step_rows = [row["timesteps"][str(step)] for row in rows]
+        report = {}
+        for metric in METRICS:
+            base = np.array([np.mean([draw[metric] for draw in item["global_only"]])
+                             for item in step_rows], dtype=np.float64)
+            full = np.array([np.mean([draw[metric] for draw in item["full"]])
+                             for item in step_rows], dtype=np.float64)
+            difference = full - base
+            indices = rng.integers(0, len(rows), size=(1000, len(rows)))
+            lo, hi = np.quantile(difference[indices].mean(axis=1), [0.025, 0.975])
+            report[metric] = {
+                "global_only": float(base.mean()), "full": float(full.mean()),
+                "full_minus_global_only": float(difference.mean()),
+                "paired_molecule_bootstrap_95pct": [float(lo), float(hi)],
+            }
+        summary["by_timestep"][str(step)] = report
+    return summary
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--study-dir", type=Path, default=DEFAULT_STUDY)
+    parser.add_argument("--gpu", type=int, default=2)
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--timesteps", nargs="+", type=int, default=[50, 250, 500])
+    parser.add_argument("--draws", type=int, default=3)
+    parser.add_argument("--max-molecules", type=int, default=256)
+    parser.add_argument("--output", type=Path)
+    args = parser.parse_args()
+    if args.draws < 1 or args.max_molecules < 1 or args.gpu < 0:
+        parser.error("--draws、--max-molecules 必须为正数，--gpu 不得为负数")
+    study = args.study_dir.resolve()
+    annotation = study / "data/validation_annotation.jsonl.gz"
+    checkpoints = {arm: study / arm / "latest.pt" for arm in ARMS}
+    configs = {arm: study / arm / "run_config.yaml" for arm in ARMS}
+    signature = {"annotation": _file_state(annotation),
+                 "checkpoints": {arm: _file_state(path) for arm, path in checkpoints.items()},
+                 "configs": {arm: _file_state(path) for arm, path in configs.items()},
+                 "seed": args.seed, "timesteps": args.timesteps, "draws": args.draws,
+                 "max_molecules": args.max_molecules}
+    output = (args.output or study / "diagnostics/bond_ranking.json").resolve()
+    progress = output.with_name(output.name + ".progress.jsonl")
+    state_path = output.with_name(output.name + ".state.json")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    if state_path.exists():
+        if json.loads(state_path.read_text(encoding="utf-8")) != signature:
+            raise ValueError(f"已有诊断的输入或参数不同，请指定新的 --output: {output}")
+    else:
+        if progress.exists() or output.exists():
+            raise ValueError(f"输出目录已有未登记的诊断文件，请指定新的 --output: {output}")
+        state_path.write_text(json.dumps(signature, ensure_ascii=False, indent=2), encoding="utf-8")
+    rows = [json.loads(line) for line in progress.read_text(encoding="utf-8").splitlines() if line.strip()] if progress.exists() else []
+    if len({row["inchikey"] for row in rows}) != len(rows):
+        raise ValueError("诊断进度包含重复分子")
+    if not torch.cuda.is_available() or args.gpu >= torch.cuda.device_count():
+        raise RuntimeError(f"GPU {args.gpu} 不可用；请在服务器上选择可见 GPU")
+    device = torch.device(f"cuda:{args.gpu}")
+    cfgs, models = {}, {}
+    for arm in ARMS:
+        cfgs[arm], models[arm] = _load_model(study / arm, device)
+        if str(cfgs[arm].model.ablation) != arm:
+            raise ValueError(f"{arm} 检查点配置的消融模式不一致")
+    cfg = cfgs["global_only"]
+    if any(int(cfgs[arm].model.timesteps) != int(cfg.model.timesteps)
+           or str(cfgs[arm].model.noise_schedule) != str(cfg.model.noise_schedule)
+           for arm in ARMS):
+        raise ValueError("两组模型的扩散时间设置不同")
+    if not torch.allclose(models["global_only"].marginals, models["full"].marginals):
+        raise ValueError("两组模型的键类别先验不同，无法使用相同加噪图配对比较")
+    if any(step < 1 or step > int(cfg.model.timesteps) for step in args.timesteps):
+        parser.error(f"--timesteps 必须在 1 到 {cfg.model.timesteps} 之间")
+    schedule, transition = build_edge_transition(str(cfg.model.noise_schedule),
+                                                  int(cfg.model.timesteps), models["global_only"].marginals)
+    dataset = FEGDiffAnnotationDataset(str(annotation), list(cfg.dataset.atom_types),
+                                       num_bond_types=int(cfg.dataset.num_bond_types),
+                                       max_peaks=int(cfg.dataset.max_peaks), shuffle=False)
+    seen = set()
+    with torch.inference_mode(), tqdm(total=args.max_molecules, initial=len(rows),
+                                      desc="真实键排名诊断", unit="molecule") as bar:
+        for record in dataset._iter_records(shard=False):
+            if len(rows) >= args.max_molecules:
+                break
+            key = str((record.get("original_record") or {}).get("inchikey") or "").strip().upper()
+            if not key or key in seen:
+                continue
+            seen.add(key)
+            if len(seen) <= len(rows):
+                if rows[len(seen) - 1]["inchikey"] != key:
+                    raise ValueError("已有诊断进度与固定验证子集的分子顺序不同")
+                continue
+            sample = dataset._to_sample(record)
+            if sample is None:
+                raise ValueError(f"固定验证分子无法构造图/谱图: {key}")
+            batch = collate_fegdif_batch([sample])
+            batch = {name: tensor.to(device) if torch.is_tensor(tensor) else tensor
+                     for name, tensor in batch.items()}
+            conditions = {name: tensor.to(device) for name, tensor in batch["conditions"].items()}
+            X, A, S = batch["X"], batch["A"], batch["S"]
+            node_mask, peak_mask = batch["node_mask"], batch["peak_mask"]
+            n = int(batch["num_atoms"][0])
+            truth = A[0, :n, :n].argmax(-1).cpu().numpy()
+            encoded = {arm: model.encode_condition(X, S, peak_mask, node_mask, conditions)
+                       for arm, model in models.items()}
+            result = {"inchikey": key, "sample_id": str(sample.get("sample_id")),
+                      "timesteps": {}}
+            for step in args.timesteps:
+                t_int = torch.tensor([step], device=device)
+                t = t_int.float() / int(cfg.model.timesteps)
+                alpha = schedule.get_alpha_bar_int(t_int)
+                step_result = {arm: [] for arm in ARMS}
+                for draw in range(args.draws):
+                    torch.manual_seed(args.seed + len(seen) * 100003 + step * 101 + draw)
+                    noisy = apply_noise(A, alpha, transition, node_mask)
+                    for arm, model in models.items():
+                        probabilities = model.denoise(X, noisy, node_mask, t, encoded[arm])["guided_probs"]
+                        step_result[arm].append(bond_metrics(
+                            probabilities[0, :n, :n].float().cpu().numpy(), truth))
+                result["timesteps"][str(step)] = step_result
+            rows.append(result)
+            with progress.open("a", encoding="utf-8") as stream:
+                stream.write(json.dumps(result, ensure_ascii=False, allow_nan=False) + "\n")
+            bar.update(1)
+            if len(rows) >= args.max_molecules:
+                break
+    if len(rows) != args.max_molecules:
+        raise ValueError(f"只有 {len(rows)} 个可评估验证分子，少于请求的 {args.max_molecules}")
+    report = {"protocol": "teacher_forced_same_noisy_edges; one_spectrum_per_molecule; true_bond_count_only_for_diagnostic",
+              "signature": signature, "summary": _summary(rows, args.timesteps, args.seed),
+              "per_molecule_file": str(progress)}
+    output.write_text(json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
+    print(f"真实键排名诊断完成：{output}", flush=True)
+    for step, metrics in report["summary"]["by_timestep"].items():
+        ap = metrics["average_precision"]
+        recall = metrics["top_m_recall"]
+        print(f"t={step}: AP global={ap['global_only']:.4f} full={ap['full']:.4f} "
+              f"差={ap['full_minus_global_only']:+.4f}; "
+              f"Top-M global={recall['global_only']:.4f} full={recall['full']:.4f}", flush=True)
+
+
+if __name__ == "__main__":
+    main()
