@@ -19,6 +19,20 @@ def test_stratified_selection_is_exact_and_stable():
     assert 2 <= sum(key in first for key, label in groups if label == "small|P|one") <= 4
 
 
+def test_cross_split_connectivity_is_excluded_before_sampling():
+    groups = {
+        "train": [("AAA-STEREO1", "x"), ("BBB-STEREO1", "x")],
+        "validation": [("AAA-STEREO2", "x"), ("CCC-STEREO1", "x")],
+        "test": [("BBB-STEREO2", "x"), ("CCC-STEREO2", "x"), ("DDD-STEREO1", "x")],
+    }
+    cleaned, excluded = subset.remove_cross_split_connectivity(groups)
+    assert [key for key, _ in cleaned["train"]] == ["AAA-STEREO1", "BBB-STEREO1"]
+    assert [key for key, _ in cleaned["validation"]] == ["CCC-STEREO1"]
+    assert [key for key, _ in cleaned["test"]] == ["DDD-STEREO1"]
+    assert excluded == {"train": [], "validation": ["AAA-STEREO2"],
+                        "test": ["BBB-STEREO2", "CCC-STEREO2"]}
+
+
 def test_spectrum_selection_prefers_different_conditions():
     rows = [{"id": str(index), "collision_energy": energy, "peaks": [[100, 1]]}
             for index, energy in enumerate(("10", "10", "20", "30"))]

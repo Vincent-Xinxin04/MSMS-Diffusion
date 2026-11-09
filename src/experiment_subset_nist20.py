@@ -91,6 +91,22 @@ def select_molecules(groups: list[tuple[str, str]], fraction: float, seed: int) 
     return selected
 
 
+def remove_cross_split_connectivity(
+    groups_by_split: dict[str, list[tuple[str, str]]]
+) -> tuple[dict[str, list[tuple[str, str]]], dict[str, list[str]]]:
+    """Keep train first, then validation, then test; never move a molecule."""
+    seen: set[str] = set()
+    cleaned: dict[str, list[tuple[str, str]]] = {}
+    excluded: dict[str, list[str]] = {}
+    for split in ("train", "validation", "test"):
+        groups = groups_by_split[split]
+        kept = [(key, label) for key, label in groups if key.split("-")[0] not in seen]
+        cleaned[split] = kept
+        excluded[split] = sorted(key for key, _ in groups if key.split("-")[0] in seen)
+        seen.update(key.split("-")[0] for key, _ in kept)
+    return cleaned, excluded
+
+
 def select_spectra(key: str, spectra: list[dict], limit: int, seed: int) -> list[dict]:
     """Choose different acquisition conditions first, then stable-random fill."""
     ordered = sorted(spectra, key=lambda row: stable_hash(seed, key, spectrum_key(row)))
@@ -149,7 +165,7 @@ def prepare(output: Path, fraction: float, seed: int, train_spectra: int = 4) ->
     for path in (*inputs.values(), *references.values(), *annotations.values()):
         if not path.is_file():
             raise FileNotFoundError(f"实验输入不存在: {path}")
-    signature = {"fraction": fraction, "seed": seed, "train_spectra": train_spectra,
+    signature = {"protocol_version": 2, "fraction": fraction, "seed": seed, "train_spectra": train_spectra,
                  "inputs": {str(path): file_state(path) for path in (*inputs.values(), *references.values(), *annotations.values())}}
     manifest_path = output / "manifest.json"
     if manifest_path.is_file():
@@ -164,29 +180,28 @@ def prepare(output: Path, fraction: float, seed: int, train_spectra: int = 4) ->
             return previous
 
     source_references = {split: read_references(path) for split, path in references.items()}
-    selected_keys: dict[str, set[str]] = {}
-    counts: dict[str, dict] = {}
-    all_connectivity: dict[str, set[str]] = {}
+    groups_by_split: dict[str, list[tuple[str, str]]] = {}
     for split, path in inputs.items():
         groups = []
         for key, molecule in tqdm(iter_groups(path), desc=f"扫描 {split} 分子组", unit="molecule"):
             usable = [row for row in molecule.get("spectra", []) if valid_spectrum(row)]
             if usable and key in source_references[split]:
                 groups.append((key, stratum(molecule, usable)))
+        groups_by_split[split] = groups
+    cleaned_groups, excluded_overlap = remove_cross_split_connectivity(groups_by_split)
+    selected_keys: dict[str, set[str]] = {}
+    counts: dict[str, dict] = {}
+    for split, groups in cleaned_groups.items():
         selected_keys[split] = select_molecules(groups, fraction, seed)
-        all_connectivity[split] = {key.split("-")[0] for key, _ in groups}
         full_strata = Counter(label for _, label in groups)
         chosen_strata = Counter(label for key, label in groups if key in selected_keys[split])
-        counts[split] = {"eligible_molecules": len(groups), "selected_molecules": len(selected_keys[split]),
+        counts[split] = {"source_eligible_molecules": len(groups_by_split[split]),
+                         "excluded_cross_split_connectivity": len(excluded_overlap[split]),
+                         "eligible_molecules": len(groups), "selected_molecules": len(selected_keys[split]),
                          "strata_full": dict(sorted(full_strata.items())),
                          "strata_selected": dict(sorted(chosen_strata.items()))}
-        print(f"{split}: 选中 {len(selected_keys[split])}/{len(groups)} 个分子", flush=True)
-    split_names = list(inputs)
-    for i in range(3):
-        for j in range(i + 1, 3):
-            overlap = all_connectivity[split_names[i]] & all_connectivity[split_names[j]]
-            if overlap:
-                raise ValueError(f"原始 split 存在跨集合连接结构重复：{split_names[i]}/{split_names[j]}，例如 {next(iter(overlap))}")
+        print(f"{split}: 排除跨集合重复连接结构 {len(excluded_overlap[split])} 个；"
+              f"选中 {len(selected_keys[split])}/{len(groups)} 个分子", flush=True)
 
     selected_spectra: dict[str, dict[str, set[str]]] = {}
     for split, path in inputs.items():
@@ -243,8 +258,9 @@ def prepare(output: Path, fraction: float, seed: int, train_spectra: int = 4) ->
             examples = [(key, sorted(ids - seen[key])[:2]) for key, ids in selected_spectra[split].items() if ids - seen[key]]
             raise ValueError(f"{split} 注释/原始谱图标识不匹配: {count}/{expected}；样例 {examples[:3]}")
         counts[split]["annotation_spectra"] = count
-    manifest = {"protocol": "fixed_molecule_stratified_subset_v1", "signature": signature,
+    manifest = {"protocol": "fixed_molecule_stratified_subset_v2", "signature": signature,
                 "counts": counts, "selected_inchikeys": {split: sorted(keys) for split, keys in selected_keys.items()},
+                "excluded_cross_split_inchikeys": excluded_overlap,
                 "test_policy": "prepared_only_until_explicit_final_evaluation"}
     temporary = manifest_path.with_suffix(".tmp")
     temporary.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
