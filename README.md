@@ -593,6 +593,16 @@ python -m src.overfit_nist20 --gpu 2
 
 验证集拆解呈现不同结果：$t=50$ 时 `full` 基础头 AP=0.1425，仅学习修正=0.1985，仅价态投影=0.1674，两者共同=0.2011；$t=250$ 分别为 0.1354、0.1853、0.1662、0.1916；$t=500$ 时学习修正强度按当前时间门控降为零，因此共同结果等于仅价态投影（AP=0.1645）。这表示碎片修正在 256 个未见验证分子的**键排序诊断**上有正向信号；训练 64 分子的结果则显示它会损害训练样本的低噪声排名，存在训练与验证行为差异。训练样本上“仅价态投影”合法率仍为 2/8（第 100 次）和 1/8（第 400 次），分子式匹配为 0，不能证明生成改善。
 
+由于训练集过拟合诊断与验证集的修正效果方向不同，先在同一 full 检查点和相同加噪边上扫描学习修正强度与价态投影权重，不重新训练。固定 128 个验证分子，每分子 1 条谱图；评估 $t\in\{1,5,10,50,250,500\}$，每个时间步做 2 次配对加噪。`lambda0=0,valence_weight=0` 是基础头；`lambda0>0,valence_weight=0` 单独测学习修正；`lambda0=0,valence_weight>0` 单独测价态投影；其余组合测二者交互。每个设置报告 AP、Top-$M$ 召回和度数 MAE，并相对同一模型的基础头计算按分子配对的 95% bootstrap 区间。它仍是有真值条件的去噪诊断，只用于验证集机制选择，不作为生成成绩或 test 结果。
+
+服务器仓库根目录运行（2 号 GPU）：
+
+```bash
+python -m src.evaluate_bond_ranking --study-dir checkpoints/study_nist20_seed42_gpu2_3_4_5 --gpu 2 --seed 42 --timesteps 1 5 10 50 250 500 --draws 2 --max-molecules 128 --decompose-guidance --lambda0-values 0 0.1 0.25 0.5 1 --valence-weight-values 0 0.05 0.1 --output checkpoints/study_nist20_seed42_gpu2_3_4_5/diagnostics/guidance_sweep_v1.json
+```
+
+结果和逐分子进度分别写入 `diagnostics/guidance_sweep_v1.json` 与 `.progress.jsonl`。中断后原样重跑可续算；更换检查点、输入或参数时必须另设 `--output`。选择修正参数时先看低噪声步是否保留基线 AP，再看中高噪声步是否改善；候选设置多，选中的配置还需在独立验证生成评估中复核，不能用本次扫描直接报告最终方法收益。
+
 为检验验证集生成结构是否也受益，使用已有 `full/latest.pt`、同一 128 个验证分子、每个输入 5 个候选及每候选 8 次末步尝试，比较原始修正、仅价态投影（`lambda0=0`）和无修正（`guidance=none`）。服务器运行：
 
 ```bash

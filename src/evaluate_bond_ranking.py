@@ -107,6 +107,49 @@ def _summary(rows: list[dict], times: list[int], seed: int) -> dict:
     return summary
 
 
+def _guidance_sweep_summary(
+    rows: list[dict], times: list[int], lambda_values: list[float],
+    valence_values: list[float], seed: int,
+) -> dict:
+    """Summarize paired full-model guidance variants against its uncorrected logits."""
+    report = {}
+    metrics = ("average_precision", "top_m_recall", "degree_mae")
+    for step in times:
+        step_rows = [row["timesteps"][str(step)] for row in rows]
+        step_report = {}
+        for lambda0 in lambda_values:
+            for valence_weight in valence_values:
+                name = f"lambda0={lambda0:.12g};valence_weight={valence_weight:.12g}"
+                variant_rows = [item["guidance_sweep"][name] for item in step_rows]
+                setting_report = {}
+                for metric_index, metric in enumerate(metrics):
+                    variant = np.asarray([
+                        np.mean([draw[metric] for draw in draws])
+                        for draws in variant_rows
+                    ], dtype=np.float64)
+                    base = np.asarray([
+                        np.mean([draw[metric] for draw in item["full_base"]])
+                        for item in step_rows
+                    ], dtype=np.float64)
+                    difference = variant - base
+                    rng = np.random.default_rng(
+                        seed + step * 1009 + metric_index * 101 +
+                        int(round(lambda0 * 1_000_000)) +
+                        int(round(valence_weight * 10_000_000))
+                    )
+                    indices = rng.integers(0, len(rows), size=(1000, len(rows)))
+                    lo, hi = np.quantile(difference[indices].mean(axis=1), [0.025, 0.975])
+                    setting_report[metric] = {
+                        "base": float(base.mean()),
+                        "corrected": float(variant.mean()),
+                        "corrected_minus_base": float(difference.mean()),
+                        "paired_molecule_bootstrap_95pct": [float(lo), float(hi)],
+                    }
+                step_report[name] = setting_report
+        report[str(step)] = step_report
+    return report
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--study-dir", type=Path, default=DEFAULT_STUDY)
@@ -123,7 +166,18 @@ def main() -> None:
                         help="额外记录加噪输入和 full 修正前的键排名")
     parser.add_argument("--decompose-guidance", action="store_true",
                         help="进一步单独评估 full 的学习修正与价态投影")
+    parser.add_argument("--lambda0-values", nargs="+", type=float,
+                        help="可选：同一加噪图上扫描 full 修正强度，例如 0 0.1 0.25 0.5 1")
+    parser.add_argument("--valence-weight-values", nargs="+", type=float,
+                        help="可选：与 --lambda0-values 做笛卡尔积，扫描软价态权重")
     args = parser.parse_args()
+    if (args.lambda0_values is None) != (args.valence_weight_values is None):
+        parser.error("--lambda0-values 和 --valence-weight-values 必须同时提供")
+    if args.lambda0_values is not None:
+        values = args.lambda0_values + args.valence_weight_values
+        if any(not np.isfinite(value) or value < 0 for value in values):
+            parser.error("修正强度和价态权重必须是非负有限数")
+        args.include_components = True
     if args.decompose_guidance:
         args.include_components = True
     if args.draws < 1 or args.max_molecules < 1 or args.gpu < 0:
@@ -144,6 +198,11 @@ def main() -> None:
         signature["include_components"] = True
     if args.decompose_guidance:
         signature["decompose_guidance"] = True
+    if args.lambda0_values is not None:
+        signature["guidance_sweep"] = {
+            "lambda0_values": args.lambda0_values,
+            "valence_weight_values": args.valence_weight_values,
+        }
     output = (args.output or study / "diagnostics/bond_ranking.json").resolve()
     progress = output.with_name(output.name + ".progress.jsonl")
     state_path = output.with_name(output.name + ".state.json")
@@ -218,6 +277,12 @@ def main() -> None:
                     step_result.update(noisy_input=[], full_base=[])
                 if args.decompose_guidance:
                     step_result.update(full_delta_only=[], full_valence_only=[])
+                if args.lambda0_values is not None:
+                    step_result["guidance_sweep"] = {
+                        f"lambda0={lambda0:.12g};valence_weight={valence_weight:.12g}": []
+                        for lambda0 in args.lambda0_values
+                        for valence_weight in args.valence_weight_values
+                    }
                 for draw in range(args.draws):
                     torch.manual_seed(args.seed + len(seen) * 100003 + step * 101 + draw)
                     noisy = apply_noise(A, alpha, transition, node_mask)
@@ -246,6 +311,30 @@ def main() -> None:
                                     model.cfg[parameter] = original
                                 step_result[variant].append(bond_metrics(
                                     variant_probs[0, :n, :n].float().cpu().numpy(), truth))
+                        if args.lambda0_values is not None and arm == "full":
+                            original_lambda0 = model.cfg["lambda0"]
+                            original_valence_weight = model.cfg["fragment_valence_weight"]
+                            try:
+                                for lambda0 in args.lambda0_values:
+                                    for valence_weight in args.valence_weight_values:
+                                        model.cfg["lambda0"] = lambda0
+                                        model.cfg["fragment_valence_weight"] = valence_weight
+                                        _, variant_probs, _ = model._correct_edge_distribution(
+                                            output_heads["base_logits"],
+                                            output_heads["parent_nodes"], node_mask, t,
+                                            output_heads["fragment_graph"],
+                                        )
+                                        name = (f"lambda0={lambda0:.12g};"
+                                                f"valence_weight={valence_weight:.12g}")
+                                        step_result["guidance_sweep"][name].append(
+                                            bond_metrics(
+                                                variant_probs[0, :n, :n].float().cpu().numpy(),
+                                                truth,
+                                            )
+                                        )
+                            finally:
+                                model.cfg["lambda0"] = original_lambda0
+                                model.cfg["fragment_valence_weight"] = original_valence_weight
                 result["timesteps"][str(step)] = step_result
             rows.append(result)
             with progress.open("a", encoding="utf-8") as stream:
@@ -272,6 +361,11 @@ def main() -> None:
                                ("noisy_input", "global_only", "full_base", "full"))
             } for step in args.timesteps
         }
+    if args.lambda0_values is not None:
+        report["guidance_sweep"] = _guidance_sweep_summary(
+            rows, args.timesteps, args.lambda0_values,
+            args.valence_weight_values, args.seed,
+        )
     output.write_text(json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
     print(f"真实键排名诊断完成：{output}", flush=True)
     for step, metrics in report["summary"]["by_timestep"].items():
@@ -286,6 +380,18 @@ def main() -> None:
                   f"仅学习修正={variants['full_delta_only']['average_precision']:.4f} "
                   f"仅价态投影={variants['full_valence_only']['average_precision']:.4f} "
                   f"两者共同={variants['full']['average_precision']:.4f}", flush=True)
+        if args.lambda0_values is not None:
+            for name, metrics in report["guidance_sweep"][step].items():
+                ap = metrics["average_precision"]
+                recall = metrics["top_m_recall"]
+                degree = metrics["degree_mae"]
+                print(
+                    f"  {name}: AP={ap['corrected']:.4f} "
+                    f"(相对基线 {ap['corrected_minus_base']:+.4f}), "
+                    f"Top-M={recall['corrected']:.4f}, "
+                    f"degree MAE={degree['corrected']:.4f}",
+                    flush=True,
+                )
 
 
 if __name__ == "__main__":
