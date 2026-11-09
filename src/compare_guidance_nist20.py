@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 
 from src.evaluate_bond_ranking import DEFAULT_STUDY, _file_state
-from src.study_nist20 import _paired_comparison
+from src.study_nist20 import SPLIT_DIR, _paired_comparison
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -25,7 +25,7 @@ def _required_study_files(study: Path) -> tuple[Path, ...]:
         full / "latest.pt",
         full / "run_config.yaml",
         study / "data/validation_inputs.jsonl.gz",
-        study / "data/validation_references.json.gz",
+        SPLIT_DIR / "references/validation_references.json.gz",
         full / "validation_inference.json",
         full / "validation_inference.json.progress.jsonl",
     )
@@ -87,7 +87,7 @@ def main() -> None:
     checkpoint = arm / "latest.pt"
     config = arm / "run_config.yaml"
     inputs = study / "data/validation_inputs.jsonl.gz"
-    references = study / "data/validation_references.json.gz"
+    references = SPLIT_DIR / "references/validation_references.json.gz"
     baseline = arm / "validation_inference.json"
     baseline_progress = Path(str(baseline) + ".progress.jsonl")
     plan = {"checkpoint": _file_state(checkpoint), "config": _file_state(config),
