@@ -668,3 +668,11 @@ python -m src.compare_edge_residual_generation --gpu 2
 ```
 
 该命令复用原始 `full/validation_inference.json`，只对残差 `full` 使用相同 128 条验证谱图、每条 5 个候选、每候选 8 次末步尝试和相同随机种子采样。输出写在 `full_edge_residual/validation_inference.json`；`diagnostics/edge_residual_inference/comparison.json` 同时报告严格指标的配对差值，以及不按分子式筛选的原始有效率、连通率和结构相似度。推理完成后再判断残差是否改善任务效果；不能用 teacher-forced AP 代替自由生成指标。
+
+自由生成对照显示固定强度的输入边残差未改善任务：原始候选有效率由 0.653 降至 0.039，原始 Morgan@5 由 0.0677 降至 0.0153，Accuracy@1/5 都为 0；残差组 640 个候选中 501 个因原子超价解码失败。残差组合法图中连通率为 0.44，但合法候选仅 25 个。下一步先定位反向链何时出现过多键与超价，再设计带时间门控的残差消融；不能只根据 teacher-forced AP 选模型。以下诊断复用两组检查点，对同一验证谱图从相同随机初始图分别采样完整反向链，记录 $t=500,250,100,50,10,5,1$ 的采样键数、连通分量、超价原子和基础/修正边概率，不重新训练：
+
+```bash
+python -m src.diagnose_residual_chain --gpu 2
+```
+
+结果保存在 `diagnostics/edge_residual_chain.json`。这里的“超价”按模型使用的元素最大价态与键级数计算，是轨迹诊断，不能替代 RDKit 的化学合法性判定。该比较只包含固定的少量谱图，目的是寻找首次明显偏离的时间步；具体修复需在相同训练预算下重新训练并再次进行自由生成评估。
