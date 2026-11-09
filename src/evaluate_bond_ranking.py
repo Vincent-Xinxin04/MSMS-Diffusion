@@ -119,6 +119,8 @@ def main() -> None:
     parser.add_argument("--draws", type=int, default=3)
     parser.add_argument("--max-molecules", type=int, default=256)
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--include-components", action="store_true",
+                        help="额外记录加噪输入和 full 修正前的键排名")
     args = parser.parse_args()
     if args.draws < 1 or args.max_molecules < 1 or args.gpu < 0:
         parser.error("--draws、--max-molecules 必须为正数，--gpu 不得为负数")
@@ -134,6 +136,8 @@ def main() -> None:
                  "configs": {arm: _file_state(path) for arm, path in configs.items()},
                  "seed": args.seed, "timesteps": args.timesteps, "draws": args.draws,
                  "max_molecules": args.max_molecules}
+    if args.include_components:
+        signature["include_components"] = True
     output = (args.output or study / "diagnostics/bond_ranking.json").resolve()
     progress = output.with_name(output.name + ".progress.jsonl")
     state_path = output.with_name(output.name + ".state.json")
@@ -204,13 +208,23 @@ def main() -> None:
                 t = t_int.float() / int(cfg.model.timesteps)
                 alpha = schedule.get_alpha_bar_int(t_int)
                 step_result = {arm: [] for arm in ARMS}
+                if args.include_components:
+                    step_result.update(noisy_input=[], full_base=[])
                 for draw in range(args.draws):
                     torch.manual_seed(args.seed + len(seen) * 100003 + step * 101 + draw)
                     noisy = apply_noise(A, alpha, transition, node_mask)
+                    if args.include_components:
+                        step_result["noisy_input"].append(bond_metrics(
+                            noisy[0, :n, :n].float().cpu().numpy(), truth))
                     for arm, model in models.items():
-                        probabilities = model.denoise(X, noisy, node_mask, t, encoded[arm])["guided_probs"]
+                        output_heads = model.denoise(X, noisy, node_mask, t, encoded[arm])
+                        probabilities = output_heads["guided_probs"]
                         step_result[arm].append(bond_metrics(
                             probabilities[0, :n, :n].float().cpu().numpy(), truth))
+                        if args.include_components and arm == "full":
+                            base = output_heads["base_logits"].float().softmax(-1)
+                            step_result["full_base"].append(bond_metrics(
+                                base[0, :n, :n].cpu().numpy(), truth))
                 result["timesteps"][str(step)] = step_result
             rows.append(result)
             with progress.open("a", encoding="utf-8") as stream:
@@ -223,6 +237,17 @@ def main() -> None:
     report = {"protocol": "teacher_forced_same_noisy_edges; one_spectrum_per_molecule; true_bond_count_only_for_diagnostic",
               "signature": signature, "summary": _summary(rows, args.timesteps, args.seed),
               "per_molecule_file": str(progress)}
+    if args.include_components:
+        report["components"] = {
+            str(step): {
+                name: {
+                    metric: float(np.mean([
+                        np.mean([draw[metric] for draw in row["timesteps"][str(step)][name]])
+                        for row in rows
+                    ])) for metric in ("average_precision", "top_m_recall", "degree_mae")
+                } for name in ("noisy_input", "global_only", "full_base", "full")
+            } for step in args.timesteps
+        }
     output.write_text(json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
     print(f"真实键排名诊断完成：{output}", flush=True)
     for step, metrics in report["summary"]["by_timestep"].items():

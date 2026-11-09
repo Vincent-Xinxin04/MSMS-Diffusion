@@ -10,6 +10,7 @@ import copy
 import gzip
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -94,6 +95,21 @@ def _prepare_subset(study: Path, output: Path, cfg) -> list[str]:
 def _run(command: list[str], environment: dict[str, str]) -> None:
     print("\n$ " + subprocess.list2cmdline(command), flush=True)
     subprocess.run(command, cwd=ROOT, env=environment, check=True)
+
+
+def _training_metrics(log_path: Path, epoch: int) -> dict[str, float]:
+    marker = f"[epoch {epoch}/{EPOCHS}] "
+    lines = [line for line in log_path.read_text(encoding="utf-8").splitlines()
+             if line.startswith(marker)]
+    if not lines:
+        raise ValueError(f"训练日志缺少第 {epoch} 轮记录：{log_path}")
+    pairs = re.findall(r"([a-z]+/[A-Za-z0-9_]+)=([0-9.eE+-]+)", lines[-1])
+    values = {name: float(value) for name, value in pairs}
+    required = ("train/L_diff", "train/L_diff_bond", "train/L_diff_none",
+                "train/true_bonds_per_molecule", "train/expected_bonds_per_molecule")
+    if any(name not in values for name in required):
+        raise ValueError(f"第 {epoch} 轮日志缺少必要诊断：{log_path}")
+    return values
 
 
 def main() -> None:
@@ -192,18 +208,41 @@ def main() -> None:
                   "--full-checkpoint", str(output / "full" / f"checkpoint_epoch{epoch}.pt"),
                   "--gpu", "0", "--seed", str(args.seed), "--draws", "1",
                   "--max-molecules", str(MOLECULES), "--output", str(ranking)], env)
+        components = diagnostic / f"components_step{step}.json"
+        if not components.is_file():
+            _run([sys.executable, "-m", "src.evaluate_bond_ranking", "--study-dir", str(output),
+                  "--annotation", str(annotation),
+                  "--global-checkpoint", str(output / "global_only" / f"checkpoint_epoch{epoch}.pt"),
+                  "--full-checkpoint", str(output / "full" / f"checkpoint_epoch{epoch}.pt"),
+                  "--gpu", "0", "--seed", str(args.seed), "--draws", "1",
+                  "--max-molecules", str(MOLECULES), "--include-components",
+                  "--output", str(components)], env)
     report = {"protocol": "train_set_memorization_only; train_equals_validation",
               "plan": plan, "molecules": keys, "milestones": {}}
     for step in MILESTONES:
         rank = json.loads((diagnostic / f"bond_ranking_step{step}.json").read_text(encoding="utf-8"))
         report["milestones"][str(step)] = {
             "bond_ranking": rank["summary"],
+            "components": json.loads((diagnostic / f"components_step{step}.json").read_text(
+                encoding="utf-8"))["components"],
+            "training": {arm: _training_metrics(output / arm / "train.log", step // 4)
+                         for arm in ARMS},
             "inference": {arm: json.loads((output / arm / f"train8_step{step}.json").read_text(
                 encoding="utf-8"))["metrics"] for arm in ARMS},
         }
     path = output / "summary.json"
     path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"过拟合实验完成，结果：{path}", flush=True)
+    for step in MILESTONES:
+        result = report["milestones"][str(step)]
+        losses = result["training"]
+        print(f"step={step} train/L_diff: global={losses['global_only']['train/L_diff']:.4f} "
+              f"full={losses['full']['train/L_diff']:.4f}", flush=True)
+        for t, components in result["components"].items():
+            print(f"  t={t} AP: noisy={components['noisy_input']['average_precision']:.4f} "
+                  f"global={components['global_only']['average_precision']:.4f} "
+                  f"full_base={components['full_base']['average_precision']:.4f} "
+                  f"full_guided={components['full']['average_precision']:.4f}", flush=True)
 
 
 if __name__ == "__main__":
