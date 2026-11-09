@@ -1,0 +1,267 @@
+"""Build a fixed molecule-level NIST20 subset from the existing three splits.
+
+The original files are read only. Validation and test answers are copied to
+separate reference files; they are never included in training inputs.
+"""
+from __future__ import annotations
+
+import argparse
+import gzip
+import hashlib
+import json
+import math
+import os
+import re
+from collections import Counter, defaultdict
+from pathlib import Path
+
+from tqdm.auto import tqdm
+
+ROOT = Path(__file__).resolve().parents[1]
+SPLIT_DIR = ROOT / "data" / "Processed data" / "NIST20_json_split_seed42"
+ANNOTATION_DIR = ROOT / "data" / "Processed data" / "NIST20_json_split_seed42_annotation_chem"
+ELEMENT_RE = re.compile(r"([A-Z][a-z]?)(\d*)")
+
+
+def file_state(path: Path) -> dict:
+    stat = path.stat()
+    return {"path": str(path.resolve()), "size": stat.st_size, "mtime_ns": stat.st_mtime_ns}
+
+
+def stable_hash(seed: int, *parts: object) -> str:
+    return hashlib.sha256((str(seed) + "|" + "|".join(map(str, parts))).encode()).hexdigest()
+
+
+def spectrum_key(spectrum: dict) -> str:
+    """Use source spectrum ID, with a content fallback shared by raw/annotation."""
+    for name in ("id", "spectrum_index", "sample_id"):
+        value = spectrum.get(name)
+        if value is not None and str(value):
+            return f"{name}:{value}"
+    fields = {key: spectrum.get(key) for key in (
+        "peaks", "precursor_type", "collision_energy", "instrument_type", "ion_mode"
+    )}
+    return "content:" + hashlib.sha256(
+        json.dumps(fields, sort_keys=True, ensure_ascii=False, default=str).encode()
+    ).hexdigest()
+
+
+def valid_spectrum(spectrum: dict) -> bool:
+    if spectrum.get("spectrum_type") not in (None, "MS2"):
+        return False
+    for peak in spectrum.get("peaks") or []:
+        try:
+            mz, intensity = ((peak["mz"], peak["intensity"])
+                             if isinstance(peak, dict) else peak[:2])
+            if math.isfinite(float(mz)) and float(mz) > 0 and math.isfinite(float(intensity)) and float(intensity) > 0:
+                return True
+        except (ValueError, TypeError, KeyError, IndexError, OverflowError):
+            continue
+    return False
+
+
+def stratum(molecule: dict, spectra: list[dict]) -> str:
+    counts = ELEMENT_RE.findall(str(molecule.get("formula") or ""))
+    heavy = sum(int(number or 1) for element, number in counts if element not in ("H", "D"))
+    size = "small" if heavy <= 15 else "medium" if heavy <= 25 else "large"
+    modes = {str(row.get("ion_mode") or "").upper() for row in spectra}
+    mode = next(iter(modes)) if len(modes) == 1 else "mixed"
+    abundance = "one" if len(spectra) == 1 else "few" if len(spectra) <= 4 else "many"
+    return f"{size}|{mode}|{abundance}"
+
+
+def select_molecules(groups: list[tuple[str, str]], fraction: float, seed: int) -> set[str]:
+    """Select exactly round(n*fraction), approximately preserving coarse strata."""
+    strata: dict[str, list[str]] = defaultdict(list)
+    for key, label in groups:
+        strata[label].append(key)
+    goal = round(len(groups) * fraction)
+    allocations = {label: int(len(keys) * fraction) for label, keys in strata.items()}
+    remaining = goal - sum(allocations.values())
+    remainder_order = sorted(strata, key=lambda label: (
+        -(len(strata[label]) * fraction - allocations[label]), stable_hash(seed, label)
+    ))
+    for label in remainder_order[:remaining]:
+        allocations[label] += 1
+    selected = set()
+    for label, keys in strata.items():
+        selected.update(sorted(keys, key=lambda key: stable_hash(seed, key))[:allocations[label]])
+    if len(selected) != goal:
+        raise AssertionError("分层抽样未得到预期分子数")
+    return selected
+
+
+def select_spectra(key: str, spectra: list[dict], limit: int, seed: int) -> list[dict]:
+    """Choose different acquisition conditions first, then stable-random fill."""
+    ordered = sorted(spectra, key=lambda row: stable_hash(seed, key, spectrum_key(row)))
+    result, used_conditions = [], set()
+    for row in ordered:
+        condition = tuple(str(row.get(field) or "") for field in (
+            "precursor_type", "collision_energy", "instrument_type", "ion_mode"
+        ))
+        if condition not in used_conditions:
+            result.append(row)
+            used_conditions.add(condition)
+            if len(result) == limit:
+                return result
+    chosen = {spectrum_key(row) for row in result}
+    result.extend(row for row in ordered if spectrum_key(row) not in chosen)
+    return result[:limit]
+
+
+def iter_groups(path: Path):
+    import ijson
+    with path.open("rb") as source:
+        yield from ijson.kvitems(source, "", use_float=True)
+
+
+def write_grouped(path: Path, rows) -> int:
+    """Keep the indentation required by RawSpectrumSplit's mmap index."""
+    count = 0
+    with path.open("w", encoding="utf-8", newline="\n") as stream:
+        stream.write("{\n")
+        for key, molecule in rows:
+            if count:
+                stream.write(",\n")
+            encoded = json.dumps(molecule, ensure_ascii=False, indent=2)
+            stream.write("  " + json.dumps(key, ensure_ascii=False) + ": " + encoded.replace("\n", "\n  "))
+            count += 1
+        stream.write("\n}\n")
+    return count
+
+
+def read_references(path: Path) -> dict[str, object]:
+    with gzip.open(path, "rt", encoding="utf-8") as stream:
+        payload = json.load(stream)
+    structures = payload.get("structures", payload)
+    if not isinstance(structures, dict):
+        raise ValueError(f"无效参考结构文件: {path}")
+    return structures
+
+
+def prepare(output: Path, fraction: float, seed: int, train_spectra: int = 4) -> dict:
+    if not 0 < fraction <= 1 or train_spectra < 1:
+        raise ValueError("fraction 必须在 (0,1]；train_spectra 必须大于 0")
+    output.mkdir(parents=True, exist_ok=True)
+    inputs = {split: SPLIT_DIR / f"{split}.json" for split in ("train", "validation", "test")}
+    references = {split: SPLIT_DIR / "references" / f"{split}_references.json.gz" for split in inputs}
+    annotations = {split: ANNOTATION_DIR / f"{split}_annotation.json.gz" for split in ("train", "validation")}
+    for path in (*inputs.values(), *references.values(), *annotations.values()):
+        if not path.is_file():
+            raise FileNotFoundError(f"实验输入不存在: {path}")
+    signature = {"fraction": fraction, "seed": seed, "train_spectra": train_spectra,
+                 "inputs": {str(path): file_state(path) for path in (*inputs.values(), *references.values(), *annotations.values())}}
+    manifest_path = output / "manifest.json"
+    if manifest_path.is_file():
+        previous = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if previous.get("signature") != signature:
+            raise ValueError(f"已有子集的源文件或参数不同，请使用新的 --run-dir：{output.parent}")
+        expected = [output / f"{split}.json" for split in inputs]
+        expected += [output / f"{split}_references.json.gz" for split in inputs]
+        expected += [output / f"{split}_annotation.jsonl.gz" for split in annotations]
+        if all(path.is_file() for path in expected):
+            print(f"复用固定实验子集: {output}", flush=True)
+            return previous
+
+    source_references = {split: read_references(path) for split, path in references.items()}
+    selected_keys: dict[str, set[str]] = {}
+    counts: dict[str, dict] = {}
+    all_connectivity: dict[str, set[str]] = {}
+    for split, path in inputs.items():
+        groups = []
+        for key, molecule in tqdm(iter_groups(path), desc=f"扫描 {split} 分子组", unit="molecule"):
+            usable = [row for row in molecule.get("spectra", []) if valid_spectrum(row)]
+            if usable and key in source_references[split]:
+                groups.append((key, stratum(molecule, usable)))
+        selected_keys[split] = select_molecules(groups, fraction, seed)
+        all_connectivity[split] = {key.split("-")[0] for key, _ in groups}
+        full_strata = Counter(label for _, label in groups)
+        chosen_strata = Counter(label for key, label in groups if key in selected_keys[split])
+        counts[split] = {"eligible_molecules": len(groups), "selected_molecules": len(selected_keys[split]),
+                         "strata_full": dict(sorted(full_strata.items())),
+                         "strata_selected": dict(sorted(chosen_strata.items()))}
+        print(f"{split}: 选中 {len(selected_keys[split])}/{len(groups)} 个分子", flush=True)
+    split_names = list(inputs)
+    for i in range(3):
+        for j in range(i + 1, 3):
+            overlap = all_connectivity[split_names[i]] & all_connectivity[split_names[j]]
+            if overlap:
+                raise ValueError(f"原始 split 存在跨集合连接结构重复：{split_names[i]}/{split_names[j]}，例如 {next(iter(overlap))}")
+
+    selected_spectra: dict[str, dict[str, set[str]]] = {}
+    for split, path in inputs.items():
+        selected_spectra[split] = {}
+        limit = train_spectra if split == "train" else 1
+        inference_file = output / f"{split}_inputs.jsonl.gz"
+        with gzip.open(inference_file, "wt", encoding="utf-8") as inference:
+            def chosen_rows():
+                for key, molecule in tqdm(iter_groups(path), desc=f"写入 {split} 固定子集", unit="molecule"):
+                    if key not in selected_keys[split]:
+                        continue
+                    usable = [row for row in molecule.get("spectra", []) if valid_spectrum(row)]
+                    chosen = select_spectra(key, usable, limit, seed)
+                    ids = [spectrum_key(row) for row in chosen]
+                    if len(set(ids)) != len(ids):
+                        raise ValueError(f"同一分子出现重复谱图标识: {split}/{key}")
+                    selected_spectra[split][key] = set(ids)
+                    for row in chosen:
+                        inference.write(json.dumps({**row, "inchikey": key,
+                            "formula": molecule["formula"]}, ensure_ascii=False) + "\n")
+                    yield key, {**molecule, "spectra": chosen}
+            written = write_grouped(output / f"{split}.json", chosen_rows())
+        if written != len(selected_keys[split]):
+            raise ValueError(f"{split} 原始文件二次扫描的分子数发生变化")
+        counts[split]["selected_spectra"] = sum(map(len, selected_spectra[split].values()))
+        source_refs = source_references[split]
+        missing_refs = selected_keys[split] - set(source_refs)
+        if missing_refs:
+            raise ValueError(f"{split} 缺少 {len(missing_refs)} 个参考结构，例如 {next(iter(missing_refs))}")
+        with gzip.open(output / f"{split}_references.json.gz", "wt", encoding="utf-8") as stream:
+            json.dump({"structures": {key: source_refs[key] for key in sorted(selected_keys[split])}}, stream, ensure_ascii=False)
+
+    from src.datasets.fegdif_dataset import _iter_expanded_annotation_rows
+    for split, path in annotations.items():
+        seen: dict[str, set[str]] = defaultdict(set)
+        count = 0
+        with gzip.open(output / f"{split}_annotation.jsonl.gz", "wt", encoding="utf-8") as stream:
+            for row in tqdm(_iter_expanded_annotation_rows(path, retain_unannotated=True),
+                            desc=f"对齐 {split} 注释", unit="spectrum"):
+                record = row.get("original_record") or {}
+                key = str(record.get("inchikey") or "")
+                if key not in selected_spectra[split]:
+                    continue
+                spectrum_id = spectrum_key(record)
+                if spectrum_id not in selected_spectra[split][key]:
+                    continue
+                if spectrum_id in seen[key]:
+                    raise ValueError(f"注释中出现重复谱图: {split}/{key}/{spectrum_id}")
+                seen[key].add(spectrum_id)
+                stream.write(json.dumps(row, ensure_ascii=False, allow_nan=False) + "\n")
+                count += 1
+        expected = sum(map(len, selected_spectra[split].values()))
+        if count != expected:
+            examples = [(key, sorted(ids - seen[key])[:2]) for key, ids in selected_spectra[split].items() if ids - seen[key]]
+            raise ValueError(f"{split} 注释/原始谱图标识不匹配: {count}/{expected}；样例 {examples[:3]}")
+        counts[split]["annotation_spectra"] = count
+    manifest = {"protocol": "fixed_molecule_stratified_subset_v1", "signature": signature,
+                "counts": counts, "selected_inchikeys": {split: sorted(keys) for split, keys in selected_keys.items()},
+                "test_policy": "prepared_only_until_explicit_final_evaluation"}
+    temporary = manifest_path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    os.replace(temporary, manifest_path)
+    return manifest
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--run-dir", type=Path, default=ROOT / "checkpoints" / "experiment_nist20_third")
+    parser.add_argument("--fraction", type=float, default=1 / 3)
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--train-spectra-per-molecule", type=int, default=4)
+    args = parser.parse_args()
+    manifest = prepare(args.run_dir / "data", args.fraction, args.seed, args.train_spectra_per_molecule)
+    print(json.dumps(manifest["counts"], ensure_ascii=False, indent=2))
+
+
+if __name__ == "__main__":
+    main()

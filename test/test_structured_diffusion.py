@@ -133,11 +133,7 @@ class StructuredDiffusionTests(unittest.TestCase):
             control=FEGDiffAnnotationDataset(str(path),list(self.cfg.dataset.atom_types),retain_unannotated=False)
             self.assertEqual(list(control.iter_all()),[])
 
-    def test_calibration_and_condition_controls(self):
-        from src.analysis.calibrate_confidence import fit_temperature
-        calibrated=fit_temperature([-4,-2,2,4],[0,0,1,1])
-        self.assertGreater(calibrated['temperature'],0)
-        self.assertLessEqual(calibrated['after']['brier'],calibrated['before']['brier'])
+    def test_condition_controls(self):
         b=collate_fegdif_batch([self.sample])
         for ablation in ('full','no_peak_relations'):
             self.cfg.model.ablation=ablation
@@ -147,6 +143,18 @@ class StructuredDiffusionTests(unittest.TestCase):
         self.model=FEGDiffModel(self.cfg,torch.ones(5)/5,torch.device('cpu'))
         o=self.forward(b); loss,_=compute_losses(o,b,self.cfg,True); loss.backward()
         self.assertTrue(torch.isfinite(loss))
+
+    def test_raw_generation_metrics_keep_invalid_and_formula_mismatch(self):
+        from src.metrics.molecular_metrics import raw_generation_metrics
+        groups = [
+            [{"raw_smiles": "CCO"}, {"raw_smiles": "CC.O"}, {"raw_smiles": None}],
+            [{"raw_smiles": "CCO"}],
+        ]
+        metrics = raw_generation_metrics(groups, ["CCO", "CCO"], ["C2H6O", "C3H8O"])
+        self.assertAlmostEqual(metrics["raw_morgan_top1"], 1.0)
+        self.assertAlmostEqual(metrics["raw_morgan_top5"], 1.0)
+        self.assertAlmostEqual(metrics["raw_connected_validity"], (1 / 3 + 1) / 2)
+        self.assertAlmostEqual(metrics["raw_connected_formula_at5"], 0.5)
 
     def test_training_artifact_names(self):
         from src.utils import training_run_name

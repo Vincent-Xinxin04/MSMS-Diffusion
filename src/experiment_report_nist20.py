@@ -1,0 +1,276 @@
+"""Paired validation/test metrics and molecular figures for experiment_nist20."""
+from __future__ import annotations
+
+import argparse
+import json
+import random
+from collections import Counter
+from pathlib import Path
+
+
+def _records(path: Path) -> list[dict]:
+    with path.open("r", encoding="utf-8") as stream:
+        rows = [json.loads(line) for line in stream if line.strip()]
+    return sorted(rows, key=lambda row: int(row["input_index"]))
+
+
+def _similarity(reference: str | None, candidate: str | None, generator) -> float:
+    if not reference or not candidate:
+        return 0.0
+    from rdkit import Chem, DataStructs
+    truth = Chem.MolFromSmiles(reference)
+    generated = Chem.MolFromSmiles(candidate)
+    if truth is None or generated is None:
+        return 0.0
+    return float(DataStructs.TanimotoSimilarity(
+        generator.GetFingerprint(truth), generator.GetFingerprint(generated)
+    ))
+
+
+def _per_molecule(rows: list[dict]) -> tuple[list[dict], Counter]:
+    from rdkit import Chem
+    from rdkit.Chem import rdFingerprintGenerator
+    generator = rdFingerprintGenerator.GetMorganGenerator(radius=2, fpSize=2048)
+    failures: Counter = Counter()
+    result = []
+    for row in rows:
+        candidates = sorted(row["sampled_candidates"],
+                            key=lambda item: float(item.get("ranking_score") or 0), reverse=True)
+        reference = row.get("reference")
+        similarities = [_similarity(reference, item.get("raw_smiles"), generator) for item in candidates]
+        if not candidates:
+            raise ValueError(f"谱图 {row['input_index']} 没有候选")
+        connected_formula = []
+        for item in candidates:
+            smiles = item.get("raw_smiles")
+            mol = Chem.MolFromSmiles(smiles) if smiles else None
+            connected_formula.append(bool(mol is not None and
+                                          len(Chem.GetMolFrags(mol)) == 1 and
+                                          item.get("formula_match")))
+            if not smiles:
+                diagnostic = item.get("decode_diagnostic") or {}
+                failures[f"{diagnostic.get('stage', 'unknown')}:{diagnostic.get('error_type', 'unknown')}"] += 1
+            elif len(Chem.GetMolFrags(mol)) > 1:
+                failures["disconnected"] += 1
+            elif not item.get("formula_match"):
+                failures["formula_mismatch"] += 1
+        result.append({
+            "input_index": int(row["input_index"]),
+            "formula": row["formula"],
+            "reference": reference,
+            "raw_morgan_top1": similarities[0] if reference else None,
+            "raw_morgan_top5": max(similarities[:5]) if reference else None,
+            "connected_formula_at5": int(any(connected_formula[:5])),
+            "raw_validity": sum(bool(item.get("raw_smiles")) for item in candidates) / len(candidates),
+            "model_top1": row["ranked_candidates"][0].get("smiles") if row["ranked_candidates"] else None,
+            "raw_candidates": [item.get("raw_smiles") for item in candidates[:5]],
+            "raw_candidate_graphs": [item.get("graph") for item in candidates[:5]],
+            "best_raw_smiles_for_display": candidates[max(range(min(5, len(candidates))),
+                key=lambda position: similarities[position])].get("raw_smiles"),
+        })
+    return result, failures
+
+
+def _mean(values: list[float]) -> float | None:
+    return sum(values) / len(values) if values else None
+
+
+def _paired_interval(differences: list[float], seed: int = 42) -> dict:
+    if not differences:
+        return {"mean": None, "ci95": None, "n": 0}
+    rng = random.Random(seed)
+    count = len(differences)
+    draws = sorted(sum(differences[rng.randrange(count)] for _ in range(count)) / count
+                   for _ in range(2000))
+    return {"mean": _mean(differences), "ci95": [draws[49], draws[1949]], "n": count}
+
+
+def _plot_summary(output: Path, report_rows: list[dict], paired: list[dict]) -> None:
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    labels = [f"{row['ablation']}\nseed {row['seed']}" for row in report_rows]
+    values = [row["raw_morgan_top5"] or 0 for row in report_rows]
+    fig, ax = plt.subplots(figsize=(max(8, len(labels) * 1.3), 5))
+    ax.bar(range(len(labels)), values, color="#377eb8")
+    ax.set_xticks(range(len(labels)), labels, rotation=35, ha="right")
+    ax.set_ylabel("Raw Morgan Tanimoto@5 (invalid = 0)")
+    ax.set_title("Fixed NIST20 subset: identical sampled molecules")
+    fig.tight_layout()
+    for suffix in ("png", "svg"):
+        fig.savefig(output / f"morgan_top5.{suffix}", dpi=180)
+    plt.close(fig)
+    for item in paired:
+        if not item.get("points"):
+            continue
+        fig, ax = plt.subplots(figsize=(5, 5))
+        points = item["points"]
+        ax.scatter([point[0] for point in points], [point[1] for point in points], s=12, alpha=0.45)
+        ax.plot([0, 1], [0, 1], color="black", linestyle="--", linewidth=1)
+        ax.set(xlim=(0, 1), ylim=(0, 1), xlabel="global_only Morgan@5",
+               ylabel=f"{item['ablation']} Morgan@5", title=f"Seed {item['seed']}; one point per spectrum")
+        fig.tight_layout()
+        stem = f"paired_seed{item['seed']}_{item['ablation']}"
+        for suffix in ("png", "svg"):
+            fig.savefig(output / f"{stem}.{suffix}", dpi=180)
+        plt.close(fig)
+
+
+def _case_gallery(output: Path, paired: list[dict], datasets: dict) -> None:
+    """Show predefined winners and failures; display selection uses references only after inference."""
+    from rdkit import Chem
+    from rdkit.Chem import Draw
+    for item in paired:
+        if item["ablation"] != "full":
+            continue
+        key = (item["seed"], "full")
+        base = datasets.get((item["seed"], "global_only"))
+        full = datasets.get(key)
+        if not base or not full:
+            continue
+        by_index_base = {row["input_index"]: row for row in base}
+        by_index_full = {row["input_index"]: row for row in full}
+        shared = sorted(set(by_index_base) & set(by_index_full))
+        scored = sorted(shared, key=lambda index: (
+            (by_index_full[index]["raw_morgan_top5"] or 0) -
+            (by_index_base[index]["raw_morgan_top5"] or 0), index))
+        indices = scored[:3] + scored[-3:]
+        mols, captions = [], []
+        for index in indices:
+            truth = by_index_base[index]
+            improved = by_index_full[index]
+            for label, smiles in (
+                ("Reference", truth["reference"]),
+                ("Global ranked Top1", truth["model_top1"]),
+                ("Full ranked Top1", improved["model_top1"]),
+                ("Global best raw (display)", truth["best_raw_smiles_for_display"]),
+                ("Full best raw (display)", improved["best_raw_smiles_for_display"]),
+            ):
+                mol = Chem.MolFromSmiles(smiles) if smiles else None
+                mols.append(mol if mol is not None else Chem.MolFromSmiles("*"))
+                captions.append(f"#{index} {label}\nG={truth['raw_morgan_top5'] or 0:.3f} F={improved['raw_morgan_top5'] or 0:.3f}")
+        if mols:
+            image = Draw.MolsToGridImage(mols, molsPerRow=5, subImgSize=(300, 260),
+                                         legends=captions, useSVG=True)
+            (output / f"molecules_seed{item['seed']}.svg").write_text(str(image), encoding="utf-8")
+
+
+def _invalid_graph_gallery(output: Path, progress: Path, seed: int) -> None:
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    import networkx as nx
+    examples = []
+    for row in _records(progress):
+        for candidate in row["sampled_candidates"]:
+            graph = candidate.get("graph")
+            if graph and not candidate.get("raw_smiles"):
+                examples.append((int(row["input_index"]), graph, candidate.get("decode_diagnostic") or {}))
+                break
+        if len(examples) == 6:
+            break
+    if not examples:
+        return
+    fig, axes = plt.subplots(2, 3, figsize=(13, 8))
+    for ax, (index, graph, diagnostic) in zip(axes.flat, examples):
+        network = nx.Graph()
+        network.add_nodes_from(range(len(graph["atoms"])))
+        for i, j, bond in graph["bonds"]:
+            network.add_edge(i, j, bond=bond)
+        positions = nx.spring_layout(network, seed=42)
+        labels = {i: f"{atom}{i}" for i, atom in enumerate(graph["atoms"])}
+        nx.draw_networkx_nodes(network, positions, ax=ax, node_size=430, node_color="#f0f0f0", edgecolors="#333333")
+        nx.draw_networkx_labels(network, positions, labels=labels, ax=ax, font_size=8)
+        colors = {1: "#555555", 2: "#377eb8", 3: "#e41a1c", 4: "#984ea3"}
+        for bond, color in colors.items():
+            edges = [(i, j) for i, j, data in network.edges(data=True) if data["bond"] == bond]
+            nx.draw_networkx_edges(network, positions, edgelist=edges, edge_color=color,
+                                   width=1.5 + 0.5 * bond, ax=ax)
+        ax.set_title(f"Spectrum {index}: {diagnostic.get('error_type') or 'decode failure'}", fontsize=10)
+        ax.axis("off")
+    for ax in list(axes.flat)[len(examples):]:
+        ax.axis("off")
+    fig.tight_layout()
+    for suffix in ("png", "svg"):
+        fig.savefig(output / f"invalid_raw_graphs_seed{seed}.{suffix}", dpi=180)
+    plt.close(fig)
+
+
+def report(run_dir: Path, split: str, seeds: list[int], ablations: list[str]) -> dict:
+    run_dir = Path(run_dir)
+    output = run_dir / "reports" / split
+    output.mkdir(parents=True, exist_ok=True)
+    datasets = {}
+    summaries = []
+    failures = {}
+    for seed in seeds:
+        for ablation in ablations:
+            stage = run_dir / f"seed{seed}" / ablation
+            sample_path = stage / f"{split}_samples.json"
+            progress_path = stage / f"{split}_samples.json.progress.jsonl"
+            if not sample_path.is_file() or not progress_path.is_file():
+                print(f"缺少已完成采样，暂不汇总: {sample_path}", flush=True)
+                continue
+            payload = json.loads(sample_path.read_text(encoding="utf-8"))
+            molecules, failure_counts = _per_molecule(_records(progress_path))
+            datasets[(seed, ablation)] = molecules
+            failures[f"seed{seed}/{ablation}"] = dict(failure_counts)
+            summaries.append({"seed": seed, "ablation": ablation, "spectra": len(molecules),
+                "raw_morgan_top5": _mean([row["raw_morgan_top5"] for row in molecules if row["raw_morgan_top5"] is not None]),
+                "connected_formula_at5": _mean([row["connected_formula_at5"] for row in molecules]),
+                "raw_validity": _mean([row["raw_validity"] for row in molecules]),
+                "Accuracy@5": payload["metrics"].get("Accuracy@5"),
+                "MCES@5": payload["metrics"].get("MCES@5"),
+                "Inference Time": payload["metrics"].get("Inference Time")})
+            with (output / f"seed{seed}_{ablation}_per_molecule.jsonl").open("w", encoding="utf-8") as stream:
+                for row in molecules:
+                    stream.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+    paired = []
+    for seed in seeds:
+        baseline = datasets.get((seed, "global_only"))
+        if not baseline:
+            continue
+        by_baseline = {row["input_index"]: row for row in baseline}
+        for ablation in ablations:
+            if ablation == "global_only" or (seed, ablation) not in datasets:
+                continue
+            comparison = {row["input_index"]: row for row in datasets[(seed, ablation)]}
+            if set(by_baseline) != set(comparison):
+                raise ValueError(f"配对谱图集合不一致: seed{seed}/{ablation}")
+            points = [(by_baseline[index]["raw_morgan_top5"], comparison[index]["raw_morgan_top5"])
+                      for index in sorted(by_baseline)
+                      if by_baseline[index]["raw_morgan_top5"] is not None
+                      and comparison[index]["raw_morgan_top5"] is not None]
+            differences = [right - left for left, right in points]
+            paired.append({"seed": seed, "ablation": ablation,
+                "raw_morgan_top5_delta": _paired_interval(differences, seed),
+                "points": points})
+    summary = {"split": split, "protocol": "paired_same_subset_raw_candidate_metrics",
+               "models": summaries, "paired_vs_global_only": [
+                   {key: value for key, value in item.items() if key != "points"} for item in paired],
+               "failure_counts": failures}
+    (output / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    if summaries:
+        _plot_summary(output, summaries, paired)
+        _case_gallery(output, paired, datasets)
+        for seed in seeds:
+            progress = run_dir / f"seed{seed}" / "full" / f"{split}_samples.json.progress.jsonl"
+            if progress.is_file():
+                _invalid_graph_gallery(output, progress, seed)
+    print(f"实验汇总与图像: {output}", flush=True)
+    return summary
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--run-dir", type=Path, required=True)
+    parser.add_argument("--split", choices=("validation", "test"), default="validation")
+    parser.add_argument("--seeds", nargs="+", type=int, default=[42])
+    parser.add_argument("--ablations", nargs="+", default=["global_only", "full"])
+    args = parser.parse_args()
+    report(args.run_dir, args.split, args.seeds, args.ablations)
+
+
+if __name__ == "__main__":
+    main()

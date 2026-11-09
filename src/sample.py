@@ -430,6 +430,10 @@ def main():
         "--diagnostic-graph-limit", type=int, default=100,
         help="最多在进度文件中保存多少张失败图的完整边列表",
     )
+    parser.add_argument(
+        "--save-graphs", action="store_true",
+        help="在逐谱图进度文件中保存每个最终候选的原子与键类别，供实验图册使用",
+    )
     parser.add_argument("--no-progress", action="store_true", help="关闭推理进度条")
     parser.add_argument(
         "--resume", action="store_true",
@@ -490,6 +494,8 @@ def main():
         "device": str(device),
         "experiment": experiment_signature(cfg),
     }
+    if args.save_graphs:
+        run_signature["save_graphs"] = True
     progress_records = _open_resumable_progress(
         output_path, progress_path, state_path, run_signature, args.resume
     )
@@ -509,7 +515,7 @@ def main():
 
     model.eval()
     results, sampled_smiles, formula_matches = [], [], []
-    ranked_groups, references, target_formulas = [], [], []
+    ranked_groups, raw_candidate_groups, references, target_formulas = [], [], [], []
     decode_failure_counts = Counter()
     initial_decode_failure_counts = Counter()
     initial_valid_count = initial_formula_match_count = 0
@@ -525,6 +531,10 @@ def main():
         references.append(reference)
         target_formulas.append(formula)
         ranked_groups.append([row.get("smiles") for row in ranked_rows])
+        raw_candidate_groups.append(sorted(
+            sampled_candidates, key=lambda row: float(row.get("ranking_score") or 0.0),
+            reverse=True,
+        ))
         inference_seconds_total += float(record.get("sample_inference_seconds", 0.0))
         detailed_failure_graphs = max(
             detailed_failure_graphs,
@@ -656,6 +666,14 @@ def main():
                                         f"{initial_diagnostic.get('error_type') or 'unknown'}")
                     if initial_mol is None else None,
                     "final_step_attempts_used": attempts_used,
+                    "graph": {
+                        "atoms": [atom_types[int(value)] for value in x[index, :n].argmax(-1).tolist()],
+                        "bonds": [
+                            [i, j, int(bond)]
+                            for i, row in enumerate(chosen_edge[:n, :n].argmax(-1).tolist())
+                            for j, bond in enumerate(row) if j > i and bond != 0
+                        ],
+                    } if args.save_graphs else None,
                 })
 
             off = ~torch.eye(x.shape[1], device=device, dtype=torch.bool)
@@ -709,6 +727,7 @@ def main():
                     "initial_formula_match": candidate["initial_formula_match"],
                     "initial_failure": candidate["initial_failure"],
                     "final_step_attempts_used": candidate["final_step_attempts_used"],
+                    "graph": candidate["graph"],
                 }
                 for candidate_index, candidate in enumerate(candidates)
             ]
@@ -736,6 +755,10 @@ def main():
             references.append(reference)
             target_formulas.append(formula)
             ranked_groups.append([row["smiles"] for row in rows])
+            raw_candidate_groups.append(sorted(
+                sampled_candidates, key=lambda row: float(row.get("ranking_score") or 0.0),
+                reverse=True,
+            ))
             for candidate in candidates:
                 sampled_smiles.append(candidate["raw_smiles"])
                 formula_matches.append(candidate["formula_match"])
@@ -800,10 +823,13 @@ def main():
         "samples_per_input": budget,
     }
 
-    from src.metrics.molecular_metrics import ranked_metrics
+    from src.metrics.molecular_metrics import ranked_metrics, raw_generation_metrics
     metrics.update(ranked_metrics(
         ranked_groups, references, target_formulas, inference_seconds,
         show_progress=not args.no_progress,
+    ))
+    metrics.update(raw_generation_metrics(
+        raw_candidate_groups, references, target_formulas,
     ))
     _atomic_write_json(output_path, {
         "experiment": experiment_signature(cfg),

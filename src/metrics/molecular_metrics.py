@@ -74,6 +74,51 @@ def compute_exact_match(
     return hits / len(smiles_list)
 
 
+def raw_generation_metrics(candidate_groups, references, formulas) -> dict[str, float | int | None]:
+    """Evaluate all sampled candidates before the formula filter.
+
+    Candidate dictionaries are ordered by the model's ranking score. Invalid
+    structures contribute zero similarity and cannot satisfy connectivity.
+    References are used here only after sampling has finished.
+    """
+    if not (len(candidate_groups) == len(references) == len(formulas)):
+        raise ValueError("原始候选组、参考结构和目标分子式数量必须一致")
+    from rdkit import DataStructs
+    from rdkit.Chem import rdFingerprintGenerator
+
+    morgan = rdFingerprintGenerator.GetMorganGenerator(radius=2, fpSize=2048)
+    top1, top5, connected, connected_formula = [], [], [], []
+    for group, reference, formula in zip(candidate_groups, references, formulas):
+        truth = Chem.MolFromSmiles(reference) if reference else None
+        truth_fingerprint = morgan.GetFingerprint(truth) if truth is not None else None
+        similarities, connectivity, formula_ok = [], [], []
+        for candidate in group:
+            smiles = candidate.get("raw_smiles")
+            mol = Chem.MolFromSmiles(smiles) if smiles else None
+            is_connected = mol is not None and len(Chem.GetMolFrags(mol)) == 1
+            connectivity.append(int(is_connected))
+            formula_ok.append(int(is_connected and formula_counts_match(
+                formula, molecule_formula(mol))))
+            similarities.append(DataStructs.TanimotoSimilarity(
+                truth_fingerprint, morgan.GetFingerprint(mol))
+                if truth_fingerprint is not None and mol is not None else 0.0)
+        if not group:
+            raise ValueError("每条谱图至少需要一个原始候选")
+        connected.append(sum(connectivity) / len(group))
+        connected_formula.append(int(any(formula_ok[:5])))
+        if truth is not None:
+            top1.append(similarities[0])
+            top5.append(max(similarities[:5]))
+    return {
+        "raw_morgan_top1": sum(top1) / len(top1) if top1 else None,
+        "raw_morgan_top5": sum(top5) / len(top5) if top5 else None,
+        "raw_connected_validity": sum(connected) / len(connected) if connected else 0.0,
+        "raw_connected_formula_at5": (
+            sum(connected_formula) / len(connected_formula) if connected_formula else 0.0),
+        "raw_reference_count": len(top5),
+    }
+
+
 class MolecularMetrics(AbstractMetric):
     """汇总合法性/唯一性/新颖性指标。"""
 

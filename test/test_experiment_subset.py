@@ -1,0 +1,94 @@
+"""Checks for deterministic molecule sampling and encoder-compatible output."""
+import json
+import gzip
+import sys
+import types
+
+from src import experiment_subset_nist20 as subset
+from src.experiment_subset_nist20 import select_molecules, select_spectra, write_grouped
+from src.experiment_nist20 import gpu_ids, check_training_settings
+
+
+def test_stratified_selection_is_exact_and_stable():
+    groups = [(f"key-{index}", "small|P|one" if index < 10 else "large|N|many")
+              for index in range(30)]
+    first = select_molecules(groups, 1 / 3, 42)
+    assert len(first) == 10
+    assert first == select_molecules(groups, 1 / 3, 42)
+    assert first != select_molecules(groups, 1 / 3, 43)
+    assert 2 <= sum(key in first for key, label in groups if label == "small|P|one") <= 4
+
+
+def test_spectrum_selection_prefers_different_conditions():
+    rows = [{"id": str(index), "collision_energy": energy, "peaks": [[100, 1]]}
+            for index, energy in enumerate(("10", "10", "20", "30"))]
+    chosen = select_spectra("molecule", rows, 3, 42)
+    assert len(chosen) == 3
+    assert {row["collision_energy"] for row in chosen} == {"10", "20", "30"}
+
+
+def test_grouped_json_keeps_encoder_index_layout(tmp_path):
+    path = tmp_path / "train.json"
+    molecule = {"inchikey": "ABC", "formula": "C2H4", "spectra": [{"id": "1", "peaks": [[10, 1]]}]}
+    assert write_grouped(path, [("ABC", molecule)]) == 1
+    assert json.loads(path.read_text(encoding="utf-8"))["ABC"] == molecule
+    from src.datasets.spectra_dataset import RawSpectrumSplit
+    with RawSpectrumSplit(path) as split:
+        assert len(split) == 1
+        assert split[0]["formula"] == "C2H4"
+
+
+def test_prepare_matches_raw_and_annotation_spectra(monkeypatch, tmp_path):
+    split_dir = tmp_path / "split"
+    annotation_dir = tmp_path / "annotations"
+    (split_dir / "references").mkdir(parents=True)
+    annotation_dir.mkdir()
+    for split in ("train", "validation", "test"):
+        groups = {
+            f"{split}-key-{index}": {
+                "inchikey": f"{split}-key-{index}", "formula": "C2H4",
+                "spectra": [{"id": str(index), "peaks": [[100.0, 1.0]],
+                             "collision_energy": "10", "spectrum_type": "MS2"}],
+            } for index in range(3)
+        }
+        (split_dir / f"{split}.json").write_text(json.dumps(groups), encoding="utf-8")
+        with gzip.open(split_dir / "references" / f"{split}_references.json.gz", "wt", encoding="utf-8") as stream:
+            json.dump({"structures": {key: {"smiles": "C=C", "formula": "C2H4"} for key in groups}}, stream)
+        if split != "test":
+            with gzip.open(annotation_dir / f"{split}_annotation.json.gz", "wt", encoding="utf-8") as stream:
+                json.dump({key: {**molecule, "spectra": [
+                    {**molecule["spectra"][0], "inchikey": key, "annotation": {"status": "ok"}}
+                ]} for key, molecule in groups.items()}, stream)
+
+    monkeypatch.setattr(subset, "SPLIT_DIR", split_dir)
+    monkeypatch.setattr(subset, "ANNOTATION_DIR", annotation_dir)
+    monkeypatch.setattr(subset, "iter_groups", lambda path: iter(json.loads(path.read_text(encoding="utf-8")).items()))
+    fake_dataset = types.ModuleType("src.datasets.fegdif_dataset")
+    def rows(path, retain_unannotated):
+        with gzip.open(path, "rt", encoding="utf-8") as stream:
+            groups = json.load(stream)
+        for key, molecule in groups.items():
+            for spectrum in molecule["spectra"]:
+                yield {"status": "ok", "original_record": spectrum}
+    fake_dataset._iter_expanded_annotation_rows = rows
+    monkeypatch.setitem(sys.modules, "src.datasets.fegdif_dataset", fake_dataset)
+
+    output = tmp_path / "experiment" / "data"
+    manifest = subset.prepare(output, 1 / 3, 42, 4)
+    assert all(manifest["counts"][split]["selected_molecules"] == 1
+               for split in ("train", "validation", "test"))
+    assert manifest["counts"]["train"]["annotation_spectra"] == 1
+    assert subset.prepare(output, 1 / 3, 42, 4) == manifest
+
+
+def test_selected_gpu_indices_and_resume_settings(tmp_path):
+    assert gpu_ids(["2", "3", "4", "5"]) == [2, 3, 4, 5]
+    assert gpu_ids(["2-5"]) == [2, 3, 4, 5]
+    assert gpu_ids(["1,3,6"]) == [1, 3, 6]
+    import pytest
+    with pytest.raises(ValueError, match="不重复"):
+        gpu_ids(["2", "2"])
+    check_training_settings(tmp_path, {"gpu_count": 4, "batch_size_per_gpu": 16})
+    check_training_settings(tmp_path, {"gpu_count": 4, "batch_size_per_gpu": 16})
+    with pytest.raises(ValueError, match="新的 --run-dir"):
+        check_training_settings(tmp_path, {"gpu_count": 5, "batch_size_per_gpu": 16})
