@@ -660,3 +660,11 @@ python -m src.edge_residual_nist20
 ```
 
 新权重保存在 `checkpoints/study_nist20_seed42_gpu2_3_4_5/full_edge_residual/`；配对 AP、Top-$M$ 召回与度数 MAE 保存在 `diagnostics/edge_residual_comparison.json`。只有当低噪声键排名得到改善时，再对两个 `full` 模型用相同验证谱图和采样预算比较化学有效率、连通性、分子式匹配与结构相似度。残差有可能同时放大错误的高噪声边，因此须检查 $t=250,500$ 的表现。
+
+首次残差对照在 128 个验证分子上得到：原始 `full` 与残差 `full` 的 AP 在 $t=1$ 分别为 0.193/1.000，$t=50$ 为 0.193/0.985，$t=250$ 为 0.185/0.592，$t=500$ 为 0.159/0.180。低噪声步的输入 $E_t$ 本就接近真实图，因此此结果只能证明有真值加噪条件下的键排名显著改善；需要完整反向链从随机先验出发，检查生成分子是否真正改善。服务器运行：
+
+```bash
+python -m src.compare_edge_residual_generation --gpu 2
+```
+
+该命令复用原始 `full/validation_inference.json`，只对残差 `full` 使用相同 128 条验证谱图、每条 5 个候选、每候选 8 次末步尝试和相同随机种子采样。输出写在 `full_edge_residual/validation_inference.json`；`diagnostics/edge_residual_inference/comparison.json` 同时报告严格指标的配对差值，以及不按分子式筛选的原始有效率、连通率和结构相似度。推理完成后再判断残差是否改善任务效果；不能用 teacher-forced AP 代替自由生成指标。
