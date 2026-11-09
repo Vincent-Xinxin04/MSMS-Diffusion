@@ -19,6 +19,47 @@ VARIANTS = {
 }
 
 
+def _required_study_files(study: Path) -> tuple[Path, ...]:
+    full = study / "full"
+    return (
+        full / "latest.pt",
+        full / "run_config.yaml",
+        study / "data/validation_inputs.jsonl.gz",
+        study / "data/validation_references.json.gz",
+        full / "validation_inference.json",
+        full / "validation_inference.json.progress.jsonl",
+    )
+
+
+def _resolve_study_dir(requested: Path | None) -> Path:
+    if requested is not None:
+        study = requested.expanduser().resolve()
+        missing = [str(path) for path in _required_study_files(study) if not path.is_file()]
+        if missing:
+            raise FileNotFoundError("指定的 study 缺少必要结果文件:\n" + "\n".join(missing))
+        return study
+
+    checkpoints = ROOT / "checkpoints"
+    candidates = {DEFAULT_STUDY.resolve()}
+    candidates.update(path.resolve() for path in checkpoints.glob("study_nist20_seed42*"))
+    valid = [study for study in candidates
+             if all(path.is_file() for path in _required_study_files(study))]
+    preferred = DEFAULT_STUDY.resolve()
+    if preferred in valid:
+        return preferred
+    if len(valid) == 1:
+        return valid[0]
+    if len(valid) > 1:
+        raise ValueError("找到多个完整 study 目录，请用 --study-dir 指定一个:\n"
+                         + "\n".join(str(path) for path in sorted(valid)))
+    details = []
+    for study in sorted(candidates):
+        missing = [str(path) for path in _required_study_files(study) if not path.is_file()]
+        details.append(f"{study}:\n  " + "\n  ".join(missing))
+    raise FileNotFoundError("没有找到包含完整采样基线的 study 目录。检查项如下:\n"
+                            + "\n".join(details))
+
+
 def _read_progress(path: Path) -> list[dict]:
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
 
@@ -30,7 +71,8 @@ def _run(command: list[str], env: dict[str, str]) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--study-dir", type=Path, default=DEFAULT_STUDY)
+    parser.add_argument("--study-dir", type=Path, default=None,
+                        help="study 目录；默认自动查找已有的 study_nist20_seed42* 结果")
     parser.add_argument("--gpu", type=int, default=2)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--max-samples", type=int, default=128)
@@ -39,7 +81,8 @@ def main() -> None:
     args = parser.parse_args()
     if args.gpu < 0 or min(args.max_samples, args.samples_per_input, args.final_step_attempts) < 1:
         parser.error("GPU 编号必须非负，其余采样预算必须为正数")
-    study = args.study_dir.resolve()
+    study = _resolve_study_dir(args.study_dir)
+    print(f"使用 study 目录：{study}", flush=True)
     arm = study / "full"
     checkpoint = arm / "latest.pt"
     config = arm / "run_config.yaml"
@@ -47,10 +90,6 @@ def main() -> None:
     references = study / "data/validation_references.json.gz"
     baseline = arm / "validation_inference.json"
     baseline_progress = Path(str(baseline) + ".progress.jsonl")
-    required = (checkpoint, config, inputs, references, baseline, baseline_progress)
-    missing = [str(path) for path in required if not path.is_file()]
-    if missing:
-        raise FileNotFoundError("缺少 study 结果文件:\n" + "\n".join(missing))
     plan = {"checkpoint": _file_state(checkpoint), "config": _file_state(config),
             "inputs": _file_state(inputs), "references": _file_state(references),
             "baseline": _file_state(baseline), "seed": args.seed, "gpu": args.gpu,
