@@ -74,12 +74,12 @@ def bond_metrics(probabilities: np.ndarray, true_classes: np.ndarray) -> dict[st
     }
 
 
-def _load_model(arm: Path, device: torch.device):
+def _load_model(arm: Path, checkpoint: Path, device: torch.device):
     cfg_path = arm / "run_config.yaml"
     cfg = load_config(str(cfg_path.parent), cfg_path.name)
     model = FEGDiffModel(cfg, torch.full((int(cfg.dataset.num_bond_types),),
                                         1.0 / int(cfg.dataset.num_bond_types)), device).to(device)
-    load_checkpoint(model, str(arm / "latest.pt"))
+    load_checkpoint(model, str(checkpoint))
     model.eval()
     return cfg, model
 
@@ -110,6 +110,9 @@ def _summary(rows: list[dict], times: list[int], seed: int) -> dict:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--study-dir", type=Path, default=DEFAULT_STUDY)
+    parser.add_argument("--annotation", type=Path, help="固定 JSONL 注释；默认 study 验证子集")
+    parser.add_argument("--global-checkpoint", type=Path, help="global_only 检查点；默认 latest.pt")
+    parser.add_argument("--full-checkpoint", type=Path, help="full 检查点；默认 latest.pt")
     parser.add_argument("--gpu", type=int, default=2)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--timesteps", nargs="+", type=int, default=[50, 250, 500])
@@ -120,8 +123,11 @@ def main() -> None:
     if args.draws < 1 or args.max_molecules < 1 or args.gpu < 0:
         parser.error("--draws、--max-molecules 必须为正数，--gpu 不得为负数")
     study = args.study_dir.resolve()
-    annotation = study / "data/validation_annotation.jsonl.gz"
-    checkpoints = {arm: study / arm / "latest.pt" for arm in ARMS}
+    annotation = (args.annotation or study / "data/validation_annotation.jsonl.gz").resolve()
+    checkpoints = {
+        "global_only": (args.global_checkpoint or study / "global_only/latest.pt").resolve(),
+        "full": (args.full_checkpoint or study / "full/latest.pt").resolve(),
+    }
     configs = {arm: study / arm / "run_config.yaml" for arm in ARMS}
     signature = {"annotation": _file_state(annotation),
                  "checkpoints": {arm: _file_state(path) for arm, path in checkpoints.items()},
@@ -147,7 +153,7 @@ def main() -> None:
     device = torch.device(f"cuda:{args.gpu}")
     cfgs, models = {}, {}
     for arm in ARMS:
-        cfgs[arm], models[arm] = _load_model(study / arm, device)
+        cfgs[arm], models[arm] = _load_model(study / arm, checkpoints[arm], device)
         if str(cfgs[arm].model.ablation) != arm:
             raise ValueError(f"{arm} 检查点配置的消融模式不一致")
     cfg = cfgs["global_only"]
