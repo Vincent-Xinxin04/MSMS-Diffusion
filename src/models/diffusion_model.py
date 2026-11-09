@@ -95,6 +95,7 @@ class FEGDiffModel(nn.Module):
             dropout=float(self.cfg.dropout),
             use_global_cond=True,
             backbone=str(self.cfg.get("backbone", "hybrid")),
+            edge_input_residual=bool(self.cfg.get("edge_input_residual", False)),
         )
         for parameter in self.backbone.mlp_out_X.parameters():
             parameter.requires_grad_(False)

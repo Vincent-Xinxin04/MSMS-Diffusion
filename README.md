@@ -644,3 +644,19 @@ python -m src.diagnose_edge_collapse --gpu 2
 ```
 
 该命令只读取已有 `study_nist20_seed42_gpu2_3_4_5` 检查点，不训练、不更改权重。第一部分对 64 个固定验证分子采用相同真实加噪图，比较 `t=1,5,10,50` 的加噪输入、`global_only`、`full` 基础头和碎片修正后的 AP。第二部分对 8 条固定验证谱图各采样一条完整反向链，记录 `t=500,250,50,10,5,1` 在去噪前后的键数、连通分量、孤立原子数，以及基础头与修正头的期望键数和 argmax 键数。两组从相同随机先验开始，但后续轨迹由各自模型决定。输出在 `diagnostics/edge_collapse.json` 与同目录的 `edge_collapse_teacher_forced.json`；重复运行若输入未变则复用结果。参考结构只用于第一部分评估，不进入反向采样。此实验定位故障阶段，不作为最终生成性能指标。
+
+### B.11 输入边敏感性与残差消融
+
+上一轮固定验证集扫描中，`full` 基础头在 $t=1$ 到 $t=500$ 的 AP 一直约为 0.13–0.14；碎片修正把 AP 提到约 0.19，但调节 `lambda0` 的改善很小。先在相同谱图、分子式、时间步及真实加噪图上，将输入边类型打乱（保留类别总数），或替换为全无键图，比较基础头的 AP。真实键仅用于计算 AP；替换图不参与训练和采样。
+
+```bash
+python -m src.evaluate_bond_ranking --gpu 2 --seed 42 --timesteps 1 5 10 50 250 500 --draws 2 --max-molecules 128 --edge-input-control --output checkpoints/study_nist20_seed42_gpu2_3_4_5/diagnostics/edge_input_control_v1.json
+```
+
+若原始、打乱和全无键输入下的基础头 AP 接近，说明现有权重的键排序对 $E_t$ 不敏感。随后使用独立目录和原 study 的固定训练/验证子集，训练启用 `model.edge_input_residual=true` 的 `full` 模型。该开关把输入加噪键 one-hot 加到基础头 logits，属于可学习去噪网络的直接输入路径；旧检查点和默认模型仍使用 `false`。消融必须重新训练，不能只对旧权重切换开关。脚本复用 study 的数据、编码器初始化、种子、GPU、batch 和训练轮数，并在相同验证分子和加噪随机数下比较新旧 `full` 模型：
+
+```bash
+python -m src.edge_residual_nist20
+```
+
+新权重保存在 `checkpoints/study_nist20_seed42_gpu2_3_4_5/full_edge_residual/`；配对 AP、Top-$M$ 召回与度数 MAE 保存在 `diagnostics/edge_residual_comparison.json`。只有当低噪声键排名得到改善时，再对两个 `full` 模型用相同验证谱图和采样预算比较化学有效率、连通性、分子式匹配与结构相似度。残差有可能同时放大错误的高噪声边，因此须检查 $t=250,500$ 的表现。

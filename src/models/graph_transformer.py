@@ -25,6 +25,7 @@ class GraphTransformer(nn.Module):
         dropout: float = 0.0,
         use_global_cond: bool = True,
         backbone: str = "transformer",
+        edge_input_residual: bool = False,
     ):
         """
         :param input_dims: {"X": dx, "E": de}
@@ -37,6 +38,7 @@ class GraphTransformer(nn.Module):
         self.hidden_dim = hidden_dim
         self.backbone = backbone
         self.use_global_cond = use_global_cond
+        self.edge_input_residual = edge_input_residual
 
         self.mlp_in_X = MLP([input_dims["X"], hidden_dim, hidden_dim])
         self.mlp_in_E = MLP([input_dims["E"], hidden_dim, hidden_dim])
@@ -95,6 +97,10 @@ class GraphTransformer(nn.Module):
             h, e = layer(h, e, node_mask, cond, E[..., 1:].sum(-1))
 
         edge_out = self.mlp_out_E(e)
+        if self.edge_input_residual:
+            if E.shape[-1] != edge_out.shape[-1]:
+                raise ValueError("输入边类别与输出边类别维度必须一致")
+            edge_out = edge_out + E
 
         return h, e, edge_out
 

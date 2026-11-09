@@ -29,6 +29,7 @@ fragment_valence_weight: 0.1
 
 # 峰间关系与局部碎片图压缩
 backbone: hybrid  # transformer | mpnn | hybrid
+edge_input_residual: false  # 消融开关：在键 logits 上加回输入的加噪键 one-hot；新模型需重新训练
 fragment_slots: 4
 fragment_local_nodes: 32
 fragment_local_edges: 64

@@ -74,6 +74,36 @@ def bond_metrics(probabilities: np.ndarray, true_classes: np.ndarray) -> dict[st
     }
 
 
+def shuffled_edge_input(noisy: torch.Tensor, n: int) -> torch.Tensor:
+    """Permute valid undirected edge labels while preserving their class counts."""
+    result = noisy.clone()
+    upper = torch.triu_indices(n, n, offset=1, device=noisy.device)
+    values = noisy[0, upper[0], upper[1]].clone()
+    values = values[torch.randperm(values.shape[0], device=noisy.device)]
+    result[0, upper[0], upper[1]] = values
+    result[0, upper[1], upper[0]] = values
+    return result
+
+
+def _input_control_summary(rows: list[dict], times: list[int]) -> dict:
+    report = {}
+    for step in times:
+        step_report = {}
+        for arm in ARMS:
+            control_report = {}
+            for name in ("original", "shuffled", "no_bond"):
+                draws = [draw for row in rows
+                         for draw in row["timesteps"][str(step)]["edge_input_control"][arm][name]]
+                control_report[name] = {
+                    metric: float(np.mean([draw[metric] for draw in draws]))
+                    for metric in ("average_precision", "top_m_recall", "degree_mae",
+                                   "mean_abs_bond_probability_shift", "changed_input_pair_fraction")
+                }
+            step_report[arm] = control_report
+        report[str(step)] = step_report
+    return report
+
+
 def _load_model(arm: Path, checkpoint: Path, device: torch.device):
     cfg_path = arm / "run_config.yaml"
     cfg = load_config(str(cfg_path.parent), cfg_path.name)
@@ -156,6 +186,8 @@ def main() -> None:
     parser.add_argument("--annotation", type=Path, help="固定 JSONL 注释；默认 study 验证子集")
     parser.add_argument("--global-checkpoint", type=Path, help="global_only 检查点；默认 latest.pt")
     parser.add_argument("--full-checkpoint", type=Path, help="full 检查点；默认 latest.pt")
+    parser.add_argument("--full-config-dir", type=Path,
+                        help="full 检查点对应的 run_config.yaml 所在目录；默认 study/full")
     parser.add_argument("--gpu", type=int, default=2)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--timesteps", nargs="+", type=int, default=[50, 250, 500])
@@ -166,6 +198,8 @@ def main() -> None:
                         help="额外记录加噪输入和 full 修正前的键排名")
     parser.add_argument("--decompose-guidance", action="store_true",
                         help="进一步单独评估 full 的学习修正与价态投影")
+    parser.add_argument("--edge-input-control", action="store_true",
+                        help="固定时间步和条件，将加噪边打乱或置为全无键，检查基础头是否响应输入边")
     parser.add_argument("--lambda0-values", nargs="+", type=float,
                         help="可选：同一加噪图上扫描 full 修正强度，例如 0 0.1 0.25 0.5 1")
     parser.add_argument("--valence-weight-values", nargs="+", type=float,
@@ -188,7 +222,9 @@ def main() -> None:
         "global_only": (args.global_checkpoint or study / "global_only/latest.pt").resolve(),
         "full": (args.full_checkpoint or study / "full/latest.pt").resolve(),
     }
-    configs = {arm: study / arm / "run_config.yaml" for arm in ARMS}
+    arm_dirs = {"global_only": study / "global_only",
+                "full": (args.full_config_dir or study / "full").resolve()}
+    configs = {arm: arm_dirs[arm] / "run_config.yaml" for arm in ARMS}
     signature = {"annotation": _file_state(annotation),
                  "checkpoints": {arm: _file_state(path) for arm, path in checkpoints.items()},
                  "configs": {arm: _file_state(path) for arm, path in configs.items()},
@@ -198,6 +234,8 @@ def main() -> None:
         signature["include_components"] = True
     if args.decompose_guidance:
         signature["decompose_guidance"] = True
+    if args.edge_input_control:
+        signature["edge_input_control"] = True
     if args.lambda0_values is not None:
         signature["guidance_sweep"] = {
             "lambda0_values": args.lambda0_values,
@@ -222,7 +260,7 @@ def main() -> None:
     device = torch.device(f"cuda:{args.gpu}")
     cfgs, models = {}, {}
     for arm in ARMS:
-        cfgs[arm], models[arm] = _load_model(study / arm, checkpoints[arm], device)
+        cfgs[arm], models[arm] = _load_model(arm_dirs[arm], checkpoints[arm], device)
         if str(cfgs[arm].model.ablation) != arm:
             raise ValueError(f"{arm} 检查点配置的消融模式不一致")
     cfg = cfgs["global_only"]
@@ -277,6 +315,11 @@ def main() -> None:
                     step_result.update(noisy_input=[], full_base=[])
                 if args.decompose_guidance:
                     step_result.update(full_delta_only=[], full_valence_only=[])
+                if args.edge_input_control:
+                    step_result["edge_input_control"] = {
+                        arm: {name: [] for name in ("original", "shuffled", "no_bond")}
+                        for arm in ARMS
+                    }
                 if args.lambda0_values is not None:
                     step_result["guidance_sweep"] = {
                         f"lambda0={lambda0:.12g};valence_weight={valence_weight:.12g}": []
@@ -286,11 +329,35 @@ def main() -> None:
                 for draw in range(args.draws):
                     torch.manual_seed(args.seed + len(seen) * 100003 + step * 101 + draw)
                     noisy = apply_noise(A, alpha, transition, node_mask)
+                    if args.edge_input_control:
+                        shuffled = shuffled_edge_input(noisy, n)
+                        no_bond = torch.zeros_like(noisy)
+                        no_bond[..., 0] = 1
                     if args.include_components:
                         step_result["noisy_input"].append(bond_metrics(
                             noisy[0, :n, :n].float().cpu().numpy(), truth))
                     for arm, model in models.items():
                         output_heads = model.denoise(X, noisy, node_mask, t, encoded[arm])
+                        if args.edge_input_control:
+                            controls = step_result["edge_input_control"][arm]
+                            original_base = output_heads["base_logits"].float().softmax(-1)
+                            upper = torch.triu_indices(n, n, offset=1, device=device)
+                            original_bond_probs = 1 - original_base[0, upper[0], upper[1], 0]
+                            original_edge_classes = noisy[0, upper[0], upper[1]].argmax(-1)
+                            for name, edge_input in (("original", noisy),
+                                                     ("shuffled", shuffled),
+                                                     ("no_bond", no_bond)):
+                                heads = (output_heads if name == "original" else
+                                         model.denoise(X, edge_input, node_mask, t, encoded[arm]))
+                                base_probs = heads["base_logits"].float().softmax(-1)
+                                metrics = bond_metrics(base_probs[0, :n, :n].cpu().numpy(), truth)
+                                bond_probs = 1 - base_probs[0, upper[0], upper[1], 0]
+                                metrics["mean_abs_bond_probability_shift"] = float(
+                                    (bond_probs - original_bond_probs).abs().mean().item())
+                                metrics["changed_input_pair_fraction"] = float((
+                                    edge_input[0, upper[0], upper[1]].argmax(-1)
+                                    != original_edge_classes).float().mean().item())
+                                controls[name].append(metrics)
                         probabilities = output_heads["guided_probs"]
                         step_result[arm].append(bond_metrics(
                             probabilities[0, :n, :n].float().cpu().numpy(), truth))
@@ -366,6 +433,8 @@ def main() -> None:
             rows, args.timesteps, args.lambda0_values,
             args.valence_weight_values, args.seed,
         )
+    if args.edge_input_control:
+        report["edge_input_control"] = _input_control_summary(rows, args.timesteps)
     output.write_text(json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
     print(f"真实键排名诊断完成：{output}", flush=True)
     for step, metrics in report["summary"]["by_timestep"].items():
@@ -392,6 +461,14 @@ def main() -> None:
                     f"degree MAE={degree['corrected']:.4f}",
                     flush=True,
                 )
+        if args.edge_input_control:
+            for arm, controls in report["edge_input_control"][step].items():
+                print(f"  {arm} 基础头输入边对照 AP: 原始={controls['original']['average_precision']:.4f}, "
+                      f"打乱={controls['shuffled']['average_precision']:.4f}, "
+                      f"全无键={controls['no_bond']['average_precision']:.4f}; "
+                      f"打乱后键概率平均变化={controls['shuffled']['mean_abs_bond_probability_shift']:.4f}, "
+                      f"输入对改变比例={controls['shuffled']['changed_input_pair_fraction']:.3f}",
+                      flush=True)
 
 
 if __name__ == "__main__":
