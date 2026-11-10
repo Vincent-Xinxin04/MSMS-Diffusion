@@ -7,7 +7,7 @@ from src.utils import load_config
 from src.datasets.fegdif_dataset import collate_fegdif_batch
 from src.analysis.rdkit_functions import smiles_to_mol, mol_to_graph
 from src.models.diffusion_model import FEGDiffModel
-from src.train import compute_losses, apply_permutation, random_permutation_matrix
+from src.train import compute_losses, apply_permutation, random_atom_permutation
 from src.metrics.molecular_metrics import ranked_metrics
 
 class StructuredDiffusionTests(unittest.TestCase):
@@ -48,7 +48,8 @@ class StructuredDiffusionTests(unittest.TestCase):
         self.model.eval(); b=collate_fegdif_batch([self.sample]); o=self.forward(b)
         self.assertLessEqual(float(o['fragment_graph']['membership'].max()), 1.0)
         self.assertLessEqual(float(o['fragment_graph']['boundary'].max()), 1.0)
-        perm=apply_permutation(b,random_permutation_matrix(b['node_mask'])); other=self.forward(perm)
+        permutation,new_to_old=random_atom_permutation(b['node_mask'])
+        perm=apply_permutation(b,permutation,new_to_old); other=self.forward(perm)
         self.assertTrue(torch.allclose(o['fragment_relation_loss'],other['fragment_relation_loss'],atol=1e-5))
         bare=self.forward(b,False)
         self.assertTrue(torch.equal(o['guided_probs'],bare['guided_probs']))
