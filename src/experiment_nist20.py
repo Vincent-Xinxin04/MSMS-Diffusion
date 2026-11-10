@@ -108,6 +108,10 @@ def main() -> None:
     parser.add_argument("--encoder-batch-size", type=int, default=16, help="每张 GPU 的分子组数")
     parser.add_argument("--epochs", type=int, default=8)
     parser.add_argument("--batch-size", type=int, default=16, help="每张 GPU 的训练谱图数")
+    parser.add_argument(
+        "--phase2-precision", choices=("bf16", "fp32"), default="bf16",
+        help="第二阶段训练精度；正式对照可在新实验目录统一选择 fp32",
+    )
     parser.add_argument("--loader-workers", type=int, default=2, help="每张 GPU 的 DataLoader 进程数")
     parser.add_argument("--prior-workers", type=int, default=8)
     parser.add_argument("--samples-per-input", type=int, default=5)
@@ -145,13 +149,16 @@ def main() -> None:
           f"采样/诊断 GPU: {gpus[0]}", flush=True)
 
     if args.phase in ("train", "all"):
-        check_training_settings(run_dir, {
+        training_settings = {
             "subset_signature": json.loads((data / "manifest.json").read_text(encoding="utf-8"))["signature"],
             "gpu_count": len(gpus), "epochs": args.epochs, "batch_size_per_gpu": args.batch_size,
             "encoder_epochs": args.encoder_epochs, "encoder_batch_size_per_gpu": args.encoder_batch_size,
             "encoder_checkpoint": str(args.encoder_checkpoint.expanduser().resolve()) if args.encoder_checkpoint else None,
             "max_train_batches": args.max_train_batches, "max_val_batches": args.max_val_batches,
-        })
+        }
+        if args.phase2_precision != "bf16":
+            training_settings["phase2_precision"] = args.phase2_precision
+        check_training_settings(run_dir, training_settings)
         shared = run_dir / "encoder"
         if args.encoder_checkpoint is None:
             checkpoint = shared / "best.pt"
@@ -195,6 +202,8 @@ def main() -> None:
                 if (stage / "latest.pt").is_file():
                     command += ["--resume", str(stage / "latest.pt")]
                 command += ["--set", "model.timesteps=500", "general.device=cuda"]
+                if args.phase2_precision == "fp32":
+                    command.append("train.amp=false")
                 run(command, environment)
 
     if args.phase in ("evaluate", "all", "test"):

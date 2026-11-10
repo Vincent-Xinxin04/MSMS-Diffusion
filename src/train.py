@@ -245,6 +245,7 @@ def run_epoch(
     initial_batch: int = 0,
     step_callback=None,
     max_batches: int | None = None,
+    precision_state: dict | None = None,
 ):
     """Run one epoch with concise output and globally reduced loss summaries."""
     if max_batches is not None:
@@ -257,13 +258,16 @@ def run_epoch(
     sample_count = 0
     batch_count = 0
     fp32_retries = 0
+    fp32_batches = 0
+    if precision_state is None:
+        precision_state = {"force_fp32": False, "bf16_failure_count": 0}
     amp_enabled = bool(cfg.train.get("amp", True)) and device.type == "cuda"
     amp_dtype_name = str(cfg.train.get("amp_dtype", "bfloat16")).lower()
     amp_dtype = torch.float16 if amp_dtype_name == "float16" else torch.bfloat16
     max_grad_norm = float(cfg.train.get("grad_clip", 1.0))
 
     def process_batch(batch):
-        nonlocal sample_count, batch_count, fp32_retries
+        nonlocal sample_count, batch_count, fp32_retries, fp32_batches
         batch = {
             key: value.to(device, non_blocking=True) if torch.is_tensor(value) else value
             for key, value in batch.items()
@@ -299,8 +303,11 @@ def run_epoch(
                     )
                 return compute_losses(out, batch, cfg, training=training)
 
-        loss, losses = forward_loss(amp_enabled)
+        use_amp = amp_enabled and not precision_state["force_fp32"]
+        loss, losses = forward_loss(use_amp)
         if training:
+            if not use_amp and amp_enabled:
+                fp32_batches += 1
             with torch.set_grad_enabled(True):
                 if os.environ.get("DIAG_AUTOGRAD_TOTAL") == "1":
                     # Diagnose a single combined backward without ever updating
@@ -320,7 +327,7 @@ def run_epoch(
                     raise RuntimeError(
                         "DIAG_AUTOGRAD_TOTAL completed; optimizer update intentionally skipped"
                     )
-                for attempt in range(2 if amp_enabled else 1):
+                for attempt in range(2 if use_amp else 1):
                     if attempt:
                         optimizer.zero_grad(set_to_none=True)
                         loss, losses = forward_loss(False)
@@ -341,19 +348,36 @@ def run_epoch(
                         torch.linalg.vector_norm(flat_grad.double(), ord=2)
                         if gradients_finite else None
                     )
-                    if gradients_finite and bool(torch.isfinite(grad_norm).item()):
+                    loss_finite = bool(torch.isfinite(loss.detach()).item())
+                    if (loss_finite and gradients_finite
+                            and bool(torch.isfinite(grad_norm).item())):
                         clip_scale = (max_grad_norm / (grad_norm + 1e-6)).clamp(max=1.0)
                         for _, grad in named_grads:
                             grad.mul_(clip_scale.to(dtype=grad.dtype))
                         optimizer.step()
                         break
-                    if attempt == 0 and amp_enabled:
+                    if attempt == 0 and use_amp:
                         fp32_retries += 1
+                        precision_state["bf16_failure_count"] += 1
                         if rank == 0:
+                            bad_names = [
+                                name for name, grad in named_grads
+                                if not torch.isfinite(grad).all().item()
+                            ]
                             tqdm.write(
                                 f"batch={initial_batch + batch_count + 1}: BF16 梯度异常，"
+                                f"L_diff={losses['L_diff'].item():.4g}, "
+                                f"L_relation={losses['L_relation'].item():.4g}, "
+                                f"异常参数={bad_names[:5]}；"
                                 "保持同一加噪样本并以 FP32 重算本批；尚未更新参数"
                             )
+                        if precision_state["bf16_failure_count"] >= 2:
+                            precision_state["force_fp32"] = True
+                            if rank == 0:
+                                tqdm.write(
+                                    "本次训练已出现两次 BF16 梯度异常；后续批次改用 FP32，"
+                                    "切换状态随检查点保存"
+                                )
                         continue
                     bad_names = [
                         name for name, grad in named_grads
@@ -363,9 +387,10 @@ def run_epoch(
                         key: value.item() for key, value in losses.items()
                         if key in ("L_diff", "L_relation", "L_total")
                     }
+                    precision = "FP32 重算后" if use_amp else "FP32 训练时"
                     raise FloatingPointError(
                         f"batch={initial_batch + batch_count + 1}, rank={rank}: "
-                        f"FP32 重算后仍有非有限梯度；参数={bad_names[:30]}, "
+                        f"{precision}仍有非有限损失或梯度；参数={bad_names[:30]}, "
                         f"losses={loss_details}"
                     )
 
@@ -411,6 +436,15 @@ def run_epoch(
 
     if training and uneven_inputs and distributed:
         _sync_joined_optimizer_state(optimizer, device, batch_count)
+    if distributed and training:
+        # A rank can finish its last shard early while another still trains
+        # inside DDP.join(). Align the precision choice before the next epoch.
+        failure_count = torch.tensor(
+            precision_state["bf16_failure_count"], dtype=torch.long, device=device
+        )
+        dist.all_reduce(failure_count, op=dist.ReduceOp.MAX)
+        precision_state["bf16_failure_count"] = int(failure_count.item())
+        precision_state["force_fp32"] = precision_state["bf16_failure_count"] >= 2
 
     keys = ["L_diff", "L_diff_bond", "L_diff_none",
             "bond_presence_precision", "bond_presence_recall", "bond_type_accuracy",
@@ -438,6 +472,7 @@ def run_epoch(
     result["samples_per_second"] = total_samples / max(time.perf_counter() - started, 1e-6)
     result["peak_memory_gb"] = torch.cuda.max_memory_allocated(device) / 2**30 if device.type == "cuda" else 0
     result["fp32_retries"] = fp32_retries
+    result["fp32_batches"] = fp32_batches
     return result
 
 
@@ -749,6 +784,10 @@ def main():
                     flush=True,
                 )
             resume_batch_in_epoch = 0
+    precision_state = {
+        "force_fp32": bool(resume_state.get("precision_state", {}).get("force_fp32", False)),
+        "bf16_failure_count": int(resume_state.get("precision_state", {}).get("bf16_failure_count", 0)),
+    }
     train_model = (
         DistributedDataParallel(
             model,
@@ -782,8 +821,11 @@ def main():
             log_path,
             f"启动端到端训练: ablation={cfg.model.ablation}, device={device}, world_size={world_size}, "
             f"batch_size_per_gpu={batch_size}, loader_workers_per_gpu={loader_workers}, "
+            f"precision={'BF16' if cfg.train.get('amp', True) else 'FP32'}, "
             f"train_source={train_annotation}",
         )
+        if precision_state["force_fp32"]:
+            _log_line(log_path, "检查点已记录 BF16 数值异常，续训使用 FP32")
         _log_line(log_path, f"键类别先验: {e_marginals.tolist()}")
         _log_line(
             log_path,
@@ -837,6 +879,7 @@ def main():
                 "epoch": epoch,
                 "batch_in_epoch": batch_cursor,
                 "global_step": step,
+                "precision_state": dict(precision_state),
                 "ablation_mode": str(cfg.model.ablation),
                 "best_val": best_val,
                 "best_epoch": best_epoch,
@@ -861,6 +904,7 @@ def main():
             initial_batch=resume_batch_in_epoch if epoch == start_epoch else 0,
             step_callback=save_step_checkpoint,
             max_batches=args.max_train_batches,
+            precision_state=precision_state,
         )
         global_step += int(train_losses["n_batches"])
         resume_batch_in_epoch = 0
@@ -870,6 +914,7 @@ def main():
             description=f"Validation {epoch + 1}/{num_epochs}",
             progress_total=val_progress_total,
             max_batches=args.max_val_batches,
+            precision_state=precision_state,
         )
         if is_main:
             log = {f"train/{key}": value for key, value in train_losses.items()}
@@ -887,6 +932,7 @@ def main():
                     "epoch": epoch + 1,
                     "batch_in_epoch": 0,
                     "global_step": global_step,
+                    "precision_state": dict(precision_state),
                     "ablation_mode": str(cfg.model.ablation),
                     "best_val": best_val,
                     "best_epoch": best_epoch,
@@ -899,6 +945,7 @@ def main():
                 "epoch": epoch + 1,
                 "batch_in_epoch": 0,
                 "global_step": global_step,
+                "precision_state": dict(precision_state),
                 "ablation_mode": str(cfg.model.ablation),
                 "best_val": best_val,
                 "best_epoch": best_epoch,
