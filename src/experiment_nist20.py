@@ -78,6 +78,7 @@ def encoder_config(data: Path, output: Path, seed: int, epochs: int,
 
 
 def check_training_settings(run_dir: Path, settings: dict) -> None:
+    run_dir.mkdir(parents=True, exist_ok=True)
     path = run_dir / "training_settings.json"
     if path.is_file():
         previous = json.loads(path.read_text(encoding="utf-8"))

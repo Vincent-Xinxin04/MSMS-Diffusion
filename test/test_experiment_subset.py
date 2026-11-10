@@ -111,7 +111,9 @@ def test_selected_gpu_indices_and_resume_settings(tmp_path):
     import pytest
     with pytest.raises(ValueError, match="不重复"):
         gpu_ids(["2", "2"])
-    check_training_settings(tmp_path, {"gpu_count": 4, "batch_size_per_gpu": 16})
-    check_training_settings(tmp_path, {"gpu_count": 4, "batch_size_per_gpu": 16})
+    new_run = tmp_path / "new_run" / "nested"
+    check_training_settings(new_run, {"gpu_count": 4, "batch_size_per_gpu": 16})
+    assert (new_run / "training_settings.json").is_file()
+    check_training_settings(new_run, {"gpu_count": 4, "batch_size_per_gpu": 16})
     with pytest.raises(ValueError, match="新的 --run-dir"):
-        check_training_settings(tmp_path, {"gpu_count": 5, "batch_size_per_gpu": 16})
+        check_training_settings(new_run, {"gpu_count": 5, "batch_size_per_gpu": 16})
