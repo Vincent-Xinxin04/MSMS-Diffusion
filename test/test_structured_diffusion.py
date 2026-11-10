@@ -138,7 +138,7 @@ class StructuredDiffusionTests(unittest.TestCase):
             path=Path(directory)/'sample.json'
             path.write_text(json.dumps({'mol':{'smiles':'CCO','formula':'C2H6O','spectra':[
                 {'peaks':[[31,100]],'annotation':{'status':'timeout'}},
-                {'peaks':[[31,float('nan')]],'annotation':{'status':'ok'}}]}}))
+                {'peaks':[[31,'NaN']],'annotation':{'status':'ok'}}]}},allow_nan=False))
             data=FEGDiffAnnotationDataset(str(path),list(self.cfg.dataset.atom_types))
             rows=list(data.iter_all())
             self.assertEqual(len(rows),1); self.assertEqual(rows[0]['candidate_mappings'],[[]])
