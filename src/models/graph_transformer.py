@@ -26,6 +26,7 @@ class GraphTransformer(nn.Module):
         use_global_cond: bool = True,
         backbone: str = "transformer",
         edge_input_residual: bool = False,
+        stable_film: bool = False,
     ):
         """
         :param input_dims: {"X": dx, "E": de}
@@ -39,6 +40,7 @@ class GraphTransformer(nn.Module):
         self.backbone = backbone
         self.use_global_cond = use_global_cond
         self.edge_input_residual = edge_input_residual
+        self.stable_film = stable_film
 
         self.mlp_in_X = MLP([input_dims["X"], hidden_dim, hidden_dim])
         self.mlp_in_E = MLP([input_dims["E"], hidden_dim, hidden_dim])
@@ -55,6 +57,7 @@ class GraphTransformer(nn.Module):
                     dropout=dropout,
                     cond_dim=hidden_dim,
                     backbone=backbone,
+                    stable_film=stable_film,
                 )
                 for _ in range(num_layers)
             ]
@@ -92,6 +95,8 @@ class GraphTransformer(nn.Module):
         else:
             cond_in = t_emb
         cond = self.global_mlp(cond_in)  # (bs, d)
+        if self.stable_film:
+            cond = F.layer_norm(cond.float(), (self.hidden_dim,)).to(cond.dtype)
 
         for layer in self.layers:
             h, e = layer(h, e, node_mask, cond, E[..., 1:].sum(-1))
@@ -119,7 +124,9 @@ class GraphTransformer(nn.Module):
 class GraphTransformerLayer(nn.Module):
     """单层图 Transformer：带边偏置的多头自注意力 + 边更新 + FiLM。"""
 
-    def __init__(self, hidden_dim: int, num_heads: int, dropout: float, cond_dim: int, backbone: str = "transformer"):
+    def __init__(self, hidden_dim: int, num_heads: int, dropout: float,
+                 cond_dim: int, backbone: str = "transformer",
+                 stable_film: bool = False):
         super().__init__()
         self.hidden_dim = hidden_dim
         self.num_heads = num_heads
@@ -128,6 +135,7 @@ class GraphTransformerLayer(nn.Module):
         if backbone not in ("transformer", "mpnn", "hybrid"):
             raise ValueError(f"Unknown backbone: {backbone}")
         self.backbone = backbone
+        self.stable_film = stable_film
         self.local = MLP([hidden_dim * 2, hidden_dim, hidden_dim]) if backbone != "transformer" else None
         self.qkv = nn.Linear(hidden_dim, hidden_dim * 3)
         self.out = nn.Linear(hidden_dim, hidden_dim)
@@ -182,7 +190,10 @@ class GraphTransformerLayer(nn.Module):
         h_out = local_out if self.backbone == "mpnn" else h_out + local_out
         h = h + F.dropout(h_out, p=self.dropout, training=self.training)
         h = self.norm1(h)
-        h = self.film(h, cond.unsqueeze(1)) * node_mask.unsqueeze(-1).float()
+        h = self.film(h, cond.unsqueeze(1))
+        if self.stable_film:
+            h = F.layer_norm(h.float(), (self.hidden_dim,)).to(h.dtype)
+        h = h * node_mask.unsqueeze(-1).float()
 
         # ---- 边更新（对称化） ----
         hi = h.unsqueeze(2).expand(-1, -1, n, -1)

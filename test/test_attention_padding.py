@@ -40,3 +40,15 @@ def test_graph_attention_with_padded_atoms_has_finite_gradients():
     assert torch.isfinite(nodes.grad).all()
     assert torch.isfinite(edges.grad).all()
     assert torch.isfinite(condition.grad).all()
+
+
+def test_stable_film_bounds_hidden_state_under_large_condition():
+    torch.manual_seed(19)
+    layer = GraphTransformerLayer(32, 4, 0.0, 32, backbone="hybrid", stable_film=True)
+    nodes = torch.randn(1, 4, 32, requires_grad=True)
+    edges = torch.randn(1, 4, 4, 32, requires_grad=True)
+    condition = (torch.randn(1, 32) * 1e6).requires_grad_()
+    node_mask = torch.tensor([[True, True, False, False]])
+    result_nodes, result_edges = layer(nodes, edges, node_mask, condition, torch.zeros(1, 4, 4))
+    assert result_nodes.abs().max() < 10
+    _assert_finite_gradients(layer, result_nodes.square().sum() + result_edges.square().sum())

@@ -28,6 +28,22 @@ class StructuredDiffusionTests(unittest.TestCase):
         self.assertTrue(torch.isfinite(values['L_diff_bond']))
         self.assertTrue(torch.isfinite(values['L_diff_none']))
         self.assertTrue(any(p.grad is not None and p.grad.abs().sum()>0 for p in self.model.global_spectrum_encoder.parameters()))
+    def test_unused_fragment_branches_do_not_change_training_outputs(self):
+        b=collate_fegdif_batch([self.sample])
+        self.model.eval()
+        self.model.ablation='global_only'
+        with torch.no_grad():
+            baseline=self.forward(b,False)
+        self.assertEqual(baseline['fragment_graph']['relations'].shape[1],b['S'].shape[1])
+        self.assertTrue(torch.isfinite(baseline['guided_probs']).all())
+        self.model.ablation='no_fragment_correction'
+        encoded=self.model.encode_condition(b['X'],b['S'],b['peak_mask'],b['node_mask'],b['conditions'])
+        with torch.no_grad():
+            parent,_,_=self.model.backbone(b['X'],b['A'],b['node_mask'],torch.tensor([.5]),global_cond=encoded['g_S'])
+            full=self.model.fragment_relation_encoder.map_to_parent(encoded['fragment_local'],parent,b['X'],b['node_mask'])
+            skipped=self.model.fragment_relation_encoder.map_to_parent(encoded['fragment_local'],parent,b['X'],b['node_mask'],project_edges=False)
+        for key in ('mapping_indices','mapping_weights','membership','boundary'):
+            self.assertTrue(torch.equal(full[key],skipped[key]),key)
     def test_mapping_marginal_permutation_and_no_label_leakage(self):
         self.model.eval(); b=collate_fegdif_batch([self.sample]); o=self.forward(b)
         self.assertLessEqual(float(o['fragment_graph']['membership'].max()), 1.0)

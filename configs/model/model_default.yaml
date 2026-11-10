@@ -29,6 +29,7 @@ fragment_valence_weight: 0.1
 
 # 峰间关系与局部碎片图压缩
 backbone: hybrid  # transformer | mpnn | hybrid
+stable_film: true  # 归一化谱图条件及 FiLM 后节点，防止多层条件调制放大激活
 edge_input_residual: false  # 消融开关：在键 logits 上加回输入的加噪键 one-hot；新模型需重新训练
 fragment_slots: 4
 fragment_local_nodes: 32
@@ -36,8 +37,8 @@ fragment_local_edges: 64
 relation_neighbors: 8
 mapping_topk: 4
 projection_peak_chunk: 8
-fragment_local_bond_chunk: 4  # 可按显存调大；仅改变局部键解码分块
-fragment_local_bond_checkpoint: true  # true 省显存；false 保留激活以减少反向重算
+fragment_local_bond_chunk: 16  # A800 80G 起始值；仅改变局部键解码分块
+fragment_local_bond_checkpoint: false  # 80G 显存保留激活，减少反向重算；显存不足时改为 true
 fragment_local_bond_factorized: true  # 分解共享节点投影，并只解码无向原子对；不改变参数形状
 candidate_weights: composite  # uniform | mass | composite
 mass_sigma_ppm: 10.0

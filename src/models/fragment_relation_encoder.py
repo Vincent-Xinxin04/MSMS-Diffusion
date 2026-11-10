@@ -420,6 +420,7 @@ class FragmentRelationEncoder(nn.Module):
         parent_nodes: torch.Tensor,
         parent_atom_types: torch.Tensor,
         node_mask: torch.Tensor,
+        project_edges: bool = True,
     ) -> dict[str, torch.Tensor]:
         """Infer sparse soft mappings and aggregate local edges into one parent matrix."""
         batch, peaks, slots, local_count, _ = fragment["local_nodes"].shape
@@ -462,6 +463,20 @@ class FragmentRelationEncoder(nn.Module):
         )
         membership = -torch.expm1(membership_log_complement)
         boundary = -torch.expm1(boundary_log_complement)
+
+        if not project_edges:
+            # Mapping supervision uses the tensors above; edge projection is
+            # consumed only by the correction branch.
+            return {
+                **fragment,
+                "mapping_indices": mapping_indices,
+                "mapping_weights": mapping_weights,
+                "membership": membership,
+                "boundary": boundary,
+                "node_evidence": parent_nodes.new_zeros(batch, n, self.hidden_dim),
+                "edge_evidence": parent_nodes.new_zeros(batch, n, n, self.bond_dim),
+                "edge_support": parent_nodes.new_zeros(batch, n, n, 1),
+            }
 
         node_evidence = parent_nodes.new_zeros(batch, n, self.hidden_dim)
         node_evidence_weight = parent_nodes.new_zeros(batch, n, 1)

@@ -304,6 +304,13 @@ def _sync_joined_optimizer_state(optimizer, device: torch.device, local_steps: i
         offset += size
 
 
+def learning_rate_for_step(base_lr: float, step: int, warmup_steps: int) -> float:
+    """Linear warmup in optimizer updates, followed by a constant learning rate."""
+    if warmup_steps <= 0:
+        return base_lr
+    return base_lr * min(1.0, max(1, step) / warmup_steps)
+
+
 def run_epoch(
     model,
     loader,
@@ -322,6 +329,8 @@ def run_epoch(
     step_callback=None,
     max_batches: int | None = None,
     precision_state: dict | None = None,
+    global_step_start: int = 0,
+    warmup_steps: int = 0,
 ):
     """Run one epoch with concise output and globally reduced loss summaries."""
     if max_batches is not None:
@@ -430,6 +439,13 @@ def run_epoch(
                         clip_scale = (max_grad_norm / (grad_norm + 1e-6)).clamp(max=1.0)
                         for _, grad in named_grads:
                             grad.mul_(clip_scale.to(dtype=grad.dtype))
+                        if warmup_steps:
+                            lr = learning_rate_for_step(
+                                float(cfg.train.lr), global_step_start + batch_count + 1,
+                                warmup_steps,
+                            )
+                            for group in optimizer.param_groups:
+                                group["lr"] = lr
                         optimizer.step()
                         break
                     if attempt == 0 and use_amp:
@@ -947,6 +963,19 @@ def main():
 
     train_progress_total = progress_batches(train_ds)
     val_progress_total = progress_batches(val_ds)
+    requested_warmup = max(0, int(cfg.train.get("warmup_steps", 0)))
+    planned_batches = min(train_progress_total, args.max_train_batches) if (
+        train_progress_total is not None and args.max_train_batches is not None
+    ) else train_progress_total or args.max_train_batches
+    warmup_steps = min(requested_warmup, max(1, round(planned_batches * num_epochs * 0.05))) if planned_batches else requested_warmup
+    if args.resume and "lr_policy" not in resume_state:
+        # Old checkpoints were trained at a fixed learning rate. Keep their
+        # continuation behavior; fresh runs use the configured warmup.
+        warmup_steps = 0
+    elif args.resume:
+        warmup_steps = int(resume_state["lr_policy"]["warmup_steps"])
+    if is_main:
+        _log_line(log_path, f"学习率: base={float(cfg.train.lr):g}, warmup_updates={warmup_steps}")
     for epoch in range(start_epoch, num_epochs):
         if train_sampler is not None:
             train_sampler.set_epoch(epoch)
@@ -963,6 +992,7 @@ def main():
                 "batch_in_epoch": batch_cursor,
                 "global_step": step,
                 "precision_state": dict(precision_state),
+                "lr_policy": {"warmup_steps": warmup_steps},
                 "ablation_mode": str(cfg.model.ablation),
                 "best_val": best_val,
                 "best_epoch": best_epoch,
@@ -988,6 +1018,8 @@ def main():
             step_callback=save_step_checkpoint,
             max_batches=args.max_train_batches,
             precision_state=precision_state,
+            global_step_start=global_step,
+            warmup_steps=warmup_steps,
         )
         global_step += int(train_losses["n_batches"])
         resume_batch_in_epoch = 0
@@ -1016,6 +1048,7 @@ def main():
                     "batch_in_epoch": 0,
                     "global_step": global_step,
                     "precision_state": dict(precision_state),
+                    "lr_policy": {"warmup_steps": warmup_steps},
                     "ablation_mode": str(cfg.model.ablation),
                     "best_val": best_val,
                     "best_epoch": best_epoch,
@@ -1029,6 +1062,7 @@ def main():
                 "batch_in_epoch": 0,
                 "global_step": global_step,
                 "precision_state": dict(precision_state),
+                "lr_policy": {"warmup_steps": warmup_steps},
                 "ablation_mode": str(cfg.model.ablation),
                 "best_val": best_val,
                 "best_epoch": best_epoch,

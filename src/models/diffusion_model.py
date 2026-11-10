@@ -96,6 +96,7 @@ class FEGDiffModel(nn.Module):
             use_global_cond=True,
             backbone=str(self.cfg.get("backbone", "hybrid")),
             edge_input_residual=bool(self.cfg.get("edge_input_residual", False)),
+            stable_film=bool(self.cfg.get("stable_film", False)),
         )
         for parameter in self.backbone.mlp_out_X.parameters():
             parameter.requires_grad_(False)
@@ -154,14 +155,18 @@ class FEGDiffModel(nn.Module):
         conditions = conditions or {}
         raw_formula = conditions.get("raw_formula", S.new_zeros(batch, 120))
         h_k, g_s = self.global_spectrum_encoder(S, peak_mask, raw_formula)
-        fragment_graph = self.fragment_relation_encoder(
-            h_k,
-            X,
-            node_mask,
-            peak_mask=peak_mask,
-            parent_formula_counts=conditions.get("formula_counts"),
-            use_relations=self.ablation != "no_peak_relations",
-        )
+        if self.ablation == "global_only":
+            # The baseline consumes only g_S. Avoid decoding unused local graphs.
+            fragment_graph = {
+                "relations": h_k.new_zeros(batch, peaks, peaks, 5),
+                "evidence": h_k.new_zeros(batch, peaks, h_k.shape[-1]),
+            }
+        else:
+            fragment_graph = self.fragment_relation_encoder(
+                h_k, X, node_mask, peak_mask=peak_mask,
+                parent_formula_counts=conditions.get("formula_counts"),
+                use_relations=self.ablation != "no_peak_relations",
+            )
         return {"h_k": h_k, "g_S": g_s, "fragment_local": fragment_graph}
 
     def _correct_edge_distribution(
@@ -263,7 +268,11 @@ class FEGDiffModel(nn.Module):
                 "edge_support": base_logits.new_zeros(batch, n, n, 1),
             }
         else:
-            fragment = self.fragment_relation_encoder.map_to_parent(local, parent_nodes, X, node_mask)
+            fragment = self.fragment_relation_encoder.map_to_parent(
+                local, parent_nodes, X, node_mask,
+                project_edges=(self.ablation != "no_fragment_correction"
+                               and str(self.cfg.get("guidance", "structured")) != "none"),
+            )
             slot_weight = fragment["choice"].exp() * fragment["confidence"]
             fragment["parent_membership"] = (
                 fragment["membership"] * slot_weight.unsqueeze(-1)

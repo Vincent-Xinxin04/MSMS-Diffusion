@@ -150,6 +150,7 @@ def main() -> None:
 
     if args.phase in ("train", "all"):
         training_settings = {
+            "training_recipe_version": 2,
             "subset_signature": json.loads((data / "manifest.json").read_text(encoding="utf-8"))["signature"],
             "gpu_count": len(gpus), "epochs": args.epochs, "batch_size_per_gpu": args.batch_size,
             "encoder_epochs": args.encoder_epochs, "encoder_batch_size_per_gpu": args.encoder_batch_size,
