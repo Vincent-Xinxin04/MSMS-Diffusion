@@ -186,6 +186,25 @@ def diagnose_nonfinite_backward(model, batch, noisy_edges, t, cfg, rank: int) ->
     local_model.train()
     for branch in ("diffusion", "fragment", "combined"):
         local_model.zero_grad(set_to_none=True)
+        linear_trace: dict[str, dict[str, float]] = {}
+        handles = []
+        for name, layer in local_model.named_modules():
+            if not (name.startswith("backbone.layers.") and name.endswith(".out")
+                    and isinstance(layer, torch.nn.Linear)):
+                continue
+
+            def capture_linear(module, inputs, output, *, layer_name=name):
+                trace = linear_trace.setdefault(layer_name, {})
+                trace["input_max"] = inputs[0].detach().abs().max().item()
+                trace["weight_max"] = module.weight.detach().abs().max().item()
+                if output.requires_grad:
+                    output.register_hook(
+                        lambda grad, entry=trace: entry.update(
+                            upstream_grad_max=grad.detach().abs().max().item()
+                        )
+                    )
+
+            handles.append(layer.register_forward_hook(capture_linear))
         try:
             with torch.autograd.detect_anomaly(check_nan=True):
                 out = local_model(
@@ -223,6 +242,13 @@ def diagnose_nonfinite_backward(model, batch, noisy_edges, t, cfg, rank: int) ->
         except RuntimeError as exc:
             # detect_anomaly prints the offending forward stack to stderr.
             print(f"[rank{rank}] FP32 {branch} 异常运算: {exc}", flush=True)
+        finally:
+            for handle in handles:
+                handle.remove()
+            print(
+                f"[rank{rank}] FP32 {branch} backbone attention out 幅度: {linear_trace}",
+                flush=True,
+            )
 
 
 def _initialize_data_loader_worker(_worker_id: int) -> None:
