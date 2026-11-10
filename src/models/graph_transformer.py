@@ -169,10 +169,12 @@ class GraphTransformerLayer(nn.Module):
         bias = self.edge_bias(e).permute(0, 3, 1, 2)  # (bs,h,n,n)
         attn = attn + bias
 
-        attn_mask = ~(node_mask.unsqueeze(1) * node_mask.unsqueeze(2)).bool()
-        attn = attn.masked_fill(attn_mask.unsqueeze(1), float("-inf"))
+        # Padded queries are zeroed below. Keep at least their diagonal key
+        # available here; an all -inf row has undefined softmax gradients.
+        valid_keys = node_mask[:, None, :].expand(-1, n, -1)
+        valid_keys = valid_keys | torch.eye(n, device=h.device, dtype=torch.bool)
+        attn = attn.masked_fill(~valid_keys.unsqueeze(1), float("-inf"))
         attn = F.softmax(attn, dim=-1)
-        attn = attn.masked_fill(torch.isnan(attn), 0.0)
 
         h_out = attn @ v  # (bs,h,n,d_h)
         h_out = h_out.transpose(1, 2).reshape(bs, n, d)

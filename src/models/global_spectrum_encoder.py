@@ -49,7 +49,6 @@ class SpectraTransformerLayer(nn.Module):
             attn = attn + relation_bias.to(attn.dtype)
         attn = attn.masked_fill(attn_mask, float("-inf"))
         attn = F.softmax(attn, dim=-1)
-        attn = attn.masked_fill(torch.isnan(attn), 0.0)
         out = attn @ v  # (bs, h, seq, d_h)
         out = out.transpose(1, 2).reshape(bs, seq_len, d)
         out = self.out(out)
@@ -160,8 +159,11 @@ class GlobalSpectrumEncoder(nn.Module):
         peak_bias = peak_bias * (edge_valid[:, None, :, None] & edge_valid[:, None, None, :])
         relation_bias = peak_bias.new_zeros(batch, peak_bias.shape[1], count + 2, count + 2)
         relation_bias[:, :, 2:, 2:] = peak_bias
-        allowed = valid[:, None, :, None] & valid[:, None, None, :]
-        attn_mask = ~allowed.expand(-1, peak_bias.shape[1], -1, -1)
+        # Mask invalid keys, not entire padded query rows. The global and
+        # formula tokens are always valid, so every softmax row stays defined.
+        attn_mask = ~valid[:, None, None, :].expand(
+            -1, peak_bias.shape[1], count + 2, -1
+        )
         x = tokens
         for layer in self.layers:
             x = layer(x, attn_mask, valid, relation_bias)
