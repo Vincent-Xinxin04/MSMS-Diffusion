@@ -600,6 +600,17 @@ python -m src.experiment_nist20 --gpus 2 3 4 5
 
 单卡可用 `--gpus 2`，其他组合可用 `--gpus 1 3 6`、`--gpus 2,3,4,5` 或 `--gpus 2-5`。训练为每张所选卡启动一个 DDP 进程；当前推理与键诊断使用所选的**第一张卡**，例如 `--gpus 2 3 4 5` 的推理运行在物理 2 号卡。`--batch-size` 与 `--encoder-batch-size` 均表示**每卡**批大小。默认每卡扩散 batch 16、编码器分子组 batch 16、扩散 8 轮、编码器 8 轮。若服务器已有正式编码器检查点，可传 `--encoder-checkpoint /path/to/best.pt`，四组共用该检查点；未指定时只在固定 train 子集上训练一次编码器。`--seeds 42 43 44` 会以相同子集重复训练三个种子。先仅运行种子 42，检查结果与预算后再扩大到另外两种子。重新执行相同命令会复用子集、已完成训练与采样文件，并从已有检查点或逐谱图进度续跑。
 
+**从单卡改为多卡时**，请换一个结果目录并用 `--data-dir` 指向已生成的固定子集，再用 `--encoder-checkpoint` 共用已完成的编码器。这样不会重新解析 train/validation 注释，也不会把同一对照实验混合不同的全局 batch 与 DDP 分片。示例保留原来的全局扩散 batch 16：
+
+```bash
+python -m src.experiment_nist20 --gpus 2 3 4 5 --batch-size 4 \
+  --run-dir checkpoints/experiment_nist20_third_gpu2345 \
+  --data-dir checkpoints/experiment_nist20_third/data \
+  --encoder-checkpoint checkpoints/experiment_nist20_third/encoder/best.pt
+```
+
+其中每卡 4 张谱图乘 4 张卡，仍是全局 batch 16。新目录中的四组第二阶段模型从同一编码器权重分别训练；旧目录的单卡权重和结果保持可用。改变 GPU 数后继续使用旧训练目录会被配置签名检查拒绝，以免把不同优化轨迹误作同一实验。
+
 结果默认位于 `checkpoints/experiment_nist20_third/`。每组使用相同训练轮数的 `latest.pt` 进行比较，避免四组不同总损失导致各自“最佳”轮次不可比。`reports/validation/summary.json` 给出逐组指标及对 `global_only` 的配对 Morgan@5 差值与 bootstrap 区间；`*_per_molecule.jsonl` 保存逐谱图结果及每个原始候选的原子、键类别列表；SVG/PNG 包括指标图、配对散点图和真实/基线/完整模型的分子结构对照。原始未解码成功的候选图也保存在逐谱图进度文件中，不会因 RDKit 失败而从记录消失。`bond_diagnostics_seed42.json` 与图像比较共享真实加噪图上的 `noisy`、`global_only`、`full_base`、`full_guided` 的 NLL、Brier、AP、Top-$M$ 召回和键数。前述结构图中的参考结构仅用于生成后的展示，绝不参与模型排序。
 
 确认模型与方案均已冻结后，才显式运行 test 子集：

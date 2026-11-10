@@ -93,6 +93,10 @@ def main() -> None:
     parser.add_argument("--phase", choices=("prepare", "train", "evaluate", "diagnose", "report", "all", "test"), default="all")
     parser.add_argument("--gpus", nargs="+", default=["2"], help="物理 GPU 编号，如 2 3 4 5、2,3,4,5 或 2-5")
     parser.add_argument("--run-dir", type=Path, default=ROOT / "checkpoints" / "experiment_nist20_third")
+    parser.add_argument(
+        "--data-dir", type=Path, default=None,
+        help="复用已有固定子集目录；用于在新 --run-dir 下更换 GPU 数，而不重扫原始注释",
+    )
     parser.add_argument("--fraction", type=float, default=1 / 3)
     parser.add_argument("--subset-seed", type=int, default=42)
     parser.add_argument("--train-spectra-per-molecule", type=int, default=4)
@@ -119,7 +123,7 @@ def main() -> None:
     if args.loader_workers < 0 or args.prior_workers < 1:
         parser.error("loader-workers 不能为负；prior-workers 必须大于 0")
     run_dir = args.run_dir.expanduser().resolve()
-    data = run_dir / "data"
+    data = args.data_dir.expanduser().resolve() if args.data_dir is not None else run_dir / "data"
     if args.phase in ("prepare", "all", "train"):
         prepare(data, args.fraction, args.subset_seed, args.train_spectra_per_molecule)
     elif not (data / "manifest.json").is_file():
@@ -244,7 +248,7 @@ def main() -> None:
         from src.experiment_bond_diagnostics import diagnose
         for seed in args.seeds:
             diagnose(run_dir, seed, 0, args.diagnostic_molecules,
-                     args.diagnostic_draws, [1, 5, 10, 50, 250, 500])
+                     args.diagnostic_draws, [1, 5, 10, 50, 250, 500], data)
 
 
 if __name__ == "__main__":

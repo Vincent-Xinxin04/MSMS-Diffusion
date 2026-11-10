@@ -65,8 +65,9 @@ def _model(checkpoint: Path, device: torch.device):
 
 
 def diagnose(run_dir: Path, seed: int, gpu: int, max_molecules: int,
-             draws: int, times: list[int]) -> dict:
+             draws: int, times: list[int], data_dir: Path | None = None) -> dict:
     run_dir = Path(run_dir)
+    data_dir = Path(data_dir) if data_dir is not None else run_dir / "data"
     device = torch.device(f"cuda:{gpu}" if torch.cuda.is_available() else "cpu")
     checkpoints = {name: run_dir / f"seed{seed}" / name / "latest.pt"
                    for name in ("global_only", "full")}
@@ -84,7 +85,7 @@ def diagnose(run_dir: Path, seed: int, gpu: int, max_molecules: int,
         raise ValueError(f"诊断时间必须在 1..{total_steps}")
     schedule, transition = build_edge_transition(str(cfg.model.noise_schedule), total_steps, marginals)
     dataset = FEGDiffAnnotationDataset(
-        annotation_path=str(run_dir / "data" / "validation_annotation.jsonl.gz"),
+        annotation_path=str(data_dir / "validation_annotation.jsonl.gz"),
         atom_types=list(cfg.dataset.atom_types),
         num_bond_types=int(cfg.dataset.num_bond_types),
         max_peaks=int(cfg.dataset.max_peaks),
@@ -162,13 +163,15 @@ def diagnose(run_dir: Path, seed: int, gpu: int, max_molecules: int,
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run-dir", type=Path, required=True)
+    parser.add_argument("--data-dir", type=Path, default=None)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--gpu", type=int, default=2)
     parser.add_argument("--max-molecules", type=int, default=128)
     parser.add_argument("--draws", type=int, default=3)
     parser.add_argument("--timesteps", type=int, nargs="+", default=[1, 5, 10, 50, 250, 500])
     args = parser.parse_args()
-    diagnose(args.run_dir, args.seed, args.gpu, args.max_molecules, args.draws, args.timesteps)
+    diagnose(args.run_dir, args.seed, args.gpu, args.max_molecules, args.draws,
+             args.timesteps, args.data_dir)
 
 
 if __name__ == "__main__":
