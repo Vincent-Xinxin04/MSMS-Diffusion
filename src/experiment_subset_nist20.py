@@ -146,6 +146,36 @@ def write_grouped(path: Path, rows) -> int:
     return count
 
 
+def ensure_encoder_validation_view(output: Path, manifest: dict, seed: int) -> Path:
+    """Make a paired validation view without re-reading the large annotations."""
+    target = output / "encoder_validation.json"
+    if target.is_file():
+        return target
+    chosen_keys = set(manifest["selected_inchikeys"]["validation"])
+    source = SPLIT_DIR / "validation.json"
+    temporary = target.with_name(f".{target.name}.{os.getpid()}.tmp")
+    paired_groups = 0
+    try:
+        def rows():
+            nonlocal paired_groups
+            for key, molecule in tqdm(iter_groups(source), desc="准备编码器配对验证谱图", unit="molecule"):
+                if key not in chosen_keys:
+                    continue
+                usable = [row for row in molecule.get("spectra", []) if valid_spectrum(row)]
+                selected = select_spectra(key, usable, 2, seed)
+                paired_groups += len(selected) >= 2
+                yield key, {**molecule, "spectra": selected}
+        written = write_grouped(temporary, rows())
+        if written != len(chosen_keys) or paired_groups < 2:
+            raise ValueError(f"编码器验证谱图不足：选中分子 {written}/{len(chosen_keys)}，"
+                             f"有两张谱图的分子 {paired_groups}（至少需要 2）")
+        os.replace(temporary, target)
+    finally:
+        temporary.unlink(missing_ok=True)
+    print(f"编码器配对验证视图: {paired_groups} 个分子各有至少两张 MS2；{target}", flush=True)
+    return target
+
+
 def read_references(path: Path) -> dict[str, object]:
     with gzip.open(path, "rt", encoding="utf-8") as stream:
         payload = json.load(stream)
@@ -177,6 +207,7 @@ def prepare(output: Path, fraction: float, seed: int, train_spectra: int = 4) ->
         expected += [output / f"{split}_annotation.jsonl.gz" for split in annotations]
         if all(path.is_file() for path in expected):
             print(f"复用固定实验子集: {output}", flush=True)
+            ensure_encoder_validation_view(output, previous, seed)
             return previous
 
     source_references = {split: read_references(path) for split, path in references.items()}
@@ -265,6 +296,7 @@ def prepare(output: Path, fraction: float, seed: int, train_spectra: int = 4) ->
     temporary = manifest_path.with_suffix(".tmp")
     temporary.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     os.replace(temporary, manifest_path)
+    ensure_encoder_validation_view(output, manifest, seed)
     return manifest
 
 

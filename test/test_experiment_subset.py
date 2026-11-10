@@ -61,9 +61,14 @@ def test_prepare_matches_raw_and_annotation_spectra(monkeypatch, tmp_path):
         groups = {
             f"{split}-key-{index}": {
                 "inchikey": f"{split}-key-{index}", "formula": "C2H4",
-                "spectra": [{"id": str(index), "peaks": [[100.0, 1.0]],
-                             "collision_energy": "10", "spectrum_type": "MS2"}],
-            } for index in range(3)
+                "spectra": ([{"id": str(index), "peaks": [[100.0, 1.0]],
+                              "collision_energy": "10", "spectrum_type": "MS2"},
+                             {"id": f"{index}-second", "peaks": [[101.0, 1.0]],
+                              "collision_energy": "20", "spectrum_type": "MS2"}]
+                            if split == "validation" else
+                            [{"id": str(index), "peaks": [[100.0, 1.0]],
+                              "collision_energy": "10", "spectrum_type": "MS2"}]),
+            } for index in range(6 if split == "validation" else 3)
         }
         (split_dir / f"{split}.json").write_text(json.dumps(groups), encoding="utf-8")
         with gzip.open(split_dir / "references" / f"{split}_references.json.gz", "wt", encoding="utf-8") as stream:
@@ -71,7 +76,8 @@ def test_prepare_matches_raw_and_annotation_spectra(monkeypatch, tmp_path):
         if split != "test":
             with gzip.open(annotation_dir / f"{split}_annotation.json.gz", "wt", encoding="utf-8") as stream:
                 json.dump({key: {**molecule, "spectra": [
-                    {**molecule["spectra"][0], "inchikey": key, "annotation": {"status": "ok"}}
+                    {**spectrum, "inchikey": key, "annotation": {"status": "ok"}}
+                    for spectrum in molecule["spectra"]
                 ]} for key, molecule in groups.items()}, stream)
 
     monkeypatch.setattr(subset, "SPLIT_DIR", split_dir)
@@ -89,9 +95,12 @@ def test_prepare_matches_raw_and_annotation_spectra(monkeypatch, tmp_path):
 
     output = tmp_path / "experiment" / "data"
     manifest = subset.prepare(output, 1 / 3, 42, 4)
-    assert all(manifest["counts"][split]["selected_molecules"] == 1
-               for split in ("train", "validation", "test"))
+    assert [manifest["counts"][split]["selected_molecules"]
+            for split in ("train", "validation", "test")] == [1, 2, 1]
     assert manifest["counts"]["train"]["annotation_spectra"] == 1
+    assert manifest["counts"]["validation"]["annotation_spectra"] == 2
+    paired = json.loads((output / "encoder_validation.json").read_text(encoding="utf-8"))
+    assert len(next(iter(paired.values()))["spectra"]) == 2
     assert subset.prepare(output, 1 / 3, 42, 4) == manifest
 
 

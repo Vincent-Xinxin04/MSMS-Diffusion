@@ -66,7 +66,7 @@ def encoder_config(data: Path, output: Path, seed: int, epochs: int,
     source = ROOT / "configs" / "train_global_spectrum_encoder.yaml"
     config = yaml.safe_load(source.read_text(encoding="utf-8-sig"))
     config["data"]["train_file"] = str(data / "train.json")
-    config["data"]["validation_file"] = str(data / "validation.json")
+    config["data"]["validation_file"] = str(data / "encoder_validation.json")
     config["train"]["seed"] = seed
     config["train"]["epochs"] = epochs
     config["train"]["molecules_per_batch"] = batch_per_gpu * gpu_count

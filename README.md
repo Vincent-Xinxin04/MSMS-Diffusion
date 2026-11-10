@@ -584,7 +584,7 @@ Accuracy 全为零时，仍需报告原始 Morgan@5、合法连通分子式命�
 
 ### B.7 固定三分之一分子子集的服务器实验入口
 
-默认路径与服务器现有目录一致：原始三个 split 为 `data/Processed data/NIST20_json_split_seed42/{train,validation,test}.json`，参考结构在同目录的 `references/`，train/validation 注释在 `data/Processed data/NIST20_json_split_seed42_annotation_chem/`。子集构造不会修改这些源文件，也不会重新生成注释或重新扫描 SDF。先按 train、validation、test 顺序排除跨集合重复连接结构，再在各自剩余分子中按分子抽三分之一；粗分层考虑重原子数、离子模式和可用谱图数。每个训练分子最多保留四张不同采集条件的谱图，验证/test 主评估各固定一张。抽样、原始谱图与注释的 ID 对齐、参考结构覆盖及重复结构排除均由代码检查；排除列表、计数及源文件签名写入实验目录 `data/manifest.json`。test 子集会预先固定，但默认不评估。
+默认路径与服务器现有目录一致：原始三个 split 为 `data/Processed data/NIST20_json_split_seed42/{train,validation,test}.json`，参考结构在同目录的 `references/`，train/validation 注释在 `data/Processed data/NIST20_json_split_seed42_annotation_chem/`。子集构造不会修改这些源文件，也不会重新生成注释或重新扫描 SDF。先按 train、validation、test 顺序排除跨集合重复连接结构，再在各自剩余分子中按分子抽三分之一；粗分层考虑重原子数、离子模式和可用谱图数。每个训练分子最多保留四张不同采集条件的谱图，扩散训练验证和最终采样评估各固定一张验证/test 谱图。编码器检索验证另用 `data/encoder_validation.json`：只从**同一批已选验证分子**各取最多两张谱图，以形成正谱图对；该文件不用于扩散模型验证、候选生成或最终指标。抽样、原始谱图与注释的 ID 对齐、参考结构覆盖及重复结构排除均由代码检查；排除列表、计数及源文件签名写入实验目录 `data/manifest.json`。test 子集会预先固定，但默认不评估。
 
 在已激活 `LDX_MSMS_Diffusion` 环境且位于仓库根目录时，先可只准备子集：
 
