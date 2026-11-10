@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import datetime
 import glob
 import json
@@ -173,6 +174,55 @@ def compute_losses(
         "L_relation": loss_relation.detach(),
         "L_total": total.detach(),
     }
+
+
+def diagnose_nonfinite_backward(model, batch, noisy_edges, t, cfg, rank: int) -> None:
+    """Replay a failed batch locally to locate its first invalid gradient op.
+
+    A separate model copy avoids DDP reducer hooks and never changes the
+    optimizer or the live model. This runs only immediately before failure.
+    """
+    local_model = copy.deepcopy(model.module if isinstance(model, DistributedDataParallel) else model)
+    local_model.train()
+    for branch in ("diffusion", "fragment", "combined"):
+        local_model.zero_grad(set_to_none=True)
+        try:
+            with torch.autograd.detect_anomaly(check_nan=True):
+                out = local_model(
+                    X=batch["X"], E=noisy_edges, S=batch["S"],
+                    peak_mask=batch["peak_mask"], node_mask=batch["node_mask"],
+                    t=t, conditions=batch.get("conditions"), supervision=batch,
+                )
+                if branch == "diffusion":
+                    valid_pairs = pair_mask(batch["node_mask"])
+                    nll = -(batch["A"] * torch.log(out["guided_probs"].float() + EPS)).sum(-1)
+                    branch_loss = (nll * valid_pairs).sum() / valid_pairs.sum().clamp(min=1)
+                elif branch == "fragment":
+                    branch_loss = out["fragment_relation_loss"]
+                else:
+                    branch_loss, _ = compute_losses(out, batch, cfg, training=True)
+                branch_loss.backward()
+            named_grads = [
+                (name, parameter.grad) for name, parameter in local_model.named_parameters()
+                if parameter.grad is not None
+            ]
+            bad_names = [
+                name for name, grad in named_grads if not torch.isfinite(grad).all().item()
+            ]
+            max_abs_grad = max(
+                (grad.detach().abs().max().item() for _, grad in named_grads),
+                default=0.0,
+            )
+            print(
+                f"[rank{rank}] FP32 本卡 {branch} 反传: "
+                f"loss={branch_loss.detach().item():.6g}, "
+                f"max_abs_grad={max_abs_grad:.6g}, "
+                f"非有限梯度参数={bad_names[:12]}",
+                flush=True,
+            )
+        except RuntimeError as exc:
+            # detect_anomaly prints the offending forward stack to stderr.
+            print(f"[rank{rank}] FP32 {branch} 异常运算: {exc}", flush=True)
 
 
 def _initialize_data_loader_worker(_worker_id: int) -> None:
@@ -387,6 +437,13 @@ def run_epoch(
                         key: value.item() for key, value in losses.items()
                         if key in ("L_diff", "L_relation", "L_total")
                     }
+                    try:
+                        diagnose_nonfinite_backward(model, batch, E_t, t, cfg, rank)
+                    except Exception as diagnostic_error:
+                        print(
+                            f"[rank{rank}] 非有限梯度诊断自身失败: {diagnostic_error!r}",
+                            flush=True,
+                        )
                     precision = "FP32 重算后" if use_amp else "FP32 训练时"
                     raise FloatingPointError(
                         f"batch={initial_batch + batch_count + 1}, rank={rank}: "
