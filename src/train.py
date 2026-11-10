@@ -256,13 +256,14 @@ def run_epoch(
     sums: dict[str, torch.Tensor] = {}
     sample_count = 0
     batch_count = 0
+    fp32_retries = 0
     amp_enabled = bool(cfg.train.get("amp", True)) and device.type == "cuda"
     amp_dtype_name = str(cfg.train.get("amp_dtype", "bfloat16")).lower()
     amp_dtype = torch.float16 if amp_dtype_name == "float16" else torch.bfloat16
     max_grad_norm = float(cfg.train.get("grad_clip", 1.0))
 
     def process_batch(batch):
-        nonlocal sample_count, batch_count
+        nonlocal sample_count, batch_count, fp32_retries
         batch = {
             key: value.to(device, non_blocking=True) if torch.is_tensor(value) else value
             for key, value in batch.items()
@@ -283,26 +284,24 @@ def run_epoch(
         alpha_bar_t = schedule.get_alpha_bar_int(t_int)
         E_t = apply_noise(batch["A"], alpha_bar_t, transition, batch["node_mask"])
 
-        autocast = (
-            torch.autocast(device_type="cuda", dtype=amp_dtype)
-            if amp_enabled else nullcontext()
-        )
-        with torch.set_grad_enabled(training):
-            with autocast:
-                out = model(
-                    X=batch["X"],
-                    E=E_t,
-                    S=batch["S"],
-                    peak_mask=batch["peak_mask"],
-                    node_mask=batch["node_mask"],
-                    t=t,
-                    conditions=batch.get("conditions"),
-                    supervision=batch if training or "candidate_mappings" in batch else None,
-                )
+        def forward_loss(use_amp: bool):
+            autocast = (
+                torch.autocast(device_type="cuda", dtype=amp_dtype)
+                if use_amp else nullcontext()
+            )
+            with torch.set_grad_enabled(training):
+                with autocast:
+                    out = model(
+                        X=batch["X"], E=E_t, S=batch["S"],
+                        peak_mask=batch["peak_mask"], node_mask=batch["node_mask"],
+                        t=t, conditions=batch.get("conditions"),
+                        supervision=batch if training or "candidate_mappings" in batch else None,
+                    )
+                return compute_losses(out, batch, cfg, training=training)
 
-            loss, losses = compute_losses(out, batch, cfg, training=training)
-
-            if training:
+        loss, losses = forward_loss(amp_enabled)
+        if training:
+            with torch.set_grad_enabled(True):
                 if os.environ.get("DIAG_AUTOGRAD_TOTAL") == "1":
                     # Diagnose a single combined backward without ever updating
                     # parameters. This is opt-in and leaves normal training intact.
@@ -321,26 +320,54 @@ def run_epoch(
                     raise RuntimeError(
                         "DIAG_AUTOGRAD_TOTAL completed; optimizer update intentionally skipped"
                     )
-                loss.backward()
-                named_grads = [(name, param.grad) for name, param in model.named_parameters() if param.grad is not None]
-                if not named_grads:
-                    raise RuntimeError("当前训练批次没有任何可训练参数梯度")
-                gradients = [grad for _, grad in named_grads]
-                flat_grad = torch.cat([grad.detach().reshape(-1) for grad in gradients])
-                if not torch.isfinite(flat_grad).all():
-                    bad_names = [name for name, grad in named_grads if not torch.isfinite(grad).all().item()]
-                    raise FloatingPointError(f"Non-finite gradients in parameters: {bad_names[:30]}")
-                # A single FP64 reduction preserves the robust global norm
-                # while avoiding a separate conversion/reduction kernel per tensor.
-                grad_norm = torch.linalg.vector_norm(flat_grad.double(), ord=2)
-                if not torch.isfinite(grad_norm):
-                    raise FloatingPointError(
-                        "Global gradient norm is non-finite even with float64 accumulation"
+                for attempt in range(2 if amp_enabled else 1):
+                    if attempt:
+                        optimizer.zero_grad(set_to_none=True)
+                        loss, losses = forward_loss(False)
+                    loss.backward()
+                    named_grads = [
+                        (name, param.grad) for name, param in model.named_parameters()
+                        if param.grad is not None
+                    ]
+                    if not named_grads:
+                        raise RuntimeError("当前训练批次没有任何可训练参数梯度")
+                    # DDP has reduced gradients by this point, so every active
+                    # rank makes the same retry decision and cannot deadlock.
+                    flat_grad = torch.cat([
+                        grad.detach().reshape(-1) for _, grad in named_grads
+                    ])
+                    gradients_finite = bool(torch.isfinite(flat_grad).all().item())
+                    grad_norm = (
+                        torch.linalg.vector_norm(flat_grad.double(), ord=2)
+                        if gradients_finite else None
                     )
-                clip_scale = (max_grad_norm / (grad_norm + 1e-6)).clamp(max=1.0)
-                for _, grad in named_grads:
-                    grad.mul_(clip_scale.to(dtype=grad.dtype))
-                optimizer.step()
+                    if gradients_finite and bool(torch.isfinite(grad_norm).item()):
+                        clip_scale = (max_grad_norm / (grad_norm + 1e-6)).clamp(max=1.0)
+                        for _, grad in named_grads:
+                            grad.mul_(clip_scale.to(dtype=grad.dtype))
+                        optimizer.step()
+                        break
+                    if attempt == 0 and amp_enabled:
+                        fp32_retries += 1
+                        if rank == 0:
+                            tqdm.write(
+                                f"batch={initial_batch + batch_count + 1}: BF16 梯度异常，"
+                                "保持同一加噪样本并以 FP32 重算本批；尚未更新参数"
+                            )
+                        continue
+                    bad_names = [
+                        name for name, grad in named_grads
+                        if not torch.isfinite(grad).all().item()
+                    ]
+                    loss_details = {
+                        key: value.item() for key, value in losses.items()
+                        if key in ("L_diff", "L_relation", "L_total")
+                    }
+                    raise FloatingPointError(
+                        f"batch={initial_batch + batch_count + 1}, rank={rank}: "
+                        f"FP32 重算后仍有非有限梯度；参数={bad_names[:30]}, "
+                        f"losses={loss_details}"
+                    )
 
         for k, v in losses.items():
             value = v * bs
@@ -410,6 +437,7 @@ def run_epoch(
     result["n_batches"] = int(batch_summary.item())
     result["samples_per_second"] = total_samples / max(time.perf_counter() - started, 1e-6)
     result["peak_memory_gb"] = torch.cuda.max_memory_allocated(device) / 2**30 if device.type == "cuda" else 0
+    result["fp32_retries"] = fp32_retries
     return result
 
 
