@@ -621,6 +621,8 @@ python -m src.experiment_nist20 --gpus 2 3 4 5 --batch-size 4 \
 
 结果默认位于 `checkpoints/experiment_nist20_third/`。每组使用相同训练轮数的 `latest.pt` 进行比较，避免四组不同总损失导致各自“最佳”轮次不可比。`reports/validation/summary.json` 给出逐组指标及对 `global_only` 的配对 Morgan@5 差值与 bootstrap 区间；`*_per_molecule.jsonl` 保存逐谱图结果及每个原始候选的原子、键类别列表；SVG/PNG 包括指标图、配对散点图和真实/基线/完整模型的分子结构对照。原始未解码成功的候选图也保存在逐谱图进度文件中，不会因 RDKit 失败而从记录消失。`bond_diagnostics_seed42.json` 与图像比较共享真实加噪图上的 `noisy`、`global_only`、`full_base`、`full_guided` 的 NLL、Brier、AP、Top-$M$ 召回和键数。前述结构图中的参考结构仅用于生成后的展示，绝不参与模型排序。
 
+针对同一检查点做推理修正强度对照时，可在 `src.sample` 使用 `--set model.lambda0=0.1` 或 `model.lambda0=0.3`。追加 `--trace-steps 500 250 50 10 1` 后，逐谱图进度文件记录每个指定反向步更新前后的采样键数、超价原子数与连通分量，以及基础头和修正后的期望键数；汇总文件为 `<输出文件>.chain_summary.json`。追踪只读取采样状态，不改变随机抽样；不同设置须使用不同的 `--output`，并保持相同输入、种子、候选数和末步尝试数。
+
 确认模型与方案均已冻结后，才显式运行 test 子集：
 
 ```bash

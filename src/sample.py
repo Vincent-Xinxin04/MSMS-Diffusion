@@ -11,7 +11,7 @@ import gzip
 import json
 import os
 import time
-from collections import Counter
+from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Callable
 
@@ -399,6 +399,70 @@ def sample_molecules(
     return E
 
 
+def _chain_graph_stats(edge_classes: np.ndarray, atom_types: np.ndarray,
+                       sizes: list[int], bond_orders: np.ndarray,
+                       max_valence: np.ndarray) -> dict[str, float]:
+    """Summarize sampled bonds, excess valence and connectivity per molecule."""
+    totals = defaultdict(list)
+    for index, n in enumerate(sizes):
+        parents = list(range(n))
+
+        def root(atom: int) -> int:
+            while parents[atom] != atom:
+                parents[atom] = parents[parents[atom]]
+                atom = parents[atom]
+            return atom
+
+        valence = np.zeros(n, dtype=np.float64)
+        bonds = 0
+        for left in range(n):
+            for right in range(left + 1, n):
+                bond = int(edge_classes[index, left, right])
+                if bond == 0:
+                    continue
+                bonds += 1
+                valence[left] += bond_orders[bond]
+                valence[right] += bond_orders[bond]
+                parents[root(left)] = root(right)
+        totals["sampled_bonds"].append(bonds)
+        totals["overvalent_atoms"].append(int(np.count_nonzero(
+            valence > max_valence[atom_types[index, :n]] + 1e-6
+        )))
+        totals["components"].append(len({root(atom) for atom in range(n)}))
+    return {key: float(np.mean(values)) for key, values in totals.items()}
+
+
+def _chain_step_stats(before: torch.Tensor, output: dict, after: torch.Tensor,
+                      X: torch.Tensor, node_mask: torch.Tensor,
+                      model: FEGDiffModel) -> dict[str, float]:
+    """One reverse-step snapshot; no truth graph or reference structure is used."""
+    sizes = [int(size) for size in node_mask.sum(-1).tolist()]
+    atom_types = X.argmax(-1).detach().cpu().numpy()
+    orders = model.bond_order.detach().cpu().numpy()
+    maxima = model.max_valence.detach().cpu().numpy()
+    before_stats = _chain_graph_stats(
+        before.argmax(-1).detach().cpu().numpy(), atom_types, sizes, orders, maxima,
+    )
+    after_stats = _chain_graph_stats(
+        after.argmax(-1).detach().cpu().numpy(), atom_types, sizes, orders, maxima,
+    )
+    n = before.shape[1]
+    pairs = (node_mask[:, :, None] & node_mask[:, None, :]
+             & torch.triu(torch.ones(n, n, device=before.device, dtype=torch.bool), diagonal=1))
+    base_presence = 1 - output["base_logits"].float().softmax(-1)[..., 0]
+    guided_presence = 1 - output["guided_probs"].float()[..., 0]
+    return {
+        **{f"before_{key}": value for key, value in before_stats.items()},
+        **{f"after_{key}": value for key, value in after_stats.items()},
+        "base_expected_bonds": float((base_presence * pairs).sum((1, 2)).mean().item()),
+        "guided_expected_bonds": float((guided_presence * pairs).sum((1, 2)).mean().item()),
+        "mean_abs_bond_probability_change": float(
+            ((guided_presence - base_presence).abs() * pairs).sum()
+            .div(pairs.sum().clamp_min(1)).item()
+        ),
+    }
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", type=str, default="configs/config.yaml")
@@ -436,6 +500,10 @@ def main():
     )
     parser.add_argument("--no-progress", action="store_true", help="关闭推理进度条")
     parser.add_argument(
+        "--trace-steps", type=int, nargs="+", default=[],
+        help="在指定反向扩散步保存采样键数、超价原子数和连通分量；例如 500 250 50 10 1",
+    )
+    parser.add_argument(
         "--resume", action="store_true",
         help="从逐谱图进度文件续跑；要求输入、检查点和采样参数与原运行一致",
     )
@@ -446,6 +514,9 @@ def main():
     config_dir = os.path.dirname(args.config) or "configs"
     config_name = os.path.basename(args.config)
     cfg = load_config(config_dir, config_name, overrides=args.set)
+    trace_steps = set(args.trace_steps)
+    if any(step < 1 or step > int(cfg.model.timesteps) for step in trace_steps):
+        parser.error(f"--trace-steps 必须在 1..{int(cfg.model.timesteps)} 之间")
     if args.ablation is not None:
         cfg.model.ablation = args.ablation
     if args.seed is not None:
@@ -496,6 +567,8 @@ def main():
     }
     if args.save_graphs:
         run_signature["save_graphs"] = True
+    if trace_steps:
+        run_signature["trace_steps"] = sorted(trace_steps)
     progress_records = _open_resumable_progress(
         output_path, progress_path, state_path, run_signature, args.resume
     )
@@ -522,6 +595,7 @@ def main():
     detailed_failure_graphs = 0
     diagnostic_graph_limit = max(0, int(args.diagnostic_graph_limit))
     inference_seconds_total = 0.0
+    chain_traces = [record["chain_trace"] for record in progress_records] if trace_steps else []
     for record in progress_records:
         input_index = int(record["input_index"])
         formula = str(record["formula"])
@@ -592,11 +666,22 @@ def main():
             pm, nm = batch["peak_mask"], batch["node_mask"]
             cond = batch["conditions"]
             encoded = model.encode_condition(x, spec, pm, nm, cond)
+            chain_trace = []
+
+            def record_chain_step(step: int, before: torch.Tensor, output: dict,
+                                  after: torch.Tensor) -> None:
+                if step in trace_steps:
+                    chain_trace.append({
+                        "step": step,
+                        **_chain_step_stats(before, output, after, x, nm, model),
+                    })
+
             edges = sample_molecules(
                 model, schedule, transition, x, spec, pm, nm, cfg,
                 conditions=cond, encoded=encoded,
                 show_progress=not args.no_progress,
                 progress_desc=f"Diffusion {input_index + 1}/{len(samples)}",
+                trace_callback=record_chain_step if trace_steps else None,
             )
             final = model.denoise(
                 x, edges, nm, torch.zeros(x.shape[0], device=device), encoded
@@ -743,6 +828,9 @@ def main():
                 "sample_inference_seconds": sample_elapsed,
                 "detailed_failure_graphs_total": detailed_failure_graphs,
             }
+            if trace_steps:
+                progress_record["chain_trace"] = chain_trace
+                chain_traces.append(chain_trace)
             with progress_path.open("ab") as progress_stream:
                 progress_stream.write(
                     (json.dumps(progress_record, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8")
@@ -831,6 +919,25 @@ def main():
     metrics.update(raw_generation_metrics(
         raw_candidate_groups, references, target_formulas,
     ))
+    if trace_steps:
+        by_step = defaultdict(lambda: defaultdict(list))
+        for trace in chain_traces:
+            for row in trace:
+                for key, value in row.items():
+                    if key != "step":
+                        by_step[row["step"]][key].append(value)
+        chain_summary = {
+            "seed": int(cfg.general.seed),
+            "spectra": len(chain_traces),
+            "samples_per_input": budget,
+            "steps": {
+                str(step): {key: float(np.mean(values)) for key, values in by_step[step].items()}
+                for step in sorted(trace_steps, reverse=True)
+            },
+        }
+        chain_path = Path(str(output_path) + ".chain_summary.json")
+        _atomic_write_json(chain_path, chain_summary)
+        print(f"反向链统计已保存至 {chain_path}")
     _atomic_write_json(output_path, {
         "experiment": experiment_signature(cfg),
         "task": "spectrum_conditioned_graph_diffusion_sampling",
