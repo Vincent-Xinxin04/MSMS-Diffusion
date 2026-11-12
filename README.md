@@ -625,6 +625,8 @@ python -m src.experiment_nist20 --gpus 2 3 4 5 --batch-size 4 \
 
 已有四组消融的 `validation_samples.json` 及 `full/lambda0_trace128.json`、`lambda01_trace128.json`、`lambda03_trace128.json` 时，可用 `python -m src.compare_guidance_strength --run-dir checkpoints/experiment_nist20_third_stable_gpu45` 离线配对前 128 条谱图。程序检查采样设置、完整模型检查点、逐条分子式和参考结构，然后输出 Morgan@5、有效率、连通且分子式匹配率及价态解码失败数的逐谱图差值与 bootstrap 区间；不重新训练或采样。报告保存于 `reports/validation/guidance_strength_seed42_n128.json`。`lambda0=0` 仍保留价态投影；它只关闭学习到的修正项。
 
+要拆分当前 `full` 检查点中基础去噪、价态投影和学习修正的影响，可运行 `python -m src.diagnose_guidance_components --gpu 4`。程序读取现有 `lambda0_trace128.json.state.json` 中的输入、参考文件、候选数、随机种子和检查点，只新增一次 `model.guidance=none` 的 128 条验证谱图采样；完成后自动更新配对报告。若采样中断，重复同一命令即可续跑。比较 `guidance_none` 与 `lambda0` 可隔离价态投影；比较 `lambda0` 与其他强度可隔离学习修正；比较 `guidance_none` 与 `global_only` 可观察完整模型训练后基础去噪器的变化。
+
 确认模型与方案均已冻结后，才显式运行 test 子集：
 
 ```bash

@@ -95,6 +95,9 @@ def compare(run_dir: Path, seed: int = 42, limit: int = 128) -> dict:
         "lambda03": full / "lambda03_trace128.json",
         "lambda1": full / "validation_samples.json",
     }
+    no_guidance = full / "guidance_none_trace128.json"
+    if no_guidance.is_file():
+        paths["guidance_none"] = no_guidance
     raw, signatures = {}, {}
     for name, path in paths.items():
         raw[name], signatures[name] = _load_progress(path, limit)
@@ -103,7 +106,10 @@ def compare(run_dir: Path, seed: int = 42, limit: int = 128) -> dict:
         for key in ("samples", "seed", "samples_per_input", "final_step_attempts"):
             if signature.get(key) != baseline.get(key):
                 raise ValueError(f"{name} 与 global_only 的采样设置不一致: {key}")
-    for name in ("lambda0", "lambda01", "lambda03", "lambda1"):
+    full_names = ("lambda0", "lambda01", "lambda03", "lambda1", "guidance_none")
+    for name in full_names:
+        if name not in signatures:
+            continue
         if signatures[name].get("checkpoint") != signatures["lambda0"].get("checkpoint"):
             raise ValueError(f"{name} 与 lambda0 使用了不同的检查点")
     scored = {name: _score_rows(rows) for name, rows in raw.items()}
@@ -123,7 +129,8 @@ def compare(run_dir: Path, seed: int = 42, limit: int = 128) -> dict:
         },
         "paired_vs_lambda0": {
             name: _paired(scored["lambda0"], scored[name], seed)
-            for name in ("lambda01", "lambda03", "lambda1")
+            for name in ("lambda01", "lambda03", "lambda1", "guidance_none")
+            if name in scored
         },
     }
     output = run_dir / "reports" / "validation" / f"guidance_strength_seed{seed}_n{limit}.json"
@@ -146,6 +153,13 @@ def compare(run_dir: Path, seed: int = 42, limit: int = 128) -> dict:
         comparison = result["paired_vs_lambda0"][name]["raw_morgan_top5"]
         print(f"{name} - lambda0 Morgan@5: {comparison['mean']:+.4f}, "
               f"95% CI={comparison['ci95']}")
+    if "guidance_none" in scored:
+        for reference in ("global_only", "lambda0"):
+            paired = (result["paired_vs_global_only"]["guidance_none"]
+                      if reference == "global_only" else result["paired_vs_lambda0"]["guidance_none"])
+            comparison = paired["raw_morgan_top5"]
+            print(f"guidance_none - {reference} Morgan@5: {comparison['mean']:+.4f}, "
+                  f"95% CI={comparison['ci95']}")
     return result
 
 
