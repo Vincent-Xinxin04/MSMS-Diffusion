@@ -623,6 +623,8 @@ python -m src.experiment_nist20 --gpus 2 3 4 5 --batch-size 4 \
 
 针对同一检查点做推理修正强度对照时，可在 `src.sample` 使用 `--set model.lambda0=0.1` 或 `model.lambda0=0.3`。追加 `--trace-steps 500 250 50 10 1` 后，逐谱图进度文件记录每个指定反向步更新前后的采样键数、超价原子数与连通分量，以及基础头和修正后的期望键数；汇总文件为 `<输出文件>.chain_summary.json`。追踪只读取采样状态，不改变随机抽样；不同设置须使用不同的 `--output`，并保持相同输入、种子、候选数和末步尝试数。
 
+已有 `global_only/validation_samples.json`、`full/validation_samples.json` 及 `full/lambda0_trace128.json`、`lambda01_trace128.json`、`lambda03_trace128.json` 时，可用 `python -m src.compare_guidance_strength --run-dir checkpoints/experiment_nist20_third_stable_gpu45` 离线配对前 128 条谱图。程序检查采样设置、完整模型检查点、逐条分子式和参考结构，然后输出 Morgan@5、有效率、连通且分子式匹配率及价态解码失败数的逐谱图差值与 bootstrap 区间；不重新训练或采样。报告保存于 `reports/validation/guidance_strength_seed42_n128.json`。`lambda0=0` 仍保留价态投影；它只关闭学习到的修正项。
+
 确认模型与方案均已冻结后，才显式运行 test 子集：
 
 ```bash
