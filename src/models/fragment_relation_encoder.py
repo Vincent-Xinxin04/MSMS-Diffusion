@@ -793,7 +793,7 @@ def fragment_relation_loss(module, prediction, batch, cfg):
                 supervised.append((k, relation_choices))
 
         relation_limit = max(1, int(cfg.get("relation_pair_limit", 64)))
-        train_relations = str(cfg.get("ablation", "full")) != "no_peak_relations"
+        train_relations = True
         same_precursor_state = (
             bool(spectrum_condition.get("precursor_type"))
             and bool(spectrum_condition.get("ion_mode"))

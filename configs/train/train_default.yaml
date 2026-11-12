@@ -4,7 +4,7 @@ batch_size: 16  # 每卡起始值；大图和局部碎片矩阵的开销随原�
 num_epochs: 100
 lr: 1e-3
 warmup_steps: 1000
-num_workers: 0  # 直接运行 src.train 时的默认值；src.train_nist20 默认传入 4 个分片 worker/GPU
+num_workers: 0  # 直接运行 src.train 的默认值；实验入口传入每卡 2 个 worker
 save_interval: 10
 checkpoint_every_steps: 100
 weight_decay: 1e-4

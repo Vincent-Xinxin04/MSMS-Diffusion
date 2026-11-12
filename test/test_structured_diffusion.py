@@ -36,7 +36,7 @@ class StructuredDiffusionTests(unittest.TestCase):
             baseline=self.forward(b,False)
         self.assertEqual(baseline['fragment_graph']['relations'].shape[1],b['S'].shape[1])
         self.assertTrue(torch.isfinite(baseline['guided_probs']).all())
-        self.model.ablation='no_fragment_correction'
+        self.model.ablation='cascade_unsupervised'
         encoded=self.model.encode_condition(b['X'],b['S'],b['peak_mask'],b['node_mask'],b['conditions'])
         with torch.no_grad():
             parent,_,_=self.model.backbone(b['X'],b['A'],b['node_mask'],torch.tensor([.5]),global_cond=encoded['g_S'])
@@ -152,14 +152,40 @@ class StructuredDiffusionTests(unittest.TestCase):
 
     def test_condition_controls(self):
         b=collate_fegdif_batch([self.sample])
-        for ablation in ('full','no_peak_relations'):
+        for ablation in ('cascade_masked','cascade_unsupervised'):
             self.cfg.model.ablation=ablation
             self.model=FEGDiffModel(self.cfg,torch.ones(5)/5,torch.device('cpu'))
             o=self.forward(b); self.assertTrue(torch.isfinite(o['guided_probs']).all())
-        self.cfg.model.ablation='full'
+        self.cfg.model.ablation='cascade_supervised'
         self.model=FEGDiffModel(self.cfg,torch.ones(5)/5,torch.device('cpu'))
         o=self.forward(b); loss,_=compute_losses(o,b,self.cfg,True); loss.backward()
         self.assertTrue(torch.isfinite(loss))
+
+    def test_cascade_starts_at_base_and_keeps_base_frozen(self):
+        self.cfg.model.ablation = 'cascade_unsupervised'
+        cascade = FEGDiffModel(self.cfg, torch.ones(5) / 5, torch.device('cpu'))
+        cascade.load_state_dict(self.model.state_dict())
+        torch.nn.init.zeros_(cascade.edge_corrector[-1].weight)
+        torch.nn.init.zeros_(cascade.edge_corrector[-1].bias)
+        cascade.global_spectrum_encoder.requires_grad_(False)
+        cascade.backbone.requires_grad_(False)
+        batch = collate_fegdif_batch([self.sample])
+        t = torch.tensor([.5])
+        out = cascade(batch['X'], batch['A'], batch['S'], batch['peak_mask'],
+                      batch['node_mask'], t, conditions=batch['conditions'], supervision=batch)
+        valid = torch.triu(batch['node_mask'][:, :, None] &
+                           batch['node_mask'][:, None, :], diagonal=1)
+        self.assertTrue(torch.allclose(out['guided_probs'][valid], out['base_probs'][valid], atol=1e-6))
+        with torch.no_grad():
+            cascade.edge_corrector[-1].weight.normal_(std=0.01)
+        out = cascade(batch['X'], batch['A'], batch['S'], batch['peak_mask'],
+                      batch['node_mask'], t, conditions=batch['conditions'], supervision=batch)
+        loss, _ = compute_losses(out, batch, self.cfg, training=True)
+        loss.backward()
+        self.assertTrue(torch.isfinite(loss))
+        self.assertTrue(all(parameter.grad is None for parameter in cascade.backbone.parameters()))
+        self.assertTrue(any(parameter.grad is not None and parameter.grad.abs().sum() > 0
+                            for parameter in cascade.fragment_relation_encoder.parameters()))
 
     def test_raw_generation_metrics_keep_invalid_and_formula_mismatch(self):
         from src.metrics.molecular_metrics import raw_generation_metrics

@@ -69,17 +69,18 @@ def diagnose(run_dir: Path, seed: int, gpu: int, max_molecules: int,
     run_dir = Path(run_dir)
     data_dir = Path(data_dir) if data_dir is not None else run_dir / "data"
     device = torch.device(f"cuda:{gpu}" if torch.cuda.is_available() else "cpu")
-    checkpoints = {name: run_dir / f"seed{seed}" / name / "latest.pt"
-                   for name in ("global_only", "full")}
+    names = ("global_only", "cascade_masked", "cascade_unsupervised", "cascade_supervised")
+    checkpoints = {name: run_dir / f"seed{seed}" / name / "latest.pt" for name in names}
     for path in checkpoints.values():
         if not path.is_file():
             raise FileNotFoundError(f"先完成对应模型训练: {path}")
-    global_model, cfg, marginals = _model(checkpoints["global_only"], device)
-    full_model, full_cfg, full_marginals = _model(checkpoints["full"], device)
-    if not torch.allclose(marginals, full_marginals, atol=1e-6):
-        raise ValueError("两组模型使用不同边类别先验，无法构造相同前向加噪图")
-    if int(cfg.model.timesteps) != int(full_cfg.model.timesteps):
-        raise ValueError("两组扩散步数不同")
+    loaded = {name: _model(checkpoint, device) for name, checkpoint in checkpoints.items()}
+    global_model, cfg, marginals = loaded["global_only"]
+    for name, (_, compared_cfg, compared_marginals) in loaded.items():
+        if not torch.allclose(marginals, compared_marginals, atol=1e-6):
+            raise ValueError(f"{name} 使用不同边类别先验")
+        if int(cfg.model.timesteps) != int(compared_cfg.model.timesteps):
+            raise ValueError(f"{name} 使用不同扩散步数")
     total_steps = int(cfg.model.timesteps)
     if any(step < 1 or step > total_steps for step in times):
         raise ValueError(f"诊断时间必须在 1..{total_steps}")
@@ -103,10 +104,9 @@ def diagnose(run_dir: Path, seed: int, gpu: int, max_molecules: int,
             tensors = {name: batch[name].to(device) for name in ("X", "A", "S", "node_mask", "peak_mask")}
             conditions = {key: value.to(device) for key, value in batch["conditions"].items()}
             mask = pair_mask(tensors["node_mask"])
-            encoded_global = global_model.encode_condition(tensors["X"], tensors["S"],
-                                                           tensors["peak_mask"], tensors["node_mask"], conditions)
-            encoded_full = full_model.encode_condition(tensors["X"], tensors["S"],
-                                                       tensors["peak_mask"], tensors["node_mask"], conditions)
+            encoded = {name: model.encode_condition(
+                tensors["X"], tensors["S"], tensors["peak_mask"], tensors["node_mask"], conditions
+            ) for name, (model, _, _) in loaded.items()}
             for step in times:
                 for draw in range(draws):
                     # Seed the forward draw once; both models consume the same E_t.
@@ -115,15 +115,13 @@ def diagnose(run_dir: Path, seed: int, gpu: int, max_molecules: int,
                     noisy = apply_noise(tensors["A"], schedule.get_alpha_bar_int(step_tensor),
                                         transition, tensors["node_mask"])
                     relative_time = step_tensor.float() / total_steps
-                    predictions = {
-                        "noisy": noisy,
-                        "global_only": global_model.denoise(tensors["X"], noisy, tensors["node_mask"],
-                                                             relative_time, encoded_global)["guided_probs"],
-                    }
-                    full_output = full_model.denoise(tensors["X"], noisy, tensors["node_mask"],
-                                                    relative_time, encoded_full)
-                    predictions["full_base"] = full_output["base_logits"].float().softmax(-1)
-                    predictions["full_guided"] = full_output["guided_probs"]
+                    predictions = {"noisy": noisy}
+                    for name, (model, _, _) in loaded.items():
+                        output = model.denoise(tensors["X"], noisy, tensors["node_mask"],
+                                               relative_time, encoded[name])
+                        predictions[name] = output["guided_probs"]
+                        if name == "cascade_supervised":
+                            predictions["cascade_base"] = output["base_probs"]
                     for name, probabilities in predictions.items():
                         measured = scores_for(probabilities, tensors["A"], mask)
                         observations[(step, name)].append(measured)
@@ -147,7 +145,7 @@ def diagnose(run_dir: Path, seed: int, gpu: int, max_molecules: int,
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
     fig, axes = plt.subplots(1, 2, figsize=(11, 4))
-    for name in ("noisy", "global_only", "full_base", "full_guided"):
+    for name in ("noisy", *names, "cascade_base"):
         for ax, metric in zip(axes, ("bond_ap", "nll")):
             ax.plot(times, [summary[str(step)][name][metric] for step in times], marker="o", label=name)
             ax.set(xlabel="Forward noise step t", ylabel=metric)

@@ -7,14 +7,18 @@ num_layers: 6
 num_heads: 8
 dropout: 0.0
 
-# 第一阶段全局谱图编码器可初始化此模块；扩散阶段继续联合训练其编码主干。
+# 第一阶段使用完整 train split 预训练；生成训练中固定此编码器。
 global_spectrum_layers: 4
 global_spectrum_num_heads: null
 global_spectrum_encoder_checkpoint: null
 
-# 端到端消融：full | global_only | no_fragment_supervision |
-# no_peak_relations | no_fragment_mapping | no_fragment_correction
-ablation: full
+# 从同一基础检查点出发的级联对照：global_only、cascade_masked、
+# cascade_unsupervised、cascade_supervised。
+ablation: global_only
+freeze_spectrum_encoder: true
+freeze_unused_baseline: true
+cascade_valence_projection: false
+cascade_fragment_weight: 0.1
 
 # 离散扩散
 timesteps: 500

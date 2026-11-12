@@ -125,30 +125,31 @@ def _case_gallery(output: Path, paired: list[dict], datasets: dict) -> None:
     from rdkit import Chem
     from rdkit.Chem import Draw
     for item in paired:
-        if item["ablation"] != "full":
+        if item["ablation"] != "cascade_supervised":
             continue
-        key = (item["seed"], "full")
+        treatment = item["ablation"]
+        key = (item["seed"], treatment)
         base = datasets.get((item["seed"], "global_only"))
-        full = datasets.get(key)
-        if not base or not full:
+        treated = datasets.get(key)
+        if not base or not treated:
             continue
         by_index_base = {row["input_index"]: row for row in base}
-        by_index_full = {row["input_index"]: row for row in full}
-        shared = sorted(set(by_index_base) & set(by_index_full))
+        by_index_treated = {row["input_index"]: row for row in treated}
+        shared = sorted(set(by_index_base) & set(by_index_treated))
         scored = sorted(shared, key=lambda index: (
-            (by_index_full[index]["raw_morgan_top5"] or 0) -
+            (by_index_treated[index]["raw_morgan_top5"] or 0) -
             (by_index_base[index]["raw_morgan_top5"] or 0), index))
         indices = scored[:3] + scored[-3:]
         mols, captions = [], []
         for index in indices:
             truth = by_index_base[index]
-            improved = by_index_full[index]
+            improved = by_index_treated[index]
             for label, smiles in (
                 ("Reference", truth["reference"]),
                 ("Global ranked Top1", truth["model_top1"]),
-                ("Full ranked Top1", improved["model_top1"]),
+                (f"{treatment} ranked Top1", improved["model_top1"]),
                 ("Global best raw (display)", truth["best_raw_smiles_for_display"]),
-                ("Full best raw (display)", improved["best_raw_smiles_for_display"]),
+                (f"{treatment} best raw (display)", improved["best_raw_smiles_for_display"]),
             ):
                 mol = Chem.MolFromSmiles(smiles) if smiles else None
                 mols.append(mol if mol is not None else Chem.MolFromSmiles("*"))
@@ -156,7 +157,7 @@ def _case_gallery(output: Path, paired: list[dict], datasets: dict) -> None:
         if mols:
             image = Draw.MolsToGridImage(mols, molsPerRow=5, subImgSize=(300, 260),
                                          legends=captions, useSVG=True)
-            (output / f"molecules_seed{item['seed']}.svg").write_text(str(image), encoding="utf-8")
+            (output / f"molecules_seed{item['seed']}_{treatment}.svg").write_text(str(image), encoding="utf-8")
 
 
 def _invalid_graph_gallery(output: Path, progress: Path, seed: int) -> None:
@@ -231,6 +232,7 @@ def report(run_dir: Path, split: str, seeds: list[int], ablations: list[str]) ->
                     stream.write(json.dumps(row, ensure_ascii=False) + "\n")
 
     paired = []
+    direct = []
     for seed in seeds:
         baseline = datasets.get((seed, "global_only"))
         if not baseline:
@@ -247,19 +249,52 @@ def report(run_dir: Path, split: str, seeds: list[int], ablations: list[str]) ->
                       if by_baseline[index]["raw_morgan_top5"] is not None
                       and comparison[index]["raw_morgan_top5"] is not None]
             differences = [right - left for left, right in points]
+            validity_differences = [comparison[index]["raw_validity"] - by_baseline[index]["raw_validity"]
+                                    for index in sorted(by_baseline)]
+            formula_differences = [comparison[index]["connected_formula_at5"] -
+                                   by_baseline[index]["connected_formula_at5"]
+                                   for index in sorted(by_baseline)]
             paired.append({"seed": seed, "ablation": ablation,
                 "raw_morgan_top5_delta": _paired_interval(differences, seed),
+                "raw_validity_delta": _paired_interval(validity_differences, seed),
+                "connected_formula_at5_delta": _paired_interval(formula_differences, seed),
                 "points": points})
+        for left_name, right_name in (("cascade_masked", "cascade_unsupervised"),
+                                      ("cascade_unsupervised", "cascade_supervised"),
+                                      ("cascade_masked", "cascade_supervised")):
+            left_rows = datasets.get((seed, left_name))
+            right_rows = datasets.get((seed, right_name))
+            if not left_rows or not right_rows:
+                continue
+            by_left = {row["input_index"]: row for row in left_rows}
+            by_right = {row["input_index"]: row for row in right_rows}
+            if set(by_left) != set(by_right):
+                raise ValueError(f"配对谱图集合不一致: seed{seed}/{left_name}/{right_name}")
+            differences = [
+                (by_right[index]["raw_morgan_top5"] or 0) -
+                (by_left[index]["raw_morgan_top5"] or 0)
+                for index in sorted(by_left)
+            ]
+            validity_differences = [by_right[index]["raw_validity"] - by_left[index]["raw_validity"]
+                                    for index in sorted(by_left)]
+            formula_differences = [by_right[index]["connected_formula_at5"] -
+                                   by_left[index]["connected_formula_at5"]
+                                   for index in sorted(by_left)]
+            direct.append({"seed": seed, "comparison": f"{right_name} - {left_name}",
+                           "raw_morgan_top5_delta": _paired_interval(differences, seed),
+                           "raw_validity_delta": _paired_interval(validity_differences, seed),
+                           "connected_formula_at5_delta": _paired_interval(formula_differences, seed)})
     summary = {"split": split, "protocol": "paired_same_subset_raw_candidate_metrics",
                "models": summaries, "paired_vs_global_only": [
                    {key: value for key, value in item.items() if key != "points"} for item in paired],
+               "paired_cascade": direct,
                "failure_counts": failures}
     (output / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     if summaries:
         _plot_summary(output, summaries, paired)
         _case_gallery(output, paired, datasets)
         for seed in seeds:
-            progress = run_dir / f"seed{seed}" / "full" / f"{split}_samples.json.progress.jsonl"
+            progress = run_dir / f"seed{seed}" / "cascade_supervised" / f"{split}_samples.json.progress.jsonl"
             if progress.is_file():
                 _invalid_graph_gallery(output, progress, seed)
     print(f"实验汇总与图像: {output}", flush=True)
@@ -271,7 +306,9 @@ def main() -> None:
     parser.add_argument("--run-dir", type=Path, required=True)
     parser.add_argument("--split", choices=("validation", "test"), default="validation")
     parser.add_argument("--seeds", nargs="+", type=int, default=[42])
-    parser.add_argument("--ablations", nargs="+", default=["global_only", "full"])
+    parser.add_argument("--ablations", nargs="+", default=[
+        "global_only", "cascade_masked", "cascade_unsupervised", "cascade_supervised",
+    ])
     args = parser.parse_args()
     report(args.run_dir, args.split, args.seeds, args.ablations)
 

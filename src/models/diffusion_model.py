@@ -13,13 +13,15 @@ from src.models.global_spectrum_encoder import GlobalSpectrumEncoder
 
 
 ABLATION_MODES = (
-    "full",
     "global_only",
-    "no_fragment_supervision",
-    "no_peak_relations",
-    "no_fragment_mapping",
-    "no_fragment_correction",
+    "cascade_masked",
+    "cascade_unsupervised",
+    "cascade_supervised",
 )
+
+CASCADE_MODES = frozenset({
+    "cascade_masked", "cascade_unsupervised", "cascade_supervised",
+})
 
 
 class FEGDiffModel(nn.Module):
@@ -36,7 +38,7 @@ class FEGDiffModel(nn.Module):
         bond_dim = int(self.cfg_dataset.num_bond_types)
         self.de = bond_dim
         self.atom_types = list(self.cfg_dataset.atom_types)
-        self.ablation = str(self.cfg.get("ablation", "full"))
+        self.ablation = str(self.cfg.get("ablation", "global_only"))
         if self.ablation not in ABLATION_MODES:
             raise ValueError(f"未知消融模式 {self.ablation!r}；可选值: {', '.join(ABLATION_MODES)}")
         if str(self.cfg.get("guidance", "structured")) not in ("none", "structured"):
@@ -127,6 +129,10 @@ class FEGDiffModel(nn.Module):
             nn.Linear(correction_input, hidden), nn.GELU(), nn.LayerNorm(hidden),
             nn.Linear(hidden, hidden), nn.GELU(), nn.Linear(hidden, bond_dim),
         )
+        if self.ablation in CASCADE_MODES:
+            # The first corrected prediction must equal the loaded base head.
+            nn.init.zeros_(self.edge_corrector[-1].weight)
+            nn.init.zeros_(self.edge_corrector[-1].bias)
         self.correction_row_chunk = max(1, int(self.cfg.get("correction_row_chunk", 16)))
         valence = {
             "C": 4.0, "N": 4.0, "O": 2.0, "S": 6.0, "P": 5.0,
@@ -142,6 +148,16 @@ class FEGDiffModel(nn.Module):
             [0.0, 1.0, 2.0, 3.0, 1.5][:bond_dim], dtype=torch.float32
         ))
 
+    def train(self, mode: bool = True):
+        super().train(mode)
+        if self.cfg.get("freeze_spectrum_encoder", False):
+            self.global_spectrum_encoder.eval()
+        if self.ablation in CASCADE_MODES:
+            self.backbone.eval()
+        if self.ablation == "cascade_masked":
+            self.fragment_relation_encoder.eval()
+        return self
+
     def encode_condition(
         self,
         X: torch.Tensor,
@@ -155,7 +171,7 @@ class FEGDiffModel(nn.Module):
         conditions = conditions or {}
         raw_formula = conditions.get("raw_formula", S.new_zeros(batch, 120))
         h_k, g_s = self.global_spectrum_encoder(S, peak_mask, raw_formula)
-        if self.ablation == "global_only":
+        if self.ablation in ("global_only", "cascade_masked"):
             # The baseline consumes only g_S. Avoid decoding unused local graphs.
             fragment_graph = {
                 "relations": h_k.new_zeros(batch, peaks, peaks, 5),
@@ -165,7 +181,7 @@ class FEGDiffModel(nn.Module):
             fragment_graph = self.fragment_relation_encoder(
                 h_k, X, node_mask, peak_mask=peak_mask,
                 parent_formula_counts=conditions.get("formula_counts"),
-                use_relations=self.ablation != "no_peak_relations",
+                use_relations=True,
             )
         return {"h_k": h_k, "g_S": g_s, "fragment_local": fragment_graph}
 
@@ -179,7 +195,7 @@ class FEGDiffModel(nn.Module):
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         batch, n, _, de = base_logits.shape
         base_log_probs = F.log_softmax(base_logits.float(), dim=-1)
-        if (self.ablation in ("global_only", "no_fragment_mapping", "no_fragment_correction")
+        if (self.ablation == "global_only"
                 or str(self.cfg.get("guidance", "structured")) == "none"):
             probabilities = base_log_probs.exp()
             zero = parent_nodes.sum() * 0.0
@@ -213,6 +229,18 @@ class FEGDiffModel(nn.Module):
             float(self.cfg.get("gamma", 2.0))
         )
         corrected_logits = base_log_probs + strength[:, None, None, None] * delta
+
+        if self.ablation in CASCADE_MODES and not bool(self.cfg.get("cascade_valence_projection", False)):
+            valid = node_mask[:, :, None] & node_mask[:, None, :]
+            valid = valid & ~torch.eye(n, device=node_mask.device, dtype=torch.bool)
+            probabilities = F.softmax(corrected_logits, dim=-1)
+            probabilities = probabilities * valid.unsqueeze(-1)
+            probabilities = torch.cat([
+                probabilities[..., :1] + (~valid).to(probabilities.dtype).unsqueeze(-1),
+                probabilities[..., 1:],
+            ], dim=-1)
+            probabilities = (probabilities + probabilities.transpose(1, 2)) / 2
+            return probabilities.clamp_min(1e-8).log(), probabilities, delta
 
         # Couple edge marginals through iterative soft valence projection.
         max_valence = (fragment["parent_atom_types"].float() * self.max_valence.view(1, 1, -1)).sum(-1)
@@ -254,7 +282,7 @@ class FEGDiffModel(nn.Module):
             X, E, node_mask, t, global_cond=encoded["g_S"]
         )
         local = encoded["fragment_local"]
-        if self.ablation in ("global_only", "no_fragment_mapping"):
+        if self.ablation in ("global_only", "cascade_masked"):
             batch, n, _, de = base_logits.shape
             fragment = {
                 **local,
@@ -270,8 +298,7 @@ class FEGDiffModel(nn.Module):
         else:
             fragment = self.fragment_relation_encoder.map_to_parent(
                 local, parent_nodes, X, node_mask,
-                project_edges=(self.ablation != "no_fragment_correction"
-                               and str(self.cfg.get("guidance", "structured")) != "none"),
+                project_edges=str(self.cfg.get("guidance", "structured")) != "none",
             )
             slot_weight = fragment["choice"].exp() * fragment["confidence"]
             fragment["parent_membership"] = (
@@ -287,6 +314,7 @@ class FEGDiffModel(nn.Module):
         )
         return {
             "base_logits": base_logits,
+            "base_probs": F.softmax(base_logits.float(), dim=-1),
             "guided_logits": corrected_logits,
             "guided_probs": guided_probs,
             "edge_correction": correction,
@@ -312,7 +340,7 @@ class FEGDiffModel(nn.Module):
         out = self.denoise(X, E, node_mask, t, encoded)
         relation_loss = out["base_logits"].sum() * 0.0
         if (supervision is not None
-                and self.ablation not in ("global_only", "no_fragment_supervision", "no_fragment_mapping")):
+                and self.ablation == "cascade_supervised"):
             with torch.autocast(device_type=X.device.type, enabled=False):
                 relation_loss = fragment_relation_loss(
                     self.fragment_relation_encoder, out["fragment_graph"], supervision, self.cfg

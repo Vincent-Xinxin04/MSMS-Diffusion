@@ -1,7 +1,9 @@
-"""第二阶段的母体图扩散与碎片关系联合训练入口。
+"""Fixed-encoder base diffusion and frozen-base fragment-cascade training.
 
-全谱向量条件化图去噪基础分布；逐峰分支监督碎片图、映射、置信度与峰间关系。
-未注释样本继续贡献扩散损失。
+The global-only stage trains the base edge head. Cascade stages initialize from
+its checkpoint, freeze the encoder and backbone, then train edge correction;
+the supervised arm also trains fragment structure with sparse annotations.
+Unannotated samples still contribute to the correction loss.
 支持 torchrun 可见设备分片、BF16、日志、检查点保存与恢复。
 """
 from __future__ import annotations
@@ -31,7 +33,7 @@ from src.datasets.fegdif_dataset import (
 )
 from src.diffusion.diffusion_utils import apply_noise
 from src.diffusion.noise_schedule import build_edge_transition
-from src.models.diffusion_model import ABLATION_MODES, FEGDiffModel
+from src.models.diffusion_model import ABLATION_MODES, CASCADE_MODES, FEGDiffModel
 from src.utils import training_run_name, experiment_signature, get_device, load_config, load_checkpoint, set_seed
 
 EPS = 1e-8
@@ -129,11 +131,11 @@ def apply_permutation(
 def compute_losses(
     out: dict, batch: dict, cfg, training: bool = False
 ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
-    """Train the corrected graph distribution and local fragment evidence jointly."""
+    """Score clean edges; optionally add supervised fragment loss in cascade C."""
     node_pair_mask = pair_mask(batch["node_mask"])
     clean_edges = batch["A"]
-    ablation = str(cfg.model.get("ablation", "full"))
-    use_fragment_supervision = ablation not in ("global_only", "no_fragment_supervision")
+    ablation = str(cfg.model.get("ablation", "global_only"))
+    use_fragment_supervision = ablation == "cascade_supervised"
 
     edge_nll = -(clean_edges * torch.log(out["guided_probs"].float() + EPS)).sum(-1)
     loss_diffusion = (edge_nll * node_pair_mask).sum() / node_pair_mask.sum().clamp(min=1)
@@ -160,8 +162,13 @@ def compute_losses(
         out.get("fragment_relation_loss", loss_diffusion * 0)
         if use_fragment_supervision else loss_diffusion * 0
     )
+    if ablation == "cascade_supervised":
+        loss_relation = loss_relation * float(cfg.model.get("cascade_fragment_weight", 0.1))
     total = loss_diffusion + loss_relation
+    base_nll = -(clean_edges * torch.log(out.get("base_probs", out["guided_probs"]).float() + EPS)).sum(-1)
+    base_loss = (base_nll * node_pair_mask).sum() / node_pair_mask.sum().clamp(min=1)
     return total, {
+        "L_base": base_loss.detach(),
         "L_diff": loss_diffusion.detach(),
         "L_diff_bond": bond_loss.detach(),
         "L_diff_none": no_bond_loss.detach(),
@@ -545,7 +552,7 @@ def run_epoch(
         precision_state["bf16_failure_count"] = int(failure_count.item())
         precision_state["force_fp32"] = precision_state["bf16_failure_count"] >= 2
 
-    keys = ["L_diff", "L_diff_bond", "L_diff_none",
+    keys = ["L_base", "L_diff", "L_diff_bond", "L_diff_none",
             "bond_presence_precision", "bond_presence_recall", "bond_type_accuracy",
             "true_bonds_per_molecule", "pred_bonds_per_molecule",
             "expected_bonds_per_molecule", "L_relation", "L_total"]
@@ -691,12 +698,18 @@ def main():
     parser.add_argument("--set", nargs="*", default=[], help="配置覆盖，如 model.backbone=mpnn")
     parser.add_argument("--resume", type=str, default=None, help="检查点路径")
     parser.add_argument(
+        "--initialize-from-base", type=str, default=None,
+        help="级联实验从同一 global_only 检查点初始化并冻结基础模型",
+    )
+    parser.add_argument(
         "--resume-restart-epoch", action="store_true",
         help="从检查点恢复权重与优化器，但从当前轮开头重新遍历数据",
     )
     args = parser.parse_args()
     if args.resume_restart_epoch and not args.resume:
         parser.error("--resume-restart-epoch 必须与 --resume 一起使用")
+    if args.resume and args.initialize_from_base:
+        parser.error("--resume 与 --initialize-from-base 不能同时使用")
     if args.prior_workers is not None and args.prior_workers < 1:
         parser.error("--prior-workers 必须至少为 1")
     if args.loader_workers is not None and args.loader_workers < 0:
@@ -710,9 +723,15 @@ def main():
     config_name = os.path.basename(args.config)
     cfg = load_config(config_dir, config_name, overrides=args.set)
     if "ablation" not in cfg.model:
-        cfg.model.ablation = "full"
+        cfg.model.ablation = "global_only"
     if args.ablation is not None:
         cfg.model.ablation = args.ablation
+    cascade = str(cfg.model.ablation) in CASCADE_MODES
+    if cascade != bool(args.initialize_from_base) and not (cascade and args.resume):
+        parser.error("级联新训练必须提供 --initialize-from-base；该参数仅用于级联模式")
+    if cascade:
+        cfg.model.freeze_spectrum_encoder = True
+        cfg.model.cascade_valence_projection = False
     if args.seed is not None:
         cfg.general.seed = args.seed
     if args.epochs is not None:
@@ -860,6 +879,28 @@ def main():
     )
     if encoder_checkpoint:
         model.load_global_spectrum_encoder_checkpoint(str(encoder_checkpoint))
+    if args.initialize_from_base:
+        base_state = torch.load(args.initialize_from_base, map_location="cpu")
+        if base_state.get("ablation_mode") != "global_only":
+            raise ValueError("级联初始化必须来自 global_only 检查点")
+        if not torch.allclose(base_state["model"]["marginals"].cpu(), e_marginals.cpu(), atol=1e-7, rtol=0):
+            raise ValueError("基础检查点的键先验与当前训练数据不一致")
+        for name, value in model.global_spectrum_encoder.state_dict().items():
+            saved = base_state["model"].get(f"global_spectrum_encoder.{name}")
+            if saved is None or not torch.equal(saved.cpu(), value.cpu()):
+                raise ValueError("基础检查点使用的谱图编码器与本次指定的检查点不同")
+        model.load_state_dict(base_state["model"], strict=True)
+        torch.nn.init.zeros_(model.edge_corrector[-1].weight)
+        torch.nn.init.zeros_(model.edge_corrector[-1].bias)
+    if bool(cfg.model.get("freeze_spectrum_encoder", False)):
+        model.global_spectrum_encoder.requires_grad_(False)
+    if str(cfg.model.ablation) == "global_only" and bool(cfg.model.get("freeze_unused_baseline", False)):
+        model.fragment_relation_encoder.requires_grad_(False)
+        model.edge_corrector.requires_grad_(False)
+    if cascade:
+        model.backbone.requires_grad_(False)
+        if str(cfg.model.ablation) == "cascade_masked":
+            model.fragment_relation_encoder.requires_grad_(False)
     optimizer = torch.optim.AdamW(
         (parameter for parameter in model.parameters() if parameter.requires_grad),
         lr=float(cfg.train.lr),

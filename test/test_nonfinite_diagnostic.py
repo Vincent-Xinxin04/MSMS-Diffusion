@@ -31,7 +31,7 @@ def test_diagnostic_identifies_fragment_backward_without_updating_model(capsys):
         "peak_mask": torch.ones(1, 1, dtype=torch.bool),
         "node_mask": torch.ones(1, 2, dtype=torch.bool),
     }
-    cfg = SimpleNamespace(model={"ablation": "no_fragment_correction"})
+    cfg = SimpleNamespace(model={"ablation": "global_only"})
     diagnose_nonfinite_backward(model, batch, batch["A"], torch.ones(1), cfg, rank=0)
     output = capsys.readouterr().out
     assert "FP32 本卡 diffusion 反传" in output

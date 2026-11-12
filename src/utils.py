@@ -176,5 +176,5 @@ def training_run_name(cfg, timestamp):
         ('confidence','confidence_loss_weight',.2),
         ('correction','lambda0',1.0),
         ('valence','fragment_valence_weight',.1)))
-    model = f"fegdif_{cfg.model.get('ablation','full')}_{cfg.model.get('backbone','hybrid')}_localgraph"
+    model = f"fegdif_{cfg.model.get('ablation','global_only')}_{cfg.model.get('backbone','hybrid')}_localgraph"
     return f"{timestamp}_{model}_{weights}_seed{int(cfg.general.seed)}"
