@@ -88,6 +88,8 @@ def compare(run_dir: Path, seed: int = 42, limit: int = 128) -> dict:
     full = run_dir / f"seed{seed}" / "full"
     paths = {
         "global_only": run_dir / f"seed{seed}" / "global_only" / "validation_samples.json",
+        "no_fragment_correction": run_dir / f"seed{seed}" / "no_fragment_correction" / "validation_samples.json",
+        "no_fragment_supervision": run_dir / f"seed{seed}" / "no_fragment_supervision" / "validation_samples.json",
         "lambda0": full / "lambda0_trace128.json",
         "lambda01": full / "lambda01_trace128.json",
         "lambda03": full / "lambda03_trace128.json",
@@ -120,8 +122,8 @@ def compare(run_dir: Path, seed: int = 42, limit: int = 128) -> dict:
             for name, rows in scored.items() if name != "global_only"
         },
         "paired_vs_lambda0": {
-            name: _paired(scored["lambda0"], rows, seed)
-            for name, rows in scored.items() if name not in ("global_only", "lambda0")
+            name: _paired(scored["lambda0"], scored[name], seed)
+            for name in ("lambda01", "lambda03", "lambda1")
         },
     }
     output = run_dir / "reports" / "validation" / f"guidance_strength_seed{seed}_n{limit}.json"
@@ -133,6 +135,10 @@ def compare(run_dir: Path, seed: int = 42, limit: int = 128) -> dict:
               f"validity={metrics['raw_validity']:.3f}, "
               f"valence_failures/spectrum={metrics['valence_failures_per_spectrum']:.2f}")
     for name in ("lambda0", "lambda01", "lambda03", "lambda1"):
+        comparison = result["paired_vs_global_only"][name]["raw_morgan_top5"]
+        print(f"{name} - global_only Morgan@5: {comparison['mean']:+.4f}, "
+              f"95% CI={comparison['ci95']}")
+    for name in ("no_fragment_correction", "no_fragment_supervision"):
         comparison = result["paired_vs_global_only"][name]["raw_morgan_top5"]
         print(f"{name} - global_only Morgan@5: {comparison['mean']:+.4f}, "
               f"95% CI={comparison['ci95']}")
