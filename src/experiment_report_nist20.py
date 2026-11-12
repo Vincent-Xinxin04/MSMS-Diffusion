@@ -41,15 +41,19 @@ def _per_molecule(rows: list[dict]) -> tuple[list[dict], Counter]:
         if not candidates:
             raise ValueError(f"谱图 {row['input_index']} 没有候选")
         connected_formula = []
+        valid_molecules = []
         for item in candidates:
             smiles = item.get("raw_smiles")
             mol = Chem.MolFromSmiles(smiles) if smiles else None
+            valid_molecules.append(mol is not None)
             connected_formula.append(bool(mol is not None and
                                           len(Chem.GetMolFrags(mol)) == 1 and
                                           item.get("formula_match")))
             if not smiles:
                 diagnostic = item.get("decode_diagnostic") or {}
                 failures[f"{diagnostic.get('stage', 'unknown')}:{diagnostic.get('error_type', 'unknown')}"] += 1
+            elif mol is None:
+                failures["invalid_raw_smiles"] += 1
             elif len(Chem.GetMolFrags(mol)) > 1:
                 failures["disconnected"] += 1
             elif not item.get("formula_match"):
@@ -61,7 +65,7 @@ def _per_molecule(rows: list[dict]) -> tuple[list[dict], Counter]:
             "raw_morgan_top1": similarities[0] if reference else None,
             "raw_morgan_top5": max(similarities[:5]) if reference else None,
             "connected_formula_at5": int(any(connected_formula[:5])),
-            "raw_validity": sum(bool(item.get("raw_smiles")) for item in candidates) / len(candidates),
+            "raw_validity": sum(valid_molecules) / len(candidates),
             "model_top1": row["ranked_candidates"][0].get("smiles") if row["ranked_candidates"] else None,
             "raw_candidates": [item.get("raw_smiles") for item in candidates[:5]],
             "raw_candidate_graphs": [item.get("graph") for item in candidates[:5]],
