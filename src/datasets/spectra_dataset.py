@@ -170,6 +170,7 @@ class RawSpectrumSplit:
                 raise ValueError(f"分子组缺少 formula: {match.group(1)!r}")
             self.refs.append(GroupRef(match.group(1).decode(), found.group(1).decode(), start, end))
         self.n_ms2 = sum(1 for _ in re.finditer(rb'"spectrum_type": "MS2"', self._map))
+        self._prepared_cache: dict[tuple[int, int], list[dict]] = {}
 
     def __len__(self) -> int:
         return len(self.refs)
@@ -181,7 +182,23 @@ class RawSpectrumSplit:
             raise ValueError(f"索引和记录不一致: {ref.inchikey}")
         return record
 
+    def prepared_spectra(self, index: int, max_peaks: int, *, cache: bool) -> list[dict]:
+        key = (index, max_peaks)
+        if cache and key in self._prepared_cache:
+            return self._prepared_cache[key]
+        molecule = self[index]
+        formula = molecule["formula"]
+        vector = encode_formula(formula)
+        spectra = [prepare_spectrum(row, formula, max_peaks, vector)
+                   for row in molecule.get("spectra", [])]
+        prepared = [row for row in spectra if row is not None]
+        if cache:
+            self._prepared_cache[key] = prepared
+        return prepared
+
     def close(self) -> None:
+        if hasattr(self, "_prepared_cache"):
+            self._prepared_cache.clear()
         if hasattr(self, "_map") and not self._map.closed:
             self._map.close()
         if hasattr(self, "_file") and not self._file.closed:
@@ -242,7 +259,7 @@ def pair_spectra(spectra: list[dict], rng: random.Random) -> list[tuple[int, int
 
 def iter_spectrum_batches(
     split: RawSpectrumSplit, *, epoch: int, seed: int, molecules_per_batch: int,
-    max_peaks: int, max_groups: int | None = None,
+    max_peaks: int, max_groups: int | None = None, cache_prepared: bool = False,
 ) -> Iterator[list[tuple[str, dict, dict, bool]]]:
     """分子轮转采样；每轮遍历所有有效 MS2，不同时装入一个分子的全部谱图。"""
     rng = random.Random(seed + 1009 * epoch)
@@ -260,11 +277,7 @@ def iter_spectrum_batches(
         while cursor < len(order):
             index = order[cursor]
             cursor += 1
-            molecule = split[index]
-            formula = molecule["formula"]
-            vector = encode_formula(formula)
-            spectra = [prepare_spectrum(s, formula, max_peaks, vector) for s in molecule.get("spectra", [])]
-            spectra = [s for s in spectra if s is not None]
+            spectra = split.prepared_spectra(index, max_peaks, cache=cache_prepared)
             if spectra:
                 return (split.refs[index].inchikey, spectra, pair_spectra(spectra, rng))
         return None

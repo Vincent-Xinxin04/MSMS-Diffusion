@@ -12,6 +12,7 @@ import json
 import math
 import os
 import random
+import time
 from pathlib import Path
 
 import numpy as np
@@ -215,15 +216,14 @@ def augment(batch: dict, dropout: float, jitter: float) -> tuple[dict, torch.Ten
     if dropout:
         dropped = (torch.rand_like(intensity) < dropout) & valid
         valid &= ~dropped
-    masked = torch.zeros_like(valid)
-    for row in range(valid.shape[0]):
-        indices = torch.where(valid[row])[0]
-        if len(indices) < 2:
-            valid[row] = batch["peak_mask"][row]
-            indices = torch.where(valid[row])[0]
-        if len(indices) >= 3:
-            chosen = indices[torch.randint(len(indices), (1,), device=indices.device)]
-            masked[row, chosen] = True
+    # Work on the whole batch. Per-row CUDA where/len used to synchronize the
+    # CPU hundreds of times in every encoder batch.
+    fallback = valid.sum(-1) < 2
+    valid = torch.where(fallback[:, None], batch["peak_mask"], valid)
+    augmented["peak_mask"] = valid
+    eligible = valid.sum(-1) >= 3
+    chosen = torch.rand(valid.shape, device=valid.device).masked_fill(~valid, -1).argmax(-1)
+    masked = F.one_hot(chosen, num_classes=valid.shape[1]).bool() & eligible[:, None]
     return augmented, masked
 
 
@@ -261,17 +261,21 @@ def global_pair_loss(
 def augmented_peak_loss(z_original: torch.Tensor, z_augmented: torch.Tensor,
                         valid: torch.Tensor, temperature: float,
                         distributed: bool = False) -> torch.Tensor:
-    losses = []
-    for row in range(len(z_original)):
-        indices = torch.where(valid[row])[0]
-        if len(indices) < 2:
-            continue
-        scores = z_original[row, indices] @ z_augmented[row, indices].T / temperature
-        target = torch.arange(len(indices), device=scores.device)
-        losses.append((F.cross_entropy(scores.float(), target) +
-                       F.cross_entropy(scores.T.float(), target)) / 2)
-    local_sum = torch.stack(losses).sum() if losses else z_original.sum() * 0
-    return _distributed_mean(local_sum, len(losses), distributed)
+    batch, peaks, _ = z_original.shape
+    scores = torch.bmm(z_original, z_augmented.transpose(1, 2)).float() / temperature
+    target = torch.arange(peaks, device=scores.device).expand(batch, peaks).reshape(-1)
+    forward = F.cross_entropy(
+        scores.masked_fill(~valid[:, None, :], -1e4).reshape(-1, peaks),
+        target, reduction="none",
+    ).reshape(batch, peaks)
+    reverse = F.cross_entropy(
+        scores.transpose(1, 2).masked_fill(~valid[:, None, :], -1e4).reshape(-1, peaks),
+        target, reduction="none",
+    ).reshape(batch, peaks)
+    active = valid & (valid.sum(-1, keepdim=True) >= 2)
+    per_spectrum = ((forward + reverse) * active).sum(-1) / (2 * active.sum(-1).clamp_min(1))
+    used = active.any(-1)
+    return _distributed_mean((per_spectrum * used).sum(), used.sum(), distributed)
 
 
 def matching_peak_indices(first: dict, second: dict) -> list[tuple[int, int]]:
@@ -302,7 +306,8 @@ def matching_peak_indices(first: dict, second: dict) -> list[tuple[int, int]]:
 def cross_energy_peak_loss(z: torch.Tensor, mask: torch.Tensor, metadata: list[dict],
                            duplicated: np.ndarray, temperature: float,
                            distributed: bool = False) -> tuple[torch.Tensor, int]:
-    losses = []
+    groups, left, right, weights = [], [], [], []
+    matched_groups = 0
     matched = 0
     for group in range(len(duplicated)):
         if duplicated[group]:
@@ -313,16 +318,29 @@ def cross_energy_peak_loss(z: torch.Tensor, mask: torch.Tensor, metadata: list[d
         matches = matching_peak_indices(metadata[first], metadata[second])
         if not matches:
             continue
-        a_count = int(mask[first].sum())
-        b_count = int(mask[second].sum())
-        scores = z[first, :a_count] @ z[second, :b_count].T / temperature
-        left = torch.as_tensor([i for i, _ in matches], device=scores.device)
-        right = torch.as_tensor([j for _, j in matches], device=scores.device)
-        losses.append((F.cross_entropy(scores[left].float(), right) +
-                       F.cross_entropy(scores.T[right].float(), left)) / 2)
+        matched_groups += 1
+        groups.extend([group] * len(matches))
+        left.extend(i for i, _ in matches)
+        right.extend(j for _, j in matches)
+        weights.extend([1.0 / len(matches)] * len(matches))
         matched += len(matches)
-    local_sum = torch.stack(losses).sum() if losses else z.sum() * 0
-    return _distributed_mean(local_sum, len(losses), distributed), matched
+    if not matched_groups:
+        return _distributed_mean(z.sum() * 0, 0, distributed), 0
+    group_idx = torch.as_tensor(groups, dtype=torch.long, device=z.device)
+    left_idx = torch.as_tensor(left, dtype=torch.long, device=z.device)
+    right_idx = torch.as_tensor(right, dtype=torch.long, device=z.device)
+    group_weights = torch.as_tensor(weights, dtype=torch.float32, device=z.device)
+    scores = torch.bmm(z[0::2], z[1::2].transpose(1, 2)).float() / temperature
+    first_mask = torch.as_tensor(np.stack([row["peak_mask"] for row in metadata[0::2]]), device=z.device)
+    second_mask = torch.as_tensor(np.stack([row["peak_mask"] for row in metadata[1::2]]), device=z.device)
+    forward = scores[group_idx, left_idx].masked_fill(~second_mask[group_idx], -1e4)
+    reverse = scores.transpose(1, 2)[group_idx, right_idx].masked_fill(
+        ~first_mask[group_idx], -1e4
+    )
+    pair_losses = (F.cross_entropy(forward, right_idx, reduction="none") +
+                   F.cross_entropy(reverse, left_idx, reduction="none")) / 2
+    local_sum = (pair_losses * group_weights).sum()
+    return _distributed_mean(local_sum, matched_groups, distributed), matched
 
 
 def masked_peak_loss(aux: dict, peaks: torch.Tensor, masked: torch.Tensor,
@@ -575,6 +593,7 @@ def main() -> None:
         scaler = torch.cuda.amp.GradScaler(enabled=scaler_enabled)
     start_epoch = update_step = resume_batch_in_epoch = 0
     best_score = -float("inf")
+    best_epoch = stale_epochs = 0
     if args.resume:
         path = output / "latest.pt" if args.resume == "latest" else Path(args.resume)
         checkpoint = torch.load(path, map_location="cpu")
@@ -598,6 +617,14 @@ def main() -> None:
             start_epoch = int(checkpoint["epoch"]) + 1
         update_step = int(checkpoint["update_step"])
         best_score = float(checkpoint["best_score"])
+        best_epoch = int(checkpoint.get("best_epoch", 0))
+        stale_epochs = int(checkpoint.get("stale_epochs", 0))
+        if checkpoint.get("early_stopped", False):
+            if is_main:
+                print(f"编码器已按验证指标早停；最佳轮次 {best_epoch}，best.pt 可直接复用", flush=True)
+            if distributed:
+                dist.destroy_process_group()
+            return
         if checkpoint.get("torch_rng_state") is not None and not distributed:
             torch.set_rng_state(checkpoint["torch_rng_state"])
         if device.type == "cuda" and checkpoint.get("cuda_rng_states") is not None and not distributed:
@@ -646,12 +673,24 @@ def main() -> None:
         estimated_spectra = max(1, int(train_split.n_ms2 * fraction))
         groups_per_batch = int(cfg["train"]["molecules_per_batch"])
         accumulation = int(cfg["train"]["grad_accumulation"])
+        patience = int(cfg["train"].get("early_stopping_patience", 0))
+        min_epochs = int(cfg["train"].get("min_epochs", 1))
+        min_delta = float(cfg["train"].get("early_stopping_min_delta", 0))
+        if patience < 0 or min_epochs < 1 or min_delta < 0:
+            raise ValueError("编码器早停参数必须非负，且 min_epochs 必须大于零")
+        cache_prepared = bool(cfg["train"].get("cache_prepared_spectra", False))
+        if is_main:
+            print(f"编码器训练上限={cfg['train']['epochs']} 轮，最少={min_epochs} 轮，"
+                  f"patience={patience}，预处理内存缓存={cache_prepared}", flush=True)
         batches_per_epoch = max(1, math.ceil(estimated_spectra / (2 * groups_per_batch)))
         if cfg["train"].get("max_steps_per_epoch"):
             batches_per_epoch = min(batches_per_epoch, int(cfg["train"]["max_steps_per_epoch"]))
         total_updates = max(1, math.ceil(batches_per_epoch / accumulation) * int(cfg["train"]["epochs"]))
         optimizer.zero_grad(set_to_none=True)
         for epoch in range(start_epoch, int(cfg["train"]["epochs"])):
+            epoch_started = time.perf_counter()
+            if device.type == "cuda":
+                torch.cuda.reset_peak_memory_stats(device)
             forward_model.train()
             running = {
                 name: torch.zeros((), device=device, dtype=torch.float32)
@@ -664,6 +703,7 @@ def main() -> None:
             generator = iter_spectrum_batches(
                 train_split, epoch=epoch, seed=seed, molecules_per_batch=groups_per_batch,
                 max_peaks=int(cfg["data"]["max_peaks"]), max_groups=max_groups,
+                cache_prepared=cache_prepared,
             )
             progress_bar = tqdm(
                 total=batches_per_epoch,
@@ -806,6 +846,8 @@ def main() -> None:
                             "optimizer_state_dict": optimizer.state_dict(),
                             "scaler_state_dict": scaler.state_dict(),
                             "best_score": best_score,
+                            "best_epoch": best_epoch,
+                            "stale_epochs": stale_epochs,
                             "torch_rng_state": torch.get_rng_state(),
                             "cuda_rng_states": torch.cuda.get_rng_state_all() if device.type == "cuda" else None,
                         }
@@ -854,6 +896,9 @@ def main() -> None:
                 scaler.step(optimizer)
                 scaler.update()
                 optimizer.zero_grad(set_to_none=True)
+            if device.type == "cuda":
+                torch.cuda.synchronize(device)
+            epoch_seconds = time.perf_counter() - epoch_started
             payload = [None]
             if is_main:
                 eval_model = (
@@ -872,6 +917,14 @@ def main() -> None:
                 dist.broadcast_object_list(payload, src=0)
             metrics = payload[0]
             score = metrics["same_formula_r1"] if metrics["hard_groups"] else metrics["retrieval_r1"]
+            previous_best = best_score
+            improved = score > previous_best
+            meaningful_improvement = score >= previous_best + min_delta
+            if improved:
+                best_score = score
+                best_epoch = epoch + 1
+            stale_epochs = 0 if meaningful_improvement else stale_epochs + 1
+            early_stopped = bool(patience and epoch + 1 >= min_epochs and stale_epochs >= patience)
             if distributed:
                 epoch_losses = torch.stack([
                     running[key] / max(1, batches)
@@ -903,7 +956,15 @@ def main() -> None:
                     "train_batches": batches, "train_spectra_seen": total_spectra,
                     "train_peak_matches": total_matches,
                     "train_losses": train_losses,
+                    "train_seconds": epoch_seconds,
+                    "train_spectra_per_second": total_spectra / max(epoch_seconds, 1e-6),
+                    "peak_memory_gb": (torch.cuda.max_memory_allocated(device) / 2**30
+                                       if device.type == "cuda" else 0),
                     "validation": metrics,
+                    "selection_score": score,
+                    "best_epoch": best_epoch,
+                    "stale_epochs": stale_epochs,
+                    "early_stopped": early_stopped,
                 }
                 with (output / "metrics.jsonl").open("a", encoding="utf-8") as handle:
                     handle.write(json.dumps(record, ensure_ascii=False, allow_nan=False) + "\n")
@@ -913,20 +974,28 @@ def main() -> None:
                     "encoder_state_dict": model.state_dict(),
                     "optimizer_state_dict": optimizer.state_dict(),
                     "scaler_state_dict": scaler.state_dict(),
-                    "best_score": max(best_score, score),
+                    "best_score": best_score,
+                    "best_epoch": best_epoch,
+                    "stale_epochs": stale_epochs,
+                    "early_stopped": early_stopped,
                     "validation": metrics,
                     "torch_rng_state": torch.get_rng_state(),
                     "cuda_rng_states": torch.cuda.get_rng_state_all() if device.type == "cuda" else None,
                 }
                 atomic_torch_save(state, output / "latest.pt")
-                if score > best_score:
-                    best_score = score
-                    state["best_score"] = best_score
+                if improved:
                     atomic_torch_save(state, output / "best.pt")
                 print(f"epoch={epoch + 1} validation={json.dumps(metrics, ensure_ascii=False)} "
-                      f"best_validation_score={best_score:.4f}", flush=True)
+                      f"best_validation_score={best_score:.4f} best_epoch={best_epoch} "
+                      f"stale_epochs={stale_epochs} "
+                      f"train_spectra/s={record['train_spectra_per_second']:.1f} "
+                      f"peak_memory={record['peak_memory_gb']:.1f}GiB", flush=True)
+                if early_stopped:
+                    print(f"验证指标连续 {stale_epochs} 轮未达到 {min_delta:g} 的实质提升；停止训练", flush=True)
             if distributed:
                 dist.barrier()
+            if early_stopped:
+                break
     if distributed:
         dist.destroy_process_group()
 

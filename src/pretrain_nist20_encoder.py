@@ -14,12 +14,12 @@ from src.experiment_subset_nist20 import ROOT, file_state
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--gpus", nargs="+", default=["2", "3", "4", "5"])
+    parser.add_argument("--gpus", nargs="+", default=["4", "5"])
     parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--epochs", type=int, default=8)
-    parser.add_argument("--batch-size", type=int, default=64, help="每卡分子组数")
+    parser.add_argument("--epochs", type=int, default=20, help="最大轮数；满足早停条件会提前结束")
+    parser.add_argument("--batch-size", type=int, default=256, help="每卡分子组数")
     parser.add_argument("--effective-batch-size", type=int, default=512)
-    parser.add_argument("--output-dir", type=Path, default=ROOT / "checkpoints" / "encoders" / "nist20_full_train_seed42")
+    parser.add_argument("--output-dir", type=Path, default=ROOT / "checkpoints" / "encoders" / "nist20_full_train_seed42_gpu45_bs256_v2")
     args = parser.parse_args()
     gpus = gpu_ids(args.gpus)
     check_gpus(gpus)
@@ -42,7 +42,7 @@ def main() -> None:
                            grad_accumulation=args.effective_batch_size // per_step)
     config["output"]["directory"] = str(output)
     manifest = {
-        "protocol": "full_train_encoder_v1",
+        "protocol": "full_train_encoder_v2",
         "data": {split: file_state(Path(config["data"][f"{split}_file"]))
                  for split in ("train", "validation")},
         "config": config,
@@ -65,7 +65,7 @@ def main() -> None:
     if latest.is_file():
         import torch
         state = torch.load(latest, map_location="cpu")
-        if int(state.get("epoch", 0)) >= args.epochs and (output / "best.pt").is_file():
+        if (int(state.get("epoch", 0)) >= args.epochs or state.get("early_stopped", False)) and (output / "best.pt").is_file():
             print(f"全量编码器已完成，复用: {output / 'best.pt'}", flush=True)
             return
     environment = os.environ.copy()

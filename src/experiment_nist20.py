@@ -76,7 +76,7 @@ def main() -> None:
     parser.add_argument("--phase", choices=("prepare", "train", "evaluate", "diagnose", "report", "all", "test"), default="all")
     parser.add_argument("--gpus", nargs="+", default=["2"], help="物理 GPU 编号，如 2 3 4 5、2,3,4,5 或 2-5")
     parser.add_argument("--run-dir", type=Path,
-                        default=ROOT / "checkpoints" / "experiment_nist20_third_cascade_fullencoder")
+                        default=ROOT / "checkpoints" / "experiment_nist20_third_cascade_fullencoder_v2")
     parser.add_argument(
         "--data-dir", type=Path,
         default=ROOT / "checkpoints" / "experiment_nist20_third" / "data",
@@ -88,9 +88,9 @@ def main() -> None:
     parser.add_argument("--seeds", type=int, nargs="+", default=[42], help="先用 42；验证通过后可用 42 43 44")
     parser.add_argument("--ablations", nargs="+", choices=ABLATIONS, default=list(ABLATIONS))
     parser.add_argument("--encoder-checkpoint", type=Path,
-                        default=ROOT / "checkpoints" / "encoders" / "nist20_full_train_seed42" / "best.pt",
+                        default=ROOT / "checkpoints" / "encoders" / "nist20_full_train_seed42_gpu45_bs256_v2" / "best.pt",
                         help="独立训练的全量 train 谱图编码器检查点")
-    parser.add_argument("--epochs", type=int, default=8)
+    parser.add_argument("--epochs", type=int, default=12)
     parser.add_argument("--batch-size", type=int, default=16, help="每张 GPU 的训练谱图数")
     parser.add_argument(
         "--phase2-precision", choices=("bf16", "fp32"), default="bf16",
@@ -149,7 +149,7 @@ def main() -> None:
         if not encoder_manifest_path.is_file():
             raise FileNotFoundError(f"编码器缺少全量训练来源记录: {encoder_manifest_path}")
         encoder_manifest = json.loads(encoder_manifest_path.read_text(encoding="utf-8"))
-        if encoder_manifest.get("protocol") != "full_train_encoder_v1" or encoder_manifest.get("test_used") is not False:
+        if encoder_manifest.get("protocol") != "full_train_encoder_v2" or encoder_manifest.get("test_used") is not False:
             raise ValueError("编码器检查点不属于 train 全量预训练协议")
         for split in ("train", "validation"):
             source = ROOT / "data" / "Processed data" / "NIST20_json_split_seed42" / f"{split}.json"

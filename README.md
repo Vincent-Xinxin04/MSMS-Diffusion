@@ -531,15 +531,15 @@ $$
 
 ### B.1 数据边界与可复用编码器
 
-谱图编码器使用 `data/Processed data/NIST20_json_split_seed42/train.json` 的全部有效训练谱图；`validation.json` 仅用于每轮检索评估与选择 `best.pt`；test 不参与训练或选模。该阶段读取谱图、分子式及训练期辅助实验字段，不读取母体边图、SDF、碎片注释或参考 SMILES。每轮按分子组遍历合格谱图，匹配条件下的谱图优先配对。默认训练 8 轮，采用 DDP；`--batch-size` 是每卡分子组数，`--effective-batch-size` 固定梯度累积后的全局分子组数。
+谱图编码器使用 `data/Processed data/NIST20_json_split_seed42/train.json` 的全部有效训练谱图；`validation.json` 仅用于每轮检索评估与选择 `best.pt`；test 不参与训练或选模。该阶段读取谱图、分子式及训练期辅助实验字段，不读取母体边图、SDF、碎片注释或参考 SMILES。每轮按分子组遍历合格谱图，匹配条件下的谱图优先配对。训练上限为 20 轮，至少训练 10 轮；同分子式检索 R@1 连续 5 轮没有达到 0.002 的实质提升后早停。单纯规定 8 轮不足以判断收敛，实际采用验证集最佳轮次。`--batch-size` 是每卡分子组数，`--effective-batch-size` 是每次优化更新的全局分子组数。
 
-从仓库根目录、已激活服务器环境运行；下例选物理 2、3、4、5 号 A800：
+从仓库根目录、已激活服务器环境运行；当前只使用物理 4、5 号 A800：
 
 ```bash
-python -m src.pretrain_nist20_encoder --gpus 2 3 4 5 --seed 42 --epochs 8 --batch-size 64 --effective-batch-size 512
+python -m src.pretrain_nist20_encoder --gpus 4 5 --seed 42 --batch-size 256 --effective-batch-size 512
 ```
 
-产物独立保存在 `checkpoints/encoders/nist20_full_train_seed42/`：`best.pt` 供后续生成实验复用，`latest.pt` 用于中断续训，`metrics.jsonl` 记录每轮指标，`train_config.yaml` 和 `manifest.json` 记录输入文件状态、GPU、随机种子和有效批大小。重跑相同命令会继续或复用完成的权重；数据或参数变化时必须另设 `--output-dir`，避免覆盖。更换 GPU 数时保持有效全局 batch 512，并选择能整除它的每卡 batch；例如两卡、每卡 64 时，代码自动累积 4 次。
+新产物独立保存在 `checkpoints/encoders/nist20_full_train_seed42_gpu45_bs256_v2/`：`best.pt` 供后续生成实验复用，`latest.pt` 用于中断续训，`metrics.jsonl` 记录每轮验证分数、每秒谱图数和显存峰值，`train_config.yaml` 和 `manifest.json` 记录输入文件状态、GPU、随机种子和有效批大小。新目录不会覆盖上一版编码器权重。每卡 256 组、两卡合计 512 组、梯度累积 1 次；相较之前每卡 64 组、累积 4 次，保持每次更新的全局分子组数 512，同时给 GPU 更大的连续计算批次。批内对比学习的负例池随微批变大，因此是否改善表征仍以固定验证指标为准。逐峰增强损失和跨能量损失已改为批量张量计算，减少逐谱图 GPU 同步；确定性的谱图预处理在首轮后从内存复用，原始谱图与训练标签没有删减。重跑相同命令会继续或复用完成的权重；数据或参数变化时需使用新 `--output-dir`。
 
 ### B.2 三分之一数据上的基础模型与级联对照
 
@@ -562,7 +562,7 @@ python -m src.pretrain_nist20_encoder --gpus 2 3 4 5 --seed 42 --epochs 8 --batc
 python -m src.experiment_nist20 --phase train --gpus 4 5 --seeds 42 --batch-size 16
 ```
 
-默认结果目录是 `checkpoints/experiment_nist20_third_cascade_fullencoder/`，与旧实验完全分开。`--gpus` 可改为任意可用物理卡号；每卡 batch 与 GPU 数共同决定有效全局 batch。若换卡数或 batch，请使用新的 `--run-dir`，确保对照组预算一致。各组训练 8 轮，使用相同轮次的 `latest.pt` 作首轮配对比较，不按不同损失构成选各自的最佳轮次。历史检查点只留档，不作为新实验初始化。
+默认结果目录是 `checkpoints/experiment_nist20_third_cascade_fullencoder_v2/`，与旧实验完全分开。生成阶段四组各训练 12 轮、每卡 batch 16；上一轮完整碎片模型每卡约占 40 GiB，贸然将生成阶段也改为每卡 256 组会使局部碎片张量显存暴涨。此处仅提高编码器 batch，生成阶段保持四组一致的更新预算。使用相同轮次的 `latest.pt` 作首轮配对比较，不按不同损失构成选各自的最佳轮次。历史检查点只留档，不作为新实验初始化。
 
 ### B.3 评估、诊断和扩大实验
 
