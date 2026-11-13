@@ -165,6 +165,9 @@ def experiment_signature(cfg):
     control = str(cfg.model.get("fragment_evidence_control", "normal"))
     if control != "normal":
         signature["fragment_evidence_control"] = control
+    selective = str(cfg.model.get("selective_fragment_guidance", "none"))
+    if selective != "none":
+        signature["selective_fragment_guidance"] = selective
     return signature
 
 

@@ -62,6 +62,18 @@ class StructuredDiffusionTests(unittest.TestCase):
         for key in ('edge_evidence','edge_support','node_evidence',
                     'parent_membership','parent_boundary'):
             self.assertEqual(int(torch.count_nonzero(outputs['zero']['fragment_graph'][key])),0)
+        self.model.cfg.fragment_evidence_control='normal'
+        with torch.no_grad():
+            for mode in ('support','support_valence'):
+                self.model.cfg.selective_fragment_guidance=mode
+                before=torch.get_rng_state().clone()
+                gated=self.model.denoise(
+                    b['X'],b['A'],b['node_mask'],torch.tensor([.5]),encoded)
+                self.assertTrue(torch.equal(before,torch.get_rng_state()))
+                self.assertTrue(torch.equal(outputs['normal']['base_logits'],gated['base_logits']))
+                self.assertTrue(torch.isfinite(gated['guided_probs']).all())
+                unsupported=gated['fragment_graph']['edge_support'].squeeze(-1)==0
+                self.assertEqual(int(torch.count_nonzero(gated['edge_correction'][unsupported])),0)
     def test_mapping_marginal_permutation_and_no_label_leakage(self):
         self.model.eval(); b=collate_fegdif_batch([self.sample]); o=self.forward(b)
         self.assertLessEqual(float(o['fragment_graph']['membership'].max()), 1.0)

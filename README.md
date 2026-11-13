@@ -595,3 +595,13 @@ python -m src.diagnose_fragment_evidence_edges --gpu 4 --max-molecules 128 --dra
 ```
 
 结果写入 `checkpoints/experiment_nist20_third_cascade_fullencoder_v2/diagnostics/fragment_evidence_edges_seed42_n128.json`。
+
+### 推理期选择性碎片修正对照
+
+在逐键诊断中，正确对齐的证据相对错位证据带来很小的真实键排名增益，但正常修正也增加了非键成键概率与预期超价。因此固定已训练的 `cascade_supervised/latest.pt`，只改变推理规则，比较三组：`normal` 为原方法；`support` 仅在局部碎片边实际投影到的母体原子对上使用学习修正；`support_valence` 再对修正导致的额外预期超价施加软惩罚。所有模式仍经同一扩散反向后验采样及相同的化学解码。此对照不重新训练，也不改变基础模型或修正器权重。
+
+```bash
+python -m src.compare_selective_guidance --gpu 4 --max-samples 128
+```
+
+脚本复用先前 `compare_fragment_evidence` 生成的 `normal` 128 条结果，检查其输入和检查点签名，再分别运行两组新推理。结果保存于 `checkpoints/experiment_nist20_third_cascade_fullencoder_v2/diagnostics/selective_guidance_seed42_n128/comparison.json`，包含按谱图配对的原始 Morgan@5、合法率、连通且分子式匹配@5、失败类型及 95% bootstrap 区间。此处先作机制筛查；只有验证集出现一致改善后，才扩大评估规模。

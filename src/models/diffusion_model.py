@@ -45,6 +45,8 @@ class FEGDiffModel(nn.Module):
             raise ValueError("guidance 当前只支持 'none' 或 'structured'")
         if str(self.cfg.get("fragment_evidence_control", "normal")) not in ("normal", "zero", "rotate"):
             raise ValueError("fragment_evidence_control 只支持 normal、zero 或 rotate")
+        if str(self.cfg.get("selective_fragment_guidance", "none")) not in ("none", "support", "support_valence"):
+            raise ValueError("selective_fragment_guidance 只支持 none、support 或 support_valence")
         if str(self.cfg.get("candidate_weights", "composite")) not in ("uniform", "mass", "composite"):
             raise ValueError("candidate_weights 必须为 uniform、mass 或 composite")
 
@@ -227,10 +229,30 @@ class FEGDiffModel(nn.Module):
             ], -1)
             delta[:, start:stop] = self.edge_corrector(features)
         delta = (delta + delta.transpose(1, 2)) / 2
+        selective = str(self.cfg.get("selective_fragment_guidance", "none"))
+        supported = None
+        if selective != "none":
+            # Only projected local edges may receive a learned correction.
+            supported = fragment["edge_support"].float() > 0
+            delta = delta * supported.to(delta.dtype)
         strength = float(self.cfg.get("lambda0", 1.0)) * (1 - t.float()).clamp(0, 1).pow(
             float(self.cfg.get("gamma", 2.0))
         )
         corrected_logits = base_log_probs + strength[:, None, None, None] * delta
+        if selective == "support_valence":
+            # Penalize only the additional expected valence excess caused by
+            # the correction. Existing excess in the frozen base is unchanged.
+            orders = self.bond_order.view(1, 1, 1, de)
+            atom_limits = (fragment["parent_atom_types"].float() *
+                           self.max_valence.view(1, 1, -1)).sum(-1)
+            base_excess = (F.softmax(base_log_probs, -1) * orders).sum(-1).sum(-1)
+            base_excess = (base_excess - atom_limits).clamp_min(0)
+            for _ in range(2):
+                current = (F.softmax(corrected_logits, -1) * orders).sum(-1).sum(-1)
+                added_excess = ((current - atom_limits).clamp_min(0) - base_excess).clamp_min(0)
+                pair_penalty = (added_excess.unsqueeze(2) + added_excess.unsqueeze(1))
+                corrected_logits = (base_log_probs + strength[:, None, None, None] * delta
+                                    - pair_penalty.unsqueeze(-1) * orders * supported)
 
         if self.ablation in CASCADE_MODES and not bool(self.cfg.get("cascade_valence_projection", False)):
             valid = node_mask[:, :, None] & node_mask[:, None, :]
