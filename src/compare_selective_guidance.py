@@ -35,6 +35,8 @@ def main() -> None:
     baseline = (args.run_dir / "diagnostics" /
                 f"fragment_evidence_seed{args.seed}_n{args.max_samples}" /
                 "normal.json.progress.jsonl")
+    if not baseline.is_file():
+        baseline = stage / "validation_samples.json.progress.jsonl"
     for path in (checkpoint, config, samples, references, baseline):
         if not path.is_file():
             raise FileNotFoundError(path)
@@ -47,15 +49,17 @@ def main() -> None:
                 "samples": _file_signature(str(samples)),
                 "references": _file_signature(str(references)),
                 "seed": args.seed, "samples_per_input": 5,
-                "final_step_attempts": 8, "max_samples": args.max_samples}
+                "final_step_attempts": 8}
     mismatched = [name for name, value in expected.items() if signature.get(name) != value]
+    if signature.get("max_samples") not in (None, args.max_samples):
+        mismatched.append("max_samples")
     if mismatched or signature.get("experiment", {}).get("fragment_evidence_control", "normal") != "normal":
         raise ValueError(f"已有 normal 基线与当前实验输入不一致: {mismatched or ['experiment']}")
 
     baseline_rows = _records(baseline)
-    if len(baseline_rows) != args.max_samples:
-        raise ValueError(f"normal 基线需要 {args.max_samples} 条，实际 {len(baseline_rows)} 条；"
-                         "请先运行 compare_fragment_evidence 生成同规模基线")
+    if len(baseline_rows) < args.max_samples or baseline_rows[args.max_samples - 1]["input_index"] != args.max_samples - 1:
+        raise ValueError(f"normal 基线至少需要前 {args.max_samples} 条连续谱图，实际 {len(baseline_rows)} 条")
+    baseline_rows = baseline_rows[:args.max_samples]
     output_dir = args.run_dir / "diagnostics" / f"selective_guidance_seed{args.seed}_n{args.max_samples}"
     output_dir.mkdir(parents=True, exist_ok=True)
     environment = os.environ.copy()
@@ -95,6 +99,7 @@ def main() -> None:
     summary = {
         "protocol": "same_checkpoint_same_spectra_seed_inference_only_selective_guidance",
         "checkpoint": str(checkpoint.resolve()), "seed": args.seed,
+        "checkpoint_signature": _file_signature(str(checkpoint)),
         "spectra": len(indices), "modes": {}, "paired_vs_normal": {},
         "failure_counts": failures,
         "normal_progress": str(baseline.resolve()),

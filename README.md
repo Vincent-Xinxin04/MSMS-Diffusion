@@ -613,3 +613,13 @@ python -m src.compare_selective_guidance --gpu 4 --max-samples 128
 ```
 
 脚本复用先前 `compare_fragment_evidence` 生成的 `normal` 128 条结果，检查其输入和检查点签名，再分别运行两组新推理。结果保存于 `checkpoints/experiment_nist20_third_cascade_fullencoder_v2/diagnostics/selective_guidance_seed42_n128/comparison.json`，包含按谱图配对的原始 Morgan@5、合法率、连通且分子式匹配@5、失败类型及 95% bootstrap 区间。此处先作机制筛查；只有验证集出现一致改善后，才扩大评估规模。
+
+### 冻结检查点的完整诊断
+
+128 条筛查的连通且分子式匹配@5 提升约 0.055，但配对区间下界为零；Morgan@5 与合法率没有明确改善。为定位原因，可运行一个连续诊断：先在 256 个验证分子、每个噪声步三次相同前向加噪抽样上，比较 `normal`、`support`、`support_valence` 的真实键 AP、非键成键概率变化、预期超价，以及碎片投影对真实键和非键的覆盖率；再对完整 876 条 validation 谱图做三组自由生成配对比较。逐键诊断只用于机制分析，真实验证图不进入自由生成模型条件。
+
+```bash
+python -m src.full_diagnosis_nist20 --gpu 4
+```
+
+该入口复用已保存的 `cascade_supervised` 检查点及完整 `normal` 采样进度文件，不重新训练，也不重复正常模式采样。已有新模式结果可复用；未完成的新模式按逐谱图进度续跑。完整报告为 `checkpoints/experiment_nist20_third_cascade_fullencoder_v2/diagnostics/selective_guidance_audit_seed42.json`，同目录生成 `edge_mechanism.png/.svg` 和 `generation_metrics.png/.svg`。默认逐键阶段为 256 个分子，自由生成阶段为 876 条谱图；可分别用 `--edge-molecules`、`--generation-spectra` 修改。报告中须同时检查配对区间，不能把图上的点估计单独作为改善证据。

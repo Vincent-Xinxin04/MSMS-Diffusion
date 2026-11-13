@@ -16,11 +16,13 @@ from src.diffusion.noise_schedule import build_edge_transition
 from src.experiment_bond_diagnostics import _model, scores_for
 from src.experiment_report_nist20 import _paired_interval
 from src.experiment_subset_nist20 import ROOT
+from src.sample import _file_signature
 from src.train import pair_mask
 from src.utils import set_seed
 
 
 MODES = ("normal", "zero", "rotate")
+SELECTIVE_MODES = ("normal", "support", "support_valence")
 
 
 def edge_effects(probs: torch.Tensor, base: torch.Tensor, clean: torch.Tensor,
@@ -43,6 +45,16 @@ def edge_effects(probs: torch.Tensor, base: torch.Tensor, clean: torch.Tensor,
     }
 
 
+def support_effects(fragment: dict, clean: torch.Tensor, pair: torch.Tensor) -> dict[str, float]:
+    supported = fragment["edge_support"].squeeze(-1)[pair] > 0
+    true_edge = clean.argmax(-1)[pair] != 0
+    return {
+        "supported_pair_fraction": float(supported.float().mean()),
+        "supported_true_bond_fraction": float(supported[true_edge].float().mean()) if true_edge.any() else 0.0,
+        "supported_nonbond_fraction": float(supported[~true_edge].float().mean()) if (~true_edge).any() else 0.0,
+    }
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--gpu", type=int, default=4)
@@ -50,6 +62,8 @@ def main() -> None:
     parser.add_argument("--max-molecules", type=int, default=128)
     parser.add_argument("--draws", type=int, default=3)
     parser.add_argument("--timesteps", type=int, nargs="+", default=[1, 5, 10, 50, 250, 500])
+    parser.add_argument("--selective", action="store_true",
+                        help="对照 normal、support、support_valence 的逐键机制")
     parser.add_argument("--run-dir", type=Path,
                         default=ROOT / "checkpoints" / "experiment_nist20_third_cascade_fullencoder_v2")
     parser.add_argument("--data-dir", type=Path,
@@ -79,6 +93,7 @@ def main() -> None:
         retain_unannotated=True,
     )
     observations = defaultdict(lambda: defaultdict(list))
+    modes = SELECTIVE_MODES if args.selective else MODES
     evaluated = 0
     try:
         with torch.inference_mode():
@@ -100,14 +115,17 @@ def main() -> None:
                         noisy = apply_noise(values["A"], schedule.get_alpha_bar_int(t),
                                             transition, values["node_mask"])
                         relative_time = t.float() / total_steps
-                        for mode in MODES:
-                            model.cfg.fragment_evidence_control = mode
+                        for mode in modes:
+                            model.cfg.fragment_evidence_control = mode if not args.selective else "normal"
+                            model.cfg.selective_fragment_guidance = mode if args.selective and mode != "normal" else "none"
                             output = model.denoise(values["X"], noisy, values["node_mask"],
                                                    relative_time, encoded)
                             measured = scores_for(output["guided_probs"], values["A"], pair)
                             measured.update(edge_effects(
                                 output["guided_probs"], output["base_probs"],
                                 values["A"], pair, values["X"], model))
+                            if args.selective:
+                                measured.update(support_effects(output["fragment_graph"], values["A"], pair))
                             observations[(step, mode)][index].append(measured)
                 evaluated += 1
     finally:
@@ -119,17 +137,18 @@ def main() -> None:
     for step in args.timesteps:
         summary[str(step)] = {}
         paired[str(step)] = {}
-        for mode in MODES:
+        for mode in modes:
             rows = observations[(step, mode)]
             summary[str(step)][mode] = {
                 key: float(np.nanmean([entry[key] for draw_rows in rows.values()
                                        for entry in draw_rows])) for key in keys
             }
-        for mode in ("zero", "rotate"):
-            paired[str(step)][f"normal_minus_{mode}"] = {
+        for mode in modes[1:]:
+            paired[str(step)][f"{mode}_minus_normal" if args.selective else f"normal_minus_{mode}"] = {
                 key: _paired_interval([
-                    float(np.nanmean([row[key] for row in observations[(step, "normal")][index]]))
-                    - float(np.nanmean([row[key] for row in observations[(step, mode)][index]]))
+                    (1 if args.selective else -1) * (
+                        float(np.nanmean([row[key] for row in observations[(step, mode)][index]]))
+                        - float(np.nanmean([row[key] for row in observations[(step, "normal")][index]])))
                     for index in range(evaluated)
                 ], args.seed)
                 for key in ("bond_ap", "top_m_recall", "nll",
@@ -140,20 +159,25 @@ def main() -> None:
         "protocol": "same_checkpoint_same_clean_graph_same_forward_noise",
         "checkpoint": str(checkpoint.resolve()), "seed": args.seed,
         "molecules": evaluated, "draws": args.draws,
-        "timesteps": args.timesteps, "metrics": summary, "paired": paired,
+        "timesteps": args.timesteps, "modes": modes,
+        "inputs": {"checkpoint": _file_signature(str(checkpoint)),
+                   "annotation": _file_signature(str(annotation))},
+        "metrics": summary, "paired": paired,
         "note": "Validation graph is used only to draw noisy edges and score predictions; it is not a model condition. This is not a free-generation metric.",
     }
-    destination = args.run_dir / "diagnostics" / f"fragment_evidence_edges_seed{args.seed}_n{evaluated}.json"
+    prefix = "selective_guidance_edges" if args.selective else "fragment_evidence_edges"
+    destination = args.run_dir / "diagnostics" / f"{prefix}_seed{args.seed}_n{evaluated}.json"
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_text(json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False) + "\n",
                            encoding="utf-8")
     print(f"逐键证据诊断: {destination}", flush=True)
     for step in args.timesteps:
         values = summary[str(step)]
-        print(f"t={step}: AP normal={values['normal']['bond_ap']:.4f}, "
-              f"zero={values['zero']['bond_ap']:.4f}, rotate={values['rotate']['bond_ap']:.4f}; "
-              f"真实键 Δp={values['normal']['true_bond_probability_change']:.4f}, "
-              f"非键 Δp={values['normal']['nonbond_probability_change']:.4f}", flush=True)
+        print(f"t={step}: " + ", ".join(
+            f"{mode} AP={values[mode]['bond_ap']:.4f}, "
+            f"非键 Δp={values[mode]['nonbond_probability_change']:.4f}, "
+            f"超价={values[mode]['expected_excess_valence']:.4f}"
+            for mode in modes), flush=True)
 
 
 if __name__ == "__main__":
