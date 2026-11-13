@@ -44,6 +44,24 @@ class StructuredDiffusionTests(unittest.TestCase):
             skipped=self.model.fragment_relation_encoder.map_to_parent(encoded['fragment_local'],parent,b['X'],b['node_mask'],project_edges=False)
         for key in ('mapping_indices','mapping_weights','membership','boundary'):
             self.assertTrue(torch.equal(full[key],skipped[key]),key)
+
+    def test_fragment_evidence_controls_keep_base_and_rng_fixed(self):
+        b=collate_fegdif_batch([self.sample]); self.model.eval()
+        self.model.ablation='cascade_supervised'
+        with torch.no_grad():
+            encoded=self.model.encode_condition(b['X'],b['S'],b['peak_mask'],b['node_mask'],b['conditions'])
+            outputs={}
+            for mode in ('normal','zero','rotate'):
+                self.model.cfg.fragment_evidence_control=mode
+                before=torch.get_rng_state().clone()
+                outputs[mode]=self.model.denoise(
+                    b['X'],b['A'],b['node_mask'],torch.tensor([.5]),encoded)
+                self.assertTrue(torch.equal(before,torch.get_rng_state()))
+        for mode in ('zero','rotate'):
+            self.assertTrue(torch.equal(outputs['normal']['base_logits'],outputs[mode]['base_logits']))
+        for key in ('edge_evidence','edge_support','node_evidence',
+                    'parent_membership','parent_boundary'):
+            self.assertEqual(int(torch.count_nonzero(outputs['zero']['fragment_graph'][key])),0)
     def test_mapping_marginal_permutation_and_no_label_leakage(self):
         self.model.eval(); b=collate_fegdif_batch([self.sample]); o=self.forward(b)
         self.assertLessEqual(float(o['fragment_graph']['membership'].max()), 1.0)

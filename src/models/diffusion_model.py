@@ -43,6 +43,8 @@ class FEGDiffModel(nn.Module):
             raise ValueError(f"未知消融模式 {self.ablation!r}；可选值: {', '.join(ABLATION_MODES)}")
         if str(self.cfg.get("guidance", "structured")) not in ("none", "structured"):
             raise ValueError("guidance 当前只支持 'none' 或 'structured'")
+        if str(self.cfg.get("fragment_evidence_control", "normal")) not in ("normal", "zero", "rotate"):
+            raise ValueError("fragment_evidence_control 只支持 normal、zero 或 rotate")
         if str(self.cfg.get("candidate_weights", "composite")) not in ("uniform", "mass", "composite"):
             raise ValueError("candidate_weights 必须为 uniform、mass 或 composite")
 
@@ -308,6 +310,31 @@ class FEGDiffModel(nn.Module):
                 fragment["boundary"] * slot_weight.unsqueeze(-1)
             ).sum((1, 2)).clamp(0, 1)
             fragment["parent_atom_types"] = X
+
+        control = str(self.cfg.get("fragment_evidence_control", "normal"))
+        if control != "normal" and self.ablation in ("cascade_unsupervised", "cascade_supervised"):
+            fields = ("edge_evidence", "edge_support", "node_evidence",
+                      "parent_membership", "parent_boundary")
+            if control == "zero":
+                fragment = {**fragment, **{key: torch.zeros_like(fragment[key]) for key in fields}}
+            else:
+                # Move evidence to different parent atoms without consuming RNG.
+                # X, the base prediction, and each spectrum's random stream stay fixed.
+                batch, n = node_mask.shape
+                positions = torch.arange(n, device=node_mask.device).expand(batch, -1)
+                counts = node_mask.sum(-1, keepdim=True)
+                shifted = torch.where(
+                    positions < counts,
+                    (positions + 1) % counts.clamp_min(1), positions,
+                ).long()
+                row = torch.arange(batch, device=node_mask.device)[:, None]
+                square = torch.arange(batch, device=node_mask.device)[:, None, None]
+                shuffled = {}
+                for key in ("node_evidence", "parent_membership", "parent_boundary"):
+                    shuffled[key] = fragment[key][row, shifted]
+                for key in ("edge_evidence", "edge_support"):
+                    shuffled[key] = fragment[key][square, shifted[:, :, None], shifted[:, None, :]]
+                fragment = {**fragment, **shuffled}
 
         corrected_logits, guided_probs, correction = self._correct_edge_distribution(
             base_logits, parent_nodes, node_mask, t, fragment

@@ -577,3 +577,13 @@ python -m src.experiment_nist20 --phase diagnose --gpus 4 5 --seeds 42
 主指标为原始候选 Morgan Tanimoto@5，无效候选记零；同时报告 RDKit 合法率、单连通且分子式正确的谱图比例、Accuracy@1/@5、失败类型和推理时间。`reports/validation/summary.json` 既比较各级联组与 `global_only`，也直接比较有无碎片证据及有无 $L_{\rm frag}$。真实图加噪诊断对相同 $E_t$ 在 $t=1,5,10,50,250,500$ 计算基础与级联预测的 NLL、Brier、AP、Top-$M$ 召回；它不能替代从随机边先验自由生成的指标。参考 SMILES 只在采样结束后计算指标或绘图，不进入模型输入、候选排序或修正器。
 
 先以种子 42 检查：`cascade_supervised` 相比 `cascade_unsupervised` 和 `cascade_masked` 的配对原始 Morgan@5 是否提高，以及化学合法率是否下降。若 validation 有稳定正向信号，再用相同子集、同一全量编码器和新结果目录执行 43、44 种子；确认方案后才显式运行 `--phase test`。test 是固定三分之一 test 子集，不是完整 NIST20 test。训练、指标或方法若没有改善，应报告实际结果，不把真实图加噪排名改善表述为完整生成改善。
+
+### B.4 同一检查点的碎片证据干预
+
+为区分碎片证据的实际作用与四组模型的训练差异，可固定 `cascade_supervised/latest.pt`，在相同谱图及逐谱图随机种子下比较三种推理：`normal` 使用预测证据，`zero` 将投影后的边、节点、支持度和边界证据置零，`rotate` 将这些证据在母体原子位置循环错位。后两者只作因果诊断，不作为正式模型。基础去噪器权重、谱图、分子式、采样预算和随机数均保持一致。
+
+```bash
+python -m src.compare_fragment_evidence --gpu 4 --max-samples 128
+```
+
+每种模式的采样结果和 `comparison.json` 写入 `checkpoints/experiment_nist20_third_cascade_fullencoder_v2/diagnostics/fragment_evidence_seed42_n128/`。脚本复用已完成的模式并续跑中断的模式；报告给出按谱图配对的原始 Morgan@5、原始合法率、连通且分子式正确@5 及 95% bootstrap 区间。`rotate` 是故意破坏证据与母体原子位置对应的对照，不保证得到化学上合理的碎片解释。若 128 条结果显示明显变化，再用 `--max-samples 876` 复测。

@@ -151,7 +151,7 @@ def load_checkpoint(
 
 def experiment_signature(cfg):
     """Save the model-input and structured-correction settings for attribution."""
-    return {"input_fields":["peaks.mz","peaks.intensity","formula"],
+    signature = {"input_fields":["peaks.mz","peaks.intensity","formula"],
         "backbone":str(cfg.model.get("backbone","hybrid")),
         "weights":str(cfg.model.get("candidate_weights","composite")),
         "guidance":str(cfg.model.get("guidance","structured")),
@@ -162,6 +162,10 @@ def experiment_signature(cfg):
         "retain_unannotated":bool(cfg.dataset.get("retain_unannotated",True)),
         "hidden_dim":int(cfg.model.hidden_dim), "layers":int(cfg.model.num_layers),
         "data_sources":[str(cfg.dataset.get(key)) for key in ("train_annotations","val_annotations","test_annotations")] }
+    control = str(cfg.model.get("fragment_evidence_control", "normal"))
+    if control != "normal":
+        signature["fragment_evidence_control"] = control
+    return signature
 
 
 def training_run_name(cfg, timestamp):
