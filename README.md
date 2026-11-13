@@ -600,6 +600,14 @@ python -m src.diagnose_fragment_evidence_edges --gpu 4 --max-molecules 128 --dra
 
 在逐键诊断中，正确对齐的证据相对错位证据带来很小的真实键排名增益，但正常修正也增加了非键成键概率与预期超价。因此固定已训练的 `cascade_supervised/latest.pt`，只改变推理规则，比较三组：`normal` 为原方法；`support` 仅在局部碎片边实际投影到的母体原子对上使用学习修正；`support_valence` 再对修正导致的额外预期超价施加软惩罚。所有模式仍经同一扩散反向后验采样及相同的化学解码。此对照不重新训练，也不改变基础模型或修正器权重。
 
+设 $s_{ij,t}\geq0$ 是局部碎片边投影到母体原子对 $(i,j)$ 的支持度，$\Delta_{ij,r,t}$ 是原修正器给第 $r$ 类键的 logit 修正，$\ell^{\rm base}_{ij,r,t}=\log P_{\rm base}(E_{0,ij}=r\mid E_t,S,F)$。第一组使用**确定性支持门控** $g_{ij,t}=\mathbf1[s_{ij,t}>0]$，并计算
+
+$$\ell^{\rm support}_{ij,r,t}=\ell^{\rm base}_{ij,r,t}+\lambda(t)g_{ij,t}\Delta_{ij,r,t},\qquad q^{\rm support}_{ij,t}=\operatorname{softmax}_r(\ell^{\rm support}_{ij,:,t}).$$
+
+其中 $\lambda(t)=\lambda_0(1-t)^\gamma$，代码中的 $t\in[0,1]$ 是归一化噪声时间。门控对称，并在每个反向步随局部碎片向当前母体节点的重新映射而更新。它不是新增可学习网络，也没有用真实碎片标签参与推理；$g=0$ 时该边保留基础头分布。这个设计检验一个具体假设：可信的碎片证据应主要修正其能映射到的原子对，不应在缺少局部边支持的位置传播无约束修正。
+
+第二组另设原子 $i$ 的预期价态 $v_i(q)=\sum_{j,r}o_rq_{ijr}$、元素价态上限 $V_i$ 和基础头超额 $e_i^{\rm base}=[v_i(P_{\rm base})-V_i]_+$。对当前修正分布 $q$，只惩罚**新增**超额 $a_i(q)=[[v_i(q)-V_i]_+-e_i^{\rm base}]_+$；把 $g_{ij,t}(a_i+a_j)o_r$ 从该原子对第 $r$ 类键的 logit 扣除。实现中迭代两次更新此软惩罚。它不保证最终采样图必然化学合法，仍须按相同规则解码和检查；其作用是检验局部修正造成的额外价态压力能否减小。论文中应将两组视为固定检查点上的推理消融，不能把结果解释为门控经过端到端训练后的收益。
+
 ```bash
 python -m src.compare_selective_guidance --gpu 4 --max-samples 128
 ```
