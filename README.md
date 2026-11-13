@@ -587,3 +587,11 @@ python -m src.compare_fragment_evidence --gpu 4 --max-samples 128
 ```
 
 每种模式的采样结果和 `comparison.json` 写入 `checkpoints/experiment_nist20_third_cascade_fullencoder_v2/diagnostics/fragment_evidence_seed42_n128/`。脚本复用已完成的模式并续跑中断的模式；报告给出按谱图配对的原始 Morgan@5、原始合法率、连通且分子式正确@5 及 95% bootstrap 区间。`rotate` 是故意破坏证据与母体原子位置对应的对照，不保证得到化学上合理的碎片解释。若 128 条结果显示明显变化，再用 `--max-samples 876` 复测。
+
+逐键机制检查复用同一 `cascade_supervised/latest.pt`，对相同的真实图在各时间步抽相同的加噪图，随后在同一个 (E_t) 上切换三种证据。验证集真实图仅用于构造 (E_t) 与计分，不进入模型条件。输出真实键及非键的平均成键概率变化、AP、Top-$M$ 召回、NLL、预期超价，以及每分子配对区间；它不代表自由生成效果。
+
+```bash
+python -m src.diagnose_fragment_evidence_edges --gpu 4 --max-molecules 128 --draws 3
+```
+
+结果写入 `checkpoints/experiment_nist20_third_cascade_fullencoder_v2/diagnostics/fragment_evidence_edges_seed42_n128.json`。

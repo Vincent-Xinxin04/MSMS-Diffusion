@@ -1,0 +1,160 @@
+"""One-checkpoint, same-noise fragment-evidence attribution on validation graphs."""
+from __future__ import annotations
+
+import argparse
+import json
+from collections import defaultdict
+from pathlib import Path
+
+import numpy as np
+import torch
+from tqdm.auto import tqdm
+
+from src.datasets.fegdif_dataset import FEGDiffAnnotationDataset, collate_fegdif_batch
+from src.diffusion.diffusion_utils import apply_noise
+from src.diffusion.noise_schedule import build_edge_transition
+from src.experiment_bond_diagnostics import _model, scores_for
+from src.experiment_report_nist20 import _paired_interval
+from src.experiment_subset_nist20 import ROOT
+from src.train import pair_mask
+from src.utils import set_seed
+
+
+MODES = ("normal", "zero", "rotate")
+
+
+def edge_effects(probs: torch.Tensor, base: torch.Tensor, clean: torch.Tensor,
+                 pair: torch.Tensor, atoms: torch.Tensor, model) -> dict[str, float]:
+    """Measure bond changes on true edges, nonedges, and expected excess valence."""
+    predicted = (1 - probs[..., 0]).float()
+    original = (1 - base[..., 0]).float()
+    difference = (predicted - original)[pair]
+    true_edge = clean.argmax(-1)[pair] != 0
+    orders = model.bond_order.to(probs.device)
+    expected_valence = (probs.float() * orders).sum(-1).sum(-1)
+    limits = (atoms.float() * model.max_valence).sum(-1)
+    excess = (expected_valence - limits).clamp_min(0)
+    return {
+        "true_bond_probability_change": float(difference[true_edge].mean()) if true_edge.any() else 0.0,
+        "nonbond_probability_change": float(difference[~true_edge].mean()) if (~true_edge).any() else 0.0,
+        "mean_absolute_probability_change": float(difference.abs().mean()),
+        "expected_excess_valence": float(excess.sum()),
+        "expected_overvalent_atoms": float((excess > 1e-4).sum()),
+    }
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--gpu", type=int, default=4)
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--max-molecules", type=int, default=128)
+    parser.add_argument("--draws", type=int, default=3)
+    parser.add_argument("--timesteps", type=int, nargs="+", default=[1, 5, 10, 50, 250, 500])
+    parser.add_argument("--run-dir", type=Path,
+                        default=ROOT / "checkpoints" / "experiment_nist20_third_cascade_fullencoder_v2")
+    parser.add_argument("--data-dir", type=Path,
+                        default=ROOT / "checkpoints" / "experiment_nist20_third" / "data")
+    args = parser.parse_args()
+    if args.max_molecules < 1 or args.draws < 1:
+        parser.error("max-molecules 和 draws 必须大于零")
+    checkpoint = args.run_dir / f"seed{args.seed}" / "cascade_supervised" / "latest.pt"
+    annotation = args.data_dir / "validation_annotation.jsonl.gz"
+    for path in (checkpoint, annotation):
+        if not path.is_file():
+            raise FileNotFoundError(path)
+    if not torch.cuda.is_available() or args.gpu >= torch.cuda.device_count():
+        raise ValueError(f"GPU {args.gpu} 不可用")
+    device = torch.device(f"cuda:{args.gpu}")
+    model, cfg, marginals = _model(checkpoint, device)
+    total_steps = int(cfg.model.timesteps)
+    if any(step < 1 or step > total_steps for step in args.timesteps):
+        parser.error(f"timesteps 必须在 1..{total_steps}")
+    schedule, transition = build_edge_transition(
+        str(cfg.model.noise_schedule), total_steps, marginals)
+    dataset = FEGDiffAnnotationDataset(
+        annotation_path=str(annotation), atom_types=list(cfg.dataset.atom_types),
+        num_bond_types=int(cfg.dataset.num_bond_types), max_peaks=int(cfg.dataset.max_peaks),
+        max_candidates_per_peak=int(cfg.dataset.get("max_candidates_per_peak", 16)),
+        max_mappings_per_candidate=int(cfg.dataset.get("max_mappings_per_candidate", 16)),
+        retain_unannotated=True,
+    )
+    observations = defaultdict(lambda: defaultdict(list))
+    evaluated = 0
+    try:
+        with torch.inference_mode():
+            for index, sample in enumerate(tqdm(dataset, total=args.max_molecules,
+                                                desc="Same-noise evidence intervention")):
+                if index >= args.max_molecules:
+                    break
+                batch = collate_fegdif_batch([sample])
+                values = {key: batch[key].to(device) for key in
+                          ("X", "A", "S", "node_mask", "peak_mask")}
+                conditions = {key: value.to(device) for key, value in batch["conditions"].items()}
+                encoded = model.encode_condition(values["X"], values["S"],
+                                                 values["peak_mask"], values["node_mask"], conditions)
+                pair = pair_mask(values["node_mask"])
+                for step in args.timesteps:
+                    for draw in range(args.draws):
+                        set_seed(args.seed + index * 1_000_003 + step * 1009 + draw)
+                        t = torch.tensor([step], dtype=torch.long, device=device)
+                        noisy = apply_noise(values["A"], schedule.get_alpha_bar_int(t),
+                                            transition, values["node_mask"])
+                        relative_time = t.float() / total_steps
+                        for mode in MODES:
+                            model.cfg.fragment_evidence_control = mode
+                            output = model.denoise(values["X"], noisy, values["node_mask"],
+                                                   relative_time, encoded)
+                            measured = scores_for(output["guided_probs"], values["A"], pair)
+                            measured.update(edge_effects(
+                                output["guided_probs"], output["base_probs"],
+                                values["A"], pair, values["X"], model))
+                            observations[(step, mode)][index].append(measured)
+                evaluated += 1
+    finally:
+        dataset.close() if hasattr(dataset, "close") else None
+    if evaluated == 0:
+        raise ValueError("没有可评估的验证分子")
+    keys = next(iter(next(iter(observations.values())).values()))[0].keys()
+    summary, paired = {}, {}
+    for step in args.timesteps:
+        summary[str(step)] = {}
+        paired[str(step)] = {}
+        for mode in MODES:
+            rows = observations[(step, mode)]
+            summary[str(step)][mode] = {
+                key: float(np.nanmean([entry[key] for draw_rows in rows.values()
+                                       for entry in draw_rows])) for key in keys
+            }
+        for mode in ("zero", "rotate"):
+            paired[str(step)][f"normal_minus_{mode}"] = {
+                key: _paired_interval([
+                    float(np.nanmean([row[key] for row in observations[(step, "normal")][index]]))
+                    - float(np.nanmean([row[key] for row in observations[(step, mode)][index]]))
+                    for index in range(evaluated)
+                ], args.seed)
+                for key in ("bond_ap", "top_m_recall", "nll",
+                            "true_bond_probability_change", "nonbond_probability_change",
+                            "expected_excess_valence")
+            }
+    result = {
+        "protocol": "same_checkpoint_same_clean_graph_same_forward_noise",
+        "checkpoint": str(checkpoint.resolve()), "seed": args.seed,
+        "molecules": evaluated, "draws": args.draws,
+        "timesteps": args.timesteps, "metrics": summary, "paired": paired,
+        "note": "Validation graph is used only to draw noisy edges and score predictions; it is not a model condition. This is not a free-generation metric.",
+    }
+    destination = args.run_dir / "diagnostics" / f"fragment_evidence_edges_seed{args.seed}_n{evaluated}.json"
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_text(json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False) + "\n",
+                           encoding="utf-8")
+    print(f"逐键证据诊断: {destination}", flush=True)
+    for step in args.timesteps:
+        values = summary[str(step)]
+        print(f"t={step}: AP normal={values['normal']['bond_ap']:.4f}, "
+              f"zero={values['zero']['bond_ap']:.4f}, rotate={values['rotate']['bond_ap']:.4f}; "
+              f"真实键 Δp={values['normal']['true_bond_probability_change']:.4f}, "
+              f"非键 Δp={values['normal']['nonbond_probability_change']:.4f}", flush=True)
+
+
+if __name__ == "__main__":
+    main()
