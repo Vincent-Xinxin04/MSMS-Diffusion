@@ -167,6 +167,22 @@ def compute_losses(
     total = loss_diffusion + loss_relation
     base_nll = -(clean_edges * torch.log(out.get("base_probs", out["guided_probs"]).float() + EPS)).sum(-1)
     base_loss = (base_nll * node_pair_mask).sum() / node_pair_mask.sum().clamp(min=1)
+    fragment = out.get("fragment_graph", {})
+    fragment_confidence = loss_diffusion.new_zeros(())
+    fragment_bond_probability = loss_diffusion.new_zeros(())
+    fragment_support = loss_diffusion.new_zeros(())
+    if "local_edge_prob" in fragment:
+        valid_peaks = batch["peak_mask"].float()
+        confidence = fragment["confidence"].detach().float()
+        fragment_confidence = ((confidence * valid_peaks.unsqueeze(-1)).sum()
+                               / (valid_peaks.sum() * confidence.shape[-1]).clamp_min(1))
+        bond_probability = fragment["local_edge_prob"].detach().float()[..., 1:].sum(-1)
+        fragment_bond_probability = (
+            (bond_probability * valid_peaks[:, :, None, None]).sum()
+            / (valid_peaks.sum() * bond_probability.shape[-1] * bond_probability.shape[-2]).clamp_min(1)
+        )
+        fragment_support = ((fragment["edge_support"].detach().squeeze(-1) * node_pair_mask).sum()
+                            / node_pair_mask.sum().clamp_min(1))
     return total, {
         "L_base": base_loss.detach(),
         "L_diff": loss_diffusion.detach(),
@@ -179,6 +195,9 @@ def compute_losses(
         "pred_bonds_per_molecule": (predicted_count / batch_size).float(),
         "expected_bonds_per_molecule": expected_bonds.detach(),
         "L_relation": loss_relation.detach(),
+        "fragment_valid_confidence": fragment_confidence,
+        "fragment_local_bond_probability": fragment_bond_probability,
+        "fragment_support_per_pair": fragment_support,
         "L_total": total.detach(),
     }
 
@@ -555,7 +574,9 @@ def run_epoch(
     keys = ["L_base", "L_diff", "L_diff_bond", "L_diff_none",
             "bond_presence_precision", "bond_presence_recall", "bond_type_accuracy",
             "true_bonds_per_molecule", "pred_bonds_per_molecule",
-            "expected_bonds_per_molecule", "L_relation", "L_total"]
+            "expected_bonds_per_molecule", "L_relation",
+            "fragment_valid_confidence", "fragment_local_bond_probability",
+            "fragment_support_per_pair", "L_total"]
     loss_summary = torch.stack([
         sums[key] if key in sums else torch.zeros((), device=device)
         for key in keys

@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -71,12 +72,58 @@ def check_training_settings(run_dir: Path, settings: dict) -> None:
         path.write_text(json.dumps(settings, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
+def snapshot_external_base(checkpoint: Path, target: Path, data: Path,
+                           seed: int, samples_per_input: int,
+                           final_step_attempts: int) -> None:
+    """Keep a read-only baseline snapshot beside newly trained cascade arms."""
+    source = checkpoint.parent
+    target.mkdir(parents=True, exist_ok=True)
+    names = ["latest.pt", "run_config.yaml"]
+    settings_path = source / "validation_sampling_settings.json"
+    if settings_path.is_file():
+        settings = json.loads(settings_path.read_text(encoding="utf-8"))
+        comparable = (
+            settings.get("seed") == seed
+            and settings.get("checkpoint") == file_state(checkpoint)
+            and settings.get("samples_per_input") == samples_per_input
+            and settings.get("final_step_attempts") == final_step_attempts
+            and settings.get("inputs") == file_state(data / "validation_inputs.jsonl.gz")
+            and settings.get("references") == file_state(data / "validation_references.json.gz")
+        )
+        completed = ((source / "validation_samples.json").is_file()
+                     and (source / "validation_samples.json.progress.jsonl").is_file())
+        if comparable and completed:
+            names += ["validation_samples.json", "validation_samples.json.progress.jsonl",
+                      "eval_metrics.json"]
+        else:
+            print("旧基础模型的 validation 采样不匹配或未完成；新目录将重新评估基础模型", flush=True)
+    for name in names:
+        original = checkpoint if name == "latest.pt" else source / name
+        if not original.is_file():
+            if name in ("latest.pt", "run_config.yaml"):
+                raise FileNotFoundError(f"复用基础模型缺少文件: {original}")
+            continue
+        destination = target / name
+        if destination.exists():
+            if (destination.stat().st_size != original.stat().st_size
+                    or destination.stat().st_mtime_ns != original.stat().st_mtime_ns):
+                raise ValueError(f"基础模型快照已不同，请使用新的 --run-dir: {destination}")
+            continue
+        shutil.copy2(original, destination)
+    (target / "source_checkpoint.json").write_text(
+        json.dumps(file_state(checkpoint), ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--phase", choices=("prepare", "train", "evaluate", "diagnose", "report", "all", "test"), default="all")
     parser.add_argument("--gpus", nargs="+", default=["2"], help="物理 GPU 编号，如 2 3 4 5、2,3,4,5 或 2-5")
     parser.add_argument("--run-dir", type=Path,
-                        default=ROOT / "checkpoints" / "experiment_nist20_third_cascade_fullencoder_v2")
+                        default=ROOT / "checkpoints" / "experiment_nist20_third_cascade_fullencoder_v3")
+    parser.add_argument("--base-checkpoint", type=Path, default=None,
+                        help="复用旧实验的 global_only/latest.pt，跳过基础模型重训；配合 --ablations 选择级联组")
     parser.add_argument(
         "--data-dir", type=Path,
         default=ROOT / "checkpoints" / "experiment_nist20_third" / "data",
@@ -105,9 +152,16 @@ def main() -> None:
     parser.add_argument("--diagnostic-molecules", type=int, default=128)
     parser.add_argument("--diagnostic-draws", type=int, default=3)
     args = parser.parse_args()
-    if args.phase in ("train", "all") and any(name != "global_only" for name in args.ablations) and "global_only" not in args.ablations:
-        parser.error("级联训练必须先包括 global_only 基础模型")
+    if (args.phase in ("train", "all") and any(name != "global_only" for name in args.ablations)
+            and "global_only" not in args.ablations and args.base_checkpoint is None):
+        parser.error("级联训练必须包括 global_only，或提供 --base-checkpoint")
+    if (args.phase in ("train", "all") and args.base_checkpoint is not None
+            and "global_only" in args.ablations):
+        parser.error("使用 --base-checkpoint 时，请用 --ablations 只指定要新训的级联组")
     args.ablations = [name for name in ABLATIONS if name in args.ablations]
+    comparison_ablations = list(dict.fromkeys(
+        ["global_only", *args.ablations] if args.base_checkpoint is not None else args.ablations
+    ))
     gpus = gpu_ids(args.gpus)
     for name in ("epochs", "batch_size", "samples_per_input", "final_step_attempts"):
         if getattr(args, name) < 1:
@@ -137,7 +191,7 @@ def main() -> None:
 
     if args.phase in ("train", "all"):
         training_settings = {
-            "training_recipe_version": 3,
+            "training_recipe_version": 4,
             "subset_signature": json.loads((data / "manifest.json").read_text(encoding="utf-8"))["signature"],
             "gpu_count": len(gpus), "epochs": args.epochs, "batch_size_per_gpu": args.batch_size,
             "encoder_checkpoint": str(args.encoder_checkpoint.expanduser().resolve()),
@@ -159,11 +213,23 @@ def main() -> None:
             args.encoder_checkpoint.expanduser().resolve()
         )
         training_settings["encoder_manifest"] = encoder_manifest
+        if args.base_checkpoint is not None:
+            external_base = args.base_checkpoint.expanduser().resolve()
+            if not external_base.is_file():
+                raise FileNotFoundError(f"找不到复用的基础去噪检查点: {external_base}")
+            training_settings["base_checkpoint"] = str(external_base)
+            training_settings["base_checkpoint_state"] = file_state(external_base)
         if args.phase2_precision != "bf16":
             training_settings["phase2_precision"] = args.phase2_precision
         check_training_settings(run_dir, training_settings)
         checkpoint = args.encoder_checkpoint.expanduser().resolve()
         for seed in args.seeds:
+            if args.base_checkpoint is not None:
+                snapshot_external_base(
+                    args.base_checkpoint.expanduser().resolve(),
+                    run_dir / f"seed{seed}" / "global_only",
+                    data, seed, args.samples_per_input, args.final_step_attempts,
+                )
             for ablation in args.ablations:
                 stage = run_dir / f"seed{seed}" / ablation
                 if (stage / "eval_metrics.json").is_file():
@@ -189,7 +255,8 @@ def main() -> None:
                 if (stage / "latest.pt").is_file():
                     command += ["--resume", str(stage / "latest.pt")]
                 elif ablation != "global_only":
-                    base = run_dir / f"seed{seed}" / "global_only" / "latest.pt"
+                    base = (args.base_checkpoint.expanduser().resolve() if args.base_checkpoint is not None
+                            else run_dir / f"seed{seed}" / "global_only" / "latest.pt")
                     if not base.is_file():
                         raise FileNotFoundError(f"级联训练缺少基础模型: {base}")
                     command += ["--initialize-from-base", str(base)]
@@ -205,7 +272,7 @@ def main() -> None:
     if args.phase in ("evaluate", "all", "test"):
         split = "test" if args.phase == "test" else "validation"
         for seed in args.seeds:
-            for ablation in args.ablations:
+            for ablation in comparison_ablations:
                 stage = run_dir / f"seed{seed}" / ablation
                 # Different ablations have different total losses; compare the
                 # same final epoch rather than each group's best total loss.
@@ -249,8 +316,8 @@ def main() -> None:
     if args.phase in ("report", "all", "test"):
         from src.experiment_report_nist20 import report
         split = "test" if args.phase == "test" else "validation"
-        report(run_dir, split, args.seeds, args.ablations)
-    if args.phase in ("diagnose", "all") and {"global_only", "cascade_supervised"}.issubset(args.ablations):
+        report(run_dir, split, args.seeds, comparison_ablations)
+    if args.phase in ("diagnose", "all") and set(ABLATIONS).issubset(comparison_ablations):
         from src.experiment_bond_diagnostics import diagnose
         for seed in args.seeds:
             diagnose(run_dir, seed, 0, args.diagnostic_molecules,

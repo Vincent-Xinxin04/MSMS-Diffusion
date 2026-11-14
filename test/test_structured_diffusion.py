@@ -45,6 +45,60 @@ class StructuredDiffusionTests(unittest.TestCase):
         for key in ('mapping_indices','mapping_weights','membership','boundary'):
             self.assertTrue(torch.equal(full[key],skipped[key]),key)
 
+    def test_local_bond_loss_cannot_escape_by_predicting_no_bond(self):
+        from src.models.fragment_relation_encoder import _candidate_local_bond_loss
+        logits=torch.zeros(1,1,1,3,3,5,requires_grad=True)
+        with torch.no_grad():
+            logits[...,0]=20.0
+            logits[...,1:]=-20.0
+        parent=torch.zeros(2,2,5)
+        parent[...,0]=1
+        parent[0,1]=parent[1,0]=torch.tensor([0.,1.,0.,0.,0.])
+        scores=np.array([[[[[10.,0.],[0.,10.],[0.,0.]]]]],dtype=np.float32)
+        activity=np.ones((1,1,1,3),dtype=np.float32)
+        prediction={'local_bond_logits':logits}
+        loss=_candidate_local_bond_loss(prediction,parent,torch.tensor([0,1]),0,0,
+                                        0.5,scores,activity,[0,1]).mean()
+        self.assertGreater(float(loss),20.0)
+        loss.backward()
+        self.assertLess(float(logits.grad[0,0,0,0,1,1]),-0.5)
+
+    def test_padded_peak_has_no_parent_projection(self):
+        b=collate_fegdif_batch([self.sample]); self.model.eval()
+        self.model.ablation='cascade_supervised'
+        with torch.no_grad():
+            encoded=self.model.encode_condition(b['X'],b['S'],b['peak_mask'],
+                                                b['node_mask'],b['conditions'])
+            parent,_,_=self.model.backbone(b['X'],b['A'],b['node_mask'],
+                                           torch.tensor([.5]),global_cond=encoded['g_S'])
+            local=encoded['fragment_local']
+            base=self.model.fragment_relation_encoder.map_to_parent(
+                local,parent,b['X'],b['node_mask'])
+            fields=('local_nodes','local_atom_probs','local_active','local_boundary',
+                    'choice','confidence','local_edge_index','local_edge_prob','evidence')
+            padded={**local,**{key:torch.cat([local[key],local[key][:,:1]],dim=1)
+                               for key in fields}}
+            padded['peak_mask']=torch.cat([local['peak_mask'],
+                                           torch.zeros_like(local['peak_mask'][:,:1])],dim=1)
+            expanded=self.model.fragment_relation_encoder.map_to_parent(
+                padded,parent,b['X'],b['node_mask'])
+        for key in ('edge_support','edge_evidence','node_evidence'):
+            self.assertTrue(torch.allclose(base[key],expanded[key],atol=1e-6),key)
+        self.assertEqual(int(torch.count_nonzero(expanded['membership'][:,-1])),0)
+        self.assertEqual(int(torch.count_nonzero(expanded['boundary'][:,-1])),0)
+
+    def test_supervised_bond_labels_follow_atom_permutation(self):
+        sample=copy.deepcopy(self.sample)
+        sample['candidate_mappings']=[[[[0,1,2]]],[]]
+        batch=collate_fegdif_batch([sample])
+        self.model.eval(); self.model.ablation='cascade_supervised'
+        original=self.forward(batch)
+        permutation,new_to_old=random_atom_permutation(batch['node_mask'])
+        permuted=apply_permutation(batch,permutation,new_to_old)
+        reordered=self.forward(permuted)
+        self.assertTrue(torch.allclose(original['fragment_relation_loss'],
+                                       reordered['fragment_relation_loss'],atol=1e-4))
+
     def test_fragment_evidence_controls_keep_base_and_rng_fixed(self):
         b=collate_fegdif_batch([self.sample]); self.model.eval()
         self.model.ablation='cascade_supervised'

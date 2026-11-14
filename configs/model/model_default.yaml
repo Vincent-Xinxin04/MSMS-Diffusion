@@ -49,6 +49,7 @@ mass_sigma_ppm: 10.0
 confidence_loss_weight: 0.2
 fragment_formula_loss_weight: 0.25
 fragment_local_bond_loss_weight: 0.5
+fragment_positive_bond_weight: 0.5  # 匹配槽位中真实键与无键两类损失的平衡系数
 fragment_boundary_loss_weight: 0.5
 fragment_relation_loss_weight: 0.2
 loss_max_mappings_per_candidate: 4  # 每个候选参与损失的映射数；超出的映射仍保留在数据中

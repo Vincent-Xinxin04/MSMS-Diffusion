@@ -5,7 +5,9 @@ import math
 import re
 from contextlib import nullcontext
 
+import numpy as np
 import torch
+from scipy.optimize import linear_sum_assignment
 from torch import nn
 from torch.nn import functional as F
 from torch.utils.checkpoint import checkpoint
@@ -405,6 +407,7 @@ class FragmentRelationEncoder(nn.Module):
             "local_active": local_active,
             "local_boundary": local_boundary,
             "local_bond": local_bond,
+            "local_bond_logits": local_bond_logits,
             "local_edge_index": local_edge_index,
             "local_edge_prob": local_edge_prob,
             "local_edge_scores": selected_scores,
@@ -412,6 +415,7 @@ class FragmentRelationEncoder(nn.Module):
             "evidence": evidence,
             "slot_descriptor": slot_descriptor,
             "relational_peaks": relational_peaks,
+            "peak_mask": peak_mask,
         }
 
     def map_to_parent(
@@ -434,6 +438,9 @@ class FragmentRelationEncoder(nn.Module):
         ).clamp_min(1e-8)
         scores = scores + atom_compatibility.log()
         scores = scores.masked_fill(~node_mask[:, None, None, None, :], -1e4)
+        # The full scores are used only to align annotated candidate atoms to
+        # unordered local slots during training. Matching is non-differentiable.
+        mapping_scores = scores.detach()
         mapping_logits, mapping_indices = scores.topk(topk, dim=-1)
         mapping_weights = mapping_logits.softmax(-1)
         mapping_weights = mapping_weights * node_mask.gather(
@@ -442,7 +449,11 @@ class FragmentRelationEncoder(nn.Module):
         mapping_weights = mapping_weights / mapping_weights.sum(-1, keepdim=True).clamp_min(1e-8)
 
         local_active = fragment["local_active"]
-        slot_weight = fragment["choice"].exp() * fragment["confidence"]
+        peak_mask = fragment.get("peak_mask")
+        if peak_mask is None:
+            peak_mask = torch.ones(batch, peaks, dtype=torch.bool, device=parent_nodes.device)
+        slot_weight = (fragment["choice"].exp() * fragment["confidence"]
+                       * peak_mask.unsqueeze(-1))
         # 多个局部节点可映射到同一母体槽位；按概率并集聚合，避免求和超过 1
         # 后在 BCE 中被截断而失去梯度。
         membership_contrib = (
@@ -463,6 +474,8 @@ class FragmentRelationEncoder(nn.Module):
         )
         membership = -torch.expm1(membership_log_complement)
         boundary = -torch.expm1(boundary_log_complement)
+        membership = membership * peak_mask[:, :, None, None]
+        boundary = boundary * peak_mask[:, :, None, None]
 
         if not project_edges:
             # Mapping supervision uses the tensors above; edge projection is
@@ -471,6 +484,7 @@ class FragmentRelationEncoder(nn.Module):
                 **fragment,
                 "mapping_indices": mapping_indices,
                 "mapping_weights": mapping_weights,
+                "mapping_scores": mapping_scores,
                 "membership": membership,
                 "boundary": boundary,
                 "node_evidence": parent_nodes.new_zeros(batch, n, self.hidden_dim),
@@ -550,6 +564,7 @@ class FragmentRelationEncoder(nn.Module):
             **fragment,
             "mapping_indices": mapping_indices,
             "mapping_weights": mapping_weights,
+            "mapping_scores": mapping_scores,
             "membership": membership,
             "boundary": boundary,
             "node_evidence": node_evidence,
@@ -611,6 +626,39 @@ def _source_graph_descriptor(x: torch.Tensor, edges: torch.Tensor, ids: torch.Te
     return torch.cat([atom_profile, bond_profile, degree_profile, cycle, size])
 
 
+def _candidate_local_bond_loss(prediction: dict, parent_edges: torch.Tensor,
+                               candidate_ids: torch.Tensor, b: int, k: int,
+                               positive_weight: float, mapping_scores_cpu: np.ndarray,
+                               activity_cpu: np.ndarray, candidate_indices: list[int]) -> torch.Tensor:
+    """Match unordered candidate atoms to local slots and score every pair."""
+    slot_logits = prediction["local_bond_logits"][b, k].float()
+    if candidate_ids.numel() < 2:
+        return slot_logits.sum(dim=(-1, -2, -3)) * 0.0
+    slot_losses = []
+    for slot_id in range(slot_logits.shape[0]):
+        scores = (mapping_scores_cpu[b, k, slot_id][:, candidate_indices]
+                  + np.log(np.clip(activity_cpu[b, k, slot_id], 1e-8, 1))[:, None])
+        local_rows, candidate_columns = linear_sum_assignment(-scores)
+        local_rows = torch.as_tensor(local_rows, device=slot_logits.device, dtype=torch.long)
+        parent_ids = candidate_ids[torch.as_tensor(
+            candidate_columns, device=candidate_ids.device, dtype=torch.long
+        )]
+        left, right = torch.triu_indices(local_rows.numel(), local_rows.numel(), 1, device=slot_logits.device)
+        labels = parent_edges[parent_ids[left], parent_ids[right]].argmax(-1)
+        pair_logits = slot_logits[slot_id, local_rows[left], local_rows[right]]
+        pair_losses = F.cross_entropy(pair_logits, labels, reduction="none")
+        positive = labels != 0
+        positive_count = positive.sum()
+        negative_count = (~positive).sum()
+        positive_mean = (pair_losses * positive).sum() / positive_count.clamp_min(1)
+        negative_mean = (pair_losses * ~positive).sum() / negative_count.clamp_min(1)
+        both = (positive_count > 0) & (negative_count > 0)
+        balanced = positive_weight * positive_mean + (1 - positive_weight) * negative_mean
+        slot_loss = torch.where(both, balanced, pair_losses.mean())
+        slot_losses.append(slot_loss)
+    return torch.stack(slot_losses)
+
+
 def fragment_relation_loss(module, prediction, batch, cfg):
     """Marginal supervision for local graphs, sparse mapping, boundaries and peak relations."""
     zero = prediction["evidence"].sum() * 0.0
@@ -620,6 +668,9 @@ def fragment_relation_loss(module, prediction, batch, cfg):
     formula_weight = float(cfg.get("fragment_formula_loss_weight", 0.25))
     boundary_weight = float(cfg.get("fragment_boundary_loss_weight", 0.5))
     local_bond_weight = float(cfg.get("fragment_local_bond_loss_weight", 0.5))
+    positive_bond_weight = float(cfg.get("fragment_positive_bond_weight", 0.5))
+    if not 0 < positive_bond_weight < 1:
+        raise ValueError("fragment_positive_bond_weight 必须在 0 与 1 之间")
     loss_mapping_limit = int(cfg.get("loss_max_mappings_per_candidate", 4))
     if loss_mapping_limit < 1:
         raise ValueError("loss_max_mappings_per_candidate 必须至少为 1")
@@ -648,6 +699,10 @@ def fragment_relation_loss(module, prediction, batch, cfg):
         dtype=torch.long,
         device=prediction["membership"].device,
     )
+    # One host transfer per batch avoids a GPU synchronization for every
+    # candidate and slot in the non-differentiable assignment step.
+    mapping_scores_cpu = prediction["mapping_scores"].float().cpu().numpy()
+    activity_cpu = prediction["local_active"].detach().float().cpu().numpy()
 
     # Validate once per batch. Checking every candidate mapping below forces a
     # CUDA-to-host synchronization for each Python boolean conversion.
@@ -722,36 +777,12 @@ def fragment_relation_loss(module, prediction, batch, cfg):
                             formula_target.view(1, -1).expand_as(formula_pred),
                             reduction="none",
                         ).mean(-1)
-                    # Compare the local fragment graph matrix to the source
-                    # parent subgraph through the predicted sparse mapping.
-                    map_indices = prediction["mapping_indices"][b, k]
-                    map_weights = prediction["mapping_weights"][b, k]
-                    in_candidate = torch.isin(map_indices, ids)
-                    candidate_weights = map_weights * in_candidate.to(map_weights.dtype)
-                    candidate_weights = candidate_weights / candidate_weights.sum(-1, keepdim=True).clamp_min(1e-8)
-                    local_pairs = prediction["local_edge_index"][b, k]
-                    local_pair_probs = prediction["local_edge_prob"][b, k].float().clamp_min(1e-8)
-                    local_pair_scores = prediction["local_edge_scores"][b, k].float()
-                    slot_bond_losses = []
-                    for slot_id in range(local_pairs.shape[0]):
-                        source_local = local_pairs[slot_id, :, 0]
-                        target_local = local_pairs[slot_id, :, 1]
-                        source_parent = map_indices[slot_id, source_local]
-                        target_parent = map_indices[slot_id, target_local]
-                        source_weight = candidate_weights[slot_id, source_local]
-                        target_weight = candidate_weights[slot_id, target_local]
-                        parent_labels = parent_edges_padded[
-                            source_parent.unsqueeze(-1), target_parent.unsqueeze(-2)
-                        ]
-                        edge_target = torch.einsum(
-                            "mr,mq,mrqd->md", source_weight, target_weight, parent_labels
-                        )
-                        edge_loss = -(edge_target * local_pair_probs[slot_id].log()).sum(-1)
-                        edge_weight = local_pair_scores[slot_id]
-                        slot_bond_losses.append(
-                            (edge_loss * edge_weight).sum() / edge_weight.sum().clamp_min(1e-6)
-                        )
-                    bond_loss = torch.stack(slot_bond_losses)
+                    # Fixed-cardinality matching uses detached mapping scores;
+                    # predicted bond presence cannot remove a supervised pair.
+                    bond_loss = _candidate_local_bond_loss(
+                        prediction, parent_edges_padded, ids, b, k, positive_bond_weight,
+                        mapping_scores_cpu, activity_cpu, mapping,
+                    )
                     map_losses.append(
                         membership_loss + descriptor_loss + local_bond_weight * bond_loss
                         + formula_weight * formula_loss + boundary_weight * boundary_loss

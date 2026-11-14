@@ -182,7 +182,7 @@ $$
 z'_{ksu}=\operatorname{LN}\!\left(z_{ksu}+\frac{\sum_v\widetilde A_{ksuv}W_mz_{ksv}}{\max(1,\sum_v\widetilde A_{ksuv})}\right).
 $$
 
-$\widetilde A_{ksuv}$ 是局部槽位间的软邻接权重：两端存在概率越高、有键概率越高，消息越强。$W_m$ 是可学习的消息变换，$\operatorname{LN}$ 是层归一化。模型使用更新后的 $z'_{ksu}$ **重新预测** $p^{\rm on},T,b,A$，下文均指这轮更新后的结果。最终，按 $p^{\rm on}_{ksu}p^{\rm on}_{ksv}(1-A_{ksuv0})$ 选择每个解释中最多 64 条局部边，供母体映射使用；其余局部键概率仍存在于完整矩阵中。
+$\widetilde A_{ksuv}$ 是局部槽位间的软邻接权重：两端存在概率越高、有键概率越高，消息越强。$W_m$ 是可学习的消息变换，$\operatorname{LN}$ 是层归一化。模型使用更新后的 $z'_{ksu}$ **重新预测** $p^{\rm on},T,b,A$，下文均指这轮更新后的结果。最终，按 $p^{\rm on}_{ksu}p^{\rm on}_{ksv}(1-A_{ksuv0})$ 选择每个解释中最多 64 条局部边，供**推理时的母体投影**使用；训练时的局部键监督覆盖候选中匹配到的全部原子对，不依赖此预测排序。
 
 ### 4.3 片段组成与逐峰证据
 
@@ -268,19 +268,19 @@ $$
 模型还把局部槽位的存在概率与边界概率投影成母体节点成员、边界和隐藏证据。对局部边 $(u,v)$ 投向母体边 $(i,j)$ 的权重为
 
 $$
-w_{ksuvij}^{(t)}=\pi_{ks}c_{ks}p^{\rm on}_{ksu}p^{\rm on}_{ksv}P_{ksui}^{(t)}P_{ksvj}^{(t)}\mathbf1[i\ne j].
+w_{ksuvij}^{(t)}=m_k\pi_{ks}c_{ks}p^{\rm on}_{ksu}p^{\rm on}_{ksv}P_{ksui}^{(t)}P_{ksvj}^{(t)}\mathbf1[i\ne j].
 $$
 
-这个乘积中的 $\pi_{ks}c_{ks}$ 控制整个解释的贡献，$p^{\rm on}_{ksu}p^{\rm on}_{ksv}$ 要求局部边两端确实存在，$P_{ksui}^{(t)}P_{ksvj}^{(t)}$ 衡量两端同时落在母体位置 $(i,j)$ 的程度，指示函数排除母体自环。它是非负投票权重，不是键类别概率；具体键类别仍由 $A_{ksuvr}$ 决定。
+这里 $m_k\in\{0,1\}$ 是有效峰掩码；填充峰的 $m_k=0$，对边支持、节点证据、成员关系与边界投影均无贡献。$\pi_{ks}c_{ks}$ 控制整个解释的贡献，$p^{\rm on}_{ksu}p^{\rm on}_{ksv}$ 要求局部边两端确实存在，$P_{ksui}^{(t)}P_{ksvj}^{(t)}$ 衡量两端同时落在母体位置 $(i,j)$ 的程度，指示函数排除母体自环。这个权重不是键类别概率；具体键类别仍由 $A_{ksuvr}$ 决定。
 
 令 $\mathcal E_{ks}$ 为选中的局部边集合。投影器只累计正键类别 $r=1,\ldots,4$，并向反向边同时投票：
 
 $$
 C_{ij}^{(t)}=\sum_{k,s,(u,v)\in\mathcal E_{ks}}w_{ksuvij}^{(t)}\sum_{r=1}^{4}A_{ksuvr},\qquad
-D_{ijr}^{(t)}=\frac{\sum_{k,s,(u,v)\in\mathcal E_{ks}}w_{ksuvij}^{(t)}A_{ksuvr}}{C_{ij}^{(t)}+\epsilon}\quad(r>0),
+D_{ijr}^{(t)}=\frac{\sum_{k,s,(u,v)\in\mathcal E_{ks}}w_{ksuvij}^{(t)}A_{ksuvr}}{\max(C_{ij}^{(t)},10^{-6})}\quad(r>0),
 $$
 
-且 $D_{ij0}^{(t)}=0$。$C$ 是可大于 1 的支持量；$D$ 是正键支持内部的类别比例，不能单独解释为“这条母体边一定存在”的概率。实际实现对正反方向累加并对称化。注意 $e_k$ 经局部节点证据进入边修正器，并非单独的键标签。
+且 $D_{ij0}^{(t)}=0$。$C$ 是可大于 1 的支持量；$D$ 是正键支持内部的类别比例，不能单独解释为“这条母体边一定存在”的概率。分母的 $10^{-6}$ 是当前实现的数值下界：若支持度低于该值，$D$ 的幅度也会随之降低，因此新实验必须同时报告支持度的数值尺度。实际实现对正反方向累加并对称化。注意 $e_k$ 经局部节点证据进入边修正器，并非单独的键标签。
 
 令 $M_i^{(t)}$ 为原子 $i$ 属于预测局部碎片的聚合概率，$B_i^{(t)}$ 为它处于局部碎片边界的聚合概率。连接局部边界与外部原子的特征为
 
@@ -354,7 +354,22 @@ L_{\rm member}+L_{\rm descriptor}
 +0.5L_{\rm bond}+0.25L_{\rm formula}+0.5L_{\rm boundary}.
 $$
 
-$L_{\rm member}$ 比较映射后母体原子是否属于候选碎片，使用二元交叉熵；$L_{\rm descriptor}$ 比较原子与键类别比例、度分布、环秩和片段大小，使用 Smooth L1；$L_{\rm bond}$ 比较局部键分布与候选映射下的真实母体子图键，使用交叉熵；$L_{\rm formula}$ 比较预测与注释片段式的元素计数，使用 Smooth L1，片段式不可解析时为零；$L_{\rm boundary}$ 比较映射后原子的片段边界，使用正例加权二元交叉熵。各项前的数值是默认损失权重。
+$L_{\rm member}$ 比较映射后母体原子是否属于候选碎片，使用二元交叉熵；$L_{\rm descriptor}$ 比较原子与键类别比例、度分布、环秩和片段大小，使用 Smooth L1；$L_{\rm formula}$ 比较预测与注释片段式的元素计数，使用 Smooth L1，片段式不可解析时为零；$L_{\rm boundary}$ 比较映射后原子的片段边界，使用正例加权二元交叉熵。各项前的数值是默认损失权重。$L_{\rm bond}$ 的匹配及分类目标具体如下。
+
+对候选映射 $(\xi,\zeta)$，设 $C_{k\xi\zeta}$ 是其母体原子集合，$|C_{k\xi\zeta}|\leq L$。固定解释 $s$，根据**不含预测键类别**的局部到母体匹配分数和局部原子存在概率，求一个将 $C_{k\xi\zeta}$ 中每个原子分配到不同局部槽位的最大权匹配 $\phi_{ks}^{\xi\zeta}$。匹配仅用于训练标签对齐，对离散匹配本身不反向传播；模型推理仍使用第 5.2 节的 top-4 软映射。令 $U_{ks}^{\xi\zeta}$ 是匹配到的局部槽位集合，$y_{uv}=\operatorname{class}(E_{0,\phi(u),\phi(v)})\in\{0,1,2,3,4\}$ 是真实母体子图给出的键类别，$\mathcal P_+=\{(u,v):u<v,\ y_{uv}>0\}$，$\mathcal P_0=\{(u,v):u<v,\ y_{uv}=0\}$。定义
+
+$$
+L_{\rm bond}^{\xi\zeta s}=\begin{cases}
+\alpha\,|\mathcal P_+|^{-1}\!\sum_{(u,v)\in\mathcal P_+}-\log A_{ksuv,y_{uv}}
++(1-\alpha)\,|\mathcal P_0|^{-1}\!\sum_{(u,v)\in\mathcal P_0}-\log A_{ksuv,0},&|\mathcal P_+|,|\mathcal P_0|>0,\\
+|\mathcal P_+\cup\mathcal P_0|^{-1}\!\sum_{(u,v)\in\mathcal P_+\cup\mathcal P_0}-\log A_{ksuv,y_{uv}},&\text{仅一种类别存在},\\
+0,&|C_{k\xi\zeta}|<2,
+\end{cases}\qquad\alpha=0.5.
+$$
+
+$A_{ksuv,r}$ 是局部槽位对的五类预测概率。实现对未归一化分数直接计算数值稳定的交叉熵。分类损失覆盖所有匹配槽位对，正键和无键在两类都存在时分别取平均；权重 $\alpha$ 是固定超参数，**不由预测的成键概率决定**。旧实现用 $p^{\rm on}_{ksu}p^{\rm on}_{ksv}(1-A_{ksuv0})$ 给局部键损失自身加权，当成键概率趋零时监督也会消失；这正是重新训练碎片分支的原因。候选质量先验及下文的候选边缘化保持不变。
+
+训练日志另记录有效峰的平均解释置信度、被选中局部边的平均成键概率，以及有效母体原子对的平均投影支持度。这些诊断量不进入损失；尤其要检查局部成键概率是否再次趋零。新旧实验的 $L_{\rm frag}$ 定义不同，不能用两次训练的损失数值直接比较模型优劣。
 
 候选质量先验首先给候选 $\xi$ 一个未归一化权重
 
@@ -554,15 +569,15 @@ python -m src.pretrain_nist20_encoder --gpus 4 5 --seed 42 --batch-size 256 --ef
 | `cascade_unsupervised` | 冻结基础，训练碎片分支与修正器 | $L_{\rm corr}$ | 生成损失能否自行学出有用碎片证据。 |
 | `cascade_supervised` | 与上一组相同 | $L_{\rm corr}+0.1L_{\rm frag}$ | 显式碎片监督的增量作用。 |
 
-三个级联组均从**本次新训的同一个** `global_only/latest.pt` 初始化；修正器最后一层置零，使初始预测等于基础头。冻结基础参数后，修正损失只更新碎片分支和修正器；碎片预测、每步母体映射与修正器之间不断开梯度。当前主实验不在修正概率中启用软价态投影，避免与学习到的证据修正混淆；最终生成图仍接受 RDKit 合法性、连通性和分子式检查。
+三个级联组均从**同一个** `global_only/latest.pt` 初始化；修正器最后一层置零，使初始预测等于基础头。冻结基础参数后，修正损失只更新碎片分支和修正器；碎片预测、每步母体映射与修正器之间不断开梯度。当前主实验不在修正概率中启用软价态投影，避免与学习到的证据修正混淆；最终生成图仍接受 RDKit 合法性、连通性和分子式检查。
 
-先只训练四组，不立即运行耗时采样：
+局部键监督和填充峰投影修复后的实验使用新目录 `checkpoints/experiment_nist20_third_cascade_fullencoder_v3/`。基础去噪器保持上一轮的 `v2/seed42/global_only/latest.pt`，程序在新目录保存其检查点、配置与已完成 validation 采样的快照；三个级联组重新从这一份基础权重初始化，不接续旧碎片权重。先只训练级联组，不立即运行耗时采样：
 
 ```bash
-python -m src.experiment_nist20 --phase train --gpus 4 5 --seeds 42 --batch-size 16
+python -m src.experiment_nist20 --phase train --gpus 4 5 --seeds 42 --batch-size 16 --ablations cascade_masked cascade_unsupervised cascade_supervised --base-checkpoint checkpoints/experiment_nist20_third_cascade_fullencoder_v2/seed42/global_only/latest.pt
 ```
 
-默认结果目录是 `checkpoints/experiment_nist20_third_cascade_fullencoder_v2/`，与旧实验完全分开。生成阶段四组各训练 12 轮、每卡 batch 16；上一轮完整碎片模型每卡约占 40 GiB，贸然将生成阶段也改为每卡 256 组会使局部碎片张量显存暴涨。此处仅提高编码器 batch，生成阶段保持四组一致的更新预算。使用相同轮次的 `latest.pt` 作首轮配对比较，不按不同损失构成选各自的最佳轮次。历史检查点只留档，不作为新实验初始化。
+默认结果目录为独立的 `v3/`；`v2/` 的碎片权重与诊断结果留档，只有基础去噪权重被复用。级联阶段每组训练 12 轮、每卡 batch 16；上一轮完整碎片模型每卡约占 40 GiB，不能直接将生成阶段改为每卡 256 组。三组级联使用相同更新预算和最终轮 `latest.pt` 作首轮配对比较，不按不同损失构成选各自的最佳轮次。
 
 ### B.3 评估、诊断和扩大实验
 
@@ -644,6 +659,6 @@ python -m src.diagnose_fragment_projection --gpu 4 --max-molecules 128
 
 输出 `checkpoints/experiment_nist20_third_cascade_fullencoder_v2/diagnostics/fragment_projection_seed42_n128.json`，汇总有效/填充峰的置信度、槽位权重、局部边分数、映射 top-1 权重、训练注释候选质量、填充峰对总支持质量的贡献，以及边证据数值尺度。它同时比较 `cascade_unsupervised` 与 `cascade_supervised`，用于区分质量监督是否令置信度收缩。代码目前以 `max(edge_support, 10^{-6})` 归一化投影边证据；若支持度处于 $10^{-16}$，归一化后的边证据也可能被压到极小，须以报告实测。这里的临时屏蔽仅是因果诊断；是否修正训练和推理应依据实测结果决定。
 
-初步结果显示，无监督组的有效峰置信度约为 $1.5\times10^{-9}$；有监督组约为 $0.91$，但其投影支持度仍约为 $10^{-15}$，且局部边分数按 12 位小数打印为零。两组未屏蔽投影中约 86% 的支持质量来自填充峰。为进一步定位有监督组的局部键塌缩，同一只读脚本现在另存 `fragment_local_bond_seed42_n128.json`，并打印有效峰上全部局部原子对及被选中原子对的非无键概率、边分数分位数、局部键损失中的边权总和及其 `sum/max(sum, 10^{-6})` 衰减因子；不覆盖前一份诊断文件。运行命令仍为 `python -m src.diagnose_fragment_projection --gpu 4 --max-molecules 128`。
+旧版 `v2` 检查点的诊断显示：无监督组的有效峰置信度约为 $1.5\times10^{-9}$；有监督组约为 $0.91$，但局部边平均监督权重趋近零，投影支持度仍约为 $10^{-15}$。两组未屏蔽投影中约 86% 的支持质量来自填充峰。旧检查点的只读报告 `fragment_local_bond_seed42_n128.json` 保留这些数据，供新训练完成后比较；它不能代表修复后的 `v3` 模型。
 
 现有局部键损失用预测的 `local_edge_scores` 自身加权：$L_{\rm local\ bond}=\sum_e w_e\ell_e/\max(\sum_e w_e,10^{-6})$。如果所有预测边权趋近零，该损失存在同时压低权重与损失的路径。新诊断只量化是否进入该区间，不从观测到的低分数直接推断训练梯度；修复训练目标前需保留原检查点并做受控对照。

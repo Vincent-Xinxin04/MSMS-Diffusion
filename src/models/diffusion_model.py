@@ -324,7 +324,8 @@ class FEGDiffModel(nn.Module):
                 local, parent_nodes, X, node_mask,
                 project_edges=str(self.cfg.get("guidance", "structured")) != "none",
             )
-            slot_weight = fragment["choice"].exp() * fragment["confidence"]
+            slot_weight = (fragment["choice"].exp() * fragment["confidence"]
+                           * fragment["peak_mask"].unsqueeze(-1))
             fragment["parent_membership"] = (
                 fragment["membership"] * slot_weight.unsqueeze(-1)
             ).sum((1, 2)).clamp(0, 1)
