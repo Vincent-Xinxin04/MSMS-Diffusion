@@ -7,7 +7,7 @@ from src.utils import load_config
 from src.datasets.fegdif_dataset import collate_fegdif_batch
 from src.analysis.rdkit_functions import smiles_to_mol, mol_to_graph
 from src.models.diffusion_model import FEGDiffModel
-from src.train import compute_losses, apply_permutation, random_atom_permutation
+from src.train import compute_losses, apply_permutation, random_atom_permutation, pair_mask
 from src.metrics.molecular_metrics import ranked_metrics
 
 class StructuredDiffusionTests(unittest.TestCase):
@@ -74,6 +74,23 @@ class StructuredDiffusionTests(unittest.TestCase):
                 self.assertTrue(torch.isfinite(gated['guided_probs']).all())
                 unsupported=gated['fragment_graph']['edge_support'].squeeze(-1)==0
                 self.assertEqual(int(torch.count_nonzero(gated['edge_correction'][unsupported])),0)
+
+    def test_projected_support_score_diagnostic(self):
+        from src.diagnose_fragment_evidence_edges import support_effects
+        b=collate_fegdif_batch([self.sample])
+        support=torch.zeros(1,3,3,1)
+        support[0,0,1,0]=support[0,1,0,0]=2
+        support[0,1,2,0]=support[0,2,1,0]=1
+        evidence=torch.zeros(1,3,3,5)
+        evidence[...,1]=1
+        result=support_effects({'edge_support':support,'edge_evidence':evidence},
+                               b['A'],pair_mask(b['node_mask']),detailed=True)
+        self.assertAlmostEqual(result['bond_prevalence'],2/3)
+        self.assertAlmostEqual(result['support_ap'],1.0)
+        self.assertAlmostEqual(result['support_roc_auc'],1.0)
+        self.assertAlmostEqual(result['supported_true_bond_fraction'],1.0)
+        self.assertAlmostEqual(result['supported_nonbond_fraction'],0.0)
+        self.assertAlmostEqual(result['projected_type_accuracy_on_supported_true_bonds'],1.0)
     def test_mapping_marginal_permutation_and_no_label_leakage(self):
         self.model.eval(); b=collate_fegdif_batch([self.sample]); o=self.forward(b)
         self.assertLessEqual(float(o['fragment_graph']['membership'].max()), 1.0)

@@ -623,3 +623,13 @@ python -m src.full_diagnosis_nist20 --gpu 4
 ```
 
 该入口复用已保存的 `cascade_supervised` 检查点及完整 `normal` 采样进度文件，不重新训练，也不重复正常模式采样。已有新模式结果可复用；未完成的新模式按逐谱图进度续跑。完整报告为 `checkpoints/experiment_nist20_third_cascade_fullencoder_v2/diagnostics/selective_guidance_audit_seed42.json`，同目录生成 `edge_mechanism.png/.svg` 和 `generation_metrics.png/.svg`。默认逐键阶段为 256 个分子，自由生成阶段为 876 条谱图；可分别用 `--edge-molecules`、`--generation-spectra` 修改。报告中须同时检查配对区间，不能把图上的点估计单独作为改善证据。
+
+### 投影支持度的辨别力检查
+
+在 256 个验证分子的相同前向加噪图上，`edge_support>0` 同时覆盖约 86% 真实键和 86% 非键，因此二值门控无法区分两类。下一步固定检查点，检验**连续支持度**本身是否能将真实键排在非键之前：按分子报告支持度 AP 与真实键占比、ROC AUC、Top-$M$ 召回、真实键与非键的支持度中位数和 90% 分位数，以及投影键类型在受支持真实键上的准确率与多数键类别基线。每个分子汇总三次前向加噪抽样，再给出支持度 AP 减去该分子键占比、ROC AUC 减去 0.5 的配对 bootstrap 区间。真实图只用于制造加噪图和计分；不作为模型输入，也不根据本次 validation 结果调门槛。
+
+```bash
+python -m src.diagnose_fragment_evidence_edges --gpu 4 --max-molecules 256 --draws 3 --support-scores
+```
+
+结果为 `checkpoints/experiment_nist20_third_cascade_fullencoder_v2/diagnostics/fragment_support_scores_seed42_n256.json` 及同名 PNG/SVG。若连续分数明显高于键占比且 AUROC 大于 0.5，可在训练子集确定稀疏阈值或校准软门控，再用 validation 验证；若连续分数也缺乏辨别力，则应先改局部碎片预测和母体映射。
