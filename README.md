@@ -633,3 +633,13 @@ python -m src.diagnose_fragment_evidence_edges --gpu 4 --max-molecules 256 --dra
 ```
 
 结果为 `checkpoints/experiment_nist20_third_cascade_fullencoder_v2/diagnostics/fragment_support_scores_seed42_n256.json` 及同名 PNG/SVG。若连续分数明显高于键占比且 AUROC 大于 0.5，可在训练子集确定稀疏阈值或校准软门控，再用 validation 验证；若连续分数也缺乏辨别力，则应先改局部碎片预测和母体映射。
+
+### 极小支持度与填充峰投影的定位
+
+已观察到母体键支持度中位数约为 $10^{-16}$，同时真实键与非键的连续支持度 ROC AUC 在 $t=50,250$ 分别约为 0.489、0.471。先前逐分子诊断的 batch 大小为 1，本身没有谱峰填充，因此极小支持度不能归因于填充峰；需检查解释置信度、局部原子存在概率、局部边概率和映射权重。另一方面，多谱图训练批次会填充峰，而当前 `map_to_parent` 使用 `choice × confidence × local_active × mapping_weight` 投影边时没有显式峰掩码。诊断脚本把单谱图显式补齐到 64 峰，分别对比未屏蔽与**临时屏蔽填充峰**的投影，不修改权重或正式推理结果。
+
+```bash
+python -m src.diagnose_fragment_projection --gpu 4 --max-molecules 128
+```
+
+输出 `checkpoints/experiment_nist20_third_cascade_fullencoder_v2/diagnostics/fragment_projection_seed42_n128.json`，汇总有效/填充峰的置信度、槽位权重、局部边分数、映射 top-1 权重、训练注释候选质量、填充峰对总支持质量的贡献，以及边证据数值尺度。它同时比较 `cascade_unsupervised` 与 `cascade_supervised`，用于区分质量监督是否令置信度收缩。代码目前以 `max(edge_support, 10^{-6})` 归一化投影边证据；若支持度处于 $10^{-16}$，归一化后的边证据也可能被压到极小，须以报告实测。这里的临时屏蔽仅是因果诊断；是否修正训练和推理应依据实测结果决定。
