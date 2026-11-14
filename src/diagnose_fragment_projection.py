@@ -33,6 +33,18 @@ def _measure(local: dict, full: dict, masked: dict, peak_mask: torch.Tensor,
     choice = local["choice"][0].float().exp()
     slot_weight = choice * confidence
     local_edges = local["local_edge_scores"][0].float()
+    selected_bond = local["local_edge_prob"][0, ..., 1:].float().sum(-1)
+    all_bond = local["local_bond"][0, ..., 1:].float().sum(-1)
+    upper = torch.triu(torch.ones(all_bond.shape[-2:], dtype=torch.bool,
+                                   device=all_bond.device), diagonal=1)
+    valid_all_bond = all_bond[valid][:, :, upper]
+    valid_scores = local_edges[valid]
+    valid_selected_bond = selected_bond[valid]
+    padded_scores = local_edges[~valid]
+    # This is the attenuation factor in the current self-weighted local-bond
+    # loss when its sum of predicted edge weights falls below the 1e-6 floor.
+    valid_weight_sums = valid_scores.sum(-1)
+    loss_weight_ratio = valid_weight_sums / valid_weight_sums.clamp_min(1e-6)
     full_support = full["edge_support"].squeeze(-1)[pair].float()
     masked_support = masked["edge_support"].squeeze(-1)[pair].float()
     padding_mass = (full_support - masked_support).clamp_min(0)
@@ -48,7 +60,17 @@ def _measure(local: dict, full: dict, masked: dict, peak_mask: torch.Tensor,
         "slot_weight_padded_median": _median(slot_weight[~valid]),
         "local_active_valid_median": _median(active[valid]),
         "local_edge_score_valid_median": _median(local_edges[valid]),
+        "local_edge_score_valid_q90": float(torch.quantile(valid_scores, 0.9)) if valid_scores.numel() else 0.0,
+        "local_edge_score_valid_max": float(valid_scores.max()) if valid_scores.numel() else 0.0,
+        "local_edge_score_valid_lt_1e_minus_8": float((valid_scores < 1e-8).float().mean()) if valid_scores.numel() else 0.0,
         "local_edge_score_padded_median": _median(local_edges[~valid]),
+        "local_edge_score_padded_q90": float(torch.quantile(padded_scores, 0.9)) if padded_scores.numel() else 0.0,
+        "selected_nonzero_bond_probability_valid_median": _median(valid_selected_bond),
+        "selected_nonzero_bond_probability_valid_q90": float(torch.quantile(valid_selected_bond, 0.9)) if valid_selected_bond.numel() else 0.0,
+        "all_nonzero_bond_probability_valid_median": _median(valid_all_bond),
+        "all_nonzero_bond_probability_valid_q90": float(torch.quantile(valid_all_bond, 0.9)) if valid_all_bond.numel() else 0.0,
+        "local_bond_weight_sum_valid_median": _median(valid_weight_sums),
+        "local_bond_loss_weight_ratio_valid_median": _median(loss_weight_ratio),
         "mapping_top1_weight_mean": float(mapping.max(-1).values.mean()) if mapping.numel() else 0.0,
         "candidate_quality_median": float(np.median(quality)) if quality else 0.0,
         "candidate_quality_count": float(len(quality)),
@@ -166,15 +188,15 @@ def main() -> None:
         for name in names
     }
     result = {
-        "protocol": "same_noisy_graph_projection_scale_and_padding_ablation",
+        "protocol": "same_noisy_graph_local_bond_scale_and_padding_ablation",
         "seed": args.seed, "molecules": evaluated, "timesteps": args.timesteps,
         "inputs": {"annotation": _file_signature(str(annotation)),
                    "checkpoints": {name: _file_signature(str(path)) for name, path in checkpoints.items()}},
         "metrics": metrics,
-        "note": "Each single-spectrum input is padded to max_peaks to emulate training batches. Padding is then zeroed only in a counterfactual projection; model weights are untouched. Prior one-spectrum support scores had no padding, so padding cannot explain their tiny scale. Validation annotations supply candidate quality for diagnosis only.",
+        "note": "Each single-spectrum input is padded to max_peaks to emulate training batches. Padding is then zeroed only in a counterfactual projection; model weights are untouched. Prior one-spectrum support scores had no padding, so padding cannot explain their tiny scale. The loss attenuation ratio is sum(local_edge_scores)/max(sum(local_edge_scores), 1e-6), measured on valid peaks without ground-truth edge targets. Validation annotations supply candidate quality for diagnosis only.",
     }
     destination = (args.run_dir / "diagnostics" /
-                   f"fragment_projection_seed{args.seed}_n{evaluated}.json")
+                   f"fragment_local_bond_seed{args.seed}_n{evaluated}.json")
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_text(json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False) + "\n",
                            encoding="utf-8")
@@ -187,6 +209,12 @@ def main() -> None:
                   f"support={row['support_all_median']:.3g}, "
                   f"padding mass={row['support_padding_mass_fraction']:.3f}, "
                   f"edge evidence={row['edge_evidence_abs_all_median']:.3g}", flush=True)
+            print(f"  local bond: selected p(bond)={row['selected_nonzero_bond_probability_valid_median']:.3e}, "
+                  f"all p(bond)={row['all_nonzero_bond_probability_valid_median']:.3e}, "
+                  f"selected score q90={row['local_edge_score_valid_q90']:.3e}, "
+                  f"weight sum={row['local_bond_weight_sum_valid_median']:.3e}, "
+                  f"loss attenuation={row['local_bond_loss_weight_ratio_valid_median']:.3e}, "
+                  f"valid-only support={row['support_masked_median']:.3e}", flush=True)
 
 
 if __name__ == "__main__":

@@ -643,3 +643,7 @@ python -m src.diagnose_fragment_projection --gpu 4 --max-molecules 128
 ```
 
 输出 `checkpoints/experiment_nist20_third_cascade_fullencoder_v2/diagnostics/fragment_projection_seed42_n128.json`，汇总有效/填充峰的置信度、槽位权重、局部边分数、映射 top-1 权重、训练注释候选质量、填充峰对总支持质量的贡献，以及边证据数值尺度。它同时比较 `cascade_unsupervised` 与 `cascade_supervised`，用于区分质量监督是否令置信度收缩。代码目前以 `max(edge_support, 10^{-6})` 归一化投影边证据；若支持度处于 $10^{-16}$，归一化后的边证据也可能被压到极小，须以报告实测。这里的临时屏蔽仅是因果诊断；是否修正训练和推理应依据实测结果决定。
+
+初步结果显示，无监督组的有效峰置信度约为 $1.5\times10^{-9}$；有监督组约为 $0.91$，但其投影支持度仍约为 $10^{-15}$，且局部边分数按 12 位小数打印为零。两组未屏蔽投影中约 86% 的支持质量来自填充峰。为进一步定位有监督组的局部键塌缩，同一只读脚本现在另存 `fragment_local_bond_seed42_n128.json`，并打印有效峰上全部局部原子对及被选中原子对的非无键概率、边分数分位数、局部键损失中的边权总和及其 `sum/max(sum, 10^{-6})` 衰减因子；不覆盖前一份诊断文件。运行命令仍为 `python -m src.diagnose_fragment_projection --gpu 4 --max-molecules 128`。
+
+现有局部键损失用预测的 `local_edge_scores` 自身加权：$L_{\rm local\ bond}=\sum_e w_e\ell_e/\max(\sum_e w_e,10^{-6})$。如果所有预测边权趋近零，该损失存在同时压低权重与损失的路径。新诊断只量化是否进入该区间，不从观测到的低分数直接推断训练梯度；修复训练目标前需保留原检查点并做受控对照。
