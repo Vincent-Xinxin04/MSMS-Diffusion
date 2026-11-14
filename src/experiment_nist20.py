@@ -1,7 +1,8 @@
-"""Fixed-third NIST20 cascade study on user-selected CUDA devices.
+"""Fixed-third NIST20 five-arm study on user-selected CUDA devices.
 
-Example: python -m src.experiment_nist20 --gpus 2 3 4 5
-The test subset is prepared but evaluated only with --phase test.
+Example: python -m src.experiment_nist20 --gpus 4 7
+Fresh runs train the full-train encoder, five graph models, then evaluate
+validation and the fixed one-third test subset in the same protocol.
 """
 from __future__ import annotations
 
@@ -16,8 +17,9 @@ from pathlib import Path
 from src.experiment_subset_nist20 import ROOT, file_state, prepare
 
 ABLATIONS = (
-    "global_only", "cascade_masked", "cascade_unsupervised", "cascade_supervised",
+    "global_only", "global_only_extended", "cascade_masked", "cascade_unsupervised", "cascade_supervised",
 )
+CASCADE_ABLATIONS = ABLATIONS[2:]
 
 
 def gpu_ids(values: list[str]) -> list[int]:
@@ -116,12 +118,26 @@ def snapshot_external_base(checkpoint: Path, target: Path, data: Path,
     )
 
 
+def seed_extended_baseline(base: Path, stage: Path) -> None:
+    """Start extra baseline epochs with the same model and optimizer state."""
+    if (stage / "latest.pt").is_file():
+        return
+    if not base.is_file() or not (base.parent / "eval_metrics.json").is_file():
+        raise FileNotFoundError(f"延长训练缺少已完成基础模型: {base}")
+    stage.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(base, stage / "latest.pt")
+    (stage / "initial_base_checkpoint.json").write_text(
+        json.dumps(file_state(base), ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--phase", choices=("prepare", "train", "evaluate", "diagnose", "report", "all", "test"), default="all")
     parser.add_argument("--gpus", nargs="+", default=["2"], help="物理 GPU 编号，如 2 3 4 5、2,3,4,5 或 2-5")
     parser.add_argument("--run-dir", type=Path,
-                        default=ROOT / "checkpoints" / "experiment_nist20_third_cascade_fullencoder_v3")
+                        default=ROOT / "checkpoints" / "experiment_nist20_third_cascade_fullencoder_v4")
     parser.add_argument("--base-checkpoint", type=Path, default=None,
                         help="复用旧实验的 global_only/latest.pt，跳过基础模型重训；配合 --ablations 选择级联组")
     parser.add_argument(
@@ -134,9 +150,11 @@ def main() -> None:
     parser.add_argument("--train-spectra-per-molecule", type=int, default=4)
     parser.add_argument("--seeds", type=int, nargs="+", default=[42], help="先用 42；验证通过后可用 42 43 44")
     parser.add_argument("--ablations", nargs="+", choices=ABLATIONS, default=list(ABLATIONS))
-    parser.add_argument("--encoder-checkpoint", type=Path,
-                        default=ROOT / "checkpoints" / "encoders" / "nist20_full_train_seed42_gpu45_bs256_v2" / "best.pt",
-                        help="独立训练的全量 train 谱图编码器检查点")
+    parser.add_argument("--encoder-checkpoint", type=Path, default=None,
+                        help="已有全量 train 编码器检查点；默认在本次实验目录重新训练")
+    parser.add_argument("--encoder-epochs", type=int, default=20)
+    parser.add_argument("--encoder-batch-size", type=int, default=256, help="每卡分子组数")
+    parser.add_argument("--encoder-effective-batch-size", type=int, default=512)
     parser.add_argument("--epochs", type=int, default=12)
     parser.add_argument("--batch-size", type=int, default=16, help="每张 GPU 的训练谱图数")
     parser.add_argument(
@@ -168,8 +186,12 @@ def main() -> None:
             parser.error(f"--{name.replace('_', '-')} 必须大于 0")
     if args.loader_workers < 0 or args.prior_workers < 1:
         parser.error("loader-workers 不能为负；prior-workers 必须大于 0")
+    if args.encoder_epochs < 1 or args.encoder_batch_size < 1 or args.encoder_effective_batch_size < 1:
+        parser.error("编码器轮数及 batch 大小必须大于 0")
     run_dir = args.run_dir.expanduser().resolve()
     data = args.data_dir.expanduser().resolve()
+    encoder_checkpoint = (args.encoder_checkpoint.expanduser().resolve() if args.encoder_checkpoint
+                          else run_dir / "encoder" / "best.pt")
     if args.phase in ("prepare", "all", "train"):
         prepare(data, args.fraction, args.subset_seed, args.train_spectra_per_molecule)
     elif not (data / "manifest.json").is_file():
@@ -190,16 +212,28 @@ def main() -> None:
           f"采样/诊断 GPU: {gpus[0]}", flush=True)
 
     if args.phase in ("train", "all"):
+        if args.encoder_checkpoint is None:
+            run([sys.executable, "-m", "src.pretrain_nist20_encoder",
+                 "--gpus", *map(str, gpus), "--seed", str(args.seeds[0]),
+                 "--epochs", str(args.encoder_epochs),
+                 "--batch-size", str(args.encoder_batch_size),
+                 "--effective-batch-size", str(args.encoder_effective_batch_size),
+                 "--output-dir", str(encoder_checkpoint.parent)], environment)
         training_settings = {
-            "training_recipe_version": 4,
+            "training_recipe_version": 5,
             "subset_signature": json.loads((data / "manifest.json").read_text(encoding="utf-8"))["signature"],
             "gpu_count": len(gpus), "epochs": args.epochs, "batch_size_per_gpu": args.batch_size,
-            "encoder_checkpoint": str(args.encoder_checkpoint.expanduser().resolve()),
+            "seeds": args.seeds, "ablations": args.ablations,
+            "phase2_precision": args.phase2_precision,
+            "encoder_epochs": args.encoder_epochs,
+            "encoder_batch_size": args.encoder_batch_size,
+            "encoder_effective_batch_size": args.encoder_effective_batch_size,
+            "encoder_checkpoint": str(encoder_checkpoint),
             "max_train_batches": args.max_train_batches, "max_val_batches": args.max_val_batches,
         }
-        if not args.encoder_checkpoint.expanduser().resolve().is_file():
-            raise FileNotFoundError(f"请先训练全量谱图编码器: {args.encoder_checkpoint}")
-        encoder_manifest_path = args.encoder_checkpoint.expanduser().resolve().parent / "manifest.json"
+        if not encoder_checkpoint.is_file():
+            raise FileNotFoundError(f"请先训练全量谱图编码器: {encoder_checkpoint}")
+        encoder_manifest_path = encoder_checkpoint.parent / "manifest.json"
         if not encoder_manifest_path.is_file():
             raise FileNotFoundError(f"编码器缺少全量训练来源记录: {encoder_manifest_path}")
         encoder_manifest = json.loads(encoder_manifest_path.read_text(encoding="utf-8"))
@@ -210,7 +244,7 @@ def main() -> None:
             if encoder_manifest["data"].get(split) != file_state(source):
                 raise ValueError(f"编码器 {split} 来源与本次 NIST20 split 不一致")
         training_settings["encoder_checkpoint_state"] = file_state(
-            args.encoder_checkpoint.expanduser().resolve()
+            encoder_checkpoint
         )
         training_settings["encoder_manifest"] = encoder_manifest
         if args.base_checkpoint is not None:
@@ -222,7 +256,7 @@ def main() -> None:
         if args.phase2_precision != "bf16":
             training_settings["phase2_precision"] = args.phase2_precision
         check_training_settings(run_dir, training_settings)
-        checkpoint = args.encoder_checkpoint.expanduser().resolve()
+        checkpoint = encoder_checkpoint
         for seed in args.seeds:
             if args.base_checkpoint is not None:
                 snapshot_external_base(
@@ -235,18 +269,23 @@ def main() -> None:
                 if (stage / "eval_metrics.json").is_file():
                     print(f"跳过已完成训练: {stage}", flush=True)
                     continue
+                if ablation == "global_only_extended":
+                    seed_extended_baseline(
+                        run_dir / f"seed{seed}" / "global_only" / "latest.pt", stage
+                    )
                 command = module_command("src.train", gpus) + [
                     "--config", str(ROOT / "configs" / "config.yaml"),
                     "--train-annotations", str(data / "train_annotation.jsonl.gz"),
                     "--val-annotations", str(data / "validation_annotation.jsonl.gz"),
                     "--train-references", str(data / "train_references.json.gz"),
                     "--global-spectrum-encoder-checkpoint", str(checkpoint),
-                    "--seed", str(seed), "--epochs", str(args.epochs),
+                    "--seed", str(seed), "--epochs", str(args.epochs * (2 if ablation == "global_only_extended" else 1)),
                     "--batch-size", str(args.batch_size),
                     "--checkpoint-every-steps", "50",
                     "--loader-workers", str(args.loader_workers),
                     "--prior-workers", str(args.prior_workers),
-                    "--ablation", ablation, "--run-dir", str(stage),
+                    "--ablation", "global_only" if ablation == "global_only_extended" else ablation,
+                    "--run-dir", str(stage),
                 ]
                 if args.max_train_batches:
                     command += ["--max-train-batches", str(args.max_train_batches)]
@@ -254,7 +293,7 @@ def main() -> None:
                     command += ["--max-val-batches", str(args.max_val_batches)]
                 if (stage / "latest.pt").is_file():
                     command += ["--resume", str(stage / "latest.pt")]
-                elif ablation != "global_only":
+                elif ablation in CASCADE_ABLATIONS:
                     base = (args.base_checkpoint.expanduser().resolve() if args.base_checkpoint is not None
                             else run_dir / f"seed{seed}" / "global_only" / "latest.pt")
                     if not base.is_file():
@@ -270,8 +309,10 @@ def main() -> None:
                 run(command, environment)
 
     if args.phase in ("evaluate", "all", "test"):
-        split = "test" if args.phase == "test" else "validation"
-        for seed in args.seeds:
+        splits = ("validation", "test") if args.phase == "all" else (
+            ("test",) if args.phase == "test" else ("validation",))
+        for split in splits:
+          for seed in args.seeds:
             for ablation in comparison_ablations:
                 stage = run_dir / f"seed{seed}" / ablation
                 # Different ablations have different total losses; compare the
@@ -312,12 +353,16 @@ def main() -> None:
                 if (stage / f"{split}_samples.json.progress.jsonl").is_file():
                     command.append("--resume")
                 run(command, environment)
+          if args.phase == "all" and split == "validation":
+            from src.experiment_report_nist20 import report
+            report(run_dir, split, args.seeds, comparison_ablations)
 
     if args.phase in ("report", "all", "test"):
         from src.experiment_report_nist20 import report
-        split = "test" if args.phase == "test" else "validation"
-        report(run_dir, split, args.seeds, comparison_ablations)
-    if args.phase in ("diagnose", "all") and set(ABLATIONS).issubset(comparison_ablations):
+        for split in (("test",) if args.phase == "all" else
+                      (("test",) if args.phase == "test" else ("validation",))):
+            report(run_dir, split, args.seeds, comparison_ablations)
+    if args.phase in ("diagnose", "all") and set(CASCADE_ABLATIONS).issubset(comparison_ablations):
         from src.experiment_bond_diagnostics import diagnose
         for seed in args.seeds:
             diagnose(run_dir, seed, 0, args.diagnostic_molecules,

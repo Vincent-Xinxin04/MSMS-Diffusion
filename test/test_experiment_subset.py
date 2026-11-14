@@ -6,7 +6,7 @@ import types
 
 from src import experiment_subset_nist20 as subset
 from src.experiment_subset_nist20 import select_molecules, select_spectra, write_grouped
-from src.experiment_nist20 import gpu_ids, check_training_settings
+from src.experiment_nist20 import gpu_ids, check_training_settings, seed_extended_baseline
 
 
 def test_stratified_selection_is_exact_and_stable():
@@ -117,3 +117,21 @@ def test_selected_gpu_indices_and_resume_settings(tmp_path):
     check_training_settings(new_run, {"gpu_count": 4, "batch_size_per_gpu": 16})
     with pytest.raises(ValueError, match="新的 --run-dir"):
         check_training_settings(new_run, {"gpu_count": 5, "batch_size_per_gpu": 16})
+
+
+def test_extended_baseline_starts_from_exact_completed_base_checkpoint(tmp_path):
+    base_dir = tmp_path / "global_only"
+    base_dir.mkdir()
+    base = base_dir / "latest.pt"
+    base.write_bytes(b"model-and-optimizer-state")
+    stage = tmp_path / "global_only_extended"
+    import pytest
+    with pytest.raises(FileNotFoundError, match="已完成基础模型"):
+        seed_extended_baseline(base, stage)
+    (base_dir / "eval_metrics.json").write_text("{}", encoding="utf-8")
+    seed_extended_baseline(base, stage)
+    assert (stage / "latest.pt").read_bytes() == base.read_bytes()
+    assert json.loads((stage / "initial_base_checkpoint.json").read_text(encoding="utf-8"))["path"] == str(base.resolve())
+    (stage / "latest.pt").write_bytes(b"continued-state")
+    seed_extended_baseline(base, stage)
+    assert (stage / "latest.pt").read_bytes() == b"continued-state"

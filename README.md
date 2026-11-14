@@ -560,38 +560,40 @@ python -m src.pretrain_nist20_encoder --gpus 4 5 --seed 42 --batch-size 256 --ef
 
 生成实验复用已固定的 `checkpoints/experiment_nist20_third/data/`。这个目录的 train、validation、test 子集先按连接结构去重，再各自选取约三分之一分子；训练每个分子最多四张不同采集条件的谱图。程序检查子集 manifest 和源文件状态，不重新执行 NIST SDF 注释。完整 train 预训练编码器可能覆盖比生成子集更多的 train 分子，但不会用 validation/test 训练编码器；固定子集的 validation/test 与完整 train 的连接结构隔离。
 
-四组生成实验使用同一个 `best.pt`、固定子集和训练参数：
+当前新实验采用五组生成模型，使用同一个新训练的编码器 `best.pt`、固定子集和训练参数。旧 `v2/v3` 结果只留档，不作为这轮的初始化权重：
 
 | 组别 | 初始化及可训练模块 | 损失 | 检验内容 |
 | --- | --- | --- | --- |
 | `global_only` | 冻结编码器，仅训练基础去噪器 | $L_{\rm base}$ | 新编码器下的基础生成能力。 |
+| `global_only_extended` | 从 `global_only` 最终检查点继续训练相同轮数，恢复优化器和累计更新数 | $L_{\rm base}$ | 检验基础模型是否因训练不足而落后。 |
 | `cascade_masked` | 从同一基础检查点初始化并冻结它；只训练修正器，碎片证据置零 | $L_{\rm corr}$ | 修正网络本身的贡献。 |
 | `cascade_unsupervised` | 冻结基础，训练碎片分支与修正器 | $L_{\rm corr}$ | 生成损失能否自行学出有用碎片证据。 |
 | `cascade_supervised` | 与上一组相同 | $L_{\rm corr}+0.1L_{\rm frag}$ | 显式碎片监督的增量作用。 |
 
 三个级联组均从**同一个** `global_only/latest.pt` 初始化；修正器最后一层置零，使初始预测等于基础头。冻结基础参数后，修正损失只更新碎片分支和修正器；碎片预测、每步母体映射与修正器之间不断开梯度。当前主实验不在修正概率中启用软价态投影，避免与学习到的证据修正混淆；最终生成图仍接受 RDKit 合法性、连通性和分子式检查。
 
-局部键监督和填充峰投影修复后的实验使用新目录 `checkpoints/experiment_nist20_third_cascade_fullencoder_v3/`。基础去噪器保持上一轮的 `v2/seed42/global_only/latest.pt`，程序在新目录保存其检查点、配置与已完成 validation 采样的快照；三个级联组重新从这一份基础权重初始化，不接续旧碎片权重。先只训练级联组，不立即运行耗时采样：
+**全新五组实验（v4）**：默认从零训练完整 train 集编码器，使用完整 validation 选择其 `best.pt`；固定三分之一生成子集上先训练 `global_only` 12 轮，再从同一检查点把 `global_only_extended` 继续训练 12 轮，同时把三个级联组各训练 12 轮。级联训练冻结相同的基础模型，只更新各组指定的分支。默认以 5 候选/谱图、8 次末步尝试依次评估三分之一 validation 与三分之一 test，保存配对报告和图。旧权重目录不变。物理 GPU 由 `--gpus` 自定，例如 4、7 号卡：
 
 ```bash
-python -m src.experiment_nist20 --phase train --gpus 4 5 --seeds 42 --batch-size 16 --ablations cascade_masked cascade_unsupervised cascade_supervised --base-checkpoint checkpoints/experiment_nist20_third_cascade_fullencoder_v2/seed42/global_only/latest.pt
+python -m src.experiment_nist20 --phase all --gpus 4 7 --seeds 42 --batch-size 16
 ```
 
-默认结果目录为独立的 `v3/`；`v2/` 的碎片权重与诊断结果留档，只有基础去噪权重被复用。级联阶段每组训练 12 轮、每卡 batch 16；上一轮完整碎片模型每卡约占 40 GiB，不能直接将生成阶段改为每卡 256 组。三组级联使用相同更新预算和最终轮 `latest.pt` 作首轮配对比较，不按不同损失构成选各自的最佳轮次。
+默认编码器训练上限 20 轮（验证早停）、每卡 256 分子组、有效 batch 512；生成阶段每卡 batch 16。所有生成模型采用预先确定的最终轮 `latest.pt`，不依据 test 调整权重或推理参数。报告重点比较 `cascade_masked` 与 `global_only_extended`，以及 `cascade_supervised` 与另外四组；五组不等计算成本，报告推理时间并单独解释参数容量与训练步数。输出位于 `checkpoints/experiment_nist20_third_cascade_fullencoder_v4/`，分别查看 `reports/validation/summary.json` 和 `reports/test/summary.json`；若中断，原命令可按检查点续跑。测试集仅在所有组训练完成后评测一次，不应据此重新选择模型。
+
+旧 `v3` 的局部键监督修复试跑只验证训练可执行；旧 `v2` 的基线权重复用方案已由上述从零实验取代。
 
 ### B.3 评估、诊断和扩大实验
 
-完成训练后，在固定 validation 谱图上以每谱图 5 个候选、每候选最多 8 次末步补抽评估四组，并生成逐谱图结果、配对 bootstrap 95% 区间和结构图：
+如需分阶段执行，可先使用 `--phase train`，再分别使用 `--phase evaluate` 和 `--phase test`。两个评估阶段均以每谱图 5 个候选、每候选最多 8 次末步补抽评估五组，并生成逐谱图结果、配对 bootstrap 95% 区间和结构图：
 
 ```bash
-python -m src.experiment_nist20 --phase evaluate --gpus 4 5 --seeds 42
-python -m src.experiment_nist20 --phase report --gpus 4 5 --seeds 42
-python -m src.experiment_nist20 --phase diagnose --gpus 4 5 --seeds 42
+python -m src.experiment_nist20 --phase evaluate --gpus 4 7 --seeds 42
+python -m src.experiment_nist20 --phase test --gpus 4 7 --seeds 42
 ```
 
 主指标为原始候选 Morgan Tanimoto@5，无效候选记零；同时报告 RDKit 合法率、单连通且分子式正确的谱图比例、Accuracy@1/@5、失败类型和推理时间。`reports/validation/summary.json` 既比较各级联组与 `global_only`，也直接比较有无碎片证据及有无 $L_{\rm frag}$。真实图加噪诊断对相同 $E_t$ 在 $t=1,5,10,50,250,500$ 计算基础与级联预测的 NLL、Brier、AP、Top-$M$ 召回；它不能替代从随机边先验自由生成的指标。参考 SMILES 只在采样结束后计算指标或绘图，不进入模型输入、候选排序或修正器。
 
-先以种子 42 检查：`cascade_supervised` 相比 `cascade_unsupervised` 和 `cascade_masked` 的配对原始 Morgan@5 是否提高，以及化学合法率是否下降。若 validation 有稳定正向信号，再用相同子集、同一全量编码器和新结果目录执行 43、44 种子；确认方案后才显式运行 `--phase test`。test 是固定三分之一 test 子集，不是完整 NIST20 test。训练、指标或方法若没有改善，应报告实际结果，不把真实图加噪排名改善表述为完整生成改善。
+先以种子 42 检查：`cascade_supervised` 相比 `cascade_unsupervised`、`cascade_masked`、`global_only_extended` 的配对原始 Morgan@5 是否提高，以及化学合法率是否下降。test 是固定三分之一 test 子集，不是完整 NIST20 test。只有 validation 的方案确定后才解释 test；训练、指标或方法若没有改善，应报告实际结果，不把真实图加噪排名改善表述为完整生成改善。
 
 ### B.4 同一检查点的碎片证据干预
 

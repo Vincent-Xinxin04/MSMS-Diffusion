@@ -259,7 +259,10 @@ def report(run_dir: Path, split: str, seeds: list[int], ablations: list[str]) ->
                 "raw_validity_delta": _paired_interval(validity_differences, seed),
                 "connected_formula_at5_delta": _paired_interval(formula_differences, seed),
                 "points": points})
-        for left_name, right_name in (("cascade_masked", "cascade_unsupervised"),
+        for left_name, right_name in (("global_only_extended", "cascade_masked"),
+                                      ("global_only_extended", "cascade_unsupervised"),
+                                      ("global_only_extended", "cascade_supervised"),
+                                      ("cascade_masked", "cascade_unsupervised"),
                                       ("cascade_unsupervised", "cascade_supervised"),
                                       ("cascade_masked", "cascade_supervised")):
             left_rows = datasets.get((seed, left_name))
@@ -307,7 +310,7 @@ def main() -> None:
     parser.add_argument("--split", choices=("validation", "test"), default="validation")
     parser.add_argument("--seeds", nargs="+", type=int, default=[42])
     parser.add_argument("--ablations", nargs="+", default=[
-        "global_only", "cascade_masked", "cascade_unsupervised", "cascade_supervised",
+        "global_only", "global_only_extended", "cascade_masked", "cascade_unsupervised", "cascade_supervised",
     ])
     args = parser.parse_args()
     report(args.run_dir, args.split, args.seeds, args.ablations)
