@@ -9,9 +9,11 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import signal
 import shutil
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 from src.experiment_subset_nist20 import ROOT, file_state, prepare
@@ -50,9 +52,59 @@ def check_gpus(requested: list[int]) -> None:
         raise ValueError(f"指定的 GPU {sorted(missing)} 不存在；服务器可用编号: {sorted(available)}")
 
 
+def _stop_stage(process: subprocess.Popen) -> None:
+    """Stop the launcher and its GPU workers after an interrupted stage."""
+    if os.name == "posix":
+        # Each stage starts in its own session, so this cannot reach another job.
+        try:
+            os.killpg(process.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+        # The launcher may exit before a worker. Clear the remaining group too.
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        process.wait()
+    else:
+        # taskkill /T includes workers created by torchrun on Windows.
+        subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       check=False)
+        process.wait()
+
+
 def run(command: list[str], environment: dict[str, str]) -> None:
     print("$ " + " ".join(command), flush=True)
-    subprocess.run(command, cwd=ROOT, env=environment, check=True)
+    options = {"cwd": ROOT, "env": environment}
+    if os.name == "posix":
+        options["start_new_session"] = True
+    else:
+        options["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+    process = subprocess.Popen(command, **options)
+    previous_handlers = {}
+    if threading.current_thread() is threading.main_thread():
+        def stop_on_signal(signum, _frame):
+            raise SystemExit(128 + signum)
+
+        for signum in (signal.SIGTERM, signal.SIGHUP) if os.name == "posix" else (signal.SIGTERM,):
+            previous_handlers[signum] = signal.getsignal(signum)
+            signal.signal(signum, stop_on_signal)
+    try:
+        returncode = process.wait()
+        if returncode:
+            raise subprocess.CalledProcessError(returncode, command)
+    except BaseException:
+        print(f"停止实验阶段及其子进程: PID={process.pid}", flush=True)
+        _stop_stage(process)
+        raise
+    finally:
+        for signum, handler in previous_handlers.items():
+            signal.signal(signum, handler)
 
 
 def module_command(module: str, gpus: list[int]) -> list[str]:

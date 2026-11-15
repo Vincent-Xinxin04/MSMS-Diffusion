@@ -1,12 +1,73 @@
 """Checks for deterministic molecule sampling and encoder-compatible output."""
 import json
 import gzip
+import subprocess
 import sys
 import types
 
+import pytest
+
+from src import experiment_nist20 as experiment
 from src import experiment_subset_nist20 as subset
 from src.experiment_subset_nist20 import select_molecules, select_spectra, write_grouped
 from src.experiment_nist20 import gpu_ids, check_training_settings, seed_extended_baseline
+
+
+def test_failed_experiment_stage_stops_its_workers(monkeypatch):
+    class FailedStage:
+        pid = 12345
+
+        def wait(self):
+            return 7
+
+    created = []
+    stopped = []
+    monkeypatch.setattr(experiment.subprocess, "Popen", lambda *args, **kwargs: (
+        created.append((args, kwargs)) or FailedStage()
+    ))
+    monkeypatch.setattr(experiment, "_stop_stage", lambda process: stopped.append(process.pid))
+
+    with pytest.raises(subprocess.CalledProcessError) as error:
+        experiment.run(["python", "-m", "src.train"], {})
+
+    assert error.value.returncode == 7
+    assert stopped == [12345]
+    assert created[0][1]["start_new_session" if experiment.os.name == "posix" else "creationflags"]
+
+
+def test_interrupted_experiment_stage_stops_its_workers(monkeypatch):
+    class InterruptedStage:
+        pid = 24680
+
+        def wait(self):
+            raise KeyboardInterrupt
+
+    stopped = []
+    monkeypatch.setattr(experiment.subprocess, "Popen", lambda *args, **kwargs: InterruptedStage())
+    monkeypatch.setattr(experiment, "_stop_stage", lambda process: stopped.append(process.pid))
+
+    with pytest.raises(KeyboardInterrupt):
+        experiment.run(["python", "-m", "src.train"], {})
+    assert stopped == [24680]
+
+
+def test_posix_stage_cleanup_signals_the_whole_group(monkeypatch):
+    signals = []
+    waits = []
+    monkeypatch.setattr(experiment, "os", types.SimpleNamespace(
+        name="posix", killpg=lambda pgid, signum: signals.append((pgid, signum))
+    ))
+    monkeypatch.setattr(experiment, "signal", types.SimpleNamespace(SIGTERM=15, SIGKILL=9))
+
+    class Stage:
+        pid = 67890
+
+        def wait(self, timeout=None):
+            waits.append(timeout)
+
+    experiment._stop_stage(Stage())
+    assert signals == [(67890, 15), (67890, 9)]
+    assert waits == [5, None]
 
 
 def test_stratified_selection_is_exact_and_stable():

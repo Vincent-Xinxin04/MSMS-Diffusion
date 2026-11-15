@@ -580,6 +580,8 @@ python -m src.experiment_nist20 --phase all --gpus 4 7 --seeds 42 --batch-size 1
 
 默认编码器训练上限 20 轮（验证早停）、每卡 256 分子组、有效 batch 512；生成阶段每卡 batch 16。所有生成模型采用预先确定的最终轮 `latest.pt`，不依据 test 调整权重或推理参数。报告重点比较 `cascade_masked` 与 `global_only_extended`，以及 `cascade_supervised` 与另外四组；五组不等计算成本，报告推理时间并单独解释参数容量与训练步数。输出位于 `checkpoints/experiment_nist20_third_cascade_fullencoder_v4/`，分别查看 `reports/validation/summary.json` 和 `reports/test/summary.json`；若中断，原命令可按检查点续跑。测试集仅在所有组训练完成后评测一次，不应据此重新选择模型。
 
+实验入口为每个训练或采样阶段创建独立进程组。按 `Ctrl+C` 或向实验入口发送 `SIGTERM` 时，会停止该阶段的 `torchrun` 与 GPU worker；阶段报错时也会清理同组残留进程。`SIGKILL` 无法被程序捕获；更新代码前已经脱离入口的旧进程需单独检查并停止。
+
 旧 `v3` 的局部键监督修复试跑只验证训练可执行；旧 `v2` 的基线权重复用方案已由上述从零实验取代。
 
 ### B.3 评估、诊断和扩大实验
