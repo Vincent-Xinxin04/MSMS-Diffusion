@@ -22,7 +22,8 @@ checkpoints/
 *.ckpt
 
 # Data
-data/
+/data/
+/baseline/data/
 *.pickle
 *.pkl
 
@@ -36,4 +37,4 @@ Thumbs.db
 .ipynb_checkpoints/
 
 
-data/*
+/data/*

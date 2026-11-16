@@ -1,0 +1,16 @@
+diff --git a/src/ms_pred/common/chem_utils.py b/src/ms_pred/common/chem_utils.py
+--- a/src/ms_pred/common/chem_utils.py
++++ b/src/ms_pred/common/chem_utils.py
+@@ -252,1 +252,12 @@
++import os as _os
++_iceberg_profile = _os.environ.get("ICEBERG_INSTRUMENT_PROFILE", "canopus").strip().lower()
++if _iceberg_profile in {"msg", "2"}:
++    instrument2onehot_pos = {"Orbitrap": 0, "QTOF": 1}
++elif _iceberg_profile not in {"canopus", "3", ""}:
++    raise ValueError(
++        f"Unknown ICEBERG_INSTRUMENT_PROFILE={_iceberg_profile!r}. "
++        "Expected one of: msg, canopus."
++    )
++del _iceberg_profile
++del _os
+ @lru_cache(maxsize=1)

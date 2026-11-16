@@ -1,0 +1,17 @@
+.idea
+__pycache__
+**/*.ckpt
+logs/*
+checkpoints/*
+data/*/*/*.pt
+data/*/*/*.pkl
+data/*/*/*.tsv
+data/*/*/*.csv
+dataset/*
+samples/*
+samples/*/*
+*.out
+*.zip
+*.err
+*.pt
+*.csv

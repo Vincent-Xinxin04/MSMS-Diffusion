@@ -666,3 +666,27 @@ python -m src.diagnose_fragment_projection --gpu 4 --max-molecules 128
 旧版 `v2` 检查点的诊断显示：无监督组的有效峰置信度约为 $1.5\times10^{-9}$；有监督组约为 $0.91$，但局部边平均监督权重趋近零，投影支持度仍约为 $10^{-15}$。两组未屏蔽投影中约 86% 的支持质量来自填充峰。旧检查点的只读报告 `fragment_local_bond_seed42_n128.json` 保留这些数据，供新训练完成后比较；它不能代表修复后的 `v3` 模型。
 
 现有局部键损失用预测的 `local_edge_scores` 自身加权：$L_{\rm local\ bond}=\sum_e w_e\ell_e/\max(\sum_e w_e,10^{-6})$。如果所有预测边权趋近零，该损失存在同时压低权重与损失的路径。新诊断只量化是否进入该区间，不从观测到的低分数直接推断训练梯度；修复训练目标前需保留原检查点并做受控对照。
+
+## 基线复现代码
+
+`baseline/` 是 `MS2Mol-baselines` 提交 `5a42d9e12f062f03c18fb9aedd9b4b977707097d` 的源码快照，保留原有目录结构和方法代码；未复制数据、检查点或运行结果。数据路径、阶段选择和输出目录由主项目的 [比较入口](src/compare_baselines_nist20.py) 传给原适配器，基线目录内不改网络或训练逻辑。
+
+基线项目默认对完整 NIST20 测试集生成至多 10 个候选；当前主线实验只从每个选定测试分子取一张谱图并生成 5 个候选。正式比较前必须对齐谱图 ID、候选预算与评测器，不可直接并列表中分数。
+
+### 与三种 MIST 组合及 MSAnchor 在相同测试子集比较
+
+`--data-dir` 指定包含 `train.json`、`validation.json` 的划分目录。默认使用现有三分之一子集，并从该目录的 `test_inputs.jsonl.gz`、`test_references.json.gz` 生成标准测试输入与真值。全量划分也可传入 `--data-dir`，并用 `--test-input`、`--ground-truth` 指定已准备好的标准 JSONL 测试文件；每种设置使用独立的 `--comparison-dir`。三个 MIST 组合的 decoder 按指定 train/validation 训练，共用原方法公开预训练的 MIST 谱图编码器。先运行当前三分之一子集的 MSNovelist、MolForge，与最新的 24＋12 完整方法比较；`--gpus` 后填写该服务器实际可用的物理卡号：
+
+```bash
+python -m src.compare_baselines_nist20 \
+  --phase all --gpus 0 \
+  --data-dir checkpoints/experiment_nist20_third/data \
+  --comparison-dir checkpoints/experiment_nist20_third/baseline_comparison \
+  --models MIST+MSNovelist MIST+MolForge \
+  --ours-output checkpoints/experiment_nist20_third_cascade_base24_supervised12_gpu12/seed42/cascade_supervised/test_samples.json \
+  --top-k 5
+```
+
+命令依次调用原训练器、推理器和统一评测器；结果见 `checkpoints/experiment_nist20_third/baseline_comparison/report/summary.csv`。服务器须已有该数据子集、NIST20 原始 SDF，以及上面指定的本方法 `test_samples.json` 和对应 `.progress.jsonl`。入口会核对本方法输出中每条谱图的分子式、参考结构与顺序，避免误配不同测试子集。可用 `--phase train` 与 `--phase evaluate` 分开执行。若只先跑一个方法，可加 `--models MIST+MSNovelist`。Neuraldecipher 还需要原方法的 CDDD 预训练模型及运行环境。论文中必须分别报告本方法与 MIST 的编码器预训练来源。
+
+MSAnchor 是单独的可选实验：追加 `--include-msanchor`。它的原适配器两阶段均读取所指定的 `--data-dir`，不改变训练逻辑。该复现存在论文未公开参数的实现选择，不能标注为官方原始实现，训练量也明显高于三种 MIST decoder。
