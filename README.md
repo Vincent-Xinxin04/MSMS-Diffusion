@@ -669,7 +669,7 @@ python -m src.diagnose_fragment_projection --gpu 4 --max-molecules 128
 
 ## 基线复现代码
 
-`baseline/` 是 `MS2Mol-baselines` 提交 `5a42d9e12f062f03c18fb9aedd9b4b977707097d` 的源码快照，保留原有目录结构和方法代码；未复制数据、检查点或运行结果。数据路径、阶段选择和输出目录由主项目的 [比较入口](src/compare_baselines_nist20.py) 传给原适配器，基线目录内不改网络或训练逻辑。
+`baseline/` 是 `MS2Mol-baselines` 提交 `5a42d9e12f062f03c18fb9aedd9b4b977707097d` 的源码快照，保留原有目录结构和方法代码；未复制数据、检查点或运行结果。主项目的 [比较入口](src/compare_baselines_nist20.py) 直接传入根目录 `data/` 下的 SDF、实验划分、输出路径；不创建 `baseline/data` 链接，也不改基线网络或训练逻辑。
 
 基线项目默认对完整 NIST20 测试集生成至多 10 个候选；当前主线实验只从每个选定测试分子取一张谱图并生成 5 个候选。正式比较前必须对齐谱图 ID、候选预算与评测器，不可直接并列表中分数。
 

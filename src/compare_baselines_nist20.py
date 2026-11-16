@@ -19,6 +19,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 BASELINE_ROOT = ROOT / "baseline"
+NIST_SDF = ROOT / "data" / "Raw data" / "NIST20 Data" / "hr_msms_nist.SDF"
 DEFAULT_DATA = ROOT / "checkpoints" / "experiment_nist20_third" / "data"
 DEFAULT_COMPARISON = ROOT / "checkpoints" / "experiment_nist20_third" / "baseline_comparison"
 INPUT_FIELDS = (
@@ -241,9 +242,8 @@ def convert_ours(input_rows: list[dict], output: Path, comparison_dir: Path,
 
 def train_mist(method: str, data_dir: Path, comparison_dir: Path,
                gpus: list[int], seed: int) -> Path:
-    from src.baseline_paths import ensure_shared_data
-
-    ensure_shared_data()
+    if not NIST_SDF.is_file():
+        raise FileNotFoundError(f"缺少根目录 NIST20 SDF: {NIST_SDF}")
     training_state = {
         "seed": seed,
         "train": _signature(data_dir / "train.json"),
@@ -262,7 +262,7 @@ def train_mist(method: str, data_dir: Path, comparison_dir: Path,
                   f"seed_{seed}" / "best.pt")
     command = [
         sys.executable, str(BASELINE_ROOT / "src" / "reproduction" / adapter),
-        "--train", "--split-dir", str(data_dir),
+        "--train", "--split-dir", str(data_dir), "--sdf", str(NIST_SDF),
         "--run-dir", str(comparison_dir / "training"),
         "--data-cache-dir", str(comparison_dir / "training_cache"),
         "--seed", str(seed),
@@ -278,9 +278,6 @@ def train_mist(method: str, data_dir: Path, comparison_dir: Path,
 
 def run_mist(method: str, input_rows: list[dict], input_path: Path,
              comparison_dir: Path, gpu: int, top_k: int, seed: int) -> Path:
-    from src.baseline_paths import ensure_shared_data
-
-    ensure_shared_data()
     slug, adapter = MIST_METHODS[method]
     output = comparison_dir / f"{slug}_seed{seed}_top{top_k}.jsonl"
     checkpoint = (comparison_dir / "training" / slug /
@@ -317,9 +314,8 @@ def run_mist(method: str, input_rows: list[dict], input_path: Path,
 
 def train_msanchor(data_dir: Path, comparison_dir: Path,
                    gpus: list[int], seed: int) -> Path:
-    from src.baseline_paths import ensure_shared_data
-
-    ensure_shared_data()
+    if not NIST_SDF.is_file():
+        raise FileNotFoundError(f"缺少根目录 NIST20 SDF: {NIST_SDF}")
     state = {
         "seed": seed,
         "train": _signature(data_dir / "train.json"),
@@ -337,7 +333,7 @@ def train_msanchor(data_dir: Path, comparison_dir: Path,
     checkpoint = run_dir / f"stage2_seed_{seed}_best.pt"
     command = [
         sys.executable, str(BASELINE_ROOT / "src" / "reproduction" / "msanchor.py"),
-        "--train", "--split-dir", str(data_dir),
+        "--train", "--split-dir", str(data_dir), "--sdf", str(NIST_SDF),
         "--cache", str(comparison_dir / "training_cache" / "msanchor.sqlite3"),
         "--run-dir", str(run_dir), "--seed", str(seed),
     ]
@@ -352,9 +348,6 @@ def train_msanchor(data_dir: Path, comparison_dir: Path,
 
 def run_msanchor(input_rows: list[dict], input_path: Path,
                  comparison_dir: Path, data_dir: Path, gpu: int, top_k: int, seed: int) -> Path:
-    from src.baseline_paths import ensure_shared_data
-
-    ensure_shared_data()
     if not (comparison_dir / "msanchor_training_subset.json").is_file():
         raise ValueError("缺少 MSAnchor 训练来源记录，请先运行 --phase train")
     run_dir = comparison_dir / "training" / "msanchor"
@@ -370,7 +363,7 @@ def run_msanchor(input_rows: list[dict], input_path: Path,
         return output
     command = [
         sys.executable, str(BASELINE_ROOT / "src" / "reproduction" / "msanchor.py"),
-        "--infer", "--split-dir", str(data_dir),
+        "--infer", "--split-dir", str(data_dir), "--sdf", str(NIST_SDF),
         "--cache", str(comparison_dir / "training_cache" / "msanchor.sqlite3"),
         "--run-dir", str(run_dir),
         "--input", str(input_path),

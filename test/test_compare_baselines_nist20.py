@@ -80,10 +80,11 @@ def test_reject_different_test_subset(tmp_path):
 
 
 def test_baseline_training_uses_fixed_train_validation_subset(tmp_path, monkeypatch):
-    import src.baseline_paths as wrapper
     import src.compare_baselines_nist20 as comparison_module
 
-    monkeypatch.setattr(wrapper, "ensure_shared_data", lambda: None)
+    sdf = tmp_path / "nist.sdf"
+    sdf.write_text("", encoding="utf-8")
+    monkeypatch.setattr(comparison_module, "NIST_SDF", sdf)
     data_dir = tmp_path / "data"
     data_dir.mkdir()
     for split in ("train", "validation"):
@@ -104,16 +105,18 @@ def test_baseline_training_uses_fixed_train_validation_subset(tmp_path, monkeypa
         assert train_mist(method, data_dir, comparison_dir, [4, 5], 42).is_file()
     assert commands[0][1] == "4,5"
     assert commands[0][0][commands[0][0].index("--split-dir") + 1] == str(data_dir)
+    assert commands[0][0][commands[0][0].index("--sdf") + 1] == str(sdf)
     assert "--train" in commands[0][0]
     train_mist("MIST+MSNovelist", data_dir, comparison_dir, [4, 5], 42)
     assert len(commands) == 4  # 原训练器负责判断 best.pt 是中途检查点还是已完成
 
 
 def test_msanchor_uses_selected_train_validation_directory(tmp_path, monkeypatch):
-    import src.baseline_paths as wrapper
     import src.compare_baselines_nist20 as comparison_module
 
-    monkeypatch.setattr(wrapper, "ensure_shared_data", lambda: None)
+    sdf = tmp_path / "nist.sdf"
+    sdf.write_text("", encoding="utf-8")
+    monkeypatch.setattr(comparison_module, "NIST_SDF", sdf)
     subset_dir = tmp_path / "subset"
     subset_dir.mkdir()
     for split in ("train", "validation"):
@@ -131,4 +134,5 @@ def test_msanchor_uses_selected_train_validation_directory(tmp_path, monkeypatch
     assert train_msanchor(subset_dir, comparison, [4, 5], 42).is_file()
     command = commands[0]
     assert command[command.index("--split-dir") + 1] == str(subset_dir)
+    assert command[command.index("--sdf") + 1] == str(sdf)
     assert "--stage1-split-dir" not in command
