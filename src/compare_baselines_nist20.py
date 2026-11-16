@@ -31,6 +31,12 @@ MIST_METHODS = {
     "MIST+MolForge": ("mist_molforge", "mist_molforge.py"),
     "MIST+MSNovelist": ("mist_msnovelist", "mist_msnovelist.py"),
 }
+OTHER_METHODS = {
+    "DiffMS": "diffms.py",
+    "FRIGID": "frigid.py",
+    "MADGEN": "madgen.py",
+    "MBGen": "mbgen.py",
+}
 
 
 def _signature(path: Path) -> dict:
@@ -378,6 +384,43 @@ def run_msanchor(input_rows: list[dict], input_path: Path,
     return output
 
 
+def run_other(method: str, input_rows: list[dict], input_path: Path,
+              comparison_dir: Path, data_dir: Path, gpu: int, top_k: int,
+              seed: int, checkpoint: Path | None) -> Path:
+    """Run the copied inference adapter with explicit root data and subset paths."""
+    output = comparison_dir / f"{method.lower()}_seed{seed}_top{top_k}.jsonl"
+    command = [
+        sys.executable, str(BASELINE_ROOT / "src" / "reproduction" / OTHER_METHODS[method]),
+        "--input", str(input_path), "--output", str(output),
+        "--top-k", str(top_k), "--seed", str(seed), "--skip-evaluation",
+    ]
+    if checkpoint is not None:
+        if method == "FRIGID":
+            if not checkpoint.is_dir():
+                raise FileNotFoundError(f"FRIGID 需要包含全部权重的目录: {checkpoint}")
+            command.extend(("--checkpoint-dir", str(checkpoint)))
+        else:
+            if not checkpoint.is_file():
+                raise FileNotFoundError(f"{method} 权重不存在: {checkpoint}")
+            command.extend(("--checkpoint", str(checkpoint)))
+    elif method in ("MADGEN", "MBGen"):
+        raise ValueError(f"{method} 没有公开的端到端权重；请用 --other-checkpoint {method}=路径")
+    if method == "FRIGID":
+        command.append("--full")
+    if method == "MADGEN":
+        command.extend(("--retriever-dir", str(comparison_dir / "training" / "madgen_retriever")))
+    env = os.environ.copy()
+    env["CUDA_VISIBLE_DEVICES"] = str(gpu)
+    env["MSMS_DATA_ROOT"] = str(ROOT / "data")
+    env["MSMS_SPLIT_DIR"] = str(data_dir)
+    env["MSMS_PREPARED_DIR"] = str(comparison_dir)
+    env["MSMS_MADGEN_RESULTS_DIR"] = str(comparison_dir / "training" / "madgen")
+    print(f"运行 {method} 相同子集推理: {len(input_rows)} 条谱图", flush=True)
+    subprocess.run(command, cwd=BASELINE_ROOT, env=env, check=True)
+    _validate_predictions(input_rows, output, top_k)
+    return output
+
+
 def _prediction_arg(value: str) -> tuple[str, Path]:
     if "=" not in value:
         raise argparse.ArgumentTypeError("--baseline-prediction 应为 名称=JSONL路径")
@@ -401,10 +444,14 @@ def main() -> None:
     parser.add_argument("--top-k", type=int, default=5)
     parser.add_argument("--gpus", type=int, nargs="+", default=[2])
     parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--models", choices=tuple(MIST_METHODS), nargs="+",
+    parser.add_argument("--models", choices=tuple(MIST_METHODS), nargs="*",
                         default=list(MIST_METHODS), help="要比较的 MIST 组合；默认三组")
     parser.add_argument("--include-msanchor", action="store_true",
                         help="同时训练和评测 MSAnchor；原适配器两阶段均用 --data-dir")
+    parser.add_argument("--other-models", choices=tuple(OTHER_METHODS), nargs="+", default=[],
+                        help="额外运行已有权重的 DiffMS、FRIGID、MADGEN、MBGen 推理")
+    parser.add_argument("--other-checkpoint", type=_prediction_arg, action="append", default=[],
+                        help="额外方法权重，格式 方法名=权重路径，可重复")
     parser.add_argument("--baseline-prediction", type=_prediction_arg, action="append", default=[],
                         help="已有的相同子集预测，格式 名称=JSONL路径，可重复")
     parser.add_argument("--mces-time-limit", type=int, default=11)
@@ -418,6 +465,17 @@ def main() -> None:
         parser.error("当前 MSAnchor 适配器仅支持 seed 42")
     if len(args.models) != len(set(args.models)):
         parser.error("--models 不能重复指定同一方法")
+    if len(args.other_models) != len(set(args.other_models)):
+        parser.error("--other-models 不能重复指定同一方法")
+    if not args.models and not args.include_msanchor and not args.other_models and not args.baseline_prediction:
+        parser.error("至少指定一个 baseline")
+    if args.phase == "train" and not args.models and not args.include_msanchor:
+        parser.error("DiffMS/FRIGID/MADGEN/MBGen 在此入口仅支持已有权重推理")
+    other_checkpoints = dict(args.other_checkpoint)
+    if len(other_checkpoints) != len(args.other_checkpoint) or any(
+        name not in OTHER_METHODS for name in other_checkpoints
+    ):
+        parser.error("--other-checkpoint 必须为不重复的 DiffMS/FRIGID/MADGEN/MBGen=路径")
     if (args.test_input is None) != (args.ground_truth is None):
         parser.error("--test-input 和 --ground-truth 必须同时指定")
     data_dir = args.data_dir.expanduser().resolve()
@@ -452,6 +510,10 @@ def main() -> None:
     if args.include_msanchor:
         predictions.append(("MSAnchor", run_msanchor(input_rows, input_path, comparison_dir,
                                                      data_dir, args.gpus[0], args.top_k, args.seed)))
+    for method in args.other_models:
+        predictions.append((method, run_other(method, input_rows, input_path, comparison_dir,
+                                             data_dir, args.gpus[0], args.top_k, args.seed,
+                                             other_checkpoints.get(method))))
     predictions.extend(args.baseline_prediction)
     names = [name for name, _ in predictions]
     if len(names) != len(set(names)):

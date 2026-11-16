@@ -23,9 +23,10 @@ from common import ensure_conda_runtime, evaluate_available_predictions, read_js
 
 
 ROOT = Path(__file__).resolve().parents[2]
+DATA_ROOT = Path(os.environ.get("MSMS_DATA_ROOT", ROOT / "data"))
 MAX_SUBFORMULA_COMBINATIONS = 1_000_000
-DEFAULT_INPUT = ROOT / "data" / "Processed data" / "NIST20_reproduction" / "model_input.jsonl"
-DEFAULT_OUTPUT = ROOT / "data" / "Results" / "NIST20_baselines" / "predictions" / "mbgen" / "mbgen.jsonl"
+DEFAULT_INPUT = DATA_ROOT / "Processed data" / "NIST20_reproduction" / "model_input.jsonl"
+DEFAULT_OUTPUT = DATA_ROOT / "Results" / "NIST20_baselines" / "predictions" / "mbgen" / "mbgen.jsonl"
 DEFAULT_CHECKPOINT_DIR = ROOT / "baselines" / "MBGen" / "checkpoints"
 
 
@@ -105,8 +106,8 @@ def main(argv: list[str] | None = None) -> int:
         raise FileNotFoundError(
             f"找不到 NIST20 模型输入：{args.input}。请先运行 src/data_processing/prepare_nist20.py。"
         )
-    truth_path = ROOT / "data" / "Processed data" / "NIST20_reproduction" / "ground_truth.jsonl"
-    if not truth_path.is_file():
+    truth_path = DATA_ROOT / "Processed data" / "NIST20_reproduction" / "ground_truth.jsonl"
+    if not args.skip_evaluation and not truth_path.is_file():
         raise FileNotFoundError(f"缺少统一评测真值：{truth_path}；请先运行 src/data_processing/prepare_nist20.py。")
 
     runtime_ready = ensure_conda_runtime(

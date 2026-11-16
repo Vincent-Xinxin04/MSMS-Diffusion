@@ -690,3 +690,19 @@ python -m src.compare_baselines_nist20 \
 命令依次调用原训练器、推理器和统一评测器；结果见 `checkpoints/experiment_nist20_third/baseline_comparison/report/summary.csv`。服务器须已有该数据子集、NIST20 原始 SDF，以及上面指定的本方法 `test_samples.json` 和对应 `.progress.jsonl`。入口会核对本方法输出中每条谱图的分子式、参考结构与顺序，避免误配不同测试子集。可用 `--phase train` 与 `--phase evaluate` 分开执行。若只先跑一个方法，可加 `--models MIST+MSNovelist`。Neuraldecipher 还需要原方法的 CDDD 预训练模型及运行环境。论文中必须分别报告本方法与 MIST 的编码器预训练来源。
 
 MSAnchor 是单独的可选实验：追加 `--include-msanchor`。它的原适配器两阶段均读取所指定的 `--data-dir`，不改变训练逻辑。该复现存在论文未公开参数的实现选择，不能标注为官方原始实现，训练量也明显高于三种 MIST decoder。
+
+### 其他生成基线的数据入口
+
+`--other-models` 可指定 `DiffMS`、`FRIGID`、`MADGEN`、`MBGen`。比较入口将同一测试谱图 JSONL 和根目录 `data/` 路径传给原推理适配器，不要求 `baseline/data` 链接。它们目前是**已有权重的推理入口**：DiffMS、FRIGID 可使用其资源准备流程；MADGEN、MBGen 没有公开的端到端权重，必须分别用 `--other-checkpoint MADGEN=...` 或 `MBGen=...` 指定已训练权重。FRIGID 的 `--other-checkpoint FRIGID=...` 指包含整套权重的目录。MADGEN 还依赖其 train-only scaffold retriever，不能只凭生成器权重完成推理。权重的训练数据来源应在报告中单独标明，不能把外部预训练结果写成相同子集训练结果。
+
+例如仅在相同测试输入上运行已有 DiffMS 权重，并与本方法统一评测：
+
+```bash
+python -m src.compare_baselines_nist20 \
+  --phase evaluate --gpus 1 --models \
+  --other-models DiffMS \
+  --data-dir checkpoints/experiment_nist20_third/data \
+  --ours-output checkpoints/experiment_nist20_third_cascade_base24_supervised12_gpu12/seed42/cascade_supervised/test_samples.json
+```
+
+`--models` 不跟 MIST 名称时表示只运行 `--other-models`。其它方法换用相应名称；有本地权重时加 `--other-checkpoint 方法名=路径`。统一输出仍在 `--comparison-dir/report/summary.csv`。

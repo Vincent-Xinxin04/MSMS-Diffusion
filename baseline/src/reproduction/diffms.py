@@ -37,10 +37,11 @@ from common import (
 
 
 ROOT = Path(__file__).resolve().parents[2]
+DATA_ROOT = Path(os.environ.get("MSMS_DATA_ROOT", ROOT / "data"))
 MAX_SUBFORMULA_COMBINATIONS = 1_000_000
-DEFAULT_INPUT = ROOT / "data" / "Processed data" / "NIST20_reproduction" / "model_input.jsonl"
-DEFAULT_TRUTH = ROOT / "data" / "Processed data" / "NIST20_reproduction" / "ground_truth.jsonl"
-PREDICTIONS_DIR = ROOT / "data" / "Results" / "NIST20_baselines" / "predictions"
+DEFAULT_INPUT = DATA_ROOT / "Processed data" / "NIST20_reproduction" / "model_input.jsonl"
+DEFAULT_TRUTH = DATA_ROOT / "Processed data" / "NIST20_reproduction" / "ground_truth.jsonl"
+PREDICTIONS_DIR = DATA_ROOT / "Results" / "NIST20_baselines" / "predictions"
 DIFFMS_OUTPUT_DIR = PREDICTIONS_DIR / "diffms"
 DEFAULT_OUTPUT = DIFFMS_OUTPUT_DIR / "diffms.jsonl"
 DEFAULT_CHECKPOINT_DIR = ROOT / "baselines" / "DiffMS" / "checkpoints"

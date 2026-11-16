@@ -37,10 +37,11 @@ from common import (
 
 
 ROOT = Path(__file__).resolve().parents[2]
+DATA_ROOT = Path(os.environ.get("MSMS_DATA_ROOT", ROOT / "data"))
 FRIGID = ROOT / "baselines" / "FRIGID"
 MAX_SUBFORMULA_COMBINATIONS = 1_000_000
-DEFAULT_INPUT = ROOT / "data" / "Processed data" / "NIST20_reproduction" / "model_input.jsonl"
-PREDICTIONS_DIR = ROOT / "data" / "Results" / "NIST20_baselines" / "predictions"
+DEFAULT_INPUT = DATA_ROOT / "Processed data" / "NIST20_reproduction" / "model_input.jsonl"
+PREDICTIONS_DIR = DATA_ROOT / "Results" / "NIST20_baselines" / "predictions"
 FRIGID_OUTPUT_DIR = PREDICTIONS_DIR / "frigid"
 DEFAULT_OUTPUT = FRIGID_OUTPUT_DIR / "frigid.jsonl"
 DEFAULT_CHECKPOINT_DIR = FRIGID
@@ -695,8 +696,8 @@ def main(argv: list[str] | None = None) -> int:
             f"找不到 NIST20 模型输入：{args.input}。请先运行 src/data_processing/prepare_nist20.py；"
             "frigid.py 只负责模型资源准备和推理。"
         )
-    truth_path = ROOT / "data" / "Processed data" / "NIST20_reproduction" / "ground_truth.jsonl"
-    if not args.fingerprints_only and not truth_path.is_file():
+    truth_path = DATA_ROOT / "Processed data" / "NIST20_reproduction" / "ground_truth.jsonl"
+    if not args.fingerprints_only and not args.skip_evaluation and not truth_path.is_file():
         raise FileNotFoundError(f"缺少统一评测真值：{truth_path}；请先运行 src/data_processing/prepare_nist20.py。")
 
     mist_path = args.checkpoint_dir / "checkpoints" / "mist_msg_aug.ckpt"

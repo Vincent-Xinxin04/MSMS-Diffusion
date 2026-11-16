@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from src.compare_baselines_nist20 import (
-    MIST_METHODS, convert_ours, prepare_inputs, train_mist, train_msanchor,
+    MIST_METHODS, convert_ours, prepare_inputs, run_other, train_mist, train_msanchor,
 )
 
 
@@ -136,3 +136,31 @@ def test_msanchor_uses_selected_train_validation_directory(tmp_path, monkeypatch
     assert command[command.index("--split-dir") + 1] == str(subset_dir)
     assert command[command.index("--sdf") + 1] == str(sdf)
     assert "--stage1-split-dir" not in command
+
+
+def test_other_adapter_reads_root_data_without_baseline_link(tmp_path, monkeypatch):
+    import src.compare_baselines_nist20 as comparison_module
+
+    input_path = tmp_path / "model_input.jsonl"
+    input_path.write_text('{"sample_id":"A"}\n', encoding="utf-8")
+    checkpoint = tmp_path / "model.pt"
+    checkpoint.write_bytes(b"checkpoint")
+    comparison = tmp_path / "comparison"
+    comparison.mkdir()
+    calls = []
+
+    def fake_run(command, *, cwd, env, check):
+        calls.append((command, env))
+        output = Path(command[command.index("--output") + 1])
+        output.write_text('{"sample_id":"A","candidates":[]}\n', encoding="utf-8")
+
+    monkeypatch.setattr(comparison_module.subprocess, "run", fake_run)
+    result = run_other("MBGen", [{"sample_id": "A"}], input_path,
+                       comparison, tmp_path / "subset", 1, 5, 42, checkpoint)
+    assert result.is_file()
+    command, env = calls[0]
+    assert command[command.index("--input") + 1] == str(input_path)
+    assert command[command.index("--checkpoint") + 1] == str(checkpoint)
+    assert "--skip-evaluation" in command
+    assert env["CUDA_VISIBLE_DEVICES"] == "1"
+    assert env["MSMS_DATA_ROOT"] == str(comparison_module.ROOT / "data")

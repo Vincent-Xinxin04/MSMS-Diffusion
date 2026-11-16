@@ -31,12 +31,13 @@ from common import (
 
 
 ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_INPUT = ROOT / "data" / "Processed data" / "NIST20_reproduction" / "model_input.jsonl"
-DEFAULT_OUTPUT = ROOT / "data" / "Results" / "NIST20_baselines" / "predictions" / "madgen" / "madgen.jsonl"
+DATA_ROOT = Path(os.environ.get("MSMS_DATA_ROOT", ROOT / "data"))
+DEFAULT_INPUT = DATA_ROOT / "Processed data" / "NIST20_reproduction" / "model_input.jsonl"
+DEFAULT_OUTPUT = DATA_ROOT / "Results" / "NIST20_baselines" / "predictions" / "madgen" / "madgen.jsonl"
 DEFAULT_CHECKPOINT_DIR = ROOT / "baselines" / "MADGEN" / "checkpoints"
-PREPARED_DIR = ROOT / "data" / "Processed data" / "NIST20_reproduction"
-SPLIT_DIR = ROOT / "data" / "Processed data" / "NIST20_json_split_seed42"
-MADGEN_RESULTS_DIR = ROOT / "data" / "Results" / "NIST20_baselines" / "MADGEN"
+PREPARED_DIR = Path(os.environ.get("MSMS_PREPARED_DIR", DATA_ROOT / "Processed data" / "NIST20_reproduction"))
+SPLIT_DIR = Path(os.environ.get("MSMS_SPLIT_DIR", DATA_ROOT / "Processed data" / "NIST20_json_split_seed42"))
+MADGEN_RESULTS_DIR = Path(os.environ.get("MSMS_MADGEN_RESULTS_DIR", DATA_ROOT / "Results" / "NIST20_baselines" / "MADGEN"))
 DEFAULT_RETRIEVER_DIR = MADGEN_RESULTS_DIR / "retriever"
 MADGEN_GENERATOR_DIR = MADGEN_RESULTS_DIR / "generator"
 MADGEN_GENERATOR_DATA_DIR = MADGEN_RESULTS_DIR / "generator_data"
@@ -1745,7 +1746,7 @@ def main(argv: list[str] | None = None) -> int:
         )
     if args.prepare_only:
         train_path = SPLIT_DIR / "train.json"
-        sdf_path = ROOT / "data" / "Raw data" / "NIST20 Data" / "hr_msms_nist.SDF"
+        sdf_path = DATA_ROOT / "Raw data" / "NIST20 Data" / "hr_msms_nist.SDF"
         _run_with_heartbeat(
             "准备/复用 NIST20 train 谱图缓存",
             lambda: prepare_train_cache(train_path, sdf_path),
@@ -1760,7 +1761,7 @@ def main(argv: list[str] | None = None) -> int:
             f"找不到 NIST20 模型输入：{args.input}。请先运行 src/data_processing/prepare_nist20.py。"
         )
     truth_path = PREPARED_DIR / "ground_truth.jsonl"
-    if not args.train_only and not truth_path.is_file():
+    if not args.train_only and not args.skip_evaluation and not truth_path.is_file():
         raise FileNotFoundError(f"缺少统一评测真值：{truth_path}；请先运行 src/data_processing/prepare_nist20.py。")
     if args.train_only and not args.force_retrain_generator:
         existing = trained_generator_checkpoint(args.seed)
@@ -1770,7 +1771,7 @@ def main(argv: list[str] | None = None) -> int:
 
     # Prepare the large shared cache once in the parent before spawning workers.
     train_path = SPLIT_DIR / "train.json"
-    sdf_path = ROOT / "data" / "Raw data" / "NIST20 Data" / "hr_msms_nist.SDF"
+    sdf_path = DATA_ROOT / "Raw data" / "NIST20 Data" / "hr_msms_nist.SDF"
     train_cache = _run_with_heartbeat(
         "准备/复用 NIST20 train 谱图缓存",
         lambda: prepare_train_cache(
