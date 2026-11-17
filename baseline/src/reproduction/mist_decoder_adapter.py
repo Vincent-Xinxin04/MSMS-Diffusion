@@ -877,7 +877,10 @@ def train_model(args, method: str) -> Path:
         model.eval()
         validation_sum = 0.0
         validation_batches = 0
-        with torch.inference_mode():
+        # DataParallel runs replicas in worker threads. Inference mode is
+        # thread-local, so an LSTM replica can receive inference tensors but
+        # flatten its cuDNN weights outside that mode. no_grad avoids this.
+        with torch.no_grad():
             for batch in loaders["validation"]:
                 batch = tuple(value.to(device, non_blocking=True) for value in batch)
                 if method == "MIST+Neuraldecipher":
