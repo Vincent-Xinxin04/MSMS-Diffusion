@@ -379,6 +379,7 @@ def sample_molecules(
     show_progress: bool = False,
     progress_desc: str = "Reverse diffusion",
     trace_callback: Callable[[int, torch.Tensor, dict, torch.Tensor], None] | None = None,
+    bond_presence_logit_bias: float = 0.0,
 ) -> torch.Tensor:
     """反向采样；固定谱图/碎片表征在整条链中只编码一次。"""
     bs, n, _ = X.shape
@@ -406,12 +407,25 @@ def sample_molecules(
         Qtb = transition.get_Qt_bar(alpha_bar_t)
 
         p_prev = reverse_posterior_given_clean(p_clean, E, Qt, Qsb, Qtb)
+        if t_int == 1 and bond_presence_logit_bias != 0.0:
+            p_prev = _apply_bond_presence_logit_bias(
+                p_prev, bond_presence_logit_bias
+            )
         next_E = sample_edges_from_distribution(p_prev, node_mask)
         if trace_callback is not None:
             trace_callback(t_int, E, out, next_E)
         E = next_E
 
     return E
+
+
+def _apply_bond_presence_logit_bias(probabilities: torch.Tensor, bias: float) -> torch.Tensor:
+    """Shift final-step odds toward any bond class without changing bond-type odds."""
+    if bias == 0.0:
+        return probabilities
+    log_probabilities = torch.log(probabilities.float().clamp_min(1e-12))
+    log_probabilities[..., 1:] += float(bias)
+    return torch.softmax(log_probabilities, dim=-1).to(probabilities.dtype)
 
 
 def _chain_graph_stats(edge_classes: np.ndarray, atom_types: np.ndarray,
@@ -508,6 +522,10 @@ def main():
         help="每个候选最多从最终边分布抽取的图数；仅用分子式和化学合法性选图",
     )
     parser.add_argument(
+        "--bond-presence-logit-bias", type=float, default=0.0,
+        help="仅在最终反向步给所有成键类别增加的对数几率偏置；默认 0 保持原行为",
+    )
+    parser.add_argument(
         "--require-connected", action="store_true",
         help="末步重采样要求候选为单连通分子；默认关闭以保持原采样行为",
     )
@@ -579,6 +597,8 @@ def main():
         parser.error("--samples-per-input 必须至少为 1")
     if args.final_step_attempts < 1:
         parser.error("--final-step-attempts 必须至少为 1")
+    if not np.isfinite(args.bond_presence_logit_bias):
+        parser.error("--bond-presence-logit-bias 必须是有限数")
     output_path = Path(args.output)
     progress_path = Path(args.output + ".progress.jsonl")
     state_path = Path(args.output + ".state.json")
@@ -590,6 +610,7 @@ def main():
         "seed": int(cfg.general.seed),
         "samples_per_input": budget,
         "final_step_attempts": args.final_step_attempts,
+        "bond_presence_logit_bias": args.bond_presence_logit_bias,
         "require_connected": bool(args.require_connected),
         "max_samples": args.max_samples,
         "diagnostic_graph_limit": max(0, int(args.diagnostic_graph_limit)),
@@ -717,11 +738,14 @@ def main():
                 show_progress=not args.no_progress,
                 progress_desc=f"Diffusion {input_index + 1}/{len(samples)}",
                 trace_callback=record_chain_step if trace_steps else None,
+                bond_presence_logit_bias=args.bond_presence_logit_bias,
             )
             final = model.denoise(
                 x, edges, nm, torch.zeros(x.shape[0], device=device), encoded
             )
-            final_probs = final["guided_probs"].float()
+            final_probs = _apply_bond_presence_logit_bias(
+                final["guided_probs"].float(), args.bond_presence_logit_bias
+            )
             candidates = []
             selected_edges = []
             for index, n in enumerate(batch["n_per_sample"]):
