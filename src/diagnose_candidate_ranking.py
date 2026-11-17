@@ -87,9 +87,9 @@ def _evaluate(rows: list[dict], pool_size: int) -> tuple[dict, list[dict]]:
             "input_index": int(row["input_index"]),
             "has_reference": ref is not None,
             "ranked_top1_morgan": ranked_scored[0][1] if ranked_scored else 0.0,
-            "ranked_top5_morgan": max((x[1] for x in ranked_scored), default=0.0),
+            "ranked_topk_morgan": max((x[1] for x in ranked_scored), default=0.0),
             "ranked_top1_exact": bool(ranked_scored and ranked_scored[0][2]),
-            "ranked_top5_exact": any(x[2] for x in ranked_scored),
+            "ranked_topk_exact": any(x[2] for x in ranked_scored),
             "raw_oracle_morgan": max((x[1] for x in sampled_scored), default=0.0),
             "raw_oracle_exact": any(x[2] for x in sampled_scored),
             "accepted_oracle_morgan": max((x[1] for x in accepted_scored), default=0.0),
@@ -111,14 +111,14 @@ def _evaluate(rows: list[dict], pool_size: int) -> tuple[dict, list[dict]]:
     summary = {
         "spectra": len(points), "reference_count": len(refs), "candidate_pool_size": pool_size,
         "ranked_top1_morgan": mean("ranked_top1_morgan"),
-        "ranked_top5_morgan": mean("ranked_top5_morgan"),
+        "ranked_topk_morgan": mean("ranked_topk_morgan"),
         "ranked_top1_exact_rate": mean("ranked_top1_exact"),
-        "ranked_top5_exact_rate": mean("ranked_top5_exact"),
+        "ranked_topk_exact_rate": mean("ranked_topk_exact"),
         "raw_oracle_morgan": mean("raw_oracle_morgan"),
         "raw_oracle_exact_rate": mean("raw_oracle_exact"),
         "accepted_oracle_morgan": mean("accepted_oracle_morgan"),
         "accepted_oracle_exact_rate": mean("accepted_oracle_exact"),
-        "ranking_morgan_headroom": mean("raw_oracle_morgan") - mean("ranked_top5_morgan"),
+        "ranking_morgan_headroom": mean("raw_oracle_morgan") - mean("ranked_topk_morgan"),
         "mean_raw_valid_candidates": sum(p["raw_valid_count"] for p in points) / len(points),
         "mean_accepted_candidates": sum(p["accepted_count"] for p in points) / len(points),
         "mean_formula_matching_candidates": sum(p["formula_match_count"] for p in points) / len(points),
@@ -129,7 +129,9 @@ def _evaluate(rows: list[dict], pool_size: int) -> tuple[dict, list[dict]]:
         "valid_mismatch_candidates_beating_accepted_pool": sum(
             item["beats_all_accepted_candidates"] for item in mismatch_examples),
         "interpretation": (
-            "候选池 oracle 明显高于实际 Top-5：优先查排序/过滤；两者都低：优先查生成器。"
+            "精确命中 oracle 与实际 Top-k 相同：优先改善候选生成。"
+            if mean("raw_oracle_exact") == mean("ranked_topk_exact") else
+            "候选池有未进入实际 Top-k 的精确命中：检查排序与过滤。"
         ),
     }
     mismatch_examples.sort(key=lambda item: (item["beats_all_accepted_candidates"],
