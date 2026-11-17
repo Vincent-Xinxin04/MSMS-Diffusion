@@ -114,8 +114,6 @@ def main() -> int:
         required=True,
         help="写入 Python 3.11 CDDD 环境路径",
     )
-    parser.add_argument("--mist-checkpoint-dir", type=Path,
-                        help="复用已有 FRIGID/checkpoints/mist_msg_aug.ckpt")
     parser.add_argument(READY_FLAG, action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
 
@@ -130,13 +128,7 @@ def main() -> int:
     cddd_prefix = ensure_cddd_runtime(ROOT)
 
     # 在耗时的 decoder 训练前下载并校验公开 MIST checkpoint。
-    if args.mist_checkpoint_dir is None:
-        frigid.prepare_assets(full=False, mist_only=True)
-    else:
-        mist_path = args.mist_checkpoint_dir / "checkpoints" / "mist_msg_aug.ckpt"
-        if not mist_path.is_file():
-            raise FileNotFoundError(f"已有 MIST 权重不存在: {mist_path}")
-        print(f"复用已有 MIST 权重: {mist_path}", flush=True)
+    frigid.prepare_assets(full=False, mist_only=True)
 
     args.prefix_file.parent.mkdir(parents=True, exist_ok=True)
     args.prefix_file.write_text(str(Path(sys.prefix).resolve()), encoding="utf-8")
