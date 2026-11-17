@@ -471,7 +471,7 @@ def run_epoch(
                                 warmup_steps,
                             )
                             for group in optimizer.param_groups:
-                                group["lr"] = lr
+                                group["lr"] = lr * float(group.get("lr_scale", 1.0))
                         optimizer.step()
                         break
                     if attempt == 0 and use_amp:
@@ -922,9 +922,23 @@ def main():
         model.backbone.requires_grad_(False)
         if str(cfg.model.ablation) == "cascade_masked":
             model.fragment_relation_encoder.requires_grad_(False)
+    encoder_lr = cfg.train.get("encoder_lr")
+    if encoder_lr is not None and not bool(cfg.model.get("freeze_spectrum_encoder", False)):
+        encoder_lr = float(encoder_lr)
+        base_lr = float(cfg.train.lr)
+        if str(cfg.model.ablation) != "global_only" or not 0 < encoder_lr <= base_lr:
+            raise ValueError("train.encoder_lr 仅支持未冻结的 global_only，且须在 (0, train.lr] 内")
+        encoder_ids = {id(p) for p in model.global_spectrum_encoder.parameters()}
+        base_params = [p for p in model.parameters() if p.requires_grad and id(p) not in encoder_ids]
+        encoder_params = [p for p in model.global_spectrum_encoder.parameters() if p.requires_grad]
+        optimizer_params = [
+            {"params": base_params},
+            {"params": encoder_params, "lr": encoder_lr, "lr_scale": encoder_lr / base_lr},
+        ]
+    else:
+        optimizer_params = (p for p in model.parameters() if p.requires_grad)
     optimizer = torch.optim.AdamW(
-        (parameter for parameter in model.parameters() if parameter.requires_grad),
-        lr=float(cfg.train.lr),
+        optimizer_params, lr=float(cfg.train.lr),
         weight_decay=float(cfg.train.get("weight_decay", 1e-4)),
     )
     start_epoch = resume_batch_in_epoch = global_step = 0

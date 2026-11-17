@@ -592,6 +592,16 @@ python -m src.continue_base_nist20 \
 
 每轮检查点和汇总的 `validation_epoch*.json` 保存在新目录，各卡的推理进度可独立续跑。验证推理时终端显示两张卡合计完成的谱图进度条，完成后打印 Accuracy@1、Accuracy@5、Morgan Tanimoto@5、合法率与分子式一致率。运行中断后使用完全相同的命令续跑。根据验证集结果决定是否延长训练；不要用已有测试集结果选检查点。
 
+**基础模型编码器解冻对照**：沿用原来的谱图编码器预训练检查点和固定 NIST20 子集，从头训练一个 `global_only` 模型至第 12、24 轮。基础去噪器保持原学习率，谱图编码器用独立的 `1e-4` 学习率更新；不训练碎片证据器或修正器。全部训练完成后，以相同的 5 候选、8 次末步尝试和随机种子在验证集上做多卡推理，并与原冻结编码器基础模型的第 12、24 轮结果比较：
+
+```bash
+python -m src.experiment_base_encoder_finetune_nist20 \
+  --output-dir checkpoints/base_encoder_unfrozen_seed42_12to24 \
+  --gpus 3 4
+```
+
+结果保存在新目录的 `validation_epoch12.json`、`validation_epoch24.json` 和 `validation_comparison.json`；中断后用同一命令续跑。可用 `--frozen-dir`、`--frozen-24`、`--encoder-checkpoint`、`--data-dir` 指定其他已有路径。只使用验证集比较，不运行测试集。
+
 实验入口为每个训练或采样阶段创建独立进程组。按 `Ctrl+C` 或向实验入口发送 `SIGTERM` 时，会停止该阶段的 `torchrun` 与 GPU worker；阶段报错时也会清理同组残留进程。`SIGKILL` 无法被程序捕获；更新代码前已经脱离入口的旧进程需单独检查并停止。
 
 旧 `v3` 的局部键监督修复试跑只验证训练可执行；旧 `v2` 的基线权重复用方案已由上述从零实验取代。
