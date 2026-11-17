@@ -100,8 +100,8 @@ def _run_parallel(commands: list[tuple[list[str], int]], parts: list[Path], epoc
             time.sleep(2)
     except BaseException:
         for process, _ in processes:
-            if process.poll() is None:
-                _stop_stage(process)
+            # The launcher may have exited while a GPU worker remains in its group.
+            _stop_stage(process)
         raise
     finally:
         if bar is not None:

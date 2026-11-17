@@ -41,6 +41,21 @@ from src.models.diffusion_model import ABLATION_MODES, FEGDiffModel
 from src.utils import training_run_name, experiment_signature, get_device, load_checkpoint, load_config, set_seed
 
 
+def _lock_output(output_path: Path):
+    """Prevent two Linux sampling processes from appending to one progress file."""
+    if os.name != "posix":
+        return None
+    import fcntl
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    stream = Path(str(output_path) + ".lock").open("a+b")
+    try:
+        fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        stream.close()
+        raise RuntimeError(f"该推理输出已有运行中的进程: {output_path}") from None
+    return stream
+
+
 def load_inference_samples(
     path: str,
     max_peaks: int = 64,
@@ -563,6 +578,7 @@ def main():
     output_path = Path(args.output)
     progress_path = Path(args.output + ".progress.jsonl")
     state_path = Path(args.output + ".state.json")
+    output_lock = _lock_output(output_path)
     run_signature = {
         "samples": _file_signature(args.samples),
         "references": _file_signature(args.reference_file),
@@ -964,6 +980,8 @@ def main():
     print("采样指标:", json.dumps(metrics, ensure_ascii=False))
     print(f"生成 {len(results)} 条结果，已保存至 {args.output}")
     print(f"逐谱图中间结果已保存至 {progress_path}")
+    if output_lock is not None:
+        output_lock.close()
 
 
 if __name__ == "__main__":
