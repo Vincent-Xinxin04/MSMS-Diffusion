@@ -7,6 +7,8 @@ import os
 import shutil
 from pathlib import Path
 
+import torch
+
 from src.continue_base_nist20 import _checkpoint_epoch
 from src.experiment_nist20 import check_gpus, gpu_ids, module_command, run
 from src.experiment_subset_nist20 import file_state
@@ -56,10 +58,15 @@ def main() -> None:
         resume = arm / "latest.pt"
         if not resume.is_file():
             shutil.copy2(source, resume)
-        current = _checkpoint_epoch(resume)
-        if current > args.end_epoch:
+        checkpoint_state = torch.load(resume, map_location="cpu", weights_only=False)
+        if checkpoint_state.get("ablation_mode") != "global_only":
+            raise ValueError(f"{resume} 不是 base model 检查点")
+        saved_epoch = int(checkpoint_state["epoch"])
+        batch_in_epoch = int(checkpoint_state.get("batch_in_epoch", 0))
+        current = saved_epoch - int(batch_in_epoch > 0)
+        if saved_epoch > args.end_epoch:
             raise ValueError(f"{arm} 已超过指定终点")
-        if current == args.end_epoch:
+        if saved_epoch == args.end_epoch and not batch_in_epoch:
             print(f"{label}: 已完成第 {current} 轮", flush=True)
             continue
         command = module_command("src.train", gpus) + [
