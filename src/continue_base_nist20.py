@@ -110,14 +110,14 @@ def _run_parallel(commands: list[tuple[list[str], int]], parts: list[Path], epoc
             signal.signal(signum, handler)
 
 
-def _merge_shards(output: Path, epoch: int, count: int) -> Path:
-    target = output / f"validation_epoch{epoch}.json"
+def _merge_shards(output: Path, epoch: int, count: int, prefix: str = "validation_epoch") -> Path:
+    target = output / f"{prefix}{epoch}.json"
     progress = Path(str(target) + ".progress.jsonl")
     state = Path(str(target) + ".state.json")
     records = {}
     signature = None
     for shard in range(count):
-        part = output / f"validation_epoch{epoch}_shard{shard}.json"
+        part = output / f"{prefix}{epoch}_shard{shard}.json"
         payload = json.loads(part.read_text(encoding="utf-8"))
         expected = int(payload["metrics"]["spectrum_count"])
         part_state = json.loads(Path(str(part) + ".state.json").read_text(encoding="utf-8"))
