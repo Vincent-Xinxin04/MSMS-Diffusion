@@ -12,9 +12,11 @@ import signal
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import torch
+from tqdm.auto import tqdm
 
 from src.experiment_nist20 import _stop_stage, check_gpus, gpu_ids, module_command, run
 from src.experiment_subset_nist20 import ROOT, file_state
@@ -36,9 +38,17 @@ def _summary(path: Path) -> dict:
     )}
 
 
-def _run_parallel(commands: list[tuple[list[str], int]]) -> None:
+def _progress_count(path: Path) -> int:
+    if not path.is_file():
+        return 0
+    with path.open("rb") as stream:
+        return sum(chunk.count(b"\n") for chunk in iter(lambda: stream.read(1024 * 1024), b""))
+
+
+def _run_parallel(commands: list[tuple[list[str], int]], parts: list[Path], epoch: int) -> None:
     processes = []
     previous_handlers = {}
+    bar = None
     def stop_on_signal(signum, _frame):
         raise SystemExit(128 + signum)
     try:
@@ -54,16 +64,48 @@ def _run_parallel(commands: list[tuple[list[str], int]]) -> None:
             else:
                 options["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
             processes.append((subprocess.Popen(command, **options), command))
-        for process, command in processes:
-            code = process.wait()
-            if code:
-                raise subprocess.CalledProcessError(code, command)
+        bar = tqdm(total=None, desc=f"Validation epoch {epoch}", unit="spectrum", dynamic_ncols=True)
+        while True:
+            done = 0
+            total = 0
+            total_known = True
+            for part in parts:
+                progress = Path(str(part) + ".progress.jsonl")
+                done += _progress_count(progress)
+                state = Path(str(part) + ".state.json")
+                if state.is_file():
+                    value = json.loads(state.read_text(encoding="utf-8")).get("sample_count")
+                else:
+                    value = None
+                if value is None and part.is_file():
+                    value = json.loads(part.read_text(encoding="utf-8"))["metrics"]["spectrum_count"]
+                if value is None:
+                    total_known = False
+                else:
+                    total += int(value)
+            if total_known and bar.total != total:
+                bar.total = total
+                bar.refresh()
+            if done > bar.n:
+                bar.update(done - bar.n)
+            finished = True
+            for process, command in processes:
+                code = process.poll()
+                if code is None:
+                    finished = False
+                elif code:
+                    raise subprocess.CalledProcessError(code, command)
+            if finished:
+                break
+            time.sleep(2)
     except BaseException:
         for process, _ in processes:
             if process.poll() is None:
                 _stop_stage(process)
         raise
     finally:
+        if bar is not None:
+            bar.close()
         for signum, handler in previous_handlers.items():
             signal.signal(signum, handler)
 
@@ -244,12 +286,14 @@ def main() -> None:
                     continue
                 command = [sys.executable, "-m", "src.sample", *common,
                            "--output", str(part), "--shard-index", str(shard),
-                           "--num-shards", str(len(gpus)), "--no-progress"]
+                           "--num-shards", str(len(gpus)), "--report-sample-count", "--no-progress"]
                 if Path(str(part) + ".progress.jsonl").is_file():
                     command.append("--resume")
                 commands.append((command, gpu))
             if commands:
-                _run_parallel(commands)
+                parts = [output / f"validation_epoch{epoch}_shard{shard}.json"
+                         for shard in range(len(gpus))]
+                _run_parallel(commands, parts, epoch)
             _merge_shards(output, epoch, len(gpus))
             command = [sys.executable, "-m", "src.sample", *common,
                        "--output", str(sample_path), "--resume", "--no-progress"]

@@ -478,6 +478,8 @@ def main():
                         help="当前推理分片编号，从 0 开始")
     parser.add_argument("--num-shards", type=int, default=1,
                         help="并行推理分片总数")
+    parser.add_argument("--report-sample-count", action="store_true",
+                        help="在状态文件中记录本分片谱图总数，供上层显示汇总进度")
     parser.add_argument(
         "--ablation", choices=ABLATION_MODES, default=None,
         help="使用与训练一致的消融模式；默认读取配置",
@@ -582,6 +584,8 @@ def main():
     progress_records = _open_resumable_progress(
         output_path, progress_path, state_path, run_signature, args.resume
     )
+    if args.report_sample_count:
+        _atomic_write_json(state_path, {"signature": run_signature, "sample_count": len(samples)})
     if len(progress_records) > len(samples):
         raise ValueError("推理进度记录多于当前输入谱图数量；请检查输入文件或使用新输出路径")
 
