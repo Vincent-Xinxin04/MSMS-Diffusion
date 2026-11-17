@@ -430,7 +430,7 @@ def _prediction_arg(value: str) -> tuple[str, Path]:
     return name, Path(path).expanduser().resolve()
 
 
-def ensure_neuraldecipher_runtime(comparison_dir: Path) -> None:
+def ensure_neuraldecipher_runtime(comparison_dir: Path, gpus: list[int]) -> None:
     """Prepare the original baseline's separate CDDD runtime once."""
     runtime_dir = comparison_dir / "runtime"
     cddd_file = runtime_dir / "cddd_prefix.txt"
@@ -444,11 +444,15 @@ def ensure_neuraldecipher_runtime(comparison_dir: Path) -> None:
             "--cddd-prefix-file", str(cddd_file),
         ]
         print("准备 Neuraldecipher 所需的 CDDD 环境", flush=True)
-        subprocess.run(command, cwd=BASELINE_ROOT, check=True)
+        prepare_env = os.environ.copy()
+        prepare_env["CUDA_VISIBLE_DEVICES"] = ",".join(map(str, gpus))
+        prepare_env["XLA_PYTHON_CLIENT_PREALLOCATE"] = "false"
+        subprocess.run(command, cwd=BASELINE_ROOT, env=prepare_env, check=True)
         prefix = cddd_file.read_text(encoding="utf-8").strip() if cddd_file.is_file() else ""
     if not prefix or not (Path(prefix) / "bin" / "python").is_file():
         raise RuntimeError("CDDD 环境准备后未找到可用 Python")
     os.environ["CDDD_CONDA_PREFIX"] = prefix
+    os.environ["XLA_PYTHON_CLIENT_PREALLOCATE"] = "false"
     print(f"CDDD 环境: {prefix}", flush=True)
 
 
@@ -503,7 +507,7 @@ def main() -> None:
     data_dir = args.data_dir.expanduser().resolve()
     comparison_dir = args.comparison_dir.expanduser().resolve()
     if "MIST+Neuraldecipher" in args.models:
-        ensure_neuraldecipher_runtime(comparison_dir)
+        ensure_neuraldecipher_runtime(comparison_dir, args.gpus)
     if args.phase in ("train", "all"):
         for method in args.models:
             train_mist(method, data_dir, comparison_dir, args.gpus, args.seed)
