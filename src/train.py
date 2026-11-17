@@ -138,7 +138,12 @@ def compute_losses(
     use_fragment_supervision = ablation == "cascade_supervised"
 
     edge_nll = -(clean_edges * torch.log(out["guided_probs"].float() + EPS)).sum(-1)
-    loss_diffusion = (edge_nll * node_pair_mask).sum() / node_pair_mask.sum().clamp(min=1)
+    positive_weight = float(cfg.model.get("bond_positive_weight", 1.0))
+    if positive_weight < 1.0:
+        raise ValueError("model.bond_positive_weight 必须至少为 1.0")
+    edge_weights = 1.0 + (positive_weight - 1.0) * (clean_edges[..., 0] < 0.5).float()
+    weighted_mask = edge_weights * node_pair_mask
+    loss_diffusion = (edge_nll * weighted_mask).sum() / weighted_mask.sum().clamp(min=1)
     loss_diffusion = loss_diffusion + out.get("parameter_anchor", loss_diffusion * 0)
 
     # Diagnose the dominant no-bond class separately. These metrics do not
