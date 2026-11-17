@@ -687,7 +687,7 @@ python -m src.compare_baselines_nist20 \
   --top-k 5
 ```
 
-命令依次调用原训练器、推理器和统一评测器；结果见 `checkpoints/experiment_nist20_third/baseline_comparison/report/summary.csv`。服务器须已有该数据子集、NIST20 原始 SDF，以及上面指定的本方法 `test_samples.json` 和对应 `.progress.jsonl`。入口会核对本方法输出中每条谱图的分子式、参考结构与顺序，避免误配不同测试子集。可用 `--phase train` 与 `--phase evaluate` 分开执行。若只先跑一个方法，可加 `--models MIST+MSNovelist`。Neuraldecipher 还需要原方法的 CDDD 预训练模型及运行环境。论文中必须分别报告本方法与 MIST 的编码器预训练来源。
+命令依次调用原训练器、推理器和统一评测器；结果见 `checkpoints/experiment_nist20_third/baseline_comparison/report/summary.csv`。服务器须已有该数据子集、NIST20 原始 SDF，以及上面指定的本方法 `test_samples.json` 和对应 `.progress.jsonl`。入口会核对本方法输出中每条谱图的分子式、参考结构与顺序，避免误配不同测试子集。可用 `--phase train` 与 `--phase evaluate` 分开执行。若只先跑一个方法，可加 `--models MIST+MSNovelist`。选择 Neuraldecipher 时，入口先调用 baseline 自带的准备脚本创建独立的 Python 3.11 CDDD 环境并下载预训练资源；首次运行需要访问 Conda、PyPI 与模型下载源。论文中必须分别报告本方法与 MIST 的编码器预训练来源。
 
 MSAnchor 是单独的可选实验：追加 `--include-msanchor`。它的原适配器两阶段均读取所指定的 `--data-dir`，不改变训练逻辑。该复现存在论文未公开参数的实现选择，不能标注为官方原始实现，训练量也明显高于三种 MIST decoder。
 

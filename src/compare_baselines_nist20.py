@@ -430,6 +430,30 @@ def _prediction_arg(value: str) -> tuple[str, Path]:
     return name, Path(path).expanduser().resolve()
 
 
+def ensure_neuraldecipher_runtime(comparison_dir: Path) -> None:
+    """Reuse the baseline project's separate Python 3.11 CDDD runtime."""
+    runtime_dir = comparison_dir / "runtime"
+    cddd_file = runtime_dir / "cddd_prefix.txt"
+    prefix = cddd_file.read_text(encoding="utf-8").strip() if cddd_file.is_file() else ""
+    if prefix and (Path(prefix) / "bin" / "python").is_file():
+        os.environ["CDDD_CONDA_PREFIX"] = prefix
+        print(f"复用 CDDD 环境: {prefix}", flush=True)
+        return
+    runtime_dir.mkdir(parents=True, exist_ok=True)
+    command = [
+        sys.executable,
+        str(BASELINE_ROOT / "src" / "reproduction" / "prepare_mist_server_runtime.py"),
+        "--prefix-file", str(runtime_dir / "frigid_prefix.txt"),
+        "--cddd-prefix-file", str(cddd_file),
+    ]
+    print("准备 Neuraldecipher 所需的独立 CDDD 环境和 MIST 权重", flush=True)
+    subprocess.run(command, cwd=BASELINE_ROOT, check=True)
+    prefix = cddd_file.read_text(encoding="utf-8").strip() if cddd_file.is_file() else ""
+    if not prefix or not (Path(prefix) / "bin" / "python").is_file():
+        raise RuntimeError("CDDD 环境准备结束，但未得到可用的 Python 路径")
+    os.environ["CDDD_CONDA_PREFIX"] = prefix
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data-dir", type=Path, default=DEFAULT_DATA)
@@ -480,6 +504,8 @@ def main() -> None:
         parser.error("--test-input 和 --ground-truth 必须同时指定")
     data_dir = args.data_dir.expanduser().resolve()
     comparison_dir = args.comparison_dir.expanduser().resolve()
+    if "MIST+Neuraldecipher" in args.models:
+        ensure_neuraldecipher_runtime(comparison_dir)
     if args.phase in ("train", "all"):
         for method in args.models:
             train_mist(method, data_dir, comparison_dir, args.gpus, args.seed)
