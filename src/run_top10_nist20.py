@@ -1,4 +1,4 @@
-"""Run existing NIST20 model on test inputs with ten samples, on arbitrary GPUs."""
+"""Run an existing NIST20 model on validation or test with ten samples."""
 from __future__ import annotations
 
 import argparse
@@ -19,26 +19,28 @@ def main() -> None:
     parser.add_argument("--data-dir", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--gpus", nargs="+", type=int, required=True)
+    parser.add_argument("--split", choices=("validation", "test"), default="test")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--final-step-attempts", type=int, default=8)
     args = parser.parse_args()
     stage, checkpoint, data, output = (p.resolve() for p in
                                         (args.stage, args.checkpoint, args.data_dir, args.output_dir))
     config = stage / "run_config.yaml"
-    samples, references = data / "test_inputs.jsonl.gz", data / "test_references.json.gz"
+    samples = data / f"{args.split}_inputs.jsonl.gz"
+    references = data / f"{args.split}_references.json.gz"
     for path in (config, checkpoint, samples, references):
         if not path.is_file():
             parser.error(f"缺少文件: {path}")
     if not args.gpus or any(gpu < 0 for gpu in args.gpus) or len(set(args.gpus)) != len(args.gpus):
         parser.error("--gpus 必须是不重复的非负 GPU 编号")
     output.mkdir(parents=True, exist_ok=True)
-    target = output / "test_top10.json"
+    target = output / f"{args.split}_top10.json"
     common = ["--config", str(config), "--checkpoint", str(checkpoint),
               "--samples", str(samples), "--reference-file", str(references),
               "--device", "cuda", "--seed", str(args.seed),
               "--samples-per-input", "10", "--final-step-attempts",
               str(args.final_step_attempts), "--save-graphs"]
-    parts = [output / f"test_top10_shard{i}.json" for i in range(len(args.gpus))]
+    parts = [output / f"{args.split}_top10_shard{i}.json" for i in range(len(args.gpus))]
     commands = []
     for index, (gpu, part) in enumerate(zip(args.gpus, parts)):
         if part.is_file():
@@ -52,7 +54,7 @@ def main() -> None:
     if commands:
         _run_parallel(commands, parts, 10)
     if not target.is_file():
-        _merge_shards(output, 10, len(parts), prefix="test_top")
+        _merge_shards(output, 10, len(parts), prefix=f"{args.split}_top")
         command = [sys.executable, "-m", "src.sample", *common,
                    "--output", str(target), "--resume", "--no-progress"]
         from subprocess import run
