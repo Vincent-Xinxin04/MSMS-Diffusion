@@ -474,6 +474,10 @@ def main():
     )
     parser.add_argument("--output", type=str, default=None)
     parser.add_argument("--device", type=str, default=None)
+    parser.add_argument("--shard-index", type=int, default=0,
+                        help="当前推理分片编号，从 0 开始")
+    parser.add_argument("--num-shards", type=int, default=1,
+                        help="并行推理分片总数")
     parser.add_argument(
         "--ablation", choices=ABLATION_MODES, default=None,
         help="使用与训练一致的消融模式；默认读取配置",
@@ -528,6 +532,10 @@ def main():
     samples = load_inference_samples(
         args.samples, int(cfg.dataset.max_peaks), args.max_samples, atom_types
     )
+    if args.num_shards < 1 or not 0 <= args.shard_index < args.num_shards:
+        parser.error("要求 0 <= shard-index < num-shards")
+    if args.num_shards > 1:
+        samples = samples[args.shard_index::args.num_shards]
     if not samples:
         raise ValueError("测试文件中没有分子式属于当前元素词表的有效谱图")
     if args.reference_file:
@@ -565,6 +573,8 @@ def main():
         "device": str(device),
         "experiment": experiment_signature(cfg),
     }
+    if args.num_shards > 1:
+        run_signature.update(shard_index=args.shard_index, num_shards=args.num_shards)
     if args.save_graphs:
         run_signature["save_graphs"] = True
     if trace_steps:
@@ -575,18 +585,17 @@ def main():
     if len(progress_records) > len(samples):
         raise ValueError("推理进度记录多于当前输入谱图数量；请检查输入文件或使用新输出路径")
 
-    # 以占位边缘分布构造模型，随后由检查点恢复真实 marginal
-    de = int(cfg.dataset.num_bond_types)
-    dummy_m = torch.ones(de) / de
-    model = FEGDiffModel(cfg, dummy_m, device).to(device)
-    load_checkpoint(model, args.checkpoint)
-
-    e_marginals = model.marginals.detach()
-    schedule, transition = build_edge_transition(
-        str(cfg.model.noise_schedule), int(cfg.model.timesteps), e_marginals
-    )
-
-    model.eval()
+    if len(progress_records) < len(samples):
+        # 完整进度只需重新计算指标，不加载模型或执行反向扩散。
+        de = int(cfg.dataset.num_bond_types)
+        dummy_m = torch.ones(de) / de
+        model = FEGDiffModel(cfg, dummy_m, device).to(device)
+        load_checkpoint(model, args.checkpoint)
+        e_marginals = model.marginals.detach()
+        schedule, transition = build_edge_transition(
+            str(cfg.model.noise_schedule), int(cfg.model.timesteps), e_marginals
+        )
+        model.eval()
     results, sampled_smiles, formula_matches = [], [], []
     ranked_groups, raw_candidate_groups, references, target_formulas = [], [], [], []
     decode_failure_counts = Counter()
@@ -654,7 +663,8 @@ def main():
                 continue
             # Each spectrum gets a stable RNG stream, so a resumed run reproduces
             # the same candidates regardless of how many earlier spectra were saved.
-            set_seed((int(cfg.general.seed) + (input_index + 1) * 1_000_003) % (2**32))
+            global_index = input_index * args.num_shards + args.shard_index
+            set_seed((int(cfg.general.seed) + (global_index + 1) * 1_000_003) % (2**32))
             if device.type == "cuda":
                 torch.cuda.synchronize()
             sample_started = time.perf_counter()

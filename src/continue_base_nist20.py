@@ -8,13 +8,15 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import signal
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
 import torch
 
-from src.experiment_nist20 import check_gpus, gpu_ids, module_command, run
+from src.experiment_nist20 import _stop_stage, check_gpus, gpu_ids, module_command, run
 from src.experiment_subset_nist20 import ROOT, file_state
 
 
@@ -32,6 +34,84 @@ def _summary(path: Path) -> dict:
         "Accuracy@1", "Accuracy@5", "Morgan Tanimoto@5",
         "Formula Consistency", "validity", "Inference Time",
     )}
+
+
+def _run_parallel(commands: list[tuple[list[str], int]]) -> None:
+    processes = []
+    previous_handlers = {}
+    def stop_on_signal(signum, _frame):
+        raise SystemExit(128 + signum)
+    try:
+        if os.name == "posix":
+            for signum in (signal.SIGTERM, signal.SIGHUP):
+                previous_handlers[signum] = signal.getsignal(signum)
+                signal.signal(signum, stop_on_signal)
+        for command, gpu in commands:
+            print("$ " + " ".join(command), flush=True)
+            options = {"cwd": ROOT, "env": dict(os.environ, CUDA_VISIBLE_DEVICES=str(gpu))}
+            if os.name == "posix":
+                options["start_new_session"] = True
+            else:
+                options["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+            processes.append((subprocess.Popen(command, **options), command))
+        for process, command in processes:
+            code = process.wait()
+            if code:
+                raise subprocess.CalledProcessError(code, command)
+    except BaseException:
+        for process, _ in processes:
+            if process.poll() is None:
+                _stop_stage(process)
+        raise
+    finally:
+        for signum, handler in previous_handlers.items():
+            signal.signal(signum, handler)
+
+
+def _merge_shards(output: Path, epoch: int, count: int) -> Path:
+    target = output / f"validation_epoch{epoch}.json"
+    progress = Path(str(target) + ".progress.jsonl")
+    state = Path(str(target) + ".state.json")
+    records = {}
+    signature = None
+    for shard in range(count):
+        part = output / f"validation_epoch{epoch}_shard{shard}.json"
+        payload = json.loads(part.read_text(encoding="utf-8"))
+        expected = int(payload["metrics"]["spectrum_count"])
+        part_state = json.loads(Path(str(part) + ".state.json").read_text(encoding="utf-8"))
+        current_signature = dict(part_state["signature"])
+        if count > 1:
+            if current_signature.pop("shard_index") != shard or current_signature.pop("num_shards") != count:
+                raise ValueError(f"分片设置不匹配: {part}")
+        if signature is None:
+            signature = current_signature
+        elif signature != current_signature:
+            raise ValueError("验证分片的检查点或采样参数不一致")
+        seen = 0
+        with Path(str(part) + ".progress.jsonl").open(encoding="utf-8") as stream:
+            for local_index, line in enumerate(stream):
+                row = json.loads(line)
+                if row["input_index"] != local_index:
+                    raise ValueError(f"分片进度索引不连续: {part}")
+                global_index = local_index * count + shard
+                row["input_index"] = global_index
+                if global_index in records:
+                    raise ValueError(f"重复验证谱图索引: {global_index}")
+                records[global_index] = row
+                seen += 1
+        if seen != expected:
+            raise ValueError(f"分片记录数不匹配: {part}")
+    if sorted(records) != list(range(len(records))):
+        raise ValueError("验证分片未完整覆盖所有谱图")
+    temporary = Path(str(progress) + ".tmp")
+    with temporary.open("w", encoding="utf-8") as stream:
+        for index in range(len(records)):
+            stream.write(json.dumps(records[index], ensure_ascii=False, allow_nan=False) + "\n")
+    os.replace(temporary, progress)
+    temporary = Path(str(state) + ".tmp")
+    temporary.write_text(json.dumps({"signature": signature}, ensure_ascii=False) + "\n", encoding="utf-8")
+    os.replace(temporary, state)
+    return target
 
 
 def main() -> None:
@@ -123,7 +203,8 @@ def main() -> None:
             shutil.copy2(source.parent / "best.pt", output / "best.pt")
         settings_path.write_text(json.dumps(settings, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
-    for epoch in range(start, args.end_epoch + 1, args.interval):
+    epochs = range(start, args.end_epoch + 1, args.interval)
+    for epoch in epochs:
         snapshot = source if epoch == start else output / f"checkpoint_epoch{epoch}.pt"
         if epoch != start and not snapshot.is_file():
             resume = output / "latest.pt"
@@ -144,19 +225,34 @@ def main() -> None:
                 raise RuntimeError(f"训练未完成第 {epoch} 轮")
             shutil.copy2(resume, snapshot)
 
+    print("训练及检查点保存完毕，开始验证集推理。", flush=True)
+    for epoch in epochs:
+        snapshot = source if epoch == start else output / f"checkpoint_epoch{epoch}.pt"
         sample_path = output / f"validation_epoch{epoch}.json"
         if not sample_path.is_file():
-            command = [sys.executable, "-m", "src.sample",
-                       "--config", str((source.parent if epoch == start else output) / "run_config.yaml"),
-                       "--checkpoint", str(snapshot),
-                       "--samples", str(data / "validation_inputs.jsonl.gz"),
-                       "--reference-file", str(data / "validation_references.json.gz"),
-                       "--output", str(sample_path), "--device", "cuda",
-                       "--seed", str(args.seed),
-                       "--samples-per-input", str(args.samples_per_input),
-                       "--final-step-attempts", str(args.final_step_attempts)]
-            if (output / f"validation_epoch{epoch}.json.progress.jsonl").is_file():
-                command.append("--resume")
+            common = ["--config", str((source.parent if epoch == start else output) / "run_config.yaml"),
+                      "--checkpoint", str(snapshot),
+                      "--samples", str(data / "validation_inputs.jsonl.gz"),
+                      "--reference-file", str(data / "validation_references.json.gz"),
+                      "--device", "cuda", "--seed", str(args.seed),
+                      "--samples-per-input", str(args.samples_per_input),
+                      "--final-step-attempts", str(args.final_step_attempts)]
+            commands = []
+            for shard, gpu in enumerate(gpus):
+                part = output / f"validation_epoch{epoch}_shard{shard}.json"
+                if part.is_file():
+                    continue
+                command = [sys.executable, "-m", "src.sample", *common,
+                           "--output", str(part), "--shard-index", str(shard),
+                           "--num-shards", str(len(gpus)), "--no-progress"]
+                if Path(str(part) + ".progress.jsonl").is_file():
+                    command.append("--resume")
+                commands.append((command, gpu))
+            if commands:
+                _run_parallel(commands)
+            _merge_shards(output, epoch, len(gpus))
+            command = [sys.executable, "-m", "src.sample", *common,
+                       "--output", str(sample_path), "--resume", "--no-progress"]
             run(command, dict(os.environ, CUDA_VISIBLE_DEVICES=str(gpus[0])))
         print(json.dumps({"epoch": epoch, "checkpoint": str(snapshot),
                           "validation": _summary(sample_path)}, ensure_ascii=False), flush=True)
