@@ -580,6 +580,18 @@ python -m src.experiment_nist20 --phase all --gpus 4 7 --seeds 42 --batch-size 1
 
 默认编码器训练上限 20 轮（验证早停）、每卡 256 分子组、有效 batch 512；生成阶段每卡 batch 16。所有生成模型采用预先确定的最终轮 `latest.pt`，不依据 test 调整权重或推理参数。报告重点比较 `cascade_masked` 与 `global_only_extended`，以及 `cascade_supervised` 与另外四组；五组不等计算成本，报告推理时间并单独解释参数容量与训练步数。输出位于 `checkpoints/experiment_nist20_third_cascade_fullencoder_v4/`，分别查看 `reports/validation/summary.json` 和 `reports/test/summary.json`；若中断，原命令可按检查点续跑。测试集仅在所有组训练完成后评测一次，不应据此重新选择模型。
 
+已有 24 轮基础模型可在独立目录继续训练，并按相同采样预算比较第 24、28、32、36 轮的**验证集**生成指标；命令复制旧的训练日志、验证结果和配置到新目录的 `history/`，将第 1–24 轮的逐轮记录合并到新 `train.log`，并复用检查点中的模型与优化器状态。不执行测试集推理，也不覆盖原实验。`--gpus` 由运行时指定，下面的 `4 7` 仅是例子，可换为其它物理卡号，单卡用 `--gpus 3`：
+
+```bash
+python -m src.continue_base_nist20 \
+  --source checkpoints/experiment_nist20_third_cascade_fullencoder_v4/seed42/global_only_extended/latest.pt \
+  --output-dir checkpoints/base_continuation_seed42_24to36 \
+  --data-dir checkpoints/experiment_nist20_third/data \
+  --gpus 4 7 --end-epoch 36 --interval 4
+```
+
+每轮检查点和 `validation_epoch*.json` 保存在新目录，终端打印 Accuracy@1、Accuracy@5、Morgan Tanimoto@5、合法率与分子式一致率。运行中断后使用完全相同的命令续跑。根据验证集结果决定是否延长训练；不要用已有测试集结果选检查点。
+
 实验入口为每个训练或采样阶段创建独立进程组。按 `Ctrl+C` 或向实验入口发送 `SIGTERM` 时，会停止该阶段的 `torchrun` 与 GPU worker；阶段报错时也会清理同组残留进程。`SIGKILL` 无法被程序捕获；更新代码前已经脱离入口的旧进程需单独检查并停止。
 
 旧 `v3` 的局部键监督修复试跑只验证训练可执行；旧 `v2` 的基线权重复用方案已由上述从零实验取代。

@@ -1,0 +1,166 @@
+"""Continue a trained NIST20 base model and compare validation generations.
+
+The source checkpoint and its run directory are never modified. Test inputs are
+intentionally absent from this entry point.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import sys
+from pathlib import Path
+
+import torch
+
+from src.experiment_nist20 import check_gpus, gpu_ids, module_command, run
+from src.experiment_subset_nist20 import ROOT, file_state
+
+
+def _checkpoint_epoch(path: Path) -> int:
+    payload = torch.load(path, map_location="cpu", weights_only=False)
+    if payload.get("ablation_mode") != "global_only" or payload.get("batch_in_epoch", 0):
+        raise ValueError("续训来源必须是已完成整轮的 global_only 检查点")
+    return int(payload["epoch"])
+
+
+def _summary(path: Path) -> dict:
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    metrics = payload["metrics"]
+    return {key: metrics.get(key) for key in (
+        "Accuracy@1", "Accuracy@5", "Morgan Tanimoto@5",
+        "Formula Consistency", "validity", "Inference Time",
+    )}
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--source", type=Path, required=True,
+                        help="已完成第 24 轮的 global_only_extended/latest.pt")
+    parser.add_argument("--output-dir", type=Path, required=True,
+                        help="新的独立续训目录；不得与来源目录相同")
+    parser.add_argument("--data-dir", type=Path,
+                        default=ROOT / "checkpoints/experiment_nist20_third/data")
+    parser.add_argument("--gpus", nargs="+", required=True,
+                        help="本次使用的物理 GPU 编号，可指定单卡或多卡，如 3 或 4 7")
+    parser.add_argument("--end-epoch", type=int, default=36)
+    parser.add_argument("--interval", type=int, default=4)
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--samples-per-input", type=int, default=5)
+    parser.add_argument("--final-step-attempts", type=int, default=8)
+    args = parser.parse_args()
+
+    source = args.source.expanduser().resolve()
+    output = args.output_dir.expanduser().resolve()
+    data = args.data_dir.expanduser().resolve()
+    if not source.is_file() or not (source.parent / "run_config.yaml").is_file():
+        parser.error("来源权重及其 run_config.yaml 必须存在")
+    if output == source.parent or output in source.parents or source.parent in output.parents:
+        parser.error("--output-dir 必须是独立的新目录")
+    start = _checkpoint_epoch(source)
+    if args.interval < 1 or args.end_epoch <= start or (args.end_epoch - start) % args.interval:
+        parser.error("end-epoch 必须大于来源轮次，且差值可被 interval 整除")
+    if args.samples_per_input < 1 or args.final_step_attempts < 1:
+        parser.error("采样数量必须大于 0")
+    gpus = gpu_ids(args.gpus)
+    check_gpus(gpus)
+    for name in ("train_annotation.jsonl.gz", "validation_annotation.jsonl.gz",
+                 "train_references.json.gz", "validation_inputs.jsonl.gz",
+                 "validation_references.json.gz"):
+        if not (data / name).is_file():
+            parser.error(f"缺少固定数据文件: {data / name}")
+
+    settings = {
+        "source": file_state(source), "source_config": file_state(source.parent / "run_config.yaml"),
+        "source_best": file_state(source.parent / "best.pt")
+        if (source.parent / "best.pt").is_file() else None,
+        "data": {name: file_state(data / name) for name in (
+            "train_annotation.jsonl.gz", "validation_annotation.jsonl.gz",
+            "train_references.json.gz", "validation_inputs.jsonl.gz",
+            "validation_references.json.gz")},
+        "end_epoch": args.end_epoch, "interval": args.interval, "seed": args.seed,
+        "samples_per_input": args.samples_per_input,
+        "final_step_attempts": args.final_step_attempts,
+        "gpu_count": len(gpus),
+    }
+    first_stage = source.parent.parent / "global_only"
+    history_files = {
+        "base_1_12_train.log": first_stage / "train.log",
+        "base_1_12_eval_metrics.json": first_stage / "eval_metrics.json",
+        "base_13_24_train.log": source.parent / "train.log",
+        "base_13_24_eval_metrics.json": source.parent / "eval_metrics.json",
+        "source_run_config.yaml": source.parent / "run_config.yaml",
+        "base_1_12_validation_samples.json": first_stage / "validation_samples.json",
+        "base_13_24_validation_samples.json": source.parent / "validation_samples.json",
+    }
+    if not history_files["base_13_24_train.log"].is_file():
+        parser.error("来源目录缺少 train.log，无法归档之前的训练记录")
+    settings["history"] = {name: file_state(path) for name, path in history_files.items()
+                           if path.is_file()}
+    output.mkdir(parents=True, exist_ok=True)
+    settings_path = output / "continuation_settings.json"
+    if settings_path.is_file():
+        if json.loads(settings_path.read_text(encoding="utf-8")) != settings:
+            raise ValueError(f"续训设置已改变，请使用新的输出目录: {output}")
+    else:
+        if any(output.iterdir()):
+            raise ValueError(f"新输出目录必须为空: {output}")
+        history = output / "history"
+        history.mkdir()
+        for name, path in history_files.items():
+            if path.is_file():
+                shutil.copy2(path, history / name)
+        with (output / "train.log").open("w", encoding="utf-8") as combined:
+            for name in ("base_1_12_train.log", "base_13_24_train.log"):
+                path = history / name
+                if path.is_file():
+                    for line in path.read_text(encoding="utf-8").splitlines():
+                        if line.startswith("[epoch "):
+                            combined.write(line + "\n")
+        shutil.copy2(source, output / "latest.pt")
+        if (source.parent / "best.pt").is_file():
+            shutil.copy2(source.parent / "best.pt", output / "best.pt")
+        settings_path.write_text(json.dumps(settings, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+    for epoch in range(start, args.end_epoch + 1, args.interval):
+        snapshot = source if epoch == start else output / f"checkpoint_epoch{epoch}.pt"
+        if epoch != start and not snapshot.is_file():
+            resume = output / "latest.pt"
+            current = _checkpoint_epoch(resume)
+            if current > epoch:
+                raise ValueError(f"缺少第 {epoch} 轮快照，不能从第 {current} 轮恢复")
+            if current < epoch:
+                command = module_command("src.train", gpus) + [
+                    "--config", str(source.parent / "run_config.yaml"),
+                    "--train-annotations", str(data / "train_annotation.jsonl.gz"),
+                    "--val-annotations", str(data / "validation_annotation.jsonl.gz"),
+                    "--train-references", str(data / "train_references.json.gz"),
+                    "--resume", str(resume), "--epochs", str(epoch),
+                    "--seed", str(args.seed),
+                ]
+                run(command, dict(os.environ, CUDA_VISIBLE_DEVICES=",".join(map(str, gpus))))
+            if _checkpoint_epoch(resume) != epoch:
+                raise RuntimeError(f"训练未完成第 {epoch} 轮")
+            shutil.copy2(resume, snapshot)
+
+        sample_path = output / f"validation_epoch{epoch}.json"
+        if not sample_path.is_file():
+            command = [sys.executable, "-m", "src.sample",
+                       "--config", str((source.parent if epoch == start else output) / "run_config.yaml"),
+                       "--checkpoint", str(snapshot),
+                       "--samples", str(data / "validation_inputs.jsonl.gz"),
+                       "--reference-file", str(data / "validation_references.json.gz"),
+                       "--output", str(sample_path), "--device", "cuda",
+                       "--seed", str(args.seed),
+                       "--samples-per-input", str(args.samples_per_input),
+                       "--final-step-attempts", str(args.final_step_attempts)]
+            if (output / f"validation_epoch{epoch}.json.progress.jsonl").is_file():
+                command.append("--resume")
+            run(command, dict(os.environ, CUDA_VISIBLE_DEVICES=str(gpus[0])))
+        print(json.dumps({"epoch": epoch, "checkpoint": str(snapshot),
+                          "validation": _summary(sample_path)}, ensure_ascii=False), flush=True)
+
+
+if __name__ == "__main__":
+    main()
