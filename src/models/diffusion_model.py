@@ -199,7 +199,11 @@ class FEGDiffModel(nn.Module):
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         batch, n, _, de = base_logits.shape
         base_log_probs = F.log_softmax(base_logits.float(), dim=-1)
-        if (self.ablation == "global_only"
+        global_valence_projection = bool(
+            self.cfg.get("global_valence_projection", False)
+        )
+        global_only = self.ablation == "global_only"
+        if ((self.ablation == "global_only" and not global_valence_projection)
                 or str(self.cfg.get("guidance", "structured")) == "none"):
             probabilities = base_log_probs.exp()
             zero = parent_nodes.sum() * 0.0
@@ -215,21 +219,24 @@ class FEGDiffModel(nn.Module):
         ).clamp(0, 1)
         delta = base_logits.new_zeros(batch, n, n, de, dtype=torch.float32)
         time_feature = t.float().view(batch, 1, 1, 1).expand(-1, 1, n, 1)
-        for start in range(0, n, self.correction_row_chunk):
-            stop = min(n, start + self.correction_row_chunk)
-            node_i = parent_nodes[:, start:stop, None, :].expand(-1, -1, n, -1)
-            node_j = parent_nodes[:, None, :, :].expand(-1, stop - start, -1, -1)
-            evidence_i = fragment["node_evidence"][:, start:stop, None, :].expand(-1, -1, n, -1)
-            evidence_j = fragment["node_evidence"][:, None, :, :].expand(-1, stop - start, -1, -1)
-            time_chunk = time_feature.expand(-1, stop - start, -1, -1)
-            features = torch.cat([
-                base_log_probs[:, start:stop], evidence[:, start:stop],
-                node_i, node_j, evidence_i, evidence_j, support[:, start:stop],
-                cross_boundary[:, start:stop].unsqueeze(-1), time_chunk,
-            ], -1)
-            delta[:, start:stop] = self.edge_corrector(features)
+        if not global_only:
+            for start in range(0, n, self.correction_row_chunk):
+                stop = min(n, start + self.correction_row_chunk)
+                node_i = parent_nodes[:, start:stop, None, :].expand(-1, -1, n, -1)
+                node_j = parent_nodes[:, None, :, :].expand(-1, stop - start, -1, -1)
+                evidence_i = fragment["node_evidence"][:, start:stop, None, :].expand(-1, -1, n, -1)
+                evidence_j = fragment["node_evidence"][:, None, :, :].expand(-1, stop - start, -1, -1)
+                time_chunk = time_feature.expand(-1, stop - start, -1, -1)
+                features = torch.cat([
+                    base_log_probs[:, start:stop], evidence[:, start:stop],
+                    node_i, node_j, evidence_i, evidence_j, support[:, start:stop],
+                    cross_boundary[:, start:stop].unsqueeze(-1), time_chunk,
+                ], -1)
+                delta[:, start:stop] = self.edge_corrector(features)
         delta = (delta + delta.transpose(1, 2)) / 2
-        selective = str(self.cfg.get("selective_fragment_guidance", "none"))
+        selective = "none" if global_only else str(
+            self.cfg.get("selective_fragment_guidance", "none")
+        )
         supported = None
         if selective != "none":
             # Only projected local edges may receive a learned correction.
@@ -238,6 +245,8 @@ class FEGDiffModel(nn.Module):
         strength = float(self.cfg.get("lambda0", 1.0)) * (1 - t.float()).clamp(0, 1).pow(
             float(self.cfg.get("gamma", 2.0))
         )
+        if global_only:
+            strength = torch.zeros_like(strength)
         corrected_logits = base_log_probs + strength[:, None, None, None] * delta
         if selective == "support_valence":
             # Penalize only the additional expected valence excess caused by

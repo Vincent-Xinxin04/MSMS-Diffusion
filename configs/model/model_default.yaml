@@ -15,6 +15,7 @@ global_spectrum_encoder_checkpoint: null
 # 从同一基础检查点出发的级联对照：global_only、cascade_masked、
 # cascade_unsupervised、cascade_supervised。
 ablation: global_only
+global_valence_projection: false  # 推理时可对全局模型软投影价态，默认保持原行为
 freeze_spectrum_encoder: true
 bond_positive_weight: 1.0  # 真实键的扩散 CE 权重；1.0 保持原训练目标
 freeze_unused_baseline: true
