@@ -8,6 +8,7 @@ import pytest
 
 from src.compare_baselines_nist20 import (
     MIST_METHODS, convert_ours, prepare_inputs, run_other, train_mist, train_msanchor,
+    verify_mist_training_subset,
 )
 
 
@@ -41,10 +42,10 @@ def test_same_subset_conversion(tmp_path):
     ours.write_text(json.dumps({
         "metrics": {"samples_per_input": 2},
         "results": [
-            {"input_index": 0, "candidate_index": 0, "smiles": "CCO", "reference": "CCO", "formula": "C2H6O"},
-            {"input_index": 0, "candidate_index": 1, "smiles": None, "reference": "CCO", "formula": "C2H6O"},
-            {"input_index": 1, "candidate_index": 0, "smiles": "C", "reference": "C", "formula": "CH4"},
-            {"input_index": 1, "candidate_index": 1, "smiles": None, "reference": "C", "formula": "CH4"},
+            {"input_index": 0, "candidate_index": 0, "smiles": "CCO", "raw_smiles": "CCO", "reference": "CCO", "formula": "C2H6O"},
+            {"input_index": 0, "candidate_index": 1, "smiles": None, "raw_smiles": "CC", "reference": "CCO", "formula": "C2H6O"},
+            {"input_index": 1, "candidate_index": 0, "smiles": "C", "raw_smiles": "C", "reference": "C", "formula": "CH4"},
+            {"input_index": 1, "candidate_index": 1, "smiles": None, "raw_smiles": None, "reference": "C", "formula": "CH4"},
         ],
     }), encoding="utf-8")
     progress = Path(str(ours) + ".progress.jsonl")
@@ -103,6 +104,9 @@ def test_baseline_training_uses_fixed_train_validation_subset(tmp_path, monkeypa
     monkeypatch.setattr(comparison_module.subprocess, "run", fake_run)
     for method in MIST_METHODS:
         assert train_mist(method, data_dir, comparison_dir, [4, 5], 42).is_file()
+    verify_mist_training_subset(data_dir, comparison_dir, 42)
+    with pytest.raises(ValueError, match="不匹配"):
+        verify_mist_training_subset(data_dir, comparison_dir, 43)
     assert commands[0][1] == "4,5"
     assert commands[0][0][commands[0][0].index("--split-dir") + 1] == str(data_dir)
     assert commands[0][0][commands[0][0].index("--sdf") + 1] == str(sdf)

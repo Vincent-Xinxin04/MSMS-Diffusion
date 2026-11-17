@@ -687,7 +687,7 @@ python -m src.compare_baselines_nist20 \
   --top-k 5
 ```
 
-命令依次调用原训练器、推理器和统一评测器；结果见 `checkpoints/experiment_nist20_third/baseline_comparison/report/summary.csv`。服务器须已有该数据子集、NIST20 原始 SDF，以及上面指定的本方法 `test_samples.json` 和对应 `.progress.jsonl`。入口会核对本方法输出中每条谱图的分子式、参考结构与顺序，避免误配不同测试子集。可用 `--phase train` 与 `--phase evaluate` 分开执行。若只先跑一个方法，可加 `--models MIST+MSNovelist`。选择 Neuraldecipher 时，入口会在 `--gpus` 指定的可见卡上准备独立的 CDDD 环境，并关闭 JAX 的启动时显存预分配；MIST 权重只从当前项目的 `baseline/baselines/FRIGID/checkpoints/` 读取，用户可从旧项目手动复制。论文中必须分别报告本方法与 MIST 的编码器预训练来源。
+命令依次调用原训练器、推理器和统一评测器；结果见 `checkpoints/experiment_nist20_third/baseline_comparison/report/summary.csv`。论文式主表评测各方法**最终输出**的候选：本方法使用 `test_samples.json` 中按推理策略筛选、排序后的 `smiles`，其他方法使用各自输出的候选；同一个评测器对它们执行 RDKit 合法性、单连通、去重和分子式检查，无效候选占据原名次，不递补。本方法 `raw_smiles` 的原始生成指标只作内部诊断，不能与主表混用。Accuracy、MCES、Tanimoto、Morgan Tanimoto 报告 @1/@5/@10；Formula Consistency 报告 @1/@10，表示前 k 个有效候选中是否至少一个满足目标分子式；MRR 限于前 10 名。MCES 求解失败时使用真值与候选的总键数作为惩罚。当前每谱图只生成 5 个候选，因此 @10 与 MRR@10 显示 `N/A`，不能用 @5 代替；要填写图中完整 @10 列，需要所有方法在相同 10 候选预算下重新推理。本地统一评测采用当前代码定义，不能直接声称与图中其他论文的公开数字完全同口径。服务器须已有该数据子集、NIST20 原始 SDF，以及上面指定的本方法 `test_samples.json` 和对应 `.progress.jsonl`。入口会核对本方法输出中每条谱图的分子式、参考结构与顺序，避免误配不同测试子集。可用 `--phase train` 与 `--phase evaluate` 分开执行。若只先跑一个方法，可加 `--models MIST+MSNovelist`。选择 Neuraldecipher 时，入口会在 `--gpus` 指定的可见卡上准备独立的 CDDD 环境，并关闭 JAX 的启动时显存预分配；MIST 权重只从当前项目的 `baseline/baselines/FRIGID/checkpoints/` 读取，用户可从旧项目手动复制。论文中必须分别报告本方法与 MIST 的编码器预训练来源。
 
 MSAnchor 是单独的可选实验：追加 `--include-msanchor`。它的原适配器两阶段均读取所指定的 `--data-dir`，不改变训练逻辑。该复现存在论文未公开参数的实现选择，不能标注为官方原始实现，训练量也明显高于三种 MIST decoder。
 

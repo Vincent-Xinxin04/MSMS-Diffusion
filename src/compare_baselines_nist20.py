@@ -184,6 +184,7 @@ def convert_ours(input_rows: list[dict], output: Path, comparison_dir: Path,
         raise FileNotFoundError(f"缺少逐谱图推理时间文件: {progress}")
     effective_truth = truth_path or comparison_dir / "ground_truth.jsonl"
     source_state = {
+        "candidate_protocol": "final_ranked_smiles_v1",
         "output": _signature(output),
         "progress": _signature(progress),
         "truth": _signature(effective_truth),
@@ -234,6 +235,8 @@ def convert_ours(input_rows: list[dict], output: Path, comparison_dir: Path,
             raise ValueError(f"本方法第 {index + 1} 条谱图缺少推理耗时")
         candidates = []
         for row in group[:top_k]:
+            # The published-style table scores each method's final ranked
+            # output. Our raw sampled candidates remain a separate diagnostic.
             smiles = row.get("smiles")
             candidates.append({"smiles": smiles} if isinstance(smiles, str) and smiles else None)
         converted.append({
@@ -280,6 +283,19 @@ def train_mist(method: str, data_dir: Path, comparison_dir: Path,
     if not checkpoint.is_file():
         raise FileNotFoundError(f"训练结束但未找到权重: {checkpoint}")
     return checkpoint
+
+
+def verify_mist_training_subset(data_dir: Path, comparison_dir: Path, seed: int) -> None:
+    state_path = comparison_dir / "training_subset.json"
+    if not state_path.is_file():
+        raise ValueError("缺少基线训练子集记录，请先运行 --phase train")
+    expected = {
+        "seed": seed,
+        "train": _signature(data_dir / "train.json"),
+        "validation": _signature(data_dir / "validation.json"),
+    }
+    if json.loads(state_path.read_text(encoding="utf-8")) != expected:
+        raise ValueError("基线权重与当前 train/validation 子集不匹配")
 
 
 def run_mist(method: str, input_rows: list[dict], input_path: Path,
@@ -515,6 +531,8 @@ def main() -> None:
             train_msanchor(data_dir, comparison_dir, args.gpus, args.seed)
     if args.phase == "train":
         return
+    if args.models:
+        verify_mist_training_subset(data_dir, comparison_dir, args.seed)
     if args.test_input is None:
         input_rows = prepare_inputs(data_dir, comparison_dir)
         input_path = comparison_dir / "model_input.jsonl"
@@ -554,6 +572,7 @@ def main() -> None:
         "--ground-truth", str(truth_path),
         "--output-dir", str(report_dir),
         "--mces-time-limit", str(args.mces_time_limit),
+        "--candidate-budget", str(args.top_k),
         "--workers", str(args.workers),
     ]
     for name, path in predictions:

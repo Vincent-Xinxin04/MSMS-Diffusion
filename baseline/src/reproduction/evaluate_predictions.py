@@ -5,8 +5,10 @@
 {"sample_id":"NIST20-0000001","candidates":[{"smiles":"CCO"}],"inference_seconds":0.12}
 
 Top-k 约定：按原始输出名次取前 k 个候选，无效/重复候选不递补；MCES@k 取前 k
-候选中的最小值；Tanimoto/Morgan Tanimoto@k 取最大值。FGSim 和分子式一致性
-按排名第一的候选计算；MRR 使用完整候选排名；推理时间为每条谱图的平均秒数。
+候选中的最小值；Tanimoto/Morgan Tanimoto@k 取最大值。分子式一致性@k
+表示前 k 个候选中是否至少一个与目标分子式一致；FGSim 按第一候选计算；
+MRR@10 只使用前 10 个名次。候选预算不足 k 时，@k 报告 N/A。
+推理时间为每条谱图的平均秒数。
 """
 
 from __future__ import annotations
@@ -229,6 +231,8 @@ def evaluate_sample(
         result[f"morgan_tanimoto@{k}"] = max(
             (item["morgan_tanimoto"] for item in top), default=0.0
         )
+        if k in (1, 10):
+            result[f"formula_consistency@{k}"] = float(any(item["formula_match"] for item in top))
 
     top_one = candidates[0] if candidates else None
     result["fgsim"] = top_one["fgsim"] if top_one else 0.0
@@ -238,6 +242,7 @@ def evaluate_sample(
         None,
     )
     result["mrr"] = 1.0 / rank if rank is not None else 0.0
+    result["mrr@10"] = 1.0 / rank if rank is not None and rank <= 10 else 0.0
     result["coverage"] = float(bool(top_one))
 
     inference_seconds = prediction.get("inference_seconds")
@@ -257,6 +262,7 @@ def evaluate_file(
     mces_time_limit: int,
     workers: int,
     output_dir: Path,
+    candidate_budget: int | None = None,
 ) -> dict[str, Any]:
     truth_count = _count_jsonl_rows(truth_path)
     prediction_count = _count_jsonl_rows(prediction_path)
@@ -268,11 +274,18 @@ def evaluate_file(
     if truth_count == 0:
         raise ValueError(f"{model_name}: 预测文件为空")
     count = truth_count
+    max_slots = max(len(row.get("candidates", [])) for row in read_jsonl(prediction_path))
+    if candidate_budget is not None and max_slots > candidate_budget:
+        raise ValueError(f"{model_name}: 候选数 {max_slots} 超过指定预算 {candidate_budget}")
+    available_budget = candidate_budget if candidate_budget is not None else max_slots
 
     cache_path = _evaluation_cache_path(
         model_name, truth_path, prediction_path, mces_time_limit
     )
     cached = _load_evaluation_cache(cache_path, count)
+    if available_budget >= 10:
+        cached = {index: row for index, row in cached.items()
+                  if "formula_consistency@10" in row["metrics"]}
     progress_path = cache_path.with_suffix(".progress.json")
     print(
         f"{model_name} 评测进度：{len(cached):,}/{count:,} "
@@ -430,6 +443,9 @@ def evaluate_file(
             status_counts[str(row["status"])] += 1
         for key, value in row["metrics"].items():
             totals[key] += float(value)
+        # Older caches used the same Top-1 value without the @1 suffix.
+        if "formula_consistency@1" not in row["metrics"]:
+            totals["formula_consistency@1"] += float(row["metrics"]["formula_consistency"])
 
     result = {
         "model": model_name,
@@ -437,11 +453,23 @@ def evaluate_file(
         "status_counts": dict(status_counts),
         **{k: v / count for k, v in totals.items()},
     }
+    # The caller's planned budget, when supplied, distinguishes missing
+    # candidates from an experiment that never generated that rank.
+    for k in TOP_K:
+        if available_budget < k:
+            for metric in ("accuracy", "mces", "tanimoto", "morgan_tanimoto"):
+                result[f"{metric}@{k}"] = None
+            if k in (1, 10):
+                result[f"formula_consistency@{k}"] = None
+    if available_budget < 10:
+        result["mrr@10"] = None
     if status_counts.get("native_top1_only") == count:
         for metric in ("accuracy", "mces", "tanimoto", "morgan_tanimoto"):
             for k in (5, 10):
                 result[f"{metric}@{k}"] = None
         result["mrr"] = None
+        result["mrr@10"] = None
+        result["formula_consistency@10"] = None
     return result
 
 
@@ -518,12 +546,10 @@ def _evaluate_sample_task(index: int, truth: dict[str, Any], prediction: dict[st
 
 def result_columns() -> list[str]:
     columns = ["model"]
-    for k in TOP_K:
-        columns.extend(
-            f"{metric}@{k}"
-            for metric in ("accuracy", "mces", "tanimoto", "morgan_tanimoto")
-        )
-    columns.extend(("fgsim", "inference_seconds", "mrr", "formula_consistency", "coverage", "samples"))
+    for metric in ("accuracy", "mces", "tanimoto", "morgan_tanimoto"):
+        columns.extend(f"{metric}@{k}" for k in TOP_K)
+    columns.extend(("fgsim", "inference_seconds", "mrr@10",
+                    "formula_consistency@1", "formula_consistency@10", "coverage", "samples"))
     return columns
 
 
@@ -560,7 +586,7 @@ def write_results(rows: list[dict[str, Any]], output_dir: Path) -> None:
                 value = row.get(column, "")
                 if value is None:
                     values.append("N/A")
-                elif column.startswith("accuracy@") or column in {"formula_consistency", "coverage"}:
+                elif column.startswith(("accuracy@", "formula_consistency@")) or column == "coverage":
                     values.append(
                         f"{100 * value:.2f}%" if isinstance(value, float) else str(value)
                     )
@@ -583,6 +609,8 @@ def main() -> int:
     )
     parser.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT)
     parser.add_argument("--mces-time-limit", type=int, default=600)
+    parser.add_argument("--candidate-budget", type=int,
+                        help="计划生成的每谱图候选数；不足预算的单条结果计为未命中")
     parser.add_argument(
         "--workers",
         type=int,
@@ -597,8 +625,8 @@ def main() -> int:
         enable_progress_only_output()
     if not args.ground_truth.is_file():
         raise FileNotFoundError(f"找不到真值 JSONL：{args.ground_truth}")
-    if args.mces_time_limit <= 0:
-        raise ValueError("--mces-time-limit 必须大于零")
+    if args.mces_time_limit <= 0 or (args.candidate_budget is not None and args.candidate_budget <= 0):
+        raise ValueError("--mces-time-limit 和 --candidate-budget 必须大于零")
     workers = args.workers or int(
         os.environ.get("MS2MOL_EVAL_WORKERS", min(8, _available_cpu_count()))
     )
@@ -622,6 +650,7 @@ def main() -> int:
                 args.mces_time_limit,
                 workers,
                 args.output_dir,
+                args.candidate_budget,
             )
         )
     write_results(rows, args.output_dir)
