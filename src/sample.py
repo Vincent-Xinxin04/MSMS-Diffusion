@@ -508,6 +508,10 @@ def main():
         help="每个候选最多从最终边分布抽取的图数；仅用分子式和化学合法性选图",
     )
     parser.add_argument(
+        "--require-connected", action="store_true",
+        help="末步重采样要求候选为单连通分子；默认关闭以保持原采样行为",
+    )
+    parser.add_argument(
         "--max-samples", type=int, default=None,
         help="最多读取多少条输入谱图，便于在固定测试 split 上做小规模评估",
     )
@@ -586,6 +590,7 @@ def main():
         "seed": int(cfg.general.seed),
         "samples_per_input": budget,
         "final_step_attempts": args.final_step_attempts,
+        "require_connected": bool(args.require_connected),
         "max_samples": args.max_samples,
         "diagnostic_graph_limit": max(0, int(args.diagnostic_graph_limit)),
         "device": str(device),
@@ -720,6 +725,12 @@ def main():
             candidates = []
             selected_edges = []
             for index, n in enumerate(batch["n_per_sample"]):
+                def acceptable(molecule):
+                    if molecule is None or not matches_formula(molecule, formulas[index]):
+                        return False
+                    return (not args.require_connected
+                            or len(Chem.GetMolFrags(molecule)) == 1)
+
                 with rdBase.BlockLogs():
                     initial_mol, initial_diagnostic = graph_to_mol_with_diagnostics(
                         x[index, :n], edges[index, :n, :n], atom_types,
@@ -728,7 +739,7 @@ def main():
                 mol, decode_diagnostic = initial_mol, initial_diagnostic
                 chosen_edge = edges[index]
                 attempts_used = 1
-                if not matches_formula(mol, formulas[index]):
+                if not acceptable(mol):
                     for attempt in range(1, args.final_step_attempts):
                         alternative = sample_edges_from_distribution(
                             final_probs[index:index + 1], nm[index:index + 1]
@@ -739,7 +750,7 @@ def main():
                                 target_formula=formulas[index],
                             )
                         attempts_used = attempt + 1
-                        if matches_formula(other_mol, formulas[index]):
+                        if acceptable(other_mol):
                             mol, decode_diagnostic, chosen_edge = other_mol, other_diagnostic, alternative
                             break
                         if mol is None and other_mol is not None:
@@ -748,7 +759,9 @@ def main():
                 generated_formula = molecule_formula(mol) if mol is not None else None
                 formula_match = matches_formula(mol, formulas[index])
                 raw_smiles = Chem.MolToSmiles(mol, canonical=True) if mol is not None else None
-                accepted = raw_smiles if formula_match else None
+                connected = bool(mol is not None and len(Chem.GetMolFrags(mol)) == 1)
+                accepted = raw_smiles if formula_match and (
+                    not args.require_connected or connected) else None
                 diagnostic_record = {
                     "stage": decode_diagnostic.get("stage"),
                     "error_type": decode_diagnostic.get("error_type"),
@@ -774,6 +787,7 @@ def main():
                     "smiles": accepted,
                     "generated_formula": generated_formula,
                     "formula_match": bool(formula_match),
+                    "connected": connected,
                     "decode_diagnostic": diagnostic_record,
                     "initial_raw_valid": initial_mol is not None,
                     "initial_formula_match": matches_formula(initial_mol, formulas[index]),
