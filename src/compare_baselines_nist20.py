@@ -283,7 +283,8 @@ def train_mist(method: str, data_dir: Path, comparison_dir: Path,
 
 
 def run_mist(method: str, input_rows: list[dict], input_path: Path,
-             comparison_dir: Path, gpu: int, top_k: int, seed: int) -> Path:
+             comparison_dir: Path, gpu: int, top_k: int, seed: int,
+             mist_checkpoint_dir: Path) -> Path:
     slug, adapter = MIST_METHODS[method]
     output = comparison_dir / f"{slug}_seed{seed}_top{top_k}.jsonl"
     checkpoint = (comparison_dir / "training" / slug /
@@ -295,9 +296,20 @@ def run_mist(method: str, input_rows: list[dict], input_path: Path,
             f"缺少相同 train/validation 子集训练的 {method} decoder 权重: {checkpoint}\n"
             "先运行本脚本的 --phase train。"
         )
-    if output.is_file() and output.stat().st_mtime_ns >= max(
-            checkpoint.stat().st_mtime_ns,
-            input_path.stat().st_mtime_ns):
+    mist_path = mist_checkpoint_dir / "checkpoints" / "mist_msg_aug.ckpt"
+    if not mist_path.is_file() and mist_checkpoint_dir != BASELINE_ROOT / "baselines" / "FRIGID":
+        raise FileNotFoundError(f"指定的 MIST 权重不存在: {mist_path}")
+    sources = {
+        "decoder": _signature(checkpoint),
+        "input": _signature(input_path),
+        "mist": str(mist_path.resolve()),
+        "mist_size": mist_path.stat().st_size if mist_path.is_file() else None,
+        "mist_mtime_ns": mist_path.stat().st_mtime_ns if mist_path.is_file() else None,
+    }
+    state_path = Path(str(output) + ".sources.json")
+    if output.is_file() and state_path.is_file() and json.loads(
+        state_path.read_text(encoding="utf-8")
+    ) == sources:
         _validate_predictions(input_rows, output, top_k)
         print(f"复用 {method} 预测: {output}", flush=True)
         return output
@@ -308,6 +320,7 @@ def run_mist(method: str, input_rows: list[dict], input_path: Path,
         "--checkpoint", str(checkpoint),
         "--top-k", str(top_k),
         "--mist-features", str(comparison_dir / "mist_morgan4096_probs.npy"),
+        "--mist-checkpoint-dir", str(mist_checkpoint_dir),
         "--skip-evaluation",
     ]
     env = os.environ.copy()
@@ -315,6 +328,9 @@ def run_mist(method: str, input_rows: list[dict], input_path: Path,
     print(f"运行 {method} 子集推理", flush=True)
     subprocess.run(command, cwd=BASELINE_ROOT, env=env, check=True)
     _validate_predictions(input_rows, output, top_k)
+    sources["mist_size"] = mist_path.stat().st_size
+    sources["mist_mtime_ns"] = mist_path.stat().st_mtime_ns
+    state_path.write_text(json.dumps(sources, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return output
 
 
@@ -430,7 +446,7 @@ def _prediction_arg(value: str) -> tuple[str, Path]:
     return name, Path(path).expanduser().resolve()
 
 
-def ensure_neuraldecipher_runtime(comparison_dir: Path) -> None:
+def ensure_neuraldecipher_runtime(comparison_dir: Path, mist_checkpoint_dir: Path) -> None:
     """Reuse the baseline project's separate Python 3.11 CDDD runtime."""
     runtime_dir = comparison_dir / "runtime"
     cddd_file = runtime_dir / "cddd_prefix.txt"
@@ -446,12 +462,38 @@ def ensure_neuraldecipher_runtime(comparison_dir: Path) -> None:
         "--prefix-file", str(runtime_dir / "frigid_prefix.txt"),
         "--cddd-prefix-file", str(cddd_file),
     ]
+    if (mist_checkpoint_dir / "checkpoints" / "mist_msg_aug.ckpt").is_file():
+        command.extend(("--mist-checkpoint-dir", str(mist_checkpoint_dir)))
     print("准备 Neuraldecipher 所需的独立 CDDD 环境和 MIST 权重", flush=True)
     subprocess.run(command, cwd=BASELINE_ROOT, check=True)
     prefix = cddd_file.read_text(encoding="utf-8").strip() if cddd_file.is_file() else ""
     if not prefix or not (Path(prefix) / "bin" / "python").is_file():
         raise RuntimeError("CDDD 环境准备结束，但未得到可用的 Python 路径")
     os.environ["CDDD_CONDA_PREFIX"] = prefix
+
+
+def resolve_mist_checkpoint_dir(requested: Path | None) -> Path:
+    """Prefer an existing sibling MS2Mol-baselines checkpoint over a download."""
+    sibling = ROOT.parent / "MS2Mol-baselines" / "baselines" / "FRIGID"
+    default = BASELINE_ROOT / "baselines" / "FRIGID"
+    candidates = [requested.expanduser().resolve()] if requested else [sibling, default]
+    for directory in candidates:
+        checkpoint = directory / "checkpoints" / "mist_msg_aug.ckpt"
+        if not checkpoint.is_file():
+            continue
+        if checkpoint.stat().st_size != 289_222_437:
+            raise ValueError(f"MIST 权重大小不符，可能下载未完成: {checkpoint}")
+        digest = hashlib.md5()
+        with checkpoint.open("rb") as source:
+            for chunk in iter(lambda: source.read(1024 * 1024), b""):
+                digest.update(chunk)
+        if digest.hexdigest() != "3e92179240e3043733627d720f4b7b86":
+            raise ValueError(f"MIST 权重 MD5 不符: {checkpoint}")
+        print(f"复用已校验的 MIST 权重: {checkpoint}", flush=True)
+        return directory
+    if requested:
+        raise FileNotFoundError(f"指定目录缺少 checkpoints/mist_msg_aug.ckpt: {requested}")
+    return default
 
 
 def main() -> None:
@@ -470,6 +512,8 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--models", choices=tuple(MIST_METHODS), nargs="*",
                         default=list(MIST_METHODS), help="要比较的 MIST 组合；默认三组")
+    parser.add_argument("--mist-checkpoint-dir", type=Path,
+                        help="已有 MIST 权重所在的 FRIGID 目录；默认优先复用相邻 MS2Mol-baselines 项目")
     parser.add_argument("--include-msanchor", action="store_true",
                         help="同时训练和评测 MSAnchor；原适配器两阶段均用 --data-dir")
     parser.add_argument("--other-models", choices=tuple(OTHER_METHODS), nargs="+", default=[],
@@ -504,8 +548,9 @@ def main() -> None:
         parser.error("--test-input 和 --ground-truth 必须同时指定")
     data_dir = args.data_dir.expanduser().resolve()
     comparison_dir = args.comparison_dir.expanduser().resolve()
+    mist_checkpoint_dir = resolve_mist_checkpoint_dir(args.mist_checkpoint_dir) if args.models else None
     if "MIST+Neuraldecipher" in args.models:
-        ensure_neuraldecipher_runtime(comparison_dir)
+        ensure_neuraldecipher_runtime(comparison_dir, mist_checkpoint_dir)
     if args.phase in ("train", "all"):
         for method in args.models:
             train_mist(method, data_dir, comparison_dir, args.gpus, args.seed)
@@ -532,7 +577,8 @@ def main() -> None:
     predictions = [("Ours", ours)]
     for method in args.models:
         predictions.append((method, run_mist(method, input_rows, input_path, comparison_dir,
-                                            args.gpus[0], args.top_k, args.seed)))
+                                            args.gpus[0], args.top_k, args.seed,
+                                            mist_checkpoint_dir)))
     if args.include_msanchor:
         predictions.append(("MSAnchor", run_msanchor(input_rows, input_path, comparison_dir,
                                                      data_dir, args.gpus[0], args.top_k, args.seed)))

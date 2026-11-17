@@ -973,8 +973,11 @@ def cache_metadata_path(matrix_path: Path) -> Path:
 def ensure_mist_fingerprint_cache(input_path: Path, checkpoint_dir: Path, output_path: Path):
     import frigid
 
-    frigid.prepare_assets(full=False, mist_only=True)
     mist_path = checkpoint_dir / "checkpoints" / "mist_msg_aug.ckpt"
+    if not mist_path.is_file():
+        if checkpoint_dir.resolve() != frigid.FRIGID.resolve():
+            raise FileNotFoundError(f"指定的 MIST 权重不存在: {mist_path}")
+        frigid.prepare_assets(full=False, mist_only=True)
     expected = {
         "path": str(input_path.resolve()),
         "size": input_path.stat().st_size,
