@@ -42,6 +42,7 @@ def _evaluate(rows: list[dict], pool_size: int) -> tuple[dict, list[dict]]:
 
     morgan = rdFingerprintGenerator.GetMorganGenerator(radius=2, fpSize=2048)
     points = []
+    mismatch_examples = []
     for row in rows:
         ref = _canonical(row.get("reference"), Chem)
         truth = Chem.MolFromSmiles(ref) if ref else None
@@ -64,6 +65,24 @@ def _evaluate(rows: list[dict], pool_size: int) -> tuple[dict, list[dict]]:
         # Also report the oracle among candidates accepted by formula filtering.
         accepted_scored = [score(item.get("accepted_smiles")) for item in sampled
                            if item.get("accepted_smiles")]
+        accepted_best = max((x[1] for x in accepted_scored), default=0.0)
+        valid_mismatches = []
+        for item, scored in zip(sampled, sampled_scored):
+            if scored[0] is not None and not item.get("formula_match"):
+                valid_mismatches.append((item, scored))
+        best_mismatch = max(valid_mismatches, key=lambda pair: pair[1][1], default=None)
+        if best_mismatch is not None:
+            item, scored = best_mismatch
+            mismatch_examples.append({
+                "input_index": int(row["input_index"]),
+                "target_formula": item.get("target_formula") or row.get("formula"),
+                "generated_formula": item.get("generated_formula"),
+                "raw_smiles": item.get("raw_smiles"),
+                "morgan_similarity": scored[1],
+                "accepted_oracle_morgan": accepted_best,
+                "beats_all_accepted_candidates": scored[1] > accepted_best,
+                "ranking_score": item.get("ranking_score"),
+            })
         points.append({
             "input_index": int(row["input_index"]),
             "has_reference": ref is not None,
@@ -75,6 +94,8 @@ def _evaluate(rows: list[dict], pool_size: int) -> tuple[dict, list[dict]]:
             "raw_oracle_exact": any(x[2] for x in sampled_scored),
             "accepted_oracle_morgan": max((x[1] for x in accepted_scored), default=0.0),
             "accepted_oracle_exact": any(x[2] for x in accepted_scored),
+            "best_valid_formula_mismatch_morgan": best_mismatch[1][1] if best_mismatch else 0.0,
+            "valid_formula_mismatch_count": len(valid_mismatches),
             "raw_valid_count": sum(x[0] is not None for x in sampled_scored),
             "sampled_count": len(sampled_scored),
             "accepted_count": len(accepted_scored),
@@ -101,11 +122,19 @@ def _evaluate(rows: list[dict], pool_size: int) -> tuple[dict, list[dict]]:
         "mean_raw_valid_candidates": sum(p["raw_valid_count"] for p in points) / len(points),
         "mean_accepted_candidates": sum(p["accepted_count"] for p in points) / len(points),
         "mean_formula_matching_candidates": sum(p["formula_match_count"] for p in points) / len(points),
+        "spectra_with_valid_formula_mismatch_candidates": sum(
+            p["valid_formula_mismatch_count"] > 0 for p in points),
+        "mean_best_valid_formula_mismatch_morgan": sum(
+            p["best_valid_formula_mismatch_morgan"] for p in refs) / len(refs),
+        "valid_mismatch_candidates_beating_accepted_pool": sum(
+            item["beats_all_accepted_candidates"] for item in mismatch_examples),
         "interpretation": (
             "候选池 oracle 明显高于实际 Top-5：优先查排序/过滤；两者都低：优先查生成器。"
         ),
     }
-    return summary, points
+    mismatch_examples.sort(key=lambda item: (item["beats_all_accepted_candidates"],
+                                              item["morgan_similarity"]), reverse=True)
+    return summary, points, mismatch_examples[:50]
 
 
 def main() -> None:
@@ -120,12 +149,14 @@ def main() -> None:
     if args.pool_size < 1:
         parser.error("--pool-size 必须大于 0")
     rows = _load_rows(args.progress)
-    summary, points = _evaluate(rows, args.pool_size)
+    summary, points, mismatch_examples = _evaluate(rows, args.pool_size)
     output = args.output or args.progress.with_name(args.progress.name.replace(
         ".json.progress.jsonl", "_ranking_diagnosis.json"))
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps({"source": str(args.progress), "summary": summary,
-                                  "per_spectrum": points}, ensure_ascii=False, indent=2) + "\n",
+                                  "per_spectrum": points,
+                                  "valid_formula_mismatch_examples": mismatch_examples},
+                                 ensure_ascii=False, indent=2) + "\n",
                       encoding="utf-8")
     print(json.dumps(summary, ensure_ascii=False, indent=2))
     print(f"逐谱图诊断已保存: {output}")
