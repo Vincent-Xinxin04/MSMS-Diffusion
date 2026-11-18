@@ -242,8 +242,11 @@ class FEGDiffModel(nn.Module):
             # Spend the positive-bond correction budget on the strongest
             # projected pairs. Negative bond-odds corrections remain available.
             ratio = float(self.cfg.get("ranked_support_ratio", 1.0))
+            retain = float(self.cfg.get("ranked_positive_retain", 0.0))
             if not math.isfinite(ratio) or ratio <= 0:
                 raise ValueError("ranked_support_ratio 必须是有限正数")
+            if not math.isfinite(retain) or not 0 <= retain <= 1:
+                raise ValueError("ranked_positive_retain 必须在 0..1")
             upper = torch.triu(torch.ones(n, n, dtype=torch.bool, device=node_mask.device), diagonal=1)
             valid = node_mask[:, :, None] & node_mask[:, None, :] & upper
             scores = fragment["edge_support"].float().squeeze(-1)
@@ -258,8 +261,9 @@ class FEGDiffModel(nn.Module):
             supported = (selected | selected.transpose(1, 2)).unsqueeze(-1)
             delta0 = delta[..., :1]
             bond_odds = delta[..., 1:] - delta0
+            positive_scale = retain + (1 - retain) * supported.to(delta.dtype)
             delta = torch.cat([delta0, delta0 + bond_odds.clamp_max(0)
-                               + supported * bond_odds.clamp_min(0)], dim=-1)
+                               + positive_scale * bond_odds.clamp_min(0)], dim=-1)
         elif selective != "none":
             # Only projected local edges may receive a learned correction.
             supported = fragment["edge_support"].float() > 0
@@ -278,12 +282,16 @@ class FEGDiffModel(nn.Module):
                            self.max_valence.view(1, 1, -1)).sum(-1)
             base_excess = (F.softmax(base_log_probs, -1) * orders).sum(-1).sum(-1)
             base_excess = (base_excess - atom_limits).clamp_min(0)
+            penalty_weight = (float(self.cfg.get("ranked_valence_weight", 1.0))
+                              if selective == "ranked_valence" else 1.0)
+            if not math.isfinite(penalty_weight) or penalty_weight < 0:
+                raise ValueError("ranked_valence_weight 必须是有限非负数")
             for _ in range(2):
                 current = (F.softmax(corrected_logits, -1) * orders).sum(-1).sum(-1)
                 added_excess = ((current - atom_limits).clamp_min(0) - base_excess).clamp_min(0)
                 pair_penalty = (added_excess.unsqueeze(2) + added_excess.unsqueeze(1))
                 corrected_logits = (base_log_probs + strength[:, None, None, None] * delta
-                                    - pair_penalty.unsqueeze(-1) * orders * supported)
+                                    - penalty_weight * pair_penalty.unsqueeze(-1) * orders * supported)
 
         if self.ablation in CASCADE_MODES and not bool(self.cfg.get("cascade_valence_projection", False)):
             valid = node_mask[:, :, None] & node_mask[:, None, :]

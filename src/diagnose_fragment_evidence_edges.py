@@ -101,6 +101,10 @@ def main() -> None:
                         help="对照 normal 与按投影支持度选择正向成键修正的 ranked_valence")
     parser.add_argument("--ranked-ratio", type=float, default=1.0,
                         help="可修正的原子对数相对基础模型预期键数的比例")
+    parser.add_argument("--ranked-retain", type=float, default=0.0,
+                        help="非 Top-M 原子对保留的正向成键修正比例，0..1")
+    parser.add_argument("--ranked-valence-weight", type=float, default=1.0,
+                        help="新增超价惩罚强度，0 可单独检查门控")
     parser.add_argument("--support-scores", action="store_true",
                         help="额外诊断连续投影支持度的真实键辨别力；自动开启 --selective")
     parser.add_argument("--run-dir", type=Path,
@@ -112,6 +116,9 @@ def main() -> None:
         args.selective = True
     if args.ranked and (not np.isfinite(args.ranked_ratio) or args.ranked_ratio <= 0):
         parser.error("--ranked-ratio 必须是有限正数")
+    if args.ranked and (not np.isfinite(args.ranked_retain) or not 0 <= args.ranked_retain <= 1
+                        or not np.isfinite(args.ranked_valence_weight) or args.ranked_valence_weight < 0):
+        parser.error("--ranked-retain 必须在 0..1，--ranked-valence-weight 必须是有限非负数")
     if args.max_molecules < 1 or args.draws < 1:
         parser.error("max-molecules 和 draws 必须大于零")
     checkpoint = args.run_dir / f"seed{args.seed}" / "cascade_supervised" / "latest.pt"
@@ -165,6 +172,8 @@ def main() -> None:
                             model.cfg.selective_fragment_guidance = mode if (args.selective or args.ranked) and mode != "normal" else "none"
                             if args.ranked:
                                 model.cfg.ranked_support_ratio = args.ranked_ratio
+                                model.cfg.ranked_positive_retain = args.ranked_retain
+                                model.cfg.ranked_valence_weight = args.ranked_valence_weight
                             output = model.denoise(values["X"], noisy, values["node_mask"],
                                                    relative_time, encoded)
                             measured = scores_for(output["guided_probs"], values["A"], pair)
@@ -225,6 +234,8 @@ def main() -> None:
         "checkpoint": str(checkpoint.resolve()), "seed": args.seed,
         "molecules": evaluated, "draws": args.draws,
         "timesteps": args.timesteps, "modes": modes,
+        "ranked_settings": ({"ratio": args.ranked_ratio, "retain": args.ranked_retain,
+                              "valence_weight": args.ranked_valence_weight} if args.ranked else None),
         "inputs": {"checkpoint": _file_signature(str(checkpoint)),
                    "annotation": _file_signature(str(annotation))},
         "metrics": summary, "paired": paired,
@@ -234,7 +245,9 @@ def main() -> None:
     prefix = ("fragment_support_scores" if args.support_scores else
               "ranked_guidance_edges" if args.ranked else
               "selective_guidance_edges" if args.selective else "fragment_evidence_edges")
-    destination = args.run_dir / "diagnostics" / f"{prefix}_seed{args.seed}_n{evaluated}.json"
+    setting = (f"_r{args.ranked_ratio:g}_keep{args.ranked_retain:g}_vw{args.ranked_valence_weight:g}"
+               if args.ranked else "")
+    destination = args.run_dir / "diagnostics" / f"{prefix}_seed{args.seed}_n{evaluated}{setting}.json"
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_text(json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False) + "\n",
                            encoding="utf-8")
