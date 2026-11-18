@@ -19,6 +19,9 @@ def main() -> None:
     parser.add_argument("--gpu", type=int, default=4)
     parser.add_argument("--max-samples", type=int, default=128)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--ranked", action="store_true",
+                        help="只比较 normal 与 ranked_valence，复用已有 normal 结果")
+    parser.add_argument("--ranked-ratio", type=float, default=1.0)
     parser.add_argument("--run-dir", type=Path,
                         default=ROOT / "checkpoints" / "experiment_nist20_third_cascade_fullencoder_v2")
     parser.add_argument("--data-dir", type=Path,
@@ -26,6 +29,8 @@ def main() -> None:
     args = parser.parse_args()
     if args.max_samples < 1:
         parser.error("--max-samples 必须大于零")
+    if not 0 < args.ranked_ratio < float("inf"):
+        parser.error("--ranked-ratio 必须是有限正数")
     check_gpus([args.gpu])
     stage = args.run_dir / f"seed{args.seed}" / "cascade_supervised"
     checkpoint = stage / "latest.pt"
@@ -60,13 +65,15 @@ def main() -> None:
     if len(baseline_rows) < args.max_samples or baseline_rows[args.max_samples - 1]["input_index"] != args.max_samples - 1:
         raise ValueError(f"normal 基线至少需要前 {args.max_samples} 条连续谱图，实际 {len(baseline_rows)} 条")
     baseline_rows = baseline_rows[:args.max_samples]
-    output_dir = args.run_dir / "diagnostics" / f"selective_guidance_seed{args.seed}_n{args.max_samples}"
+    prefix = "ranked_guidance" if args.ranked else "selective_guidance"
+    output_dir = args.run_dir / "diagnostics" / f"{prefix}_seed{args.seed}_n{args.max_samples}"
     output_dir.mkdir(parents=True, exist_ok=True)
     environment = os.environ.copy()
     environment["CUDA_VISIBLE_DEVICES"] = str(args.gpu)
     rows_by_mode = {}
     failures = {}
-    for mode in ("normal", "support", "support_valence"):
+    modes = ("normal", "ranked_valence") if args.ranked else ("normal", "support", "support_valence")
+    for mode in modes:
         if mode == "normal":
             progress = baseline
         else:
@@ -82,6 +89,8 @@ def main() -> None:
                 if progress.is_file():
                     command.append("--resume")
                 command.extend(("--set", f"model.selective_fragment_guidance={mode}"))
+                if args.ranked:
+                    command.append(f"model.ranked_support_ratio={args.ranked_ratio}")
                 print("$ " + " ".join(command), flush=True)
                 subprocess.run(command, cwd=ROOT, env=environment, check=True)
         if not progress.is_file():
@@ -110,7 +119,7 @@ def main() -> None:
             name: sum(rows[index][name] or 0 for index in indices) / len(indices)
             for name in metrics
         }
-    for mode in ("support", "support_valence"):
+    for mode in modes[1:]:
         summary["paired_vs_normal"][mode] = {
             name: _paired_interval([
                 rows_by_mode[mode][index][name] - rows_by_mode["normal"][index][name]
