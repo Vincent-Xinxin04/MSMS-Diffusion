@@ -332,7 +332,8 @@ def collate_inference(
         n = X_list[b].shape[0]
         K = len(s["S"])
         X[b, :n] = X_list[b]
-        S[b, :K] = torch.as_tensor(s["S"], dtype=torch.float32)
+        if K:
+            S[b, :K] = torch.as_tensor(s["S"], dtype=torch.float32)
         node_mask[b, :n] = True
         peak_mask[b, :K] = True
         n_per_sample.append(n)
