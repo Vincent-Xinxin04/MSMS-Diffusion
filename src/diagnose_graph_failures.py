@@ -11,6 +11,7 @@ from rdkit.Chem import rdFingerprintGenerator
 from rdkit import DataStructs
 
 from src.analysis.rdkit_functions import parse_formula_counts
+from src.metrics.molecular_metrics import molecule_inchikey
 
 
 def size_bin(n: int) -> str:
@@ -45,7 +46,7 @@ def summarize(path: Path) -> dict:
                 raise ValueError(f"{path}:{line_number}: duplicate input_index={index}")
             seen.add(index)
             reference = Chem.MolFromSmiles(row["reference"]) if row.get("reference") else None
-            ref_smiles = Chem.MolToSmiles(reference) if reference else None
+            ref_key = molecule_inchikey(reference)
             ref_fp = fingerprint.GetFingerprint(reference) if reference else None
             target = row["formula"]
             counts = parse_formula_counts(target)
@@ -67,7 +68,7 @@ def summarize(path: Path) -> dict:
                 if mol is not None and ref_fp is not None:
                     group["similarity_sum"][key] += DataStructs.TanimotoSimilarity(
                         ref_fp, fingerprint.GetFingerprint(mol))
-                    group["exact"][key] += Chem.MolToSmiles(mol) == ref_smiles
+                    group["exact"][key] += molecule_inchikey(mol) == ref_key
                 accepted += bool(candidate.get("accepted_smiles"))
             group["per_spectrum_accepted"][str(accepted)] += 1
     if not seen:

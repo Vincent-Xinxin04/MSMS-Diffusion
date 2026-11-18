@@ -8,6 +8,8 @@ from pathlib import Path
 from rdkit import Chem, DataStructs, RDLogger
 from rdkit.Chem import rdFingerprintGenerator
 
+from src.metrics.molecular_metrics import molecule_inchikey
+
 
 def evaluate(path: Path) -> dict:
     RDLogger.DisableLog("rdApp.error")
@@ -29,7 +31,7 @@ def evaluate(path: Path) -> dict:
             truth = Chem.MolFromSmiles(row["reference"]) if row.get("reference") else None
             if truth is None:
                 raise ValueError(f"missing/invalid reference at input_index={index}")
-            truth_smiles = Chem.MolToSmiles(truth)
+            truth_key = molecule_inchikey(truth)
             truth_fp = morgan.GetFingerprint(truth)
             ranked = row["ranked_candidates"]
             current = []
@@ -43,8 +45,12 @@ def evaluate(path: Path) -> dict:
                 stats = totals[name]
                 stats["empty"] += not group
                 stats["candidate_count"] += len(group)
-                stats["top1_exact"] += bool(group and Chem.MolToSmiles(group[0]) == truth_smiles)
-                stats["top5_exact"] += any(Chem.MolToSmiles(mol) == truth_smiles for mol in group[:5])
+                stats["top1_exact"] += bool(
+                    group and molecule_inchikey(group[0]) == truth_key
+                )
+                stats["top5_exact"] += any(
+                    molecule_inchikey(mol) == truth_key for mol in group[:5]
+                )
                 stats["morgan5"] += max((DataStructs.TanimotoSimilarity(
                     truth_fp, morgan.GetFingerprint(mol)) for mol in group[:5]), default=0.0)
                 stats["connected_formula5"] += any(

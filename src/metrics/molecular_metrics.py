@@ -14,11 +14,23 @@ from src.metrics.abstract_metrics import AbstractMetric
 from src.analysis.rdkit_functions import formula_counts_match, molecule_formula
 
 
-def _canonical_valid_smiles(smiles: Optional[str]) -> Optional[str]:
+def molecule_inchikey(molecule) -> Optional[str]:
+    """Return the uppercase Standard InChIKey for a parsed molecule, if available."""
+    if molecule is None:
+        return None
+    try:
+        key = Chem.MolToInchiKey(molecule)
+    except Exception:
+        return None
+    key = key.strip().upper() if key else ""
+    return key or None
+
+
+def smiles_inchikey(smiles: Optional[str]) -> Optional[str]:
+    """Parse a SMILES and return its uppercase Standard InChIKey."""
     if not smiles:
         return None
-    molecule = Chem.MolFromSmiles(smiles)
-    return Chem.MolToSmiles(molecule, canonical=True) if molecule is not None else None
+    return molecule_inchikey(Chem.MolFromSmiles(smiles))
 
 
 def compute_validity(smiles_list: list[Optional[str]]) -> float:
@@ -31,34 +43,29 @@ def compute_validity(smiles_list: list[Optional[str]]) -> float:
 
 
 def compute_uniqueness(smiles_list: list[Optional[str]]) -> float:
-    """返回唯一（去重后）合法 SMILES 的比例。"""
-    valid = [canonical for s in smiles_list
-             if (canonical := _canonical_valid_smiles(s)) is not None]
-    if not valid:
+    """返回按 InChIKey 去重后的有效结构比例。"""
+    keys = [key for s in smiles_list if (key := smiles_inchikey(s)) is not None]
+    if not keys:
         return 0.0
-    return len(set(valid)) / len(valid)
+    return len(set(keys)) / len(keys)
 
 
 def compute_novelty(
     smiles_list: list[Optional[str]], train_smiles: set[str]
 ) -> float:
-    """返回不在训练集中的合法 SMILES 比例。"""
-    valid = [canonical for s in smiles_list
-             if (canonical := _canonical_valid_smiles(s)) is not None]
-    if not valid:
+    """返回按 InChIKey 判断、不在训练集中的有效结构比例。"""
+    keys = [key for s in smiles_list if (key := smiles_inchikey(s)) is not None]
+    if not keys:
         return 0.0
-    canonical_train = {
-        canonical for s in train_smiles
-        if (canonical := _canonical_valid_smiles(s)) is not None
-    }
-    novel = sum(1 for s in valid if s not in canonical_train)
-    return novel / len(valid)
+    train_keys = {key for s in train_smiles if (key := smiles_inchikey(s)) is not None}
+    novel = sum(1 for key in keys if key not in train_keys)
+    return novel / len(keys)
 
 
 def compute_exact_match(
     smiles_list: list[Optional[str]], ref_smiles: list[Optional[str]]
 ) -> float:
-    """返回与参考分子完全一致的比例（可按规范 SMILES 归一）。"""
+    """返回与参考结构 InChIKey 完全一致的比例。"""
     if len(smiles_list) != len(ref_smiles):
         raise ValueError("生成结构与参考结构数量必须一致")
     if not smiles_list:
@@ -67,10 +74,9 @@ def compute_exact_match(
     for s, ref in zip(smiles_list, ref_smiles):
         if s is None or ref is None:
             continue
-        m1, m2 = Chem.MolFromSmiles(s), Chem.MolFromSmiles(ref)
-        if m1 is not None and m2 is not None:
-            if Chem.MolToSmiles(m1, canonical=True) == Chem.MolToSmiles(m2, canonical=True):
-                hits += 1
+        candidate_key, reference_key = smiles_inchikey(s), smiles_inchikey(ref)
+        if candidate_key is not None and candidate_key == reference_key:
+            hits += 1
     return hits / len(smiles_list)
 
 
@@ -168,6 +174,15 @@ def ranked_metrics(candidate_groups, references, formulas, inference_seconds=Non
     ):
         truth = Chem.MolFromSmiles(ref) if ref else None
         mols = [Chem.MolFromSmiles(s) if s else None for s in group[:10]]
+        # Match the shared baseline evaluator: duplicate structures occupy their
+        # original rank but are treated as empty candidates.
+        seen_keys = set()
+        for index, molecule in enumerate(mols):
+            key = molecule_inchikey(molecule)
+            if key is None or key in seen_keys:
+                mols[index] = None
+            else:
+                seen_keys.add(key)
         mols += [None] * (10 - len(mols))
         formula_ok.append(sum(
             m is not None and formula_counts_match(formula, molecule_formula(m))
@@ -175,11 +190,13 @@ def ranked_metrics(candidate_groups, references, formulas, inference_seconds=Non
         ) / 10)
         if truth is None:
             continue
-        canonical = Chem.MolToSmiles(truth)
+        reference_key = molecule_inchikey(truth)
         exact, rdk, morg, distances, fgs = [], [], [], [], []
         rf = np.array([fn(truth) for fn in fg], dtype=float)
         for mol in mols:
-            exact.append(int(mol is not None and Chem.MolToSmiles(mol) == canonical))
+            candidate_key = molecule_inchikey(mol)
+            is_exact = candidate_key is not None and candidate_key == reference_key
+            exact.append(int(is_exact))
             if mol is None:
                 rdk.append(0.); morg.append(0.); distances.append(1000.); fgs.append(0.)
                 continue
@@ -188,7 +205,7 @@ def ranked_metrics(candidate_groups, references, formulas, inference_seconds=Non
             mf = np.array([fn(mol) for fn in fg], dtype=float)
             denom = (mf*mf).sum() + (rf*rf).sum() - (mf*rf).sum()
             fgs.append(float((mf*rf).sum()/denom) if denom else 1.)
-            if Chem.MolToSmiles(mol) == canonical:
+            if is_exact:
                 distances.append(0.)
             else:
                 matches = rdRascalMCES.FindMCES(truth,mol,options)

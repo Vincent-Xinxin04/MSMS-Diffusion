@@ -39,6 +39,7 @@ def _canonical(smiles: str | None, chem) -> str | None:
 def _evaluate(rows: list[dict], pool_size: int) -> tuple[dict, list[dict]]:
     from rdkit import Chem, DataStructs
     from rdkit.Chem import rdFingerprintGenerator
+    from src.metrics.molecular_metrics import molecule_inchikey
 
     morgan = rdFingerprintGenerator.GetMorganGenerator(radius=2, fpSize=2048)
     points = []
@@ -46,6 +47,7 @@ def _evaluate(rows: list[dict], pool_size: int) -> tuple[dict, list[dict]]:
     for row in rows:
         ref = _canonical(row.get("reference"), Chem)
         truth = Chem.MolFromSmiles(ref) if ref else None
+        reference_key = molecule_inchikey(truth)
         fp = morgan.GetFingerprint(truth) if truth is not None else None
 
         def score(smiles: str | None) -> tuple[str | None, float, bool]:
@@ -53,7 +55,8 @@ def _evaluate(rows: list[dict], pool_size: int) -> tuple[dict, list[dict]]:
             mol = Chem.MolFromSmiles(canonical) if canonical else None
             sim = (float(DataStructs.TanimotoSimilarity(fp, morgan.GetFingerprint(mol)))
                    if fp is not None and mol is not None else 0.0)
-            exact = canonical is not None and canonical == ref
+            exact = (reference_key is not None
+                     and molecule_inchikey(mol) == reference_key)
             return canonical, sim, exact
 
         ranked = row.get("ranked_candidates") or []

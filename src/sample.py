@@ -33,7 +33,12 @@ from src.diffusion.diffusion_utils import (
     sample_from_marginal,
 )
 from src.diffusion.noise_schedule import build_edge_transition
-from src.metrics.molecular_metrics import compute_exact_match, compute_uniqueness, compute_validity
+from src.metrics.molecular_metrics import (
+    compute_exact_match,
+    compute_uniqueness,
+    compute_validity,
+    smiles_inchikey,
+)
 from src.datasets.condition_vocab import collate_formula_features
 from src.datasets.fegdif_dataset import _iter_json_object
 from src.datasets.spectra_dataset import select_peaks
@@ -847,12 +852,13 @@ def main():
                 ),
                 reverse=True,
             )
-            seen, rows = set(), []
+            seen_inchikeys, rows = set(), []
             for index in order:
                 candidate = candidates[index]
                 smi = candidate["smiles"]
-                if smi and smi not in seen:
-                    seen.add(smi)
+                inchikey = smiles_inchikey(smi)
+                if inchikey is not None and inchikey not in seen_inchikeys:
+                    seen_inchikeys.add(inchikey)
                     rows.append({
                         **candidate,
                         "ranking_score": float(fit_values[index]),
