@@ -241,6 +241,7 @@ def main() -> None:
                         if line.startswith("[epoch "):
                             combined.write(line + "\n")
         shutil.copy2(source, output / "latest.pt")
+        shutil.copy2(source.parent / "run_config.yaml", output / "run_config.yaml")
         if (source.parent / "best.pt").is_file():
             shutil.copy2(source.parent / "best.pt", output / "best.pt")
         settings_path.write_text(json.dumps(settings, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -272,7 +273,7 @@ def main() -> None:
         snapshot = source if epoch == start else output / f"checkpoint_epoch{epoch}.pt"
         sample_path = output / f"validation_epoch{epoch}.json"
         if not sample_path.is_file():
-            common = ["--config", str((source.parent if epoch == start else output) / "run_config.yaml"),
+            common = ["--config", str(source.parent / "run_config.yaml"),
                       "--checkpoint", str(snapshot),
                       "--samples", str(data / "validation_inputs.jsonl.gz"),
                       "--reference-file", str(data / "validation_references.json.gz"),
