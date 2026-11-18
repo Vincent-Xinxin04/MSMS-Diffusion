@@ -23,6 +23,7 @@ from src.utils import set_seed
 
 MODES = ("normal", "zero", "rotate")
 SELECTIVE_MODES = ("normal", "support", "support_valence")
+RANKED_MODES = ("normal", "ranked_valence")
 
 
 def edge_effects(probs: torch.Tensor, base: torch.Tensor, clean: torch.Tensor,
@@ -96,6 +97,10 @@ def main() -> None:
     parser.add_argument("--timesteps", type=int, nargs="+", default=[1, 5, 10, 50, 250, 500])
     parser.add_argument("--selective", action="store_true",
                         help="对照 normal、support、support_valence 的逐键机制")
+    parser.add_argument("--ranked", action="store_true",
+                        help="对照 normal 与按投影支持度选择正向成键修正的 ranked_valence")
+    parser.add_argument("--ranked-ratio", type=float, default=1.0,
+                        help="可修正的原子对数相对基础模型预期键数的比例")
     parser.add_argument("--support-scores", action="store_true",
                         help="额外诊断连续投影支持度的真实键辨别力；自动开启 --selective")
     parser.add_argument("--run-dir", type=Path,
@@ -105,6 +110,8 @@ def main() -> None:
     args = parser.parse_args()
     if args.support_scores:
         args.selective = True
+    if args.ranked and (not np.isfinite(args.ranked_ratio) or args.ranked_ratio <= 0):
+        parser.error("--ranked-ratio 必须是有限正数")
     if args.max_molecules < 1 or args.draws < 1:
         parser.error("max-molecules 和 draws 必须大于零")
     checkpoint = args.run_dir / f"seed{args.seed}" / "cascade_supervised" / "latest.pt"
@@ -129,7 +136,8 @@ def main() -> None:
         retain_unannotated=True,
     )
     observations = defaultdict(lambda: defaultdict(list))
-    modes = ("normal",) if args.support_scores else SELECTIVE_MODES if args.selective else MODES
+    modes = (("normal",) if args.support_scores else RANKED_MODES if args.ranked
+             else SELECTIVE_MODES if args.selective else MODES)
     evaluated = 0
     try:
         with torch.inference_mode():
@@ -153,15 +161,17 @@ def main() -> None:
                         relative_time = t.float() / total_steps
                         projected_scores = None
                         for mode in modes:
-                            model.cfg.fragment_evidence_control = mode if not args.selective else "normal"
-                            model.cfg.selective_fragment_guidance = mode if args.selective and mode != "normal" else "none"
+                            model.cfg.fragment_evidence_control = mode if not (args.selective or args.ranked) else "normal"
+                            model.cfg.selective_fragment_guidance = mode if (args.selective or args.ranked) and mode != "normal" else "none"
+                            if args.ranked:
+                                model.cfg.ranked_support_ratio = args.ranked_ratio
                             output = model.denoise(values["X"], noisy, values["node_mask"],
                                                    relative_time, encoded)
                             measured = scores_for(output["guided_probs"], values["A"], pair)
                             measured.update(edge_effects(
                                 output["guided_probs"], output["base_probs"],
                                 values["A"], pair, values["X"], model))
-                            if args.selective:
+                            if args.selective or args.ranked:
                                 if args.support_scores and projected_scores is None:
                                     projected_scores = support_effects(
                                         output["fragment_graph"], values["A"], pair, detailed=True)
@@ -185,9 +195,9 @@ def main() -> None:
                                        for entry in draw_rows])) for key in keys
             }
         for mode in modes[1:]:
-            paired[str(step)][f"{mode}_minus_normal" if args.selective else f"normal_minus_{mode}"] = {
+            paired[str(step)][f"{mode}_minus_normal" if (args.selective or args.ranked) else f"normal_minus_{mode}"] = {
                 key: _paired_interval([
-                    (1 if args.selective else -1) * (
+                    (1 if (args.selective or args.ranked) else -1) * (
                         float(np.nanmean([row[key] for row in observations[(step, mode)][index]]))
                         - float(np.nanmean([row[key] for row in observations[(step, "normal")][index]])))
                     for index in range(evaluated)
@@ -222,6 +232,7 @@ def main() -> None:
         "note": "Validation graph is used only to draw noisy edges and score predictions; it is not a model condition. This is not a free-generation metric.",
     }
     prefix = ("fragment_support_scores" if args.support_scores else
+              "ranked_guidance_edges" if args.ranked else
               "selective_guidance_edges" if args.selective else "fragment_evidence_edges")
     destination = args.run_dir / "diagnostics" / f"{prefix}_seed{args.seed}_n{evaluated}.json"
     destination.parent.mkdir(parents=True, exist_ok=True)

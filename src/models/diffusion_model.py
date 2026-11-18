@@ -45,8 +45,8 @@ class FEGDiffModel(nn.Module):
             raise ValueError("guidance 当前只支持 'none' 或 'structured'")
         if str(self.cfg.get("fragment_evidence_control", "normal")) not in ("normal", "zero", "rotate"):
             raise ValueError("fragment_evidence_control 只支持 normal、zero 或 rotate")
-        if str(self.cfg.get("selective_fragment_guidance", "none")) not in ("none", "support", "support_valence"):
-            raise ValueError("selective_fragment_guidance 只支持 none、support 或 support_valence")
+        if str(self.cfg.get("selective_fragment_guidance", "none")) not in ("none", "support", "support_valence", "ranked_valence"):
+            raise ValueError("selective_fragment_guidance 不支持该模式")
         if str(self.cfg.get("candidate_weights", "composite")) not in ("uniform", "mass", "composite"):
             raise ValueError("candidate_weights 必须为 uniform、mass 或 composite")
 
@@ -238,7 +238,29 @@ class FEGDiffModel(nn.Module):
             self.cfg.get("selective_fragment_guidance", "none")
         )
         supported = None
-        if selective != "none":
+        if selective == "ranked_valence":
+            # Spend the positive-bond correction budget on the strongest
+            # projected pairs. Negative bond-odds corrections remain available.
+            ratio = float(self.cfg.get("ranked_support_ratio", 1.0))
+            if not math.isfinite(ratio) or ratio <= 0:
+                raise ValueError("ranked_support_ratio 必须是有限正数")
+            upper = torch.triu(torch.ones(n, n, dtype=torch.bool, device=node_mask.device), diagonal=1)
+            valid = node_mask[:, :, None] & node_mask[:, None, :] & upper
+            scores = fragment["edge_support"].float().squeeze(-1)
+            expected = ((1 - base_log_probs.exp()[..., 0]) * valid).sum((1, 2))
+            selected = torch.zeros_like(valid)
+            for row in range(batch):
+                eligible = valid[row] & (scores[row] > 0)
+                count = min(int(eligible.sum()), max(1, round(float(expected[row]) * ratio)))
+                if count:
+                    ranked = scores[row].masked_fill(~eligible, -1).flatten().topk(count).indices
+                    selected[row].view(-1)[ranked] = True
+            supported = (selected | selected.transpose(1, 2)).unsqueeze(-1)
+            delta0 = delta[..., :1]
+            bond_odds = delta[..., 1:] - delta0
+            delta = torch.cat([delta0, delta0 + bond_odds.clamp_max(0)
+                               + supported * bond_odds.clamp_min(0)], dim=-1)
+        elif selective != "none":
             # Only projected local edges may receive a learned correction.
             supported = fragment["edge_support"].float() > 0
             delta = delta * supported.to(delta.dtype)
@@ -248,7 +270,7 @@ class FEGDiffModel(nn.Module):
         if global_only:
             strength = torch.zeros_like(strength)
         corrected_logits = base_log_probs + strength[:, None, None, None] * delta
-        if selective == "support_valence":
+        if selective in ("support_valence", "ranked_valence"):
             # Penalize only the additional expected valence excess caused by
             # the correction. Existing excess in the frozen base is unchanged.
             orders = self.bond_order.view(1, 1, 1, de)
