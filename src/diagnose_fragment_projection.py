@@ -91,6 +91,8 @@ def _measure(local: dict, full: dict, masked: dict, peak_mask: torch.Tensor,
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--gpu", type=int, default=4)
+    parser.add_argument("--models", nargs="+", choices=("cascade_unsupervised", "cascade_supervised"),
+                        default=["cascade_unsupervised", "cascade_supervised"])
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--max-molecules", type=int, default=128)
     parser.add_argument("--timesteps", type=int, nargs="+", default=[50, 250])
@@ -105,7 +107,7 @@ def main() -> None:
         parser.error(f"GPU {args.gpu} 不可用")
     device = torch.device(f"cuda:{args.gpu}")
     annotation = args.data_dir / "validation_annotation.jsonl.gz"
-    names = ("cascade_unsupervised", "cascade_supervised")
+    names = tuple(dict.fromkeys(args.models))
     checkpoints = {name: args.run_dir / f"seed{args.seed}" / name / "latest.pt" for name in names}
     for path in (annotation, *checkpoints.values()):
         if not path.is_file():
