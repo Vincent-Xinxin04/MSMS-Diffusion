@@ -170,7 +170,7 @@ def main() -> None:
     parser.add_argument("--interval", type=int, default=4)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--samples-per-input", type=int, default=5)
-    parser.add_argument("--final-step-attempts", type=int, default=8)
+    parser.add_argument("--final-step-attempts", type=int, default=32)
     args = parser.parse_args()
 
     source = args.source.expanduser().resolve()

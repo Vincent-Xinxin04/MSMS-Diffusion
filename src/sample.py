@@ -523,7 +523,7 @@ def main():
         help="每条谱图独立生成的分子图数量，用于 Top-k 评估",
     )
     parser.add_argument(
-        "--final-step-attempts", type=int, default=8,
+        "--final-step-attempts", type=int, default=32,
         help="每个候选最多从最终边分布抽取的图数；仅用分子式和化学合法性选图",
     )
     parser.add_argument(

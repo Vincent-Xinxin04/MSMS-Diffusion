@@ -21,7 +21,7 @@ def main() -> None:
     parser.add_argument("--gpus", nargs="+", type=int, required=True)
     parser.add_argument("--split", choices=("validation", "test"), default="test")
     parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--final-step-attempts", type=int, default=8)
+    parser.add_argument("--final-step-attempts", type=int, default=32)
     args = parser.parse_args()
     stage, checkpoint, data, output = (p.resolve() for p in
                                         (args.stage, args.checkpoint, args.data_dir, args.output_dir))

@@ -216,7 +216,7 @@ def main() -> None:
     parser.add_argument("--loader-workers", type=int, default=2, help="每张 GPU 的 DataLoader 进程数")
     parser.add_argument("--prior-workers", type=int, default=8)
     parser.add_argument("--samples-per-input", type=int, default=5)
-    parser.add_argument("--final-step-attempts", type=int, default=8)
+    parser.add_argument("--final-step-attempts", type=int, default=32)
     parser.add_argument("--max-train-batches", type=int, default=None, help="每轮每进程批数；仅用于工程试跑")
     parser.add_argument("--max-val-batches", type=int, default=None, help="每轮每进程批数；仅用于工程试跑")
     parser.add_argument("--diagnostic-molecules", type=int, default=128)
