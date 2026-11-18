@@ -54,6 +54,120 @@ def scores_for(probabilities: torch.Tensor, clean: torch.Tensor,
     }
 
 
+def ring_edge_mask(clean: torch.Tensor, node_mask: torch.Tensor) -> torch.Tensor:
+    """Return the upper-triangle true-bond mask for edges in graph cycles."""
+    labels = clean[0].argmax(-1).detach().cpu().numpy()
+    n = int(node_mask[0].sum().item())
+    adjacency = [[] for _ in range(n)]
+    edges = set()
+    for left in range(n):
+        for right in range(left + 1, n):
+            if labels[left, right] != 0:
+                adjacency[left].append(right)
+                adjacency[right].append(left)
+                edges.add((left, right))
+
+    discovered = [-1] * n
+    low = [0] * n
+    bridges = set()
+    clock = 0
+
+    def visit(vertex: int, parent: int) -> None:
+        nonlocal clock
+        discovered[vertex] = low[vertex] = clock
+        clock += 1
+        for neighbor in adjacency[vertex]:
+            if neighbor == parent:
+                continue
+            if discovered[neighbor] < 0:
+                visit(neighbor, vertex)
+                low[vertex] = min(low[vertex], low[neighbor])
+                if low[neighbor] > discovered[vertex]:
+                    bridges.add((min(vertex, neighbor), max(vertex, neighbor)))
+            else:
+                low[vertex] = min(low[vertex], discovered[neighbor])
+
+    for vertex in range(n):
+        if discovered[vertex] < 0:
+            visit(vertex, -1)
+
+    result = torch.zeros_like(clean[..., 0], dtype=torch.bool)
+    for left, right in edges - bridges:
+        result[0, left, right] = True
+    return result
+
+
+def stratified_scores(probabilities: torch.Tensor, clean: torch.Tensor,
+                      mask: torch.Tensor, ring_mask: torch.Tensor) -> dict:
+    """Count bond-type confusions and recovery of ring and non-ring bonds."""
+    selected = probabilities[mask].float()
+    labels = clean[mask].argmax(-1)
+    predicted = selected.argmax(-1)
+    classes = int(clean.shape[-1])
+    confusion = torch.bincount(
+        (labels * classes + predicted).cpu(), minlength=classes * classes
+    ).reshape(classes, classes)
+    ring = ring_mask[mask]
+    bonded = labels != 0
+    nonring = bonded & ~ring
+    nonbond = ~bonded
+
+    def subgroup(indices: torch.Tensor) -> dict[str, float]:
+        count = int(indices.sum().item())
+        if not count:
+            return {"count": 0, "predicted_bond": 0, "bond_probability_sum": 0.0}
+        return {
+            "count": count,
+            "predicted_bond": int((predicted[indices] != 0).sum().item()),
+            "bond_probability_sum": float((1 - selected[indices, 0]).sum().item()),
+        }
+
+    return {
+        "confusion_matrix": confusion.tolist(),
+        "true_class_probability_sums": [
+            float(selected[labels == cls, cls].sum().item()) for cls in range(classes)
+        ],
+        "ring_bonds": subgroup(ring),
+        "nonring_bonds": subgroup(nonring),
+        "nonbonds": subgroup(nonbond),
+    }
+
+
+def summarize_stratified(rows: list[dict], class_names: list[str]) -> dict:
+    classes = len(class_names)
+    confusion = np.zeros((classes, classes), dtype=np.int64)
+    probability_sums = np.zeros(classes, dtype=np.float64)
+    groups = {name: {"count": 0, "predicted_bond": 0, "bond_probability_sum": 0.0}
+              for name in ("ring_bonds", "nonring_bonds", "nonbonds")}
+    for row in rows:
+        confusion += np.asarray(row["confusion_matrix"], dtype=np.int64)
+        probability_sums += np.asarray(row["true_class_probability_sums"], dtype=np.float64)
+        for name, values in row.items():
+            if name not in groups:
+                continue
+            for key in groups[name]:
+                groups[name][key] += values[key]
+    class_metrics = {}
+    for cls, name in enumerate(class_names):
+        count = int(confusion[cls].sum())
+        class_metrics[name] = {
+            "count": count,
+            "exact_recall": float(confusion[cls, cls] / count) if count else float("nan"),
+            "mean_probability_of_true_class": float(probability_sums[cls] / count) if count else float("nan"),
+        }
+    group_metrics = {}
+    for name, values in groups.items():
+        count = values["count"]
+        group_metrics[name] = {
+            "count": count,
+            "predicted_bond_rate": float(values["predicted_bond"] / count) if count else float("nan"),
+            "mean_bond_probability": float(values["bond_probability_sum"] / count) if count else float("nan"),
+        }
+    return {"bond_type_confusion_matrix": confusion.tolist(),
+            "bond_type_names": class_names, "bond_type_metrics": class_metrics,
+            "ring_strata": group_metrics}
+
+
 def _model(checkpoint: Path, device: torch.device):
     cfg = load_config(str(checkpoint.parent), "run_config.yaml")
     payload = torch.load(checkpoint, map_location="cpu")
@@ -95,6 +209,8 @@ def diagnose(run_dir: Path, seed: int, gpu: int, max_molecules: int,
         retain_unannotated=True,
     )
     observations = defaultdict(list)
+    stratified_observations = defaultdict(list)
+    bond_type_names = ["none", "single", "double", "triple", "aromatic"][:int(cfg.dataset.num_bond_types)]
     evaluated = 0
     with torch.inference_mode():
         for index, sample in enumerate(tqdm(dataset, total=max_molecules, desc="Shared-noise bond diagnostic")):
@@ -104,6 +220,7 @@ def diagnose(run_dir: Path, seed: int, gpu: int, max_molecules: int,
             tensors = {name: batch[name].to(device) for name in ("X", "A", "S", "node_mask", "peak_mask")}
             conditions = {key: value.to(device) for key, value in batch["conditions"].items()}
             mask = pair_mask(tensors["node_mask"])
+            ring_mask = ring_edge_mask(tensors["A"], tensors["node_mask"])
             encoded = {name: model.encode_condition(
                 tensors["X"], tensors["S"], tensors["peak_mask"], tensors["node_mask"], conditions
             ) for name, (model, _, _) in loaded.items()}
@@ -125,6 +242,9 @@ def diagnose(run_dir: Path, seed: int, gpu: int, max_molecules: int,
                     for name, probabilities in predictions.items():
                         measured = scores_for(probabilities, tensors["A"], mask)
                         observations[(step, name)].append(measured)
+                        stratified_observations[(step, name)].append(
+                            stratified_scores(probabilities, tensors["A"], mask, ring_mask)
+                        )
             evaluated += 1
     if not evaluated:
         raise ValueError("验证注释子集中没有可解码的母体图")
@@ -134,12 +254,15 @@ def diagnose(run_dir: Path, seed: int, gpu: int, max_molecules: int,
             key: float(np.nanmean([row[key] for row in rows]))
             for key in rows[0]
         }
+    stratified_summary = defaultdict(dict)
+    for (step, name), rows in sorted(stratified_observations.items()):
+        stratified_summary[str(step)][name] = summarize_stratified(rows, bond_type_names)
     output = run_dir / "reports" / "validation"
     output.mkdir(parents=True, exist_ok=True)
     result = {"protocol": "same_clean_graph_same_forward_noise", "seed": seed,
               "molecules": evaluated, "draws": draws, "timesteps": times,
-              "metrics": summary}
-    (output / f"bond_diagnostics_seed{seed}.json").write_text(
+              "metrics": summary, "stratified_metrics": dict(stratified_summary)}
+    (output / f"bond_diagnostics_detailed_seed{seed}.json").write_text(
         json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     import matplotlib
     matplotlib.use("Agg")
@@ -152,9 +275,9 @@ def diagnose(run_dir: Path, seed: int, gpu: int, max_molecules: int,
     axes[0].legend()
     fig.tight_layout()
     for suffix in ("png", "svg"):
-        fig.savefig(output / f"bond_diagnostics_seed{seed}.{suffix}", dpi=180)
+        fig.savefig(output / f"bond_diagnostics_detailed_seed{seed}.{suffix}", dpi=180)
     plt.close(fig)
-    print(f"真实图加噪诊断: {output / f'bond_diagnostics_seed{seed}.json'}", flush=True)
+    print(f"真实图加噪诊断: {output / f'bond_diagnostics_detailed_seed{seed}.json'}", flush=True)
     return result
 
 
