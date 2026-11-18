@@ -539,6 +539,15 @@ def main():
         help="最多读取多少条输入谱图，便于在固定测试 split 上做小规模评估",
     )
     parser.add_argument(
+        "--spectrum-condition-control",
+        choices=("normal", "zero", "same_formula_other"), default="normal",
+        help="条件干预：原谱图、空谱图，或同分子式另一张谱图；分子式保持不变",
+    )
+    parser.add_argument(
+        "--spectrum-donor-file", type=str, default=None,
+        help="same_formula_other 模式使用的 donor JSON，键为输入索引，值含 formula 和 S",
+    )
+    parser.add_argument(
         "--diagnostic-graph-limit", type=int, default=100,
         help="最多在进度文件中保存多少张失败图的完整边列表",
     )
@@ -582,6 +591,24 @@ def main():
         samples = samples[args.shard_index::args.num_shards]
     if not samples:
         raise ValueError("测试文件中没有分子式属于当前元素词表的有效谱图")
+    if args.spectrum_condition_control == "zero":
+        # Preserve the formula and atom inventory; remove only measured peaks.
+        for sample in samples:
+            sample["S"] = []
+    elif args.spectrum_condition_control == "same_formula_other":
+        if not args.spectrum_donor_file:
+            parser.error("same_formula_other 模式必须提供 --spectrum-donor-file")
+        donor_payload = json.loads(Path(args.spectrum_donor_file).read_text(encoding="utf-8"))
+        donors = donor_payload.get("donors", donor_payload)
+        if not isinstance(donors, dict):
+            parser.error("spectrum donor 文件必须包含 donors 对象")
+        for index, sample in enumerate(samples):
+            donor = donors.get(str(index))
+            if not isinstance(donor, dict) or not isinstance(donor.get("S"), list):
+                raise ValueError(f"缺少谱图 {index} 的有效 donor")
+            if str(donor.get("formula")) != str(sample.get("formula")):
+                raise ValueError(f"谱图 {index} 的 donor 分子式不匹配")
+            sample["S"] = donor["S"]
     if args.reference_file:
         references_by_key = load_reference_smiles(args.reference_file)
         matched_references = 0
@@ -618,10 +645,13 @@ def main():
         "bond_presence_logit_bias": args.bond_presence_logit_bias,
         "require_connected": bool(args.require_connected),
         "max_samples": args.max_samples,
+        "spectrum_condition_control": args.spectrum_condition_control,
         "diagnostic_graph_limit": max(0, int(args.diagnostic_graph_limit)),
         "device": str(device),
         "experiment": experiment_signature(cfg),
     }
+    if args.spectrum_donor_file:
+        run_signature["spectrum_donor_file"] = _file_signature(args.spectrum_donor_file)
     if args.num_shards > 1:
         run_signature.update(shard_index=args.shard_index, num_shards=args.num_shards)
     if args.save_graphs:
