@@ -22,6 +22,8 @@ def main() -> None:
     parser.add_argument("--ranked", action="store_true",
                         help="只比较 normal 与 ranked_valence，复用已有 normal 结果")
     parser.add_argument("--ranked-ratio", type=float, default=1.0)
+    parser.add_argument("--ranked-retain", type=float, default=0.0)
+    parser.add_argument("--ranked-valence-weight", type=float, default=1.0)
     parser.add_argument("--run-dir", type=Path,
                         default=ROOT / "checkpoints" / "experiment_nist20_third_cascade_fullencoder_v2")
     parser.add_argument("--data-dir", type=Path,
@@ -31,6 +33,8 @@ def main() -> None:
         parser.error("--max-samples 必须大于零")
     if not 0 < args.ranked_ratio < float("inf"):
         parser.error("--ranked-ratio 必须是有限正数")
+    if not 0 <= args.ranked_retain <= 1 or not 0 <= args.ranked_valence_weight < float("inf"):
+        parser.error("ranked-retain 必须在 0..1，ranked-valence-weight 必须是有限非负数")
     check_gpus([args.gpu])
     stage = args.run_dir / f"seed{args.seed}" / "cascade_supervised"
     checkpoint = stage / "latest.pt"
@@ -66,7 +70,9 @@ def main() -> None:
         raise ValueError(f"normal 基线至少需要前 {args.max_samples} 条连续谱图，实际 {len(baseline_rows)} 条")
     baseline_rows = baseline_rows[:args.max_samples]
     prefix = "ranked_guidance" if args.ranked else "selective_guidance"
-    output_dir = args.run_dir / "diagnostics" / f"{prefix}_seed{args.seed}_n{args.max_samples}"
+    setting = (f"_r{args.ranked_ratio:g}_keep{args.ranked_retain:g}_vw{args.ranked_valence_weight:g}"
+               if args.ranked else "")
+    output_dir = args.run_dir / "diagnostics" / f"{prefix}_seed{args.seed}_n{args.max_samples}{setting}"
     output_dir.mkdir(parents=True, exist_ok=True)
     environment = os.environ.copy()
     environment["CUDA_VISIBLE_DEVICES"] = str(args.gpu)
@@ -91,6 +97,8 @@ def main() -> None:
                 command.extend(("--set", f"model.selective_fragment_guidance={mode}"))
                 if args.ranked:
                     command.append(f"model.ranked_support_ratio={args.ranked_ratio}")
+                    command.append(f"model.ranked_positive_retain={args.ranked_retain}")
+                    command.append(f"model.ranked_valence_weight={args.ranked_valence_weight}")
                 print("$ " + " ".join(command), flush=True)
                 subprocess.run(command, cwd=ROOT, env=environment, check=True)
         if not progress.is_file():
