@@ -18,6 +18,8 @@ ablation: global_only
 global_valence_projection: false  # 推理时可对全局模型软投影价态，默认保持原行为
 freeze_spectrum_encoder: true
 bond_positive_weight: 1.0  # 真实键的扩散 CE 权重；1.0 保持原训练目标
+high_noise_bond_positive_weight: null  # 留空则沿用 bond_positive_weight；可单独覆盖高噪声权重
+high_noise_bond_threshold: 0.5  # 归一化时间 t 达到该阈值后使用高噪声真实键权重
 freeze_unused_baseline: true
 cascade_valence_projection: false
 cascade_fragment_weight: 0.1

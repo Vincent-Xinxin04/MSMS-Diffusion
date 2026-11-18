@@ -129,7 +129,8 @@ def apply_permutation(
 
 
 def compute_losses(
-    out: dict, batch: dict, cfg, training: bool = False
+    out: dict, batch: dict, cfg, training: bool = False,
+    t_normalized: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
     """Score clean edges; optionally add supervised fragment loss in cascade C."""
     node_pair_mask = pair_mask(batch["node_mask"])
@@ -141,7 +142,25 @@ def compute_losses(
     positive_weight = float(cfg.model.get("bond_positive_weight", 1.0))
     if positive_weight < 1.0:
         raise ValueError("model.bond_positive_weight 必须至少为 1.0")
-    edge_weights = 1.0 + (positive_weight - 1.0) * (clean_edges[..., 0] < 0.5).float()
+    configured_high_noise_weight = cfg.model.get("high_noise_bond_positive_weight")
+    high_noise_positive_weight = (
+        positive_weight if configured_high_noise_weight is None
+        else float(configured_high_noise_weight)
+    )
+    high_noise_threshold = float(cfg.model.get("high_noise_bond_threshold", 0.5))
+    if high_noise_positive_weight < 1.0:
+        raise ValueError("model.high_noise_bond_positive_weight 必须至少为 1.0")
+    if not 0.0 <= high_noise_threshold <= 1.0:
+        raise ValueError("model.high_noise_bond_threshold 必须在 [0, 1] 内")
+    if t_normalized is not None:
+        positive_weight_by_graph = torch.where(
+            t_normalized >= high_noise_threshold,
+            torch.full_like(t_normalized, high_noise_positive_weight),
+            torch.full_like(t_normalized, positive_weight),
+        ).view(-1, 1, 1)
+    else:
+        positive_weight_by_graph = edge_nll.new_full((edge_nll.shape[0], 1, 1), positive_weight)
+    edge_weights = 1.0 + (positive_weight_by_graph - 1.0) * (clean_edges[..., 0] < 0.5).float()
     weighted_mask = edge_weights * node_pair_mask
     loss_diffusion = (edge_nll * weighted_mask).sum() / weighted_mask.sum().clamp(min=1)
     loss_diffusion = loss_diffusion + out.get("parameter_anchor", loss_diffusion * 0)
@@ -250,7 +269,9 @@ def diagnose_nonfinite_backward(model, batch, noisy_edges, t, cfg, rank: int) ->
                 elif branch == "fragment":
                     branch_loss = out["fragment_relation_loss"]
                 else:
-                    branch_loss, _ = compute_losses(out, batch, cfg, training=True)
+                    branch_loss, _ = compute_losses(
+                        out, batch, cfg, training=True, t_normalized=t
+                    )
                 branch_loss.backward()
             named_grads = [
                 (name, parameter.grad) for name, parameter in local_model.named_parameters()
@@ -417,7 +438,9 @@ def run_epoch(
                         t=t, conditions=batch.get("conditions"),
                         supervision=batch if training or "candidate_mappings" in batch else None,
                     )
-                return compute_losses(out, batch, cfg, training=training)
+                return compute_losses(
+                    out, batch, cfg, training=training, t_normalized=t
+                )
 
         use_amp = amp_enabled and not precision_state["force_fp32"]
         loss, losses = forward_loss(use_amp)
