@@ -10,6 +10,7 @@ import datetime
 import gzip
 import json
 import os
+import re
 import time
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -434,6 +435,98 @@ def _apply_bond_presence_logit_bias(probabilities: torch.Tensor, bias: float) ->
     return torch.softmax(log_probabilities, dim=-1).to(probabilities.dtype)
 
 
+def _target_hydrogen_count(formula: str) -> int:
+    match = re.search(r"(?:^|[^A-Za-z])H(\d*)", formula)
+    if match:
+        return int(match.group(1) or 1)
+    match = re.search(r"^H(\d*)", formula)
+    return int(match.group(1) or 1) if match else 0
+
+
+def _repair_single_bond_for_formula(
+    X: torch.Tensor,
+    edges: torch.Tensor,
+    final_probabilities: torch.Tensor,
+    atom_types: list[str],
+    target_formula: str,
+    require_connected: bool,
+    max_pairs: int = 24,
+) -> tuple[Chem.Mol | None, dict | None, torch.Tensor | None, int]:
+    """Try one probable bond-class edit to correct an H-only formula mismatch.
+
+    Search the most uncertain atom pairs, and only consider bond-order changes
+    in the direction required by the hydrogen-count error. A repair is accepted
+    only when RDKit sanitization, the complete formula, and requested
+    connectivity all pass.
+    """
+    with rdBase.BlockLogs():
+        original_mol, original_diagnostic = graph_to_mol_with_diagnostics(
+            X, edges, atom_types, target_formula=target_formula
+        )
+    if original_mol is None or matches_formula(original_mol, target_formula):
+        return original_mol, original_diagnostic, edges, 0
+    if require_connected and len(Chem.GetMolFrags(original_mol)) != 1:
+        return original_mol, original_diagnostic, edges, 0
+
+    target_h = _target_hydrogen_count(target_formula)
+    current_h = _target_hydrogen_count(molecule_formula(original_mol))
+    hydrogen_delta = target_h - current_h
+    if hydrogen_delta == 0:
+        return original_mol, original_diagnostic, edges, 0
+
+    edge_classes = edges.argmax(dim=-1) if edges.dim() == 3 else edges.long()
+    probabilities = final_probabilities.float()
+    n = int(X.shape[0])
+    bond_orders = (0.0, 1.0, 2.0, 3.0, 1.5)
+    edits = []
+    for i in range(n):
+        for j in range(i + 1, n):
+            current_type = int(edge_classes[i, j])
+            current_order = bond_orders[current_type]
+            row = probabilities[i, j]
+            top = torch.topk(row, k=min(2, row.numel())).values
+            margin = float(top[0] - top[-1]) if top.numel() > 1 else 1.0
+            for new_type in range(min(len(bond_orders), row.numel())):
+                if new_type == current_type:
+                    continue
+                order_delta = bond_orders[new_type] - current_order
+                if (hydrogen_delta < 0 and order_delta <= 0) or (
+                    hydrogen_delta > 0 and order_delta >= 0
+                ):
+                    continue
+                old_prob = float(row[current_type].clamp_min(1e-12))
+                new_prob = float(row[new_type].clamp_min(1e-12))
+                edits.append((-(new_prob / old_prob), margin, i, j, new_type))
+    edits.sort()
+    tested = 0
+    best = None
+    for _, _, i, j, new_type in edits[:max_pairs * 2]:
+        repaired_edges = edges.clone()
+        if repaired_edges.dim() == 2:
+            repaired_edges[i, j] = new_type
+            repaired_edges[j, i] = new_type
+        else:
+            repaired_edges[i, j] = 0
+            repaired_edges[j, i] = 0
+            repaired_edges[i, j, new_type] = 1
+            repaired_edges[j, i, new_type] = 1
+        tested += 1
+        with rdBase.BlockLogs():
+            molecule, diagnostic = graph_to_mol_with_diagnostics(
+                X, repaired_edges, atom_types, target_formula=target_formula
+            )
+        if molecule is None or not matches_formula(molecule, target_formula):
+            continue
+        if require_connected and len(Chem.GetMolFrags(molecule)) != 1:
+            continue
+        score = edits[tested - 1][0]
+        if best is None or score < best[0]:
+            best = (score, molecule, diagnostic, repaired_edges)
+    if best is None:
+        return original_mol, original_diagnostic, edges, tested
+    return best[1], best[2], best[3], tested
+
+
 def _chain_graph_stats(edge_classes: np.ndarray, atom_types: np.ndarray,
                        sizes: list[int], bond_orders: np.ndarray,
                        max_valence: np.ndarray) -> dict[str, float]:
@@ -534,6 +627,10 @@ def main():
     parser.add_argument(
         "--require-connected", action="store_true",
         help="末步重采样要求候选为单连通分子；默认关闭以保持原采样行为",
+    )
+    parser.add_argument(
+        "--formula-guided-edge-repair", action="store_true",
+        help="末步重采样后，对合法但氢数不匹配的图尝试少量高不确定度键级修正；默认关闭",
     )
     parser.add_argument(
         "--max-samples", type=int, default=None,
@@ -645,6 +742,7 @@ def main():
         "final_step_attempts": args.final_step_attempts,
         "bond_presence_logit_bias": args.bond_presence_logit_bias,
         "require_connected": bool(args.require_connected),
+        "formula_guided_edge_repair": bool(args.formula_guided_edge_repair),
         "max_samples": args.max_samples,
         "spectrum_condition_control": args.spectrum_condition_control,
         "diagnostic_graph_limit": max(0, int(args.diagnostic_graph_limit)),
@@ -799,6 +897,7 @@ def main():
                 mol, decode_diagnostic = initial_mol, initial_diagnostic
                 chosen_edge = edges[index]
                 attempts_used = 1
+                repair_edits_tested = 0
                 if not acceptable(mol):
                     for attempt in range(1, args.final_step_attempts):
                         alternative = sample_edges_from_distribution(
@@ -815,6 +914,20 @@ def main():
                             break
                         if mol is None and other_mol is not None:
                             mol, decode_diagnostic, chosen_edge = other_mol, other_diagnostic, alternative
+                if args.formula_guided_edge_repair and not acceptable(mol):
+                    repaired, repaired_diagnostic, repaired_edges, repair_edits_tested = (
+                        _repair_single_bond_for_formula(
+                            x[index, :n], chosen_edge[:n, :n],
+                            final_probs[index, :n, :n], atom_types, formulas[index],
+                            args.require_connected,
+                        )
+                    )
+                    attempts_used += repair_edits_tested
+                    if acceptable(repaired):
+                        mol = repaired
+                        decode_diagnostic = repaired_diagnostic
+                        chosen_edge = chosen_edge.clone()
+                        chosen_edge[:n, :n] = repaired_edges
                 selected_edges.append(chosen_edge)
                 generated_formula = molecule_formula(mol) if mol is not None else None
                 formula_match = matches_formula(mol, formulas[index])
@@ -855,6 +968,7 @@ def main():
                                         f"{initial_diagnostic.get('error_type') or 'unknown'}")
                     if initial_mol is None else None,
                     "final_step_attempts_used": attempts_used,
+                    "formula_guided_edge_edits_tested": repair_edits_tested,
                     "graph": {
                         "atoms": [atom_types[int(value)] for value in x[index, :n].argmax(-1).tolist()],
                         "bonds": [
