@@ -11,6 +11,20 @@ This directory is the lightweight, version-controlled index for reusable experim
 - `shard_aggregate_summary.json`: saved aggregate for the complete control shards.
 - `config_snapshots/`: immutable copies of the original run configs used by the registered experiments.
 
+## Reuse index (check before running anything)
+
+| Question / experiment | Reuse this record | Existing result to reuse | Scope |
+|---|---|---|---|
+| Base24 representation, encoder, and valence-projection comparisons | `base24_validation_registry.json` and `base24_validation_registry.md` | Paths and per-run summaries in `runs`; validation shards and aggregates are on HPC under those paths | NIST20 validation; use the recorded checkpoint hash and sampling protocol |
+| 100 generated candidates per spectrum | `candidate_budget_100_run_manifest.json` and the `candidate_budget_100` entry in `base24_validation_registry.json` | `checkpoints/goal_accuracy_diagnostics_20261119/candidate_budget_100_n876/candidate_budget_curve_results.json` and `.csv` | Full 876-spectrum validation; 100 draws, chunks of 20, 8 final-step attempts |
+| 8 vs 32 final-step attempts | `base24_validation_registry.json` → `existing_sampling_budget_experiments.final_step_attempts_8_vs_32` | Paired report under `checkpoints/fullmethod_finalattempts32_seed42_quick200/paired_vs_attempts8.json` | Paired 200-spectrum validation subset only; do not present as a full-set result |
+| Per-peak spectrum cross-attention continuation | `base_peak_attention_run_manifest.json` | Best and fixed-epoch validation outputs under `checkpoints/base_peak_attention_seed42_24to36/{control,peak_attention}/`; includes paired comparisons and checkpoint hashes | Complete 876-spectrum validation; no need to retrain or resample these arms |
+| Bond-positive weight 1.0 vs 1.5 | `bond_weight_ablation_run_manifest.json` | Paired report and ranking diagnoses under `checkpoints/base_bond_weight_seed42_24to28/` | Complete 876-spectrum validation; weight 1.5 did not improve outcomes |
+
+Use the run manifests as the source of truth for the exact config, checkpoint, data hashes, seed, candidate count, retry count, and artifact completion state. The JSONL progress files preserve per-spectrum candidates and are reusable for alternate metrics, ranking diagnoses, and paired InChIKey comparisons. If a requested metric can be recomputed from those saved rows, recompute it from the artifacts instead of invoking model inference again.
+
+Large checkpoints and detailed outputs intentionally remain on HPC; the tracked records and config snapshots are enough to identify and verify them. Before a new run, compare its checkpoint/config/data hashes and sampling settings with this index. Matching complete artifacts should be reused; changed settings get a new output directory and manifest entry.
+
 The corresponding full outputs, checkpoints, and logs are in the HPC `checkpoints/` paths cited in the records. Preserve those directories; don't rerun a registered run just to recreate summary metrics.
 
 ## Record every new run
