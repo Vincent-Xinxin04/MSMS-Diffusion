@@ -1,7 +1,9 @@
 {
   "protocol": "base24_peak_attention_matched_continuation_v1",
-  "status": "training_running",
+  "status": "validation_running",
   "started_at": "2026-11-20T04:53:35+08:00",
+  "training_completed_at": "2026-11-20T05:26:09+08:00",
+  "validation_started_at": "2026-11-20T05:29:15+08:00",
   "code_commit": "be64abd0829ed55d6badb21234ce3abf5b709d0f",
   "source": {
     "checkpoint": "checkpoints/experiment_nist20_third_cascade_base24_supervised12_gpu12/seed42/global_only/latest.pt",
@@ -23,6 +25,14 @@
     "train_references": {
       "path": "checkpoints/experiment_nist20_third/data/train_references.json.gz",
       "sha256": "0e22f8150015b843a01e45d3ba994d0636c53bc1b1c20e07448dd3f68deb44f1"
+    },
+    "validation_inputs": {
+      "path": "checkpoints/experiment_nist20_third/data/validation_inputs.jsonl.gz",
+      "sha256": "ea0bd4ae874df304edc19e1d7e1ff95f197b1fb7bf341bbe16dbe9e6c880961d"
+    },
+    "validation_references": {
+      "path": "checkpoints/experiment_nist20_third/data/validation_references.json.gz",
+      "sha256": "7007c00ab0cb1bf5feb25f8197824395e4a7863b35797fcada1afc3981a4d562"
     }
   },
   "training": {
@@ -40,25 +50,110 @@
         "spectrum_peak_cross_attention": false,
         "gpus": [3, 4],
         "run_dir": "checkpoints/base_peak_attention_seed42_24to36/control",
-        "config_sha256": "7daf7e473a7664f5760d52656834f28549456c1b2d9629ba8eefb8c8fa76cc6b"
+        "config_sha256": "7daf7e473a7664f5760d52656834f28549456c1b2d9629ba8eefb8c8fa76cc6b",
+        "best_epoch_by_val_L_diff": 25,
+        "val_L_diff_epoch25": 0.1864,
+        "val_L_diff_epoch36": 0.1905,
+        "best_checkpoint_sha256": "ad5c959bf8c7c1c277546ae69ab19a77234ea486feab4a9c22622e512e7048f1",
+        "epoch36_checkpoint_sha256": "b9e2bb6cd77cc53ae00aff4e5698d2859d122a2e1b3f5c5f13e3d5eaa93947a1"
       },
       "peak_attention": {
         "spectrum_peak_cross_attention": true,
         "gpus": [5, 6],
         "run_dir": "checkpoints/base_peak_attention_seed42_24to36/peak_attention",
-        "config_sha256": "b6cb7b3a6a958b76f89c4b2cc6b508a6d33e839901cd579532b8488568e8133f"
+        "config_sha256": "b6cb7b3a6a958b76f89c4b2cc6b508a6d33e839901cd579532b8488568e8133f",
+        "best_epoch_by_val_L_diff": 25,
+        "val_L_diff_epoch25": 0.1852,
+        "val_L_diff_epoch36": 0.1905,
+        "best_checkpoint_sha256": "44661d8eb5d1ae9435547c6a49b5fb6ea642451f2a4ef0cf94e8d6be4aef967f",
+        "epoch36_checkpoint_sha256": "583d7cd83331c171a62d93ccf96528e80ab980453abf5ab18ce5d47abf803aec"
       }
     }
   },
   "validation": {
-    "status": "pending_training_completion",
+    "status": "running",
     "split": "NIST20 validation, 876 spectra",
     "seed": 42,
     "candidates_per_spectrum": 10,
     "final_step_attempts": 1,
     "shards": 2,
+    "checkpoints": {
+      "best": "each arm's best.pt (epoch 25)",
+      "fixed_epoch36": "each arm's checkpoint_epoch36.pt"
+    },
+    "output_dirs": [
+      "checkpoints/base_peak_attention_seed42_24to36/control/validation_best",
+      "checkpoints/base_peak_attention_seed42_24to36/peak_attention/validation_best",
+      "checkpoints/base_peak_attention_seed42_24to36/control/validation_epoch36",
+      "checkpoints/base_peak_attention_seed42_24to36/peak_attention/validation_epoch36"
+    ],
     "exact_match": "full InChIKey",
     "references_used_for_ranking": false,
+    "best_checkpoint_results": {
+      "control_epoch25": {
+        "Accuracy@1": 0.0091324200913242,
+        "Accuracy@5": 0.02054794520547945,
+        "Accuracy@10": 0.02054794520547945,
+        "exact_hits": {"1": 8, "5": 18, "10": 18},
+        "Tanimoto@1": 0.1979146307926582,
+        "Tanimoto@5": 0.2283246526195866,
+        "Tanimoto@10": 0.22846761749544414,
+        "Morgan Tanimoto@1": 0.13001958019573834,
+        "Morgan Tanimoto@5": 0.15337515635747723,
+        "Morgan Tanimoto@10": 0.15394695324354418,
+        "validity": 0.5045662100456622,
+        "formula_match": 0.1591324200913242,
+        "Inference Time": 5.022172408518657,
+        "MCES@1": null,
+        "MCES@5": null,
+        "MCES@10": null,
+        "MCES timeouts": 13
+      },
+      "peak_attention_epoch25": {
+        "Accuracy@1": 0.003424657534246575,
+        "Accuracy@5": 0.00684931506849315,
+        "Accuracy@10": 0.007990867579908675,
+        "exact_hits": {"1": 3, "5": 6, "10": 7},
+        "Tanimoto@1": 0.1540410137922876,
+        "Tanimoto@5": 0.17535687749970535,
+        "Tanimoto@10": 0.17676944921244225,
+        "Morgan Tanimoto@1": 0.09782039866529149,
+        "Morgan Tanimoto@5": 0.1125405582566224,
+        "Morgan Tanimoto@10": 0.11359800934191622,
+        "validity": 0.3865296803652968,
+        "formula_match": 0.11860730593607306,
+        "Inference Time": 6.500193735213576,
+        "MCES@1": null,
+        "MCES@5": null,
+        "MCES@10": null,
+        "MCES timeouts": 11
+      }
+    },
+    "best_checkpoint_paired_inchikey_hits": {
+      "baseline_base24_vs_control_epoch25": {
+        "baseline_hits": {"1": 5, "5": 12, "10": 13},
+        "control_hits": {"1": 8, "5": 18, "10": 18},
+        "gained": {"1": 5, "5": 10, "10": 10},
+        "lost": {"1": 2, "5": 4, "10": 5}
+      },
+      "baseline_base24_vs_attention_epoch25": {
+        "baseline_hits": {"1": 5, "5": 12, "10": 13},
+        "attention_hits": {"1": 3, "5": 6, "10": 7},
+        "gained": {"1": 1, "5": 0, "10": 0},
+        "lost": {"1": 3, "5": 6, "10": 6}
+      },
+      "control_epoch25_vs_attention_epoch25": {
+        "control_hits": {"1": 8, "5": 18, "10": 18},
+        "attention_hits": {"1": 3, "5": 6, "10": 7},
+        "gained": {"1": 2, "5": 2, "10": 3},
+        "lost": {"1": 7, "5": 14, "10": 14}
+      }
+    },
+    "paired_comparison_files": [
+      "checkpoints/base_peak_attention_seed42_24to36/control/paired_vs_base24_best.json",
+      "checkpoints/base_peak_attention_seed42_24to36/peak_attention/paired_vs_base24_best.json",
+      "checkpoints/base_peak_attention_seed42_24to36/paired_best_control_vs_attention.json"
+    ],
     "metrics": [
       "Accuracy@1", "Accuracy@5", "Accuracy@10",
       "MCES@1", "MCES@5", "MCES@10",
@@ -76,6 +171,8 @@
   "launcher": {
     "path": "checkpoints/experiment_registry/run_base_peak_attention_pair.sh",
     "pid": 3478201,
-    "log": "checkpoints/experiment_registry/base_peak_attention_pair_launcher.log"
+    "log": "checkpoints/experiment_registry/base_peak_attention_pair_launcher.log",
+    "validation_pid": 3501993,
+    "validation_log": "checkpoints/experiment_registry/base_peak_attention_validation_launcher.log"
   }
 }

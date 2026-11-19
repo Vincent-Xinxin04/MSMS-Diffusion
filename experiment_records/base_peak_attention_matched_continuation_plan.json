@@ -1,7 +1,9 @@
 {
   "protocol": "base24_peak_attention_matched_continuation_v1",
-  "status": "training_running",
+  "status": "validation_running",
   "training_started_at": "2026-11-20T04:53:35+08:00",
+  "training_completed_at": "2026-11-20T05:26:09+08:00",
+  "validation_started_at": "2026-11-20T05:29:15+08:00",
   "launcher_pid": 3478201,
   "preflight_attempts": [
     {
@@ -49,7 +51,7 @@
     "samples_per_spectrum": 10,
     "final_step_attempts": 1,
     "shards": 2,
-    "checkpoint_policy": "Use each arm's epoch-36 checkpoint for the primary paired comparison; keep any best-validation checkpoint analysis separate and predefine its selection metric.",
+    "checkpoint_policy": "Primary comparison uses each arm's fixed epoch-36 checkpoint. Also evaluate each arm's best.pt selected by minimum validation L_diff (both selected at epoch 25) as a separately labeled checkpoint-selection diagnostic.",
     "metrics": [
       "Accuracy@1",
       "Accuracy@5",
@@ -81,8 +83,10 @@
     "run_manifest.json with config/checkpoint/data hashes, code commit, GPU IDs, and completion status"
   ],
   "launch_script": "experiment_records/run_base_peak_attention_pair.sh",
+  "validation_launch_script": "experiment_records/run_base_peak_attention_validation.sh",
   "hpc_registry_copy": "checkpoints/experiment_registry/base_peak_attention_matched_continuation_plan.json",
   "hpc_launch_script": "checkpoints/experiment_registry/run_base_peak_attention_pair.sh",
+  "hpc_validation_launch_script": "checkpoints/experiment_registry/run_base_peak_attention_validation.sh",
   "comparison_constraints": [
     "Both arms start from the exact same epoch-24 checkpoint.",
     "Both arms train the same additional 12 epochs and use identical optimizer, seed, data, and validation sampling settings.",

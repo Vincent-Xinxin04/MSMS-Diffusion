@@ -23,6 +23,8 @@ For each new experiment, save beside its HPC outputs:
 
 Before launching, check the registry and output directory for matching complete artifacts. Reuse existing checkpoints/results when the configuration and data hash match.
 
-## Planned Base per-peak conditioning comparison
+## Base per-peak conditioning comparison (in progress)
 
-See `base_peak_attention_matched_continuation_plan.json`. It specifies a paired control and per-peak cross-attention run initialized from the same Base24 checkpoint. This is a plan only; no run results are recorded until both jobs and matching validation sampling complete.
+See `base_peak_attention_run_manifest.json` for the live run state, exact source checkpoint and data hashes, configs, GPU allocation, checkpoint hashes, best-checkpoint validation results, and paired InChIKey comparisons. The paired control and per-peak cross-attention arm both continued from the same Base24 checkpoint. Best-checkpoint validation is complete and retained on the HPC; fixed-epoch-36 validation is still running. Do not relaunch or resample either arm: resume from the saved progress files and update the manifest when the epoch-36 shards are merged.
+
+`base_peak_attention_matched_continuation_plan.json` is the original immutable protocol/plan. The run manifest is the authoritative status and results record. Full checkpoints, configs, logs, shards, and merged results remain under `checkpoints/base_peak_attention_seed42_24to36/` and `checkpoints/experiment_registry/` on the HPC.
