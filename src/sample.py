@@ -873,6 +873,53 @@ def main():
             fit_values = fit.float().cpu()
             fit_values = (fit_values - fit_values.mean()) / fit_values.std(unbiased=False).clamp_min(1e-6)
 
+            # Save model-internal fragment evidence for each sampled graph. This
+            # lets a later validation-only diagnostic test evidence-aware ranking
+            # without reading references or regenerating the diffusion chains.
+            fragment_graph = final.get("fragment_graph", {})
+            edge_support = fragment_graph.get("edge_support")
+            edge_evidence = fragment_graph.get("edge_evidence")
+            bond_classes = chosen.argmax(-1)
+            upper = torch.triu(
+                torch.ones(nm.shape[1], nm.shape[1], dtype=torch.bool, device=device),
+                diagonal=1,
+            )
+            valid_pairs = nm[:, :, None] & nm[:, None, :] & upper
+            selected_bonds = (bond_classes > 0) & valid_pairs
+            bond_counts = selected_bonds.sum((1, 2)).clamp_min(1)
+            if edge_support is None:
+                support_mean_values = torch.zeros(chosen.shape[0], device=device)
+                support_coverage_values = torch.zeros_like(support_mean_values)
+            else:
+                support_values = edge_support.float().squeeze(-1).clamp_min(0)
+                supported_bonds = selected_bonds & (support_values > 0)
+                support_mean_values = (
+                    (torch.log1p(support_values) * selected_bonds).sum((1, 2))
+                    / bond_counts
+                )
+                support_coverage_values = (
+                    supported_bonds.sum((1, 2)).float() / bond_counts
+                )
+            if edge_evidence is None:
+                bond_type_logp_values = torch.zeros(chosen.shape[0], device=device)
+            else:
+                evidence_values = edge_evidence.float().clamp_min(0)
+                selected_evidence = evidence_values.gather(
+                    -1, bond_classes.unsqueeze(-1)
+                ).squeeze(-1)
+                total_bond_evidence = evidence_values[..., 1:].sum(-1)
+                type_probability = selected_evidence / total_bond_evidence.clamp_min(1e-8)
+                typed_bonds = selected_bonds
+                if edge_support is not None:
+                    typed_bonds = typed_bonds & (edge_support.squeeze(-1) > 0)
+                typed_counts = typed_bonds.sum((1, 2)).clamp_min(1)
+                bond_type_logp_values = (
+                    torch.log(type_probability.clamp_min(1e-8)) * typed_bonds
+                ).sum((1, 2)) / typed_counts
+            support_mean_values = support_mean_values.float().cpu()
+            support_coverage_values = support_coverage_values.float().cpu()
+            bond_type_logp_values = bond_type_logp_values.float().cpu()
+
             # 排名只使用图生成拟合分数；参考结构随后仅进入评测。
             order = sorted(
                 range(budget),
@@ -893,6 +940,9 @@ def main():
                     rows.append({
                         **candidate,
                         "ranking_score": float(fit_values[index]),
+                        "fragment_support_mean": float(support_mean_values[index]),
+                        "fragment_support_coverage": float(support_coverage_values[index]),
+                        "fragment_bond_type_logp": float(bond_type_logp_values[index]),
                     })
             rows += [{
                 "smiles": None,
@@ -912,6 +962,9 @@ def main():
                     "target_formula": formulas[0],
                     "formula_match": candidate["formula_match"],
                     "ranking_score": float(fit_values[candidate_index]),
+                    "fragment_support_mean": float(support_mean_values[candidate_index]),
+                    "fragment_support_coverage": float(support_coverage_values[candidate_index]),
+                    "fragment_bond_type_logp": float(bond_type_logp_values[candidate_index]),
                     "decode_diagnostic": candidate["decode_diagnostic"],
                     "initial_raw_valid": candidate["initial_raw_valid"],
                     "initial_formula_match": candidate["initial_formula_match"],
