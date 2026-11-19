@@ -1,8 +1,9 @@
-"""Fixed-encoder base diffusion and frozen-base fragment-cascade training.
+"""Base diffusion and frozen-backbone fragment-cascade training.
 
 The global-only stage trains the base edge head. Cascade stages initialize from
-its checkpoint, freeze the encoder and backbone, then train edge correction;
-the supervised arm also trains fragment structure with sparse annotations.
+its checkpoint and freeze the backbone, then train edge correction; the
+spectrum encoder remains frozen by default but may be fine-tuned from config.
+The supervised arm also trains fragment structure with sparse annotations.
 Unannotated samples still contribute to the correction loss.
 支持 torchrun 可见设备分片、BF16、日志、检查点保存与恢复。
 """
@@ -747,6 +748,10 @@ def main():
     parser.add_argument("--set", nargs="*", default=[], help="配置覆盖，如 model.backbone=mpnn")
     parser.add_argument("--resume", type=str, default=None, help="检查点路径")
     parser.add_argument(
+        "--resume-reset-optimizer", action="store_true",
+        help="从检查点加载模型权重，但重新初始化优化器状态",
+    )
+    parser.add_argument(
         "--initialize-from-base", type=str, default=None,
         help="级联实验从同一 global_only 检查点初始化并冻结基础模型",
     )
@@ -757,6 +762,8 @@ def main():
     args = parser.parse_args()
     if args.resume_restart_epoch and not args.resume:
         parser.error("--resume-restart-epoch 必须与 --resume 一起使用")
+    if args.resume_reset_optimizer and not args.resume:
+        parser.error("--resume-reset-optimizer 必须与 --resume 一起使用")
     if args.resume and args.initialize_from_base:
         parser.error("--resume 与 --initialize-from-base 不能同时使用")
     if args.prior_workers is not None and args.prior_workers < 1:
@@ -779,7 +786,6 @@ def main():
     if cascade != bool(args.initialize_from_base) and not (cascade and args.resume):
         parser.error("级联新训练必须提供 --initialize-from-base；该参数仅用于级联模式")
     if cascade:
-        cfg.model.freeze_spectrum_encoder = True
         cfg.model.cascade_valence_projection = False
     if args.seed is not None:
         cfg.general.seed = args.seed
@@ -954,8 +960,11 @@ def main():
     if encoder_lr is not None and not bool(cfg.model.get("freeze_spectrum_encoder", False)):
         encoder_lr = float(encoder_lr)
         base_lr = float(cfg.train.lr)
-        if str(cfg.model.ablation) != "global_only" or not 0 < encoder_lr <= base_lr:
-            raise ValueError("train.encoder_lr 仅支持未冻结的 global_only，且须在 (0, train.lr] 内")
+        if (str(cfg.model.ablation) != "global_only" and not cascade) or not 0 < encoder_lr <= base_lr:
+            raise ValueError(
+                "train.encoder_lr 仅支持 global_only 或级联模式的未冻结编码器，"
+                "且须在 (0, train.lr] 内"
+            )
         encoder_ids = {id(p) for p in model.global_spectrum_encoder.parameters()}
         base_params = [p for p in model.parameters() if p.requires_grad and id(p) not in encoder_ids]
         encoder_params = [p for p in model.global_spectrum_encoder.parameters() if p.requires_grad]
@@ -973,7 +982,11 @@ def main():
     resume_state = {}
     if args.resume:
         resume_state = torch.load(args.resume, map_location="cpu")
-        saved_epoch = load_checkpoint(model, args.resume, optimizer)
+        saved_epoch = load_checkpoint(
+            model, args.resume, None if args.resume_reset_optimizer else optimizer
+        )
+        if args.resume_reset_optimizer and rank == 0:
+            print("续训将使用新初始化的优化器状态。", flush=True)
         if "batch_in_epoch" in resume_state:
             start_epoch = int(resume_state.get("epoch", 0))
             resume_batch_in_epoch = int(resume_state.get("batch_in_epoch", 0))
