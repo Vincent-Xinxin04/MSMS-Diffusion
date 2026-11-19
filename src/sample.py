@@ -922,7 +922,6 @@ def main():
                             args.require_connected,
                         )
                     )
-                    attempts_used += repair_edits_tested
                     if acceptable(repaired):
                         mol = repaired
                         decode_diagnostic = repaired_diagnostic
