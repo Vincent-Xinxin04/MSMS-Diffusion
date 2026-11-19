@@ -61,6 +61,7 @@ class FEGDiffModel(nn.Module):
             "fragment_boundary_loss_weight": (0.5, 0.0, True),
             "fragment_relation_loss_weight": (0.2, 0.0, True),
             "fragment_valence_weight": (0.1, 0.0, True),
+            "base_valence_projection_weight": (0.1, 0.0, True),
         }
         for name, (default, minimum, inclusive) in finite_parameters.items():
             value = float(self.cfg.get(name, default))
@@ -199,11 +200,13 @@ class FEGDiffModel(nn.Module):
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         batch, n, _, de = base_logits.shape
         base_log_probs = F.log_softmax(base_logits.float(), dim=-1)
-        global_valence_projection = bool(
-            self.cfg.get("global_valence_projection", False)
-        )
         global_only = self.ablation == "global_only"
-        if ((self.ablation == "global_only" and not global_valence_projection)
+        # Keep the old global_valence_projection key working for saved configs.
+        base_valence_projection = bool(
+            self.cfg.get("base_valence_projection", False)
+            or self.cfg.get("global_valence_projection", False)
+        )
+        if ((global_only and not base_valence_projection)
                 or str(self.cfg.get("guidance", "structured")) == "none"):
             probabilities = base_log_probs.exp()
             zero = parent_nodes.sum() * 0.0
@@ -293,7 +296,12 @@ class FEGDiffModel(nn.Module):
                 corrected_logits = (base_log_probs + strength[:, None, None, None] * delta
                                     - penalty_weight * pair_penalty.unsqueeze(-1) * orders * supported)
 
-        if self.ablation in CASCADE_MODES and not bool(self.cfg.get("cascade_valence_projection", False)):
+        project_valence = (
+            (global_only and base_valence_projection)
+            or (self.ablation in CASCADE_MODES
+                and bool(self.cfg.get("cascade_valence_projection", False)))
+        )
+        if not project_valence:
             valid = node_mask[:, :, None] & node_mask[:, None, :]
             valid = valid & ~torch.eye(n, device=node_mask.device, dtype=torch.bool)
             probabilities = F.softmax(corrected_logits, dim=-1)
@@ -307,7 +315,14 @@ class FEGDiffModel(nn.Module):
 
         # Couple edge marginals through iterative soft valence projection.
         max_valence = (fragment["parent_atom_types"].float() * self.max_valence.view(1, 1, -1)).sum(-1)
-        valence_weight = float(self.cfg.get("fragment_valence_weight", 0.1))
+        valence_weight = float(
+            self.cfg.get("base_valence_projection_weight", 0.1)
+            if global_only else self.cfg.get("fragment_valence_weight", 0.1)
+        )
+        projection_iterations = max(1, int(
+            self.cfg.get("base_valence_projection_iterations", 3)
+            if global_only else self.cfg.get("correction_iterations", 3)
+        ))
         orders = self.bond_order.view(1, 1, 1, de)
         valid = node_mask[:, :, None] & node_mask[:, None, :]
         off = ~torch.eye(n, device=base_logits.device, dtype=torch.bool)
@@ -319,7 +334,7 @@ class FEGDiffModel(nn.Module):
             no_bond = probabilities[..., :1] + (~valid).to(probabilities.dtype).unsqueeze(-1)
             return torch.cat([no_bond, probabilities[..., 1:]], -1)
 
-        for _ in range(max(1, int(self.cfg.get("correction_iterations", 3)))):
+        for _ in range(projection_iterations):
             probabilities = masked_probabilities(corrected_logits)
             expected_valence = (probabilities * orders).sum(-1).sum(-1)
             excess = F.relu(expected_valence - max_valence)

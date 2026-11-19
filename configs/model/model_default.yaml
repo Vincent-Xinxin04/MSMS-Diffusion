@@ -15,7 +15,11 @@ global_spectrum_encoder_checkpoint: null
 # 从同一基础检查点出发的级联对照：global_only、cascade_masked、
 # cascade_unsupervised、cascade_supervised。
 ablation: global_only
-global_valence_projection: false  # 推理时可对全局模型软投影价态，默认保持原行为
+base_valence_projection: false  # 对 Base 去噪分布做可微全图价态投影，训练和推理共用
+base_valence_projection_weight: 0.1
+base_valence_projection_iterations: 3
+# 兼容旧实验配置；新实验请使用 base_valence_projection。
+global_valence_projection: false
 freeze_spectrum_encoder: true
 bond_positive_weight: 1.0  # 真实键的扩散 CE 权重；1.0 保持原训练目标
 high_noise_bond_positive_weight: null  # 留空则沿用 bond_positive_weight；可单独覆盖高噪声权重
