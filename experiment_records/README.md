@@ -23,8 +23,8 @@ For each new experiment, save beside its HPC outputs:
 
 Before launching, check the registry and output directory for matching complete artifacts. Reuse existing checkpoints/results when the configuration and data hash match.
 
-## Base per-peak conditioning comparison (in progress)
+## Base per-peak conditioning comparison (complete)
 
-See `base_peak_attention_run_manifest.json` for the live run state, exact source checkpoint and data hashes, configs, GPU allocation, checkpoint hashes, best-checkpoint validation results, and paired InChIKey comparisons. The paired control and per-peak cross-attention arm both continued from the same Base24 checkpoint. Best-checkpoint validation is complete and retained on the HPC; fixed-epoch-36 validation is still running. Do not relaunch or resample either arm: resume from the saved progress files and update the manifest when the epoch-36 shards are merged.
+See `base_peak_attention_run_manifest.json` for the live run state, exact source checkpoint and data hashes, configs, GPU allocation, checkpoint hashes, best-checkpoint validation results, and paired InChIKey comparisons. The paired control and per-peak cross-attention arm both continued from the same Base24 checkpoint. Best-checkpoint and fixed-epoch-36 validation are complete. Full metrics and paired InChIKey hit comparisons are in the run manifest, with complete outputs on the HPC. Do not relaunch either arm.
 
-`base_peak_attention_matched_continuation_plan.json` is the original immutable protocol/plan. The run manifest is the authoritative status and results record. Full checkpoints, configs, logs, shards, and merged results remain under `checkpoints/base_peak_attention_seed42_24to36/` and `checkpoints/experiment_registry/` on the HPC.
+`base_peak_attention_matched_continuation_plan.json` is the original immutable protocol/plan. The run manifest is the authoritative status and results record. Full checkpoints, configs, logs, shards, paired comparisons, and merged results remain under `checkpoints/base_peak_attention_seed42_24to36/` and `checkpoints/experiment_registry/` on the HPC. The matched control performed better than per-peak cross-attention at fixed epoch 36 across validity, formula match, Morgan similarity, and Top-5/Top-10 exact accuracy; see the manifest for values and checkpoint-selection caveats.

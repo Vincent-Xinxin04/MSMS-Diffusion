@@ -1,6 +1,6 @@
 {
   "protocol": "base24_peak_attention_matched_continuation_v1",
-  "status": "validation_running",
+  "status": "complete",
   "started_at": "2026-11-20T04:53:35+08:00",
   "training_completed_at": "2026-11-20T05:26:09+08:00",
   "validation_started_at": "2026-11-20T05:29:15+08:00",
@@ -48,7 +48,10 @@
     "arms": {
       "control": {
         "spectrum_peak_cross_attention": false,
-        "gpus": [3, 4],
+        "gpus": [
+          3,
+          4
+        ],
         "run_dir": "checkpoints/base_peak_attention_seed42_24to36/control",
         "config_sha256": "7daf7e473a7664f5760d52656834f28549456c1b2d9629ba8eefb8c8fa76cc6b",
         "best_epoch_by_val_L_diff": 25,
@@ -59,7 +62,10 @@
       },
       "peak_attention": {
         "spectrum_peak_cross_attention": true,
-        "gpus": [5, 6],
+        "gpus": [
+          5,
+          6
+        ],
         "run_dir": "checkpoints/base_peak_attention_seed42_24to36/peak_attention",
         "config_sha256": "b6cb7b3a6a958b76f89c4b2cc6b508a6d33e839901cd579532b8488568e8133f",
         "best_epoch_by_val_L_diff": 25,
@@ -71,7 +77,7 @@
     }
   },
   "validation": {
-    "status": "running",
+    "status": "complete",
     "split": "NIST20 validation, 876 spectra",
     "seed": 42,
     "candidates_per_spectrum": 10,
@@ -94,7 +100,11 @@
         "Accuracy@1": 0.0091324200913242,
         "Accuracy@5": 0.02054794520547945,
         "Accuracy@10": 0.02054794520547945,
-        "exact_hits": {"1": 8, "5": 18, "10": 18},
+        "exact_hits": {
+          "1": 8,
+          "5": 18,
+          "10": 18
+        },
         "Tanimoto@1": 0.1979146307926582,
         "Tanimoto@5": 0.2283246526195866,
         "Tanimoto@10": 0.22846761749544414,
@@ -113,7 +123,11 @@
         "Accuracy@1": 0.003424657534246575,
         "Accuracy@5": 0.00684931506849315,
         "Accuracy@10": 0.007990867579908675,
-        "exact_hits": {"1": 3, "5": 6, "10": 7},
+        "exact_hits": {
+          "1": 3,
+          "5": 6,
+          "10": 7
+        },
         "Tanimoto@1": 0.1540410137922876,
         "Tanimoto@5": 0.17535687749970535,
         "Tanimoto@10": 0.17676944921244225,
@@ -131,35 +145,324 @@
     },
     "best_checkpoint_paired_inchikey_hits": {
       "baseline_base24_vs_control_epoch25": {
-        "baseline_hits": {"1": 5, "5": 12, "10": 13},
-        "control_hits": {"1": 8, "5": 18, "10": 18},
-        "gained": {"1": 5, "5": 10, "10": 10},
-        "lost": {"1": 2, "5": 4, "10": 5}
+        "baseline_hits": {
+          "1": 5,
+          "5": 12,
+          "10": 13
+        },
+        "control_hits": {
+          "1": 8,
+          "5": 18,
+          "10": 18
+        },
+        "gained": {
+          "1": 5,
+          "5": 10,
+          "10": 10
+        },
+        "lost": {
+          "1": 2,
+          "5": 4,
+          "10": 5
+        }
       },
       "baseline_base24_vs_attention_epoch25": {
-        "baseline_hits": {"1": 5, "5": 12, "10": 13},
-        "attention_hits": {"1": 3, "5": 6, "10": 7},
-        "gained": {"1": 1, "5": 0, "10": 0},
-        "lost": {"1": 3, "5": 6, "10": 6}
+        "baseline_hits": {
+          "1": 5,
+          "5": 12,
+          "10": 13
+        },
+        "attention_hits": {
+          "1": 3,
+          "5": 6,
+          "10": 7
+        },
+        "gained": {
+          "1": 1,
+          "5": 0,
+          "10": 0
+        },
+        "lost": {
+          "1": 3,
+          "5": 6,
+          "10": 6
+        }
       },
       "control_epoch25_vs_attention_epoch25": {
-        "control_hits": {"1": 8, "5": 18, "10": 18},
-        "attention_hits": {"1": 3, "5": 6, "10": 7},
-        "gained": {"1": 2, "5": 2, "10": 3},
-        "lost": {"1": 7, "5": 14, "10": 14}
+        "control_hits": {
+          "1": 8,
+          "5": 18,
+          "10": 18
+        },
+        "attention_hits": {
+          "1": 3,
+          "5": 6,
+          "10": 7
+        },
+        "gained": {
+          "1": 2,
+          "5": 2,
+          "10": 3
+        },
+        "lost": {
+          "1": 7,
+          "5": 14,
+          "10": 14
+        }
       }
     },
     "paired_comparison_files": [
       "checkpoints/base_peak_attention_seed42_24to36/control/paired_vs_base24_best.json",
       "checkpoints/base_peak_attention_seed42_24to36/peak_attention/paired_vs_base24_best.json",
-      "checkpoints/base_peak_attention_seed42_24to36/paired_best_control_vs_attention.json"
+      "checkpoints/base_peak_attention_seed42_24to36/paired_best_control_vs_attention.json",
+      "checkpoints/base_peak_attention_seed42_24to36/control/paired_vs_base24_epoch36.json",
+      "checkpoints/base_peak_attention_seed42_24to36/control/paired_best_vs_epoch36.json",
+      "checkpoints/base_peak_attention_seed42_24to36/peak_attention/paired_vs_base24_epoch36.json",
+      "checkpoints/base_peak_attention_seed42_24to36/paired_epoch36_control_vs_attention.json",
+      "checkpoints/base_peak_attention_seed42_24to36/peak_attention/paired_best_vs_epoch36.json"
     ],
     "metrics": [
-      "Accuracy@1", "Accuracy@5", "Accuracy@10",
-      "MCES@1", "MCES@5", "MCES@10",
-      "Tanimoto@1", "Tanimoto@5", "Tanimoto@10",
-      "Morgan Tanimoto@1", "Morgan Tanimoto@5", "Morgan Tanimoto@10",
-      "validity", "formula_match", "raw_connected_validity", "inference_seconds"
+      "Accuracy@1",
+      "Accuracy@5",
+      "Accuracy@10",
+      "MCES@1",
+      "MCES@5",
+      "MCES@10",
+      "Tanimoto@1",
+      "Tanimoto@5",
+      "Tanimoto@10",
+      "Morgan Tanimoto@1",
+      "Morgan Tanimoto@5",
+      "Morgan Tanimoto@10",
+      "validity",
+      "formula_match",
+      "raw_connected_validity",
+      "inference_seconds"
+    ],
+    "fixed_epoch36_results": {
+      "control_epoch36": {
+        "Accuracy@1": 0.003424657534246575,
+        "Accuracy@5": 0.01598173515981735,
+        "Accuracy@10": 0.01598173515981735,
+        "exact_hits": {
+          "1": 3,
+          "5": 14,
+          "10": 14
+        },
+        "Tanimoto@1": 0.21192285045188886,
+        "Tanimoto@5": 0.250465369994268,
+        "Tanimoto@10": 0.2509525822230903,
+        "Morgan Tanimoto@1": 0.13539697970341272,
+        "Morgan Tanimoto@5": 0.16793050079111127,
+        "Morgan Tanimoto@10": 0.1681266896859303,
+        "validity": 0.5465753424657535,
+        "uniqueness": 0.9786967418546366,
+        "formula_match": 0.19417808219178082,
+        "FGSim": 0.384107529906312,
+        "MRR@10": 0.008789954337899543,
+        "Formula Consistency": 0.18664383561643835,
+        "Inference Time": 4.960225804663183,
+        "raw_connected_validity": 0.40650684931506853,
+        "raw_connected_formula_at5": 0.5559360730593608,
+        "MCES@1": null,
+        "MCES@5": null,
+        "MCES@10": null,
+        "MCES timeouts": 20,
+        "spectrum_count": 876,
+        "merged_result": "checkpoints/base_peak_attention_seed42_24to36/control/validation_epoch36/validation_top10.json",
+        "merged_progress": "checkpoints/base_peak_attention_seed42_24to36/control/validation_epoch36/validation_top10.json.progress.jsonl",
+        "sha256": "6ffe0fc1abb6f32720084aff651caff2bf5a1f9054c1aef13d47b66134e0bc6a"
+      },
+      "peak_attention_epoch36": {
+        "Accuracy@1": 0.0045662100456621,
+        "Accuracy@5": 0.0091324200913242,
+        "Accuracy@10": 0.0091324200913242,
+        "exact_hits": {
+          "1": 4,
+          "5": 8,
+          "10": 8
+        },
+        "Tanimoto@1": 0.13275295493733696,
+        "Tanimoto@5": 0.14773944339367212,
+        "Tanimoto@10": 0.14773944339367212,
+        "Morgan Tanimoto@1": 0.08987226614671183,
+        "Morgan Tanimoto@5": 0.10207162351564734,
+        "Morgan Tanimoto@10": 0.10207796547404409,
+        "validity": 0.3453196347031963,
+        "uniqueness": 0.9904132231404958,
+        "formula_match": 0.10285388127853881,
+        "FGSim": 0.22929099948069614,
+        "MRR@10": 0.006183409436834094,
+        "Formula Consistency": 0.10136986301369864,
+        "Inference Time": 6.450476432159611,
+        "raw_connected_validity": 0.2534246575342458,
+        "raw_connected_formula_at5": 0.3401826484018265,
+        "MCES@1": null,
+        "MCES@5": null,
+        "MCES@10": null,
+        "MCES timeouts": 4,
+        "spectrum_count": 876,
+        "merged_result": "checkpoints/base_peak_attention_seed42_24to36/peak_attention/validation_epoch36/validation_top10.json",
+        "merged_progress": "checkpoints/base_peak_attention_seed42_24to36/peak_attention/validation_epoch36/validation_top10.json.progress.jsonl",
+        "sha256": "e1afcf760d11348d57199a9fd5bad2d09b28a7ddaaf5f4aed21f2e575cf54bf4"
+      }
+    },
+    "paired_epoch36_inchikey_hits": {
+      "official_base24_vs_control_epoch36": {
+        "baseline_hits": {
+          "1": 5,
+          "5": 12,
+          "10": 13
+        },
+        "control_hits": {
+          "1": 3,
+          "5": 14,
+          "10": 14
+        },
+        "gained": {
+          "1": 1,
+          "5": 8,
+          "10": 8
+        },
+        "lost": {
+          "1": 3,
+          "5": 6,
+          "10": 7
+        },
+        "comparison_file": "checkpoints/base_peak_attention_seed42_24to36/control/paired_vs_base24_epoch36.json"
+      },
+      "control_epoch25_vs_control_epoch36": {
+        "epoch25_hits": {
+          "1": 8,
+          "5": 18,
+          "10": 18
+        },
+        "epoch36_hits": {
+          "1": 3,
+          "5": 14,
+          "10": 14
+        },
+        "gained": {
+          "1": 1,
+          "5": 7,
+          "10": 7
+        },
+        "lost": {
+          "1": 6,
+          "5": 11,
+          "10": 11
+        },
+        "comparison_file": "checkpoints/base_peak_attention_seed42_24to36/control/paired_best_vs_epoch36.json"
+      },
+      "official_base24_vs_peak_attention_epoch36": {
+        "baseline_hits": {
+          "1": 5,
+          "5": 12,
+          "10": 13
+        },
+        "attention_hits": {
+          "1": 4,
+          "5": 8,
+          "10": 8
+        },
+        "gained": {
+          "1": 2,
+          "5": 6,
+          "10": 6
+        },
+        "lost": {
+          "1": 3,
+          "5": 10,
+          "10": 11
+        },
+        "comparison_file": "checkpoints/base_peak_attention_seed42_24to36/peak_attention/paired_vs_base24_epoch36.json"
+      },
+      "control_epoch36_vs_peak_attention_epoch36": {
+        "control_hits": {
+          "1": 3,
+          "5": 14,
+          "10": 14
+        },
+        "attention_hits": {
+          "1": 4,
+          "5": 8,
+          "10": 8
+        },
+        "gained": {
+          "1": 3,
+          "5": 5,
+          "10": 5
+        },
+        "lost": {
+          "1": 2,
+          "5": 11,
+          "10": 11
+        },
+        "comparison_file": "checkpoints/base_peak_attention_seed42_24to36/paired_epoch36_control_vs_attention.json"
+      },
+      "attention_epoch25_vs_attention_epoch36": {
+        "epoch25_hits": {
+          "1": 3,
+          "5": 6,
+          "10": 7
+        },
+        "epoch36_hits": {
+          "1": 4,
+          "5": 8,
+          "10": 8
+        },
+        "gained": {
+          "1": 2,
+          "5": 7,
+          "10": 7
+        },
+        "lost": {
+          "1": 1,
+          "5": 5,
+          "10": 6
+        },
+        "comparison_file": "checkpoints/base_peak_attention_seed42_24to36/peak_attention/paired_best_vs_epoch36.json"
+      }
+    },
+    "interpretation_epoch36": "Validation completed for both fixed epoch-36 checkpoints. Compared with the matched control, per-peak cross-attention substantially reduced validity (54.66% to 34.53%), formula match (19.42% to 10.29%), Morgan@10 (16.81% to 10.21%), and Accuracy@5/10 (1.60% to 0.91%). The control epoch-36 checkpoint itself was below its epoch-25 best on exact hits (Top-5 14 vs 18), indicating that minimum val/L_diff did not select for generation accuracy and later continuation did not improve this validation result. MCES remained unavailable because solver timeouts yielded null.",
+    "completed_at": "2026-11-20T07:12:00+08:00",
+    "result_artifacts": [
+      {
+        "path": "checkpoints/base_peak_attention_seed42_24to36/control/validation_epoch36/validation_top10.json",
+        "sha256": "6ffe0fc1abb6f32720084aff651caff2bf5a1f9054c1aef13d47b66134e0bc6a"
+      },
+      {
+        "path": "checkpoints/base_peak_attention_seed42_24to36/control/validation_epoch36/validation_top10.json.progress.jsonl",
+        "sha256": "b731787ea13c076c384d1b6f5e0ec5a77ad6d9416b105e1a5d91e422ad4430e9"
+      },
+      {
+        "path": "checkpoints/base_peak_attention_seed42_24to36/peak_attention/validation_epoch36/validation_top10.json",
+        "sha256": "e1afcf760d11348d57199a9fd5bad2d09b28a7ddaaf5f4aed21f2e575cf54bf4"
+      },
+      {
+        "path": "checkpoints/base_peak_attention_seed42_24to36/peak_attention/validation_epoch36/validation_top10.json.progress.jsonl",
+        "sha256": "7d4cfcf10f26a3b71105de8a5170aaf40e371c38d977e17ac9da82461e40b8ff"
+      },
+      {
+        "path": "checkpoints/base_peak_attention_seed42_24to36/control/paired_vs_base24_epoch36.json",
+        "sha256": "6afae328c1b8928183eb0bfc18b734ea68fd1739e92ec644bbdeb677daf6dcc6"
+      },
+      {
+        "path": "checkpoints/base_peak_attention_seed42_24to36/control/paired_best_vs_epoch36.json",
+        "sha256": "46b1b8da958bf7bdb21724fc30dd98b9a8c3bd0f8ac3860bc09243ad6637f876"
+      },
+      {
+        "path": "checkpoints/base_peak_attention_seed42_24to36/peak_attention/paired_vs_base24_epoch36.json",
+        "sha256": "ac0a14c0a7341c4c054d15178a717981604d66892007f692dbee03baa922ee84"
+      },
+      {
+        "path": "checkpoints/base_peak_attention_seed42_24to36/paired_epoch36_control_vs_attention.json",
+        "sha256": "bcb26d4e46817c5ab18758438eb3296afa38f885dee24eb3f5e5e78711c4d904"
+      },
+      {
+        "path": "checkpoints/base_peak_attention_seed42_24to36/peak_attention/paired_best_vs_epoch36.json",
+        "sha256": "b066cb33760b83730378988c1428c583e8f5025a6219237254171de2734d457a"
+      }
     ]
   },
   "preflight": {
