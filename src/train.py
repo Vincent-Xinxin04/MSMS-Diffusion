@@ -759,6 +759,10 @@ def main():
         help="级联实验从同一 global_only 检查点初始化并冻结基础模型",
     )
     parser.add_argument(
+        "--initialize-from-checkpoint", type=str, default=None,
+        help="从同模式检查点仅初始化模型权重；优化器重置，可用于兼容新增可选模块的续训",
+    )
+    parser.add_argument(
         "--resume-restart-epoch", action="store_true",
         help="从检查点恢复权重与优化器，但从当前轮开头重新遍历数据",
     )
@@ -769,6 +773,10 @@ def main():
         parser.error("--resume-reset-optimizer 必须与 --resume 一起使用")
     if args.resume and args.initialize_from_base:
         parser.error("--resume 与 --initialize-from-base 不能同时使用")
+    if args.resume and args.initialize_from_checkpoint:
+        parser.error("--resume 与 --initialize-from-checkpoint 不能同时使用")
+    if args.initialize_from_base and args.initialize_from_checkpoint:
+        parser.error("--initialize-from-base 与 --initialize-from-checkpoint 不能同时使用")
     if args.prior_workers is not None and args.prior_workers < 1:
         parser.error("--prior-workers 必须至少为 1")
     if args.loader_workers is not None and args.loader_workers < 0:
@@ -786,6 +794,8 @@ def main():
     if args.ablation is not None:
         cfg.model.ablation = args.ablation
     cascade = str(cfg.model.ablation) in CASCADE_MODES
+    if args.initialize_from_checkpoint and cascade:
+        parser.error("--initialize-from-checkpoint 当前只支持 global_only")
     if cascade != bool(args.initialize_from_base) and not (cascade and args.resume):
         parser.error("级联新训练必须提供 --initialize-from-base；该参数仅用于级联模式")
     if cascade:
@@ -913,6 +923,10 @@ def main():
     resume_payload = (
         torch.load(args.resume, map_location="cpu") if args.resume else None
     )
+    warm_start_payload = (
+        torch.load(args.initialize_from_checkpoint, map_location="cpu")
+        if args.initialize_from_checkpoint else None
+    )
     current_kekule_mode = bool(
         cfg.dataset.get("kekulize_aromatic_bonds", False)
     )
@@ -929,6 +943,15 @@ def main():
     if is_main:
         if resume_payload is not None and not resume_encoding_changed:
             e_marginals = resume_payload["model"]["marginals"]
+        elif warm_start_payload is not None:
+            warm_kekule_mode = bool(
+                warm_start_payload.get("kekulize_aromatic_bonds", False)
+            )
+            if warm_kekule_mode != current_kekule_mode:
+                raise ValueError(
+                    "初始化检查点与当前训练的键表示不同；请先转换图表示并重算键类别先验"
+                )
+            e_marginals = warm_start_payload["model"]["marginals"]
         else:
             print(f"键类别先验 SMILES 来源: {train_references}", flush=True)
             prior_workers = args.prior_workers or min(os.cpu_count() or 1, 8)
@@ -966,6 +989,31 @@ def main():
         model.load_state_dict(base_state["model"], strict=True)
         torch.nn.init.zeros_(model.edge_corrector[-1].weight)
         torch.nn.init.zeros_(model.edge_corrector[-1].bias)
+    if warm_start_payload is not None:
+        if warm_start_payload.get("ablation_mode") != str(model.ablation):
+            raise ValueError(
+                "初始化检查点的消融模式与当前模型不一致："
+                f"{warm_start_payload.get('ablation_mode')} != {model.ablation}"
+            )
+        source_marginals = warm_start_payload["model"].get("marginals")
+        if source_marginals is None or not torch.allclose(
+            source_marginals.cpu(), e_marginals.cpu(), atol=1e-7, rtol=0
+        ):
+            raise ValueError("初始化检查点的键类别先验与当前训练不一致")
+        warm_state = dict(warm_start_payload["model"])
+        incompatible = model.load_state_dict(warm_state, strict=False)
+        allowed_missing = {
+            name for name in model.state_dict()
+            if ".spectrum_cross_attention." in name
+        }
+        if incompatible.unexpected_keys or set(incompatible.missing_keys) != allowed_missing:
+            raise ValueError(
+                "初始化检查点与当前模型的权重差异超出新增逐峰注意力模块："
+                f"missing={incompatible.missing_keys}, "
+                f"unexpected={incompatible.unexpected_keys}"
+            )
+        if not bool(cfg.model.get("spectrum_peak_cross_attention", False)) and allowed_missing:
+            raise ValueError("源检查点要求启用 spectrum_peak_cross_attention")
     if bool(cfg.model.get("freeze_spectrum_encoder", False)):
         model.global_spectrum_encoder.requires_grad_(False)
     if str(cfg.model.ablation) == "global_only" and bool(cfg.model.get("freeze_unused_baseline", False)):
@@ -999,6 +1047,9 @@ def main():
     )
     start_epoch = resume_batch_in_epoch = global_step = 0
     resume_state = {}
+    if warm_start_payload is not None:
+        start_epoch = int(warm_start_payload.get("epoch", 0))
+        global_step = int(warm_start_payload.get("global_step", 0))
     if args.resume:
         resume_state = resume_payload
         if resume_encoding_changed:
@@ -1046,8 +1097,20 @@ def main():
                 )
             resume_batch_in_epoch = 0
     precision_state = {
-        "force_fp32": bool(resume_state.get("precision_state", {}).get("force_fp32", False)),
-        "bf16_failure_count": int(resume_state.get("precision_state", {}).get("bf16_failure_count", 0)),
+        "force_fp32": bool(
+            resume_state.get("precision_state", {}).get(
+                "force_fp32",
+                warm_start_payload.get("precision_state", {}).get("force_fp32", False)
+                if warm_start_payload is not None else False,
+            )
+        ),
+        "bf16_failure_count": int(
+            resume_state.get("precision_state", {}).get(
+                "bf16_failure_count",
+                warm_start_payload.get("precision_state", {}).get("bf16_failure_count", 0)
+                if warm_start_payload is not None else 0,
+            )
+        ),
     }
     train_model = (
         DistributedDataParallel(
@@ -1083,7 +1146,8 @@ def main():
             f"启动端到端训练: ablation={cfg.model.ablation}, device={device}, world_size={world_size}, "
             f"batch_size_per_gpu={batch_size}, loader_workers_per_gpu={loader_workers}, "
             f"precision={'BF16' if cfg.train.get('amp', True) else 'FP32'}, "
-            f"train_source={train_annotation}",
+            f"train_source={train_annotation}, "
+            f"warm_start={args.initialize_from_checkpoint or 'none'}",
         )
         if precision_state["force_fp32"]:
             _log_line(log_path, "检查点已记录 BF16 数值异常，续训使用 FP32")
@@ -1217,6 +1281,7 @@ def main():
                     "best_val": best_val,
                     "best_epoch": best_epoch,
                     "best_validation_losses": best_validation_losses,
+                    "initialization_checkpoint": args.initialize_from_checkpoint,
                 }
                 _atomic_save(best_state, os.path.join(run_dir, "best.pt"))
             latest_state = {
@@ -1232,6 +1297,7 @@ def main():
                 "best_val": best_val,
                 "best_epoch": best_epoch,
                 "best_validation_losses": best_validation_losses,
+                "initialization_checkpoint": args.initialize_from_checkpoint,
             }
             _atomic_save(latest_state, os.path.join(run_dir, "latest.pt"))
             if (epoch + 1) % int(cfg.train.save_interval) == 0 or epoch == num_epochs - 1:

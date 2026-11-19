@@ -104,6 +104,9 @@ class FEGDiffModel(nn.Module):
             backbone=str(self.cfg.get("backbone", "hybrid")),
             edge_input_residual=bool(self.cfg.get("edge_input_residual", False)),
             stable_film=bool(self.cfg.get("stable_film", False)),
+            spectrum_peak_cross_attention=bool(
+                self.cfg.get("spectrum_peak_cross_attention", False)
+            ),
         )
         for parameter in self.backbone.mlp_out_X.parameters():
             parameter.requires_grad_(False)
@@ -188,7 +191,12 @@ class FEGDiffModel(nn.Module):
                 parent_formula_counts=conditions.get("formula_counts"),
                 use_relations=True,
             )
-        return {"h_k": h_k, "g_S": g_s, "fragment_local": fragment_graph}
+        return {
+            "h_k": h_k,
+            "g_S": g_s,
+            "peak_mask": peak_mask,
+            "fragment_local": fragment_graph,
+        }
 
     def _correct_edge_distribution(
         self,
@@ -357,7 +365,10 @@ class FEGDiffModel(nn.Module):
     ) -> dict[str, torch.Tensor]:
         """Re-map fixed local fragment graphs and correct the current edge matrix."""
         parent_nodes, _, base_logits = self.backbone(
-            X, E, node_mask, t, global_cond=encoded["g_S"]
+            X, E, node_mask, t,
+            global_cond=encoded["g_S"],
+            spectrum_peaks=encoded["h_k"],
+            spectrum_peak_mask=encoded["peak_mask"],
         )
         local = encoded["fragment_local"]
         if self.ablation in ("global_only", "cascade_masked"):

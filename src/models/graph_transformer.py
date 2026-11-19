@@ -27,6 +27,7 @@ class GraphTransformer(nn.Module):
         backbone: str = "transformer",
         edge_input_residual: bool = False,
         stable_film: bool = False,
+        spectrum_peak_cross_attention: bool = False,
     ):
         """
         :param input_dims: {"X": dx, "E": de}
@@ -41,6 +42,7 @@ class GraphTransformer(nn.Module):
         self.use_global_cond = use_global_cond
         self.edge_input_residual = edge_input_residual
         self.stable_film = stable_film
+        self.spectrum_peak_cross_attention = bool(spectrum_peak_cross_attention)
 
         self.mlp_in_X = MLP([input_dims["X"], hidden_dim, hidden_dim])
         self.mlp_in_E = MLP([input_dims["E"], hidden_dim, hidden_dim])
@@ -58,6 +60,7 @@ class GraphTransformer(nn.Module):
                     cond_dim=hidden_dim,
                     backbone=backbone,
                     stable_film=stable_film,
+                    spectrum_peak_cross_attention=self.spectrum_peak_cross_attention,
                 )
                 for _ in range(num_layers)
             ]
@@ -73,6 +76,8 @@ class GraphTransformer(nn.Module):
         node_mask: torch.Tensor,
         t: torch.Tensor,
         global_cond: torch.Tensor | None = None,
+        spectrum_peaks: torch.Tensor | None = None,
+        spectrum_peak_mask: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """
         :param X: (bs, n, dx)
@@ -80,6 +85,8 @@ class GraphTransformer(nn.Module):
         :param node_mask: (bs, n)
         :param t: (bs,) 归一化时间
         :param global_cond: (bs, d_cond) 可选全局条件（谱池化）
+        :param spectrum_peaks: (bs, k, d) 可选逐峰谱图表征
+        :param spectrum_peak_mask: (bs, k) 有效谱峰掩码
         :return: (h_i, h_ij, edge_logits)
         """
         h = self.mlp_in_X(X)  # (bs, n, d)
@@ -98,8 +105,19 @@ class GraphTransformer(nn.Module):
         if self.stable_film:
             cond = F.layer_norm(cond.float(), (self.hidden_dim,)).to(cond.dtype)
 
+        if self.spectrum_peak_cross_attention and (
+            spectrum_peaks is None or spectrum_peak_mask is None
+        ):
+            raise ValueError(
+                "启用 spectrum_peak_cross_attention 时必须提供逐峰表征和峰掩码"
+            )
+
         for layer in self.layers:
-            h, e = layer(h, e, node_mask, cond, E[..., 1:].sum(-1))
+            h, e = layer(
+                h, e, node_mask, cond, E[..., 1:].sum(-1),
+                spectrum_peaks=spectrum_peaks,
+                spectrum_peak_mask=spectrum_peak_mask,
+            )
 
         edge_out = self.mlp_out_E(e)
         if self.edge_input_residual:
@@ -126,7 +144,8 @@ class GraphTransformerLayer(nn.Module):
 
     def __init__(self, hidden_dim: int, num_heads: int, dropout: float,
                  cond_dim: int, backbone: str = "transformer",
-                 stable_film: bool = False):
+                 stable_film: bool = False,
+                 spectrum_peak_cross_attention: bool = False):
         super().__init__()
         self.hidden_dim = hidden_dim
         self.num_heads = num_heads
@@ -140,6 +159,16 @@ class GraphTransformerLayer(nn.Module):
         self.qkv = nn.Linear(hidden_dim, hidden_dim * 3)
         self.out = nn.Linear(hidden_dim, hidden_dim)
         self.edge_bias = nn.Linear(hidden_dim, num_heads)
+        self.spectrum_cross_attention = (
+            nn.MultiheadAttention(
+                hidden_dim, num_heads, dropout=dropout, batch_first=True
+            )
+            if spectrum_peak_cross_attention else None
+        )
+        if self.spectrum_cross_attention is not None:
+            # Start as an exact no-op when warm-starting from a trained global-only model.
+            nn.init.zeros_(self.spectrum_cross_attention.out_proj.weight)
+            nn.init.zeros_(self.spectrum_cross_attention.out_proj.bias)
 
         self.norm1 = nn.LayerNorm(hidden_dim)
         self.norm2 = nn.LayerNorm(hidden_dim)
@@ -156,6 +185,8 @@ class GraphTransformerLayer(nn.Module):
         node_mask: torch.Tensor,
         cond: torch.Tensor,
         adjacency: torch.Tensor,
+        spectrum_peaks: torch.Tensor | None = None,
+        spectrum_peak_mask: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         bs, n, d = h.shape
 
@@ -190,6 +221,27 @@ class GraphTransformerLayer(nn.Module):
         h_out = local_out if self.backbone == "mpnn" else h_out + local_out
         h = h + F.dropout(h_out, p=self.dropout, training=self.training)
         h = self.norm1(h)
+        if self.spectrum_cross_attention is not None:
+            if spectrum_peaks is None or spectrum_peak_mask is None:
+                raise ValueError(
+                    "逐峰交叉注意力层必须接收逐峰表征和峰掩码"
+                )
+            peak_mask = spectrum_peak_mask.bool()
+            if peak_mask.shape[1] == 0:
+                raise ValueError("逐峰交叉注意力至少需要一个峰位槽")
+            safe_peak_mask = peak_mask.clone()
+            empty_spectra = ~safe_peak_mask.any(dim=-1)
+            safe_peak_mask[:, 0] |= empty_spectra
+            masked_peaks = spectrum_peaks.masked_fill(~peak_mask.unsqueeze(-1), 0.0)
+            peak_context, _ = self.spectrum_cross_attention(
+                query=h,
+                key=masked_peaks,
+                value=masked_peaks,
+                key_padding_mask=~safe_peak_mask,
+                need_weights=False,
+            )
+            peak_context = peak_context * (~empty_spectra).view(bs, 1, 1)
+            h = h + F.dropout(peak_context, p=self.dropout, training=self.training)
         h = self.film(h, cond.unsqueeze(1))
         if self.stable_film:
             h = F.layer_norm(h.float(), (self.hidden_dim,)).to(h.dtype)
