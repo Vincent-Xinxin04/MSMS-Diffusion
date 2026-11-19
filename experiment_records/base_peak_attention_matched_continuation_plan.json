@@ -1,0 +1,92 @@
+{
+  "protocol": "base24_peak_attention_matched_continuation_v1",
+  "status": "training_running",
+  "training_started_at": "2026-11-20T04:53:35+08:00",
+  "launcher_pid": 3478201,
+  "preflight_attempts": [
+    {
+      "attempt": 1,
+      "status": "stopped_before_training",
+      "reason": "Launcher compared full git SHA with a short commit ID.",
+      "artifacts": "No model batches ran; the one-line launcher message was replaced by the next attempt's launcher log."
+    },
+    {
+      "attempt": 2,
+      "status": "stopped_before_training",
+      "reason": "Training CLI required explicit --train-references; no batches ran and no checkpoints were produced.",
+      "artifacts": "checkpoints/experiment_registry/launch_attempts/attempt1/"
+    }
+  ],
+  "purpose": "Test whether conditioning each graph denoising layer on per-peak spectrum representations improves Base generation, with a matched continuation control.",
+  "source_checkpoint": "checkpoints/experiment_nist20_third_cascade_base24_supervised12_gpu12/seed42/global_only/latest.pt",
+  "source_epoch": 24,
+  "source_checkpoint_sha256": "63ee0d3a6742d4469836221d0aa1a205202db889c109be25df8610e65de584a8",
+  "source_run_config": "checkpoints/experiment_nist20_third_cascade_base24_supervised12_gpu12/seed42/global_only/run_config.yaml",
+  "train_references": "checkpoints/experiment_nist20_third/data/train_references.json.gz",
+  "code_commit_with_optional_architecture": "be64abd",
+  "training": {
+    "seed": 42,
+    "target_epoch": 36,
+    "additional_epochs": 12,
+    "initialize_from_checkpoint": true,
+    "optimizer_state": "reset_for_both_arms",
+    "arms": {
+      "matched_control": {
+        "model.spectrum_peak_cross_attention": false,
+        "output_dir": "checkpoints/base_peak_attention_seed42_24to36/control"
+      },
+      "per_peak_cross_attention": {
+        "model.spectrum_peak_cross_attention": true,
+        "output_dir": "checkpoints/base_peak_attention_seed42_24to36/peak_attention"
+      }
+    },
+    "resource_note": "Both arms use two NVIDIA A800-SXM4-80GB GPUs. Control uses GPUs 3,4; peak attention uses GPUs 5,6. The devices were idle at launch."
+  },
+  "validation": {
+    "split": "NIST20 validation",
+    "spectra": 876,
+    "seed": 42,
+    "samples_per_spectrum": 10,
+    "final_step_attempts": 1,
+    "shards": 2,
+    "checkpoint_policy": "Use each arm's epoch-36 checkpoint for the primary paired comparison; keep any best-validation checkpoint analysis separate and predefine its selection metric.",
+    "metrics": [
+      "Accuracy@1",
+      "Accuracy@5",
+      "Accuracy@10",
+      "MCES@1",
+      "MCES@5",
+      "MCES@10",
+      "Tanimoto@1",
+      "Tanimoto@5",
+      "Tanimoto@10",
+      "Morgan Tanimoto@1",
+      "Morgan Tanimoto@5",
+      "Morgan Tanimoto@10",
+      "validity",
+      "formula_match",
+      "raw_connected_validity",
+      "inference_seconds"
+    ],
+    "exact_match": "full InChIKey",
+    "reference_usage": "Use references only after generation for evaluation."
+  },
+  "required_artifacts_per_arm": [
+    "run_config.yaml",
+    "training_settings.json",
+    "train.log",
+    "checkpoint_epoch36.pt",
+    "validation shard JSON files and progress JSONL files",
+    "merged validation result JSON",
+    "run_manifest.json with config/checkpoint/data hashes, code commit, GPU IDs, and completion status"
+  ],
+  "launch_script": "experiment_records/run_base_peak_attention_pair.sh",
+  "hpc_registry_copy": "checkpoints/experiment_registry/base_peak_attention_matched_continuation_plan.json",
+  "hpc_launch_script": "checkpoints/experiment_registry/run_base_peak_attention_pair.sh",
+  "comparison_constraints": [
+    "Both arms start from the exact same epoch-24 checkpoint.",
+    "Both arms train the same additional 12 epochs and use identical optimizer, seed, data, and validation sampling settings.",
+    "The only intended model change is per-peak cross-attention enabled versus disabled.",
+    "This is a validation experiment; do not select based on test-set metrics."
+  ]
+}

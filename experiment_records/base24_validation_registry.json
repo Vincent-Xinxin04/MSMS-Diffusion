@@ -1,0 +1,240 @@
+{
+  "updated": "2026-11-20",
+  "code_commit": "5b5c928",
+  "dataset": "NIST20 validation",
+  "spectra": 876,
+  "seed": 42,
+  "sampling": {
+    "candidates_per_spectrum": 10,
+    "final_step_attempts_per_candidate": 1,
+    "num_shards": 2,
+    "reference_usage": "metrics only after generation"
+  },
+  "config_snapshots_on_hpc": {
+    "official_base24_global_only": "checkpoints/experiment_registry/config_snapshots/base24_official_global_only.yaml",
+    "kekule_base24_control_global_only": "checkpoints/experiment_registry/config_snapshots/base24_kekule_control_global_only.yaml",
+    "kekule_base24_projection_global_only": "checkpoints/experiment_registry/config_snapshots/base24_kekule_projection_global_only.yaml",
+    "full_method_cascade_supervised": "checkpoints/experiment_registry/config_snapshots/full_method_cascade_supervised.yaml",
+    "candidate_budget_100_evaluation_protocol": "checkpoints/experiment_registry/evaluation_protocol.json",
+    "candidate_budget_100_run_manifest": "checkpoints/experiment_registry/candidate_budget_100_run_manifest.json"
+  },
+  "config_snapshot_sha256": {
+    "base24_official_global_only.yaml": "bf4ef4d94a43b8693decea4e4ad90b58a0c4c95ac475c5410ec682d460de7552",
+    "base24_kekule_control_global_only.yaml": "a5ea9347f129060ff117f4b6419987a944e9a77576ba1c7a44442fd9ac27bf99",
+    "base24_kekule_projection_global_only.yaml": "0e024672952327e2606237c6ac09a46daf5801ef5fc2096ed99edb1de25dbaab",
+    "full_method_cascade_supervised.yaml": "8af82fef1cfccad1bd2128d8465cd1237d88a0d37c66a5c0540f2dd3c22f39a0"
+  },
+  "runs": [
+    {
+      "name": "official_base24_full_pretrained_encoder",
+      "checkpoint": "checkpoints/experiment_nist20_third_cascade_base24_supervised12_gpu12/seed42/global_only/latest.pt",
+      "checkpoint_sha256": "63ee0d3a6742d4469836221d0aa1a205202db889c109be25df8610e65de584a8",
+      "epoch": 24,
+      "run_config": "checkpoints/experiment_nist20_third_cascade_base24_supervised12_gpu12/seed42/global_only/run_config.yaml",
+      "result": "checkpoints/base24_fullencoder_validation_top10_seed42/validation_top10.json",
+      "shards": [
+        "checkpoints/base24_fullencoder_validation_top10_seed42/validation_top10_shard0.json",
+        "checkpoints/base24_fullencoder_validation_top10_seed42/validation_top10_shard1.json"
+      ],
+      "graph_representation": "non-Kekule (sampling signature confirms kekulize_aromatic_bonds=false)",
+      "metrics": {
+        "validity": 0.5094748858447489,
+        "formula_match": 0.17636986301369864,
+        "Accuracy@1": 0.005707762557077625,
+        "Accuracy@5": 0.0136986301369863,
+        "Accuracy@10": 0.014840182648401826,
+        "Morgan Tanimoto@1": 0.1332754313,
+        "Morgan Tanimoto@5": 0.1597385682,
+        "Morgan Tanimoto@10": 0.1606349504,
+        "Tanimoto@1": 0.1955098448,
+        "Tanimoto@5": 0.2289229625,
+        "Tanimoto@10": 0.2298894885,
+        "Formula Consistency": 0.17111872146,
+        "raw_connected_validity": 0.33207762557,
+        "raw_connected_formula_at5": 0.47488584475,
+        "Inference Time": 4.9951463,
+        "MCES@1": null,
+        "MCES@5": null,
+        "MCES@10": null,
+        "MCES timeouts": 17
+      }
+    },
+    {
+      "name": "kekule_base24_control",
+      "checkpoint": "checkpoints/base_kekule_scratch_seed42_12to24/seed42/global_only/latest.pt",
+      "checkpoint_sha256": "0bb27dfea1f7463617d3e650d2ed27ca6cce7723956510afc2e09aafe86c6337",
+      "training_description": "12-to-24 continuation",
+      "run_config": "checkpoints/base_kekule_scratch_seed42_12to24/seed42/global_only/run_config.yaml",
+      "result": "checkpoints/base_kekule_valenceproj_seed42_24/paired_validation/control/shard_aggregate_summary.json",
+      "shards": [
+        "checkpoints/base_kekule_valenceproj_seed42_24/paired_validation/control/val_top10_shard0.json",
+        "checkpoints/base_kekule_valenceproj_seed42_24/paired_validation/control/val_top10_shard1.json"
+      ],
+      "graph_representation": "Kekule aromatic bonds (sampling signature confirms kekulize_aromatic_bonds=true)",
+      "aggregate_status": "compact aggregate generated from two complete equal-sized shards; not a sample.py merged output",
+      "metrics_reconstructed": {
+        "validity": 0.7714611872146119,
+        "formula_match": 0.23367579908675798,
+        "Accuracy@1": 0.0136986301369863,
+        "Accuracy@5": 0.023972602739726,
+        "Accuracy@10": 0.023972602739726,
+        "Morgan Tanimoto@1": 0.15415545706202205,
+        "Morgan Tanimoto@5": 0.1845903167708871,
+        "Morgan Tanimoto@10": 0.18472290645343542,
+        "Tanimoto@10": 0.27117998423475853,
+        "Formula Consistency": 0.22648401826484021,
+        "raw_connected_validity": 0.555593607305936,
+        "raw_connected_formula_at5": 0.5993150684931507,
+        "Inference Time": 4.964467349635505,
+        "MCES timeouts": 27
+      }
+    },
+    {
+      "name": "kekule_base24_differentiable_valence_projection",
+      "checkpoint": "checkpoints/base_kekule_valenceproj_seed42_24/seed42/global_only/latest.pt",
+      "checkpoint_sha256": "23b04d3c7027d1fc4a1d6f724f0931488eb0d0cd6610e23be6a2220448d9cf7f",
+      "epoch": 24,
+      "run_config": "checkpoints/base_kekule_valenceproj_seed42_24/seed42/global_only/run_config.yaml",
+      "result": "checkpoints/base_kekule_valenceproj_seed42_24/paired_validation/projected/validation_top10.json",
+      "shards": [
+        "checkpoints/base_kekule_valenceproj_seed42_24/paired_validation/projected/validation_top10_shard0.json",
+        "checkpoints/base_kekule_valenceproj_seed42_24/paired_validation/projected/validation_top10_shard1.json"
+      ],
+      "graph_representation": "Kekule aromatic bonds (sampling signature confirms kekulize_aromatic_bonds=true)",
+      "model_options": {
+        "base_valence_projection": true,
+        "base_valence_projection_weight": 0.1,
+        "base_valence_projection_iterations": 3
+      },
+      "metrics": {
+        "validity": 0.736986301369863,
+        "formula_match": 0.23926940639269406,
+        "Accuracy@1": 0.010273972602739725,
+        "Accuracy@5": 0.02511415525114155,
+        "Accuracy@10": 0.0273972602739726,
+        "Morgan Tanimoto@1": 0.15229995352092426,
+        "Morgan Tanimoto@5": 0.18823501868580828,
+        "Morgan Tanimoto@10": 0.1909931555143212,
+        "Tanimoto@10": 0.2777670032845699,
+        "Formula Consistency": 0.23207762555707762,
+        "raw_connected_validity": 0.5827625570776261,
+        "raw_connected_formula_at5": 0.6198630136986302,
+        "Inference Time": 5.3692879,
+        "MCES@1": null,
+        "MCES@5": null,
+        "MCES@10": null,
+        "MCES timeouts": 13
+      }
+    }
+  ],
+  "reusable_encoder": {
+    "weights": "checkpoints/experiment_nist20_third_cascade_fullencoder_v4/encoder/best_encoder_weights.pt",
+    "metadata": "checkpoints/experiment_nist20_third_cascade_fullencoder_v4/encoder/best_encoder_weights.json",
+    "protocol": "full_train_encoder_v2",
+    "best_epoch": 17,
+    "test_used": false,
+    "sha256": "f66b8a426654d66415b111b2e5e0bd1cb5b87c455220c6cc890d1b894566e3a",
+    "base24_encoder_state_matches": true,
+    "tensor_count": 83,
+    "l2_difference": 0
+  },
+  "existing_sampling_budget_experiments": {
+    "final_step_attempts_8_vs_32": {
+      "split": "NIST20 validation subset",
+      "spectra": 200,
+      "seed": 42,
+      "samples_per_input": 10,
+      "checkpoint": "checkpoints/experiment_nist20_third_cascade_base24_supervised12_gpu12/seed42/cascade_supervised/latest.pt",
+      "checkpoint_sha256": "d7cd6449d95f1681985aa546565e120b327f4ac84fea3e7ad738207581cfbc83",
+      "attempt8_dir": "checkpoints/fullmethod_evidence_rerank_seed42_quick200",
+      "attempt32_dir": "checkpoints/fullmethod_finalattempts32_seed42_quick200",
+      "paired_exact_comparison": "checkpoints/fullmethod_finalattempts32_seed42_quick200/paired_vs_attempts8.json",
+      "aggregate_method": "equal-weight mean of two complete 100-spectrum shards",
+      "attempt8": {
+        "validity": 0.514,
+        "formula_match": 0.226,
+        "Accuracy@1": 0.0,
+        "Accuracy@5": 0.015,
+        "Accuracy@10": 0.015,
+        "Morgan Tanimoto@10": 0.184314,
+        "Tanimoto@10": 0.284027,
+        "Inference Time": 6.68754
+      },
+      "attempt32": {
+        "validity": 0.553,
+        "formula_match": 0.29,
+        "Accuracy@1": 0.0,
+        "Accuracy@5": 0.015,
+        "Accuracy@10": 0.015,
+        "Morgan Tanimoto@10": 0.203361,
+        "Tanimoto@10": 0.313269,
+        "Inference Time": 6.917145
+      },
+      "paired_exact_hits": {
+        "top1": {"attempt8": 0, "attempt32": 0, "gained": 0, "lost": 0},
+        "top5": {"attempt8": 3, "attempt32": 3, "gained": 0, "lost": 0},
+        "top10": {"attempt8": 3, "attempt32": 3, "gained": 0, "lost": 0}
+      },
+      "conclusion": "On this 200-spectrum subset, attempt32 improved validity, formula match and similarity, but not exact accuracy; not a full-validation or test-set result."
+    },
+    "candidate_budget_100": {
+      "protocol": "checkpoints/goal_accuracy_diagnostics_20261119/candidate_budget_100_n876/evaluation_protocol.json",
+      "run_manifest": "checkpoints/goal_accuracy_diagnostics_20261119/candidate_budget_100_n876/run_manifest.json",
+      "split": "NIST20 validation",
+      "spectra": 876,
+      "checkpoint": "checkpoints/experiment_nist20_third_cascade_base24_supervised12_gpu12/seed42/cascade_supervised/latest.pt",
+      "checkpoint_sha256": "d7cd6449d95f1681985aa546565e120b327f4ac84fea3e7ad738207581cfbc83",
+      "seed": 42,
+      "latent_graph_draws_per_spectrum": 100,
+      "draws_per_chunk": 20,
+      "chunks_per_spectrum": 5,
+      "final_step_attempts": 8,
+      "results_csv": "checkpoints/goal_accuracy_diagnostics_20261119/candidate_budget_100_n876/candidate_budget_curve_results.csv",
+      "results_json": "checkpoints/goal_accuracy_diagnostics_20261119/candidate_budget_100_n876/candidate_budget_curve_results.json",
+      "further_analysis": "checkpoints/goal_accuracy_diagnostics_20261119/candidate_budget_100_n876/candidate_count_fairness.md",
+      "metrics": {
+        "raw_valid_connected_frequency": {
+          "Accuracy@1": 0.0136986301369863,
+          "Accuracy@5": 0.03538812785388128,
+          "Accuracy@10": 0.04794520547945205,
+          "Morgan Tanimoto@1": 0.1842,
+          "Morgan Tanimoto@5": 0.2635,
+          "Morgan Tanimoto@10": 0.2939
+        },
+        "formula_matched_frequency": {
+          "Accuracy@1": 0.014840182648401826,
+          "Accuracy@5": 0.04337899543378995,
+          "Accuracy@10": 0.05251141552511415
+        },
+        "strict_connected_formula_frequency": {
+          "Accuracy@1": 0.01598173515981735,
+          "Accuracy@5": 0.045662100456621,
+          "Accuracy@10": 0.0547945205479452,
+          "Morgan Tanimoto@1": 0.18950123094233484,
+          "Morgan Tanimoto@5": 0.2642660109869096,
+          "Morgan Tanimoto@10": 0.2936360986590805,
+          "mean_unique_candidates": 16.660958904109588,
+          "coverage": 0.9748858447488584
+        },
+        "five_fold_oof_top10_fusion": {
+          "Accuracy@1": 0.014840182648401826,
+          "Accuracy@5": 0.04908675799086758,
+          "Accuracy@10": 0.05821917808219178,
+          "Morgan Tanimoto@10": 0.2990378072821675
+        },
+        "strict_formula_connected_candidate_oracle": {
+          "exact_hits": 64,
+          "Accuracy@10_ceiling": 0.07305936073059361,
+          "oof_top10_captures": 51
+        }
+      },
+      "comparison_note": "Five-fold OOF Top-10 ties MSNovelist validation Accuracy@10 at 5.82%; no Top-1 improvement and no test-set claim. Fixed-alpha whole-validation 5.94% is tuned, not unbiased."
+    }
+  },
+  "comparison_notes": [
+    "Official Base24 and Kekule runs use different graph representations and are not a controlled direct comparison.",
+    "The Kekule control is a 12-to-24 continuation, while the projected run is a fresh 24-epoch run; their small mixed metric deltas do not establish causal benefit from projection.",
+    "MCES null values mean unavailable after solver timeouts, not zero.",
+    "Saved shard outputs and run_config files are the primary reusable artifacts; do not resample to reproduce already computed metrics."
+  ]
+}

@@ -1,0 +1,81 @@
+{
+  "protocol": "base24_peak_attention_matched_continuation_v1",
+  "status": "training_running",
+  "started_at": "2026-11-20T04:53:35+08:00",
+  "code_commit": "be64abd0829ed55d6badb21234ce3abf5b709d0f",
+  "source": {
+    "checkpoint": "checkpoints/experiment_nist20_third_cascade_base24_supervised12_gpu12/seed42/global_only/latest.pt",
+    "checkpoint_sha256": "63ee0d3a6742d4469836221d0aa1a205202db889c109be25df8610e65de584a8",
+    "epoch": 24,
+    "mode": "global_only",
+    "config": "checkpoints/experiment_nist20_third_cascade_base24_supervised12_gpu12/seed42/global_only/run_config.yaml",
+    "config_sha256": "bf4ef4d94a43b8693decea4e4ad90b58a0c4c95ac475c5410ec682d460de7552"
+  },
+  "data": {
+    "train_annotations": {
+      "path": "checkpoints/experiment_nist20_third/data/train_annotation.jsonl.gz",
+      "sha256": "3160753b0de2c28beca4006498af8bb3eda57dbe42eedf860ba141bec8597ea4"
+    },
+    "validation_annotations": {
+      "path": "checkpoints/experiment_nist20_third/data/validation_annotation.jsonl.gz",
+      "sha256": "088b8a90405c4f7f6e7505dc9fee66f614e80d0a484252f8052c6b817e947bb7"
+    },
+    "train_references": {
+      "path": "checkpoints/experiment_nist20_third/data/train_references.json.gz",
+      "sha256": "0e22f8150015b843a01e45d3ba994d0636c53bc1b1c20e07448dd3f68deb44f1"
+    }
+  },
+  "training": {
+    "seed": 42,
+    "start_epoch": 24,
+    "target_epoch": 36,
+    "batch_size_per_gpu": 16,
+    "optimizer": "AdamW, reset for both arms",
+    "learning_rate": 0.001,
+    "warmup_steps": 1000,
+    "precision": "bfloat16",
+    "checkpoint_every_steps": 100,
+    "arms": {
+      "control": {
+        "spectrum_peak_cross_attention": false,
+        "gpus": [3, 4],
+        "run_dir": "checkpoints/base_peak_attention_seed42_24to36/control",
+        "config_sha256": "7daf7e473a7664f5760d52656834f28549456c1b2d9629ba8eefb8c8fa76cc6b"
+      },
+      "peak_attention": {
+        "spectrum_peak_cross_attention": true,
+        "gpus": [5, 6],
+        "run_dir": "checkpoints/base_peak_attention_seed42_24to36/peak_attention",
+        "config_sha256": "b6cb7b3a6a958b76f89c4b2cc6b508a6d33e839901cd579532b8488568e8133f"
+      }
+    }
+  },
+  "validation": {
+    "status": "pending_training_completion",
+    "split": "NIST20 validation, 876 spectra",
+    "seed": 42,
+    "candidates_per_spectrum": 10,
+    "final_step_attempts": 1,
+    "shards": 2,
+    "exact_match": "full InChIKey",
+    "references_used_for_ranking": false,
+    "metrics": [
+      "Accuracy@1", "Accuracy@5", "Accuracy@10",
+      "MCES@1", "MCES@5", "MCES@10",
+      "Tanimoto@1", "Tanimoto@5", "Tanimoto@10",
+      "Morgan Tanimoto@1", "Morgan Tanimoto@5", "Morgan Tanimoto@10",
+      "validity", "formula_match", "raw_connected_validity", "inference_seconds"
+    ]
+  },
+  "preflight": {
+    "checkpoint_load": "passed; control has no missing/unexpected keys; attention has exactly 24 new parameters and no unexpected keys",
+    "output_projection_initialization": "passed; new attention output projections are zero initialized",
+    "attempts_stopped_before_training": 2,
+    "failed_attempt_logs": "checkpoints/experiment_registry/launch_attempts/attempt1/"
+  },
+  "launcher": {
+    "path": "checkpoints/experiment_registry/run_base_peak_attention_pair.sh",
+    "pid": 3478201,
+    "log": "checkpoints/experiment_registry/base_peak_attention_pair_launcher.log"
+  }
+}

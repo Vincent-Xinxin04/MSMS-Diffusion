@@ -1,0 +1,74 @@
+{
+  "protocol": "nist20_validation_candidate_budget_100_v1",
+  "split": "validation",
+  "spectra": 876,
+  "checkpoint": "checkpoints/experiment_nist20_third_cascade_base24_supervised12_gpu12/seed42/cascade_supervised/latest.pt",
+  "seed": 42,
+  "latent_graph_draws_per_spectrum": 100,
+  "draws_per_chunk": 20,
+  "chunks_per_spectrum": 5,
+  "final_step_attempts": 8,
+  "preprocessing": {
+    "diffms_protocol_pool": {
+      "candidate_field": "raw_smiles",
+      "require_rdkit_valid": true,
+      "require_single_component": true,
+      "formula_match_filter": false,
+      "deduplicate_by": "standard InChI frequency; unique structures ranked by count"
+    },
+    "formula_constrained_pool": {
+      "candidate_field": "accepted_smiles",
+      "require_rdkit_valid": true,
+      "require_single_component": false,
+      "require_formula_match": true,
+      "deduplicate_by": "full InChIKey",
+      "follows_actual_sample_command": true
+    },
+    "formula_matched_connected_subset": {
+      "require_rdkit_valid": true,
+      "require_single_component": true,
+      "require_formula_match": true,
+      "role": "supplementary only; not the actual current output filter"
+    }
+  },
+  "ranking_strategies": [
+    {
+      "name": "frequency_diffms_like_raw_pool",
+      "rule": "filter valid connected raw_smiles without formula-match filtering; rank unique standard InChI by frequency, ties preserve first-generation order; matches official DiffMS metric logic"
+    },
+    {
+      "name": "frequency_formula_matched_pool",
+      "rule": "filter accepted_smiles (valid, connected, formula-matched); rank unique standard InChI by frequency, ties preserve first-generation order"
+    },
+    {
+      "name": "model_score_formula_matched_pool",
+      "rule": "rank accepted_smiles by ranking_score, with scores normalized within each 20-draw chunk"
+    }
+  ],
+  "metrics": {
+    "exact_match": "full InChIKey",
+    "top_k": [
+      1,
+      5,
+      10
+    ],
+    "additional": [
+      "Morgan Tanimoto",
+      "RDKit Tanimoto",
+      "raw-valid-connected count",
+      "formula-matched-connected count",
+      "inference time"
+    ]
+  },
+  "reference_use": "reference structures are excluded from ranking and used only for post-hoc evaluation",
+  "paired_control": "checkpoints/experiment_nist20_third_cascade_base24_supervised12_gpu12/seed42/cascade_supervised/validation_samples.json.progress.jsonl; 5 candidates per spectrum; same checkpoint and seed",
+  "notes": [
+    "Ranking score is standardized per sampling chunk; cross-chunk score ranking is reported with that limitation.",
+    "Report raw candidate budget and final-step retries separately; do not equate diffusion draws with beam width.",
+    "All three ranking strategies will be reported; no strategy will be selected based on validation references.",
+    "Official DiffMS code sets val_samples_to_generate=100 and test_samples_to_generate=100 in baseline/baselines/DiffMS/configs/general/general_default.yaml; its K_ACC_Collection filters valid molecules, counts standard InChI frequencies, then uses most_common() ordering in baseline/baselines/DiffMS/src/metrics/diffms_metrics.py.",
+    "The five-candidate control is paired by spectrum/checkpoint, not by identical diffusion noise streams: the 100-draw run expands each spectrum into five sequential 20-draw input rows. Report bootstrap intervals paired by spectrum and note this seed-stream limitation.",
+    "Official DiffMS validity filtering requires a sanitized single connected molecule and does not apply an explicit target-formula filter; its frequency-ranking reproduction therefore uses raw_smiles. The formula-constrained pool is reported separately for comparison with the existing formula-filtered evaluation protocol.",
+    "The actual 100-draw sample command omitted --require-connected. accepted_smiles is formula-matched and RDKit-parsable but may be disconnected; the analysis preserves this actual output and separately reports its connected subset."
+  ]
+}
