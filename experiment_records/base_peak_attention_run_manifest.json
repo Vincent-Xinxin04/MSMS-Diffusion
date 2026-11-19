@@ -424,7 +424,7 @@
         "comparison_file": "checkpoints/base_peak_attention_seed42_24to36/peak_attention/paired_best_vs_epoch36.json"
       }
     },
-    "interpretation_epoch36": "Validation completed for both fixed epoch-36 checkpoints. Compared with the matched control, per-peak cross-attention substantially reduced validity (54.66% to 34.53%), formula match (19.42% to 10.29%), Morgan@10 (16.81% to 10.21%), and Accuracy@5/10 (1.60% to 0.91%). The control epoch-36 checkpoint itself was below its epoch-25 best on exact hits (Top-5 14 vs 18), indicating that minimum val/L_diff did not select for generation accuracy and later continuation did not improve this validation result. MCES remained unavailable because solver timeouts yielded null.",
+    "interpretation_epoch36": "NIST20 validation at seed 42 is complete for both fixed epoch-36 checkpoints. Against the matched control, per-peak cross-attention reduced validity (54.66% to 34.53%), formula match (19.42% to 10.29%), Morgan@10 (16.81% to 10.21%), and Accuracy@5/10 (1.60% to 0.91%), while Accuracy@1 increased from 3/876 to 4/876. The epoch-36 control also trailed its epoch-25 best checkpoint in paired exact hits (Top-1 8 to 3; Top-5/10 18 to 14). These validation observations do not establish test-set performance; only epoch 25 and fixed epoch 36 were sampled for the generation comparison. MCES is unavailable (null) because the solver timed out.",
     "completed_at": "2026-11-20T07:12:00+08:00",
     "result_artifacts": [
       {
