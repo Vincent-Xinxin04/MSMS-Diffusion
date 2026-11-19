@@ -64,11 +64,20 @@ def mol_to_graph(
     mol: Chem.Mol,
     atom_types: list[str] = DEFAULT_ATOM_TYPES,
     num_bond_types: int = 5,
+    kekulize_aromatic_bonds: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """将 RDKit Mol 转为 (X, A)。
 
     :return: X (n, dx) One-hot 原子类型；A (n, n, de) One-hot 键类型，无向对称。
     """
+    if kekulize_aromatic_bonds:
+        # Work on a copy: Kekulize mutates aromatic flags and bond types.
+        mol = Chem.Mol(mol)
+        try:
+            Chem.Kekulize(mol, clearAromaticFlags=True)
+        except Exception as exc:
+            raise ValueError(f"无法将分子转换为 Kekulé 键表示: {exc}") from exc
+
     n = mol.GetNumAtoms()
     dx = len(atom_types)
     de = num_bond_types

@@ -33,12 +33,18 @@ from src.analysis.rdkit_functions import (
 
 _EDGE_MARGINAL_WORKER_ATOM_TYPES: tuple[str, ...] = ()
 _EDGE_MARGINAL_WORKER_NUM_BOND_TYPES = 0
+_EDGE_MARGINAL_WORKER_KEKULIZE_AROMATIC_BONDS = False
 
 
-def _init_edge_marginal_worker(atom_types: list[str], num_bond_types: int) -> None:
+def _init_edge_marginal_worker(
+    atom_types: list[str], num_bond_types: int,
+    kekulize_aromatic_bonds: bool = False,
+) -> None:
     global _EDGE_MARGINAL_WORKER_ATOM_TYPES, _EDGE_MARGINAL_WORKER_NUM_BOND_TYPES
+    global _EDGE_MARGINAL_WORKER_KEKULIZE_AROMATIC_BONDS
     _EDGE_MARGINAL_WORKER_ATOM_TYPES = tuple(atom_types)
     _EDGE_MARGINAL_WORKER_NUM_BOND_TYPES = int(num_bond_types)
+    _EDGE_MARGINAL_WORKER_KEKULIZE_AROMATIC_BONDS = bool(kekulize_aromatic_bonds)
 
 
 def _count_molecule_edges(item: tuple[str, str, int]) -> tuple[np.ndarray, int]:
@@ -60,7 +66,9 @@ def _count_molecule_edges(item: tuple[str, str, int]) -> tuple[np.ndarray, int]:
         return np.zeros(_EDGE_MARGINAL_WORKER_NUM_BOND_TYPES, dtype=np.int64), 0
     try:
         _, adjacency = mol_to_graph(
-            mol, list(_EDGE_MARGINAL_WORKER_ATOM_TYPES), _EDGE_MARGINAL_WORKER_NUM_BOND_TYPES
+            mol, list(_EDGE_MARGINAL_WORKER_ATOM_TYPES),
+            _EDGE_MARGINAL_WORKER_NUM_BOND_TYPES,
+            kekulize_aromatic_bonds=_EDGE_MARGINAL_WORKER_KEKULIZE_AROMATIC_BONDS,
         )
     except ValueError:
         return np.zeros(_EDGE_MARGINAL_WORKER_NUM_BOND_TYPES, dtype=np.int64), 0
@@ -523,6 +531,7 @@ class FEGDiffAnnotationDataset(IterableDataset):
         seed: int = 0,
         retain_unannotated: bool = True,
         edge_marginal_cache: bool = True,
+        kekulize_aromatic_bonds: bool = False,
     ):
         super().__init__()
         self.annotation_path = Path(annotation_path)
@@ -540,6 +549,7 @@ class FEGDiffAnnotationDataset(IterableDataset):
         self.seed = int(seed)
         self.retain_unannotated = retain_unannotated
         self.edge_marginal_cache = bool(edge_marginal_cache)
+        self.kekulize_aromatic_bonds = bool(kekulize_aromatic_bonds)
         self.epoch = 0
         self._shared_epoch = torch.zeros((), dtype=torch.int64).share_memory_()
         self._rank_shard_paths: tuple[Path, ...] | None = None
@@ -690,7 +700,10 @@ class FEGDiffAnnotationDataset(IterableDataset):
         if any(atom_element_type(atom) not in self.atom_types for atom in mol.GetAtoms()):
             return None
         try:
-            X, A = mol_to_graph(mol, self.atom_types, self.num_bond_types)
+            X, A = mol_to_graph(
+                mol, self.atom_types, self.num_bond_types,
+                kekulize_aromatic_bonds=self.kekulize_aromatic_bonds,
+            )
         except ValueError:
             return None
         graph = (X.numpy().astype(np.float32), A.numpy().astype(np.float32), observed_formula)
@@ -901,13 +914,19 @@ class FEGDiffAnnotationDataset(IterableDataset):
             (smiles, formula, occurrence_count)
             for (smiles, formula), occurrence_count in molecule_occurrences.items()
         ]
-        _init_edge_marginal_worker(self.atom_types, self.num_bond_types)
+        _init_edge_marginal_worker(
+            self.atom_types, self.num_bond_types,
+            self.kekulize_aromatic_bonds,
+        )
         if num_workers > 1:
             pool = ProcessPoolExecutor(
                 max_workers=num_workers,
                 mp_context=get_context("spawn"),
                 initializer=_init_edge_marginal_worker,
-                initargs=(self.atom_types, self.num_bond_types),
+                initargs=(
+                    self.atom_types, self.num_bond_types,
+                    self.kekulize_aromatic_bonds,
+                ),
             )
             graph_futures = [pool.submit(_count_molecule_edges, task) for task in tasks]
             graph_results = (future.result() for future in as_completed(graph_futures))
@@ -1023,13 +1042,14 @@ class FEGDiffAnnotationDataset(IterableDataset):
         )
         source_stat = source.stat()
         return {
-            "schema_version": 2,
+            "schema_version": 3,
             "source_kind": "train_references" if reference_path is not None else "annotations",
             "source_path": str(source),
             "source_size": source_stat.st_size,
             "source_mtime_ns": source_stat.st_mtime_ns,
             "atom_types": self.atom_types,
             "num_bond_types": self.num_bond_types,
+            "kekulize_aromatic_bonds": self.kekulize_aromatic_bonds,
             "retain_unannotated": self.retain_unannotated if reference_path is None else None,
         }
 

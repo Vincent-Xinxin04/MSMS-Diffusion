@@ -670,6 +670,9 @@ def _make_annotation_dataset(path, cfg, rank, world_size, shuffle):
         shuffle_buffer_size=int(cfg.dataset.get("shuffle_buffer_size", 256)),
         seed=int(cfg.general.seed),
         retain_unannotated=bool(cfg.dataset.get("retain_unannotated", True)),
+        kekulize_aromatic_bonds=bool(
+            cfg.dataset.get("kekulize_aromatic_bonds", False)
+        ),
     )
 
 
@@ -907,9 +910,25 @@ def main():
     val_loader = make_loader(val_ds, val_sampler)
     test_loader = make_loader(test_ds, test_sampler) if test_ds is not None else None
 
+    resume_payload = (
+        torch.load(args.resume, map_location="cpu") if args.resume else None
+    )
+    current_kekule_mode = bool(
+        cfg.dataset.get("kekulize_aromatic_bonds", False)
+    )
+    resume_encoding_changed = bool(
+        resume_payload is not None
+        and bool(resume_payload.get("kekulize_aromatic_bonds", False))
+        != current_kekule_mode
+    )
+    if resume_encoding_changed and not args.resume_reset_optimizer:
+        raise ValueError(
+            "键表示与续训检查点不同；请使用 --resume-reset-optimizer，"
+            "以重算键类别先验并重置优化器状态。"
+        )
     if is_main:
-        if args.resume:
-            e_marginals = torch.load(args.resume, map_location="cpu")["model"]["marginals"]
+        if resume_payload is not None and not resume_encoding_changed:
+            e_marginals = resume_payload["model"]["marginals"]
         else:
             print(f"键类别先验 SMILES 来源: {train_references}", flush=True)
             prior_workers = args.prior_workers or min(os.cpu_count() or 1, 8)
@@ -981,10 +1000,36 @@ def main():
     start_epoch = resume_batch_in_epoch = global_step = 0
     resume_state = {}
     if args.resume:
-        resume_state = torch.load(args.resume, map_location="cpu")
-        saved_epoch = load_checkpoint(
-            model, args.resume, None if args.resume_reset_optimizer else optimizer
-        )
+        resume_state = resume_payload
+        if resume_encoding_changed:
+            saved_ablation = resume_state.get("ablation_mode")
+            if (saved_ablation is not None
+                    and str(saved_ablation) != str(model.ablation)):
+                raise ValueError(
+                    f"检查点消融模式为 {saved_ablation!r}，当前模型模式为 {model.ablation!r}"
+                )
+            compatible_state = dict(resume_state["model"])
+            compatible_state.pop("marginals", None)
+            incompatible = model.load_state_dict(compatible_state, strict=False)
+            if (incompatible.unexpected_keys
+                    or set(incompatible.missing_keys) != {"marginals"}):
+                raise ValueError(
+                    "切换键表示后，检查点权重不兼容："
+                    f"missing={incompatible.missing_keys}, "
+                    f"unexpected={incompatible.unexpected_keys}"
+                )
+            saved_epoch = resume_state.get("epoch")
+            if rank == 0:
+                print(
+                    "键表示已切换：加载网络权重，保留新表示的键类别先验，"
+                    "优化器状态已重置。",
+                    flush=True,
+                )
+        else:
+            saved_epoch = load_checkpoint(
+                model, args.resume,
+                None if args.resume_reset_optimizer else optimizer,
+            )
         if args.resume_reset_optimizer and rank == 0:
             print("续训将使用新初始化的优化器状态。", flush=True)
         if "batch_in_epoch" in resume_state:
@@ -1111,6 +1156,7 @@ def main():
                 "precision_state": dict(precision_state),
                 "lr_policy": {"warmup_steps": warmup_steps},
                 "ablation_mode": str(cfg.model.ablation),
+                "kekulize_aromatic_bonds": current_kekule_mode,
                 "best_val": best_val,
                 "best_epoch": best_epoch,
                 "best_validation_losses": best_validation_losses,
@@ -1167,6 +1213,7 @@ def main():
                     "precision_state": dict(precision_state),
                     "lr_policy": {"warmup_steps": warmup_steps},
                     "ablation_mode": str(cfg.model.ablation),
+                    "kekulize_aromatic_bonds": current_kekule_mode,
                     "best_val": best_val,
                     "best_epoch": best_epoch,
                     "best_validation_losses": best_validation_losses,
@@ -1181,6 +1228,7 @@ def main():
                 "precision_state": dict(precision_state),
                 "lr_policy": {"warmup_steps": warmup_steps},
                 "ablation_mode": str(cfg.model.ablation),
+                "kekulize_aromatic_bonds": current_kekule_mode,
                 "best_val": best_val,
                 "best_epoch": best_epoch,
                 "best_validation_losses": best_validation_losses,

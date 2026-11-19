@@ -160,6 +160,7 @@ def experiment_signature(cfg):
         "fragment_local_nodes":int(cfg.model.get("fragment_local_nodes",16)),
         "relation_neighbors":int(cfg.model.get("relation_neighbors",8)),
         "retain_unannotated":bool(cfg.dataset.get("retain_unannotated",True)),
+        "kekulize_aromatic_bonds":bool(cfg.dataset.get("kekulize_aromatic_bonds",False)),
         "hidden_dim":int(cfg.model.hidden_dim), "layers":int(cfg.model.num_layers),
         "data_sources":[str(cfg.dataset.get(key)) for key in ("train_annotations","val_annotations","test_annotations")] }
     control = str(cfg.model.get("fragment_evidence_control", "normal"))

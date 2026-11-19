@@ -23,3 +23,4 @@ shuffle_buffer_size: 256
 
 # 注释缺失时保留有效母体与谱峰；缺失碎片关系标签按未知处理。
 retain_unannotated: true
+kekulize_aromatic_bonds: false
