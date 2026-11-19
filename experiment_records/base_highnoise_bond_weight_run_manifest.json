@@ -1,0 +1,77 @@
+{
+  "protocol": "base_high_noise_bond_positive_weight_paired_screen_v1",
+  "status": "planned",
+  "purpose": "Test whether increasing positive-bond loss weight only for high-noise diffusion steps can improve generation while avoiding the overprediction and validity loss seen with global positive weight 1.5.",
+  "source": {
+    "checkpoint": "checkpoints/experiment_nist20_third_cascade_fullencoder_v4/seed42/global_only_extended/latest.pt",
+    "sha256": "63ee0d3a6742d4469836221d0aa1a205202db889c109be25df8610e65de584a8",
+    "epoch": 24,
+    "config_sha256": "bf4ef4d94a43b8693decea4e4ad90b58a0c4c95ac475c5410ec682d460de7552"
+  },
+  "paired_control_reuse": {
+    "experiment": "base_bond_positive_weight_matched_continuation_v1",
+    "checkpoint": "checkpoints/base_bond_weight_seed42_24to28/control/latest.pt",
+    "checkpoint_sha256": "f14f55b917d977ebbb91ed031c95e06783d86d01f4f0f3da7774b71e1edae75e",
+    "source_checkpoint": "same Base24 source above",
+    "training_epochs": "24->28",
+    "seed": 42,
+    "batch_size_per_gpu": 16,
+    "world_size": 2
+  },
+  "data": {
+    "train_annotation_sha256": "3160753b0de2c28beca4006498af8bb3eda57dbe42eedf860ba141bec8597ea4",
+    "validation_annotation_sha256": "088b8a90405c4f7f6e7505dc9fee66f614e80d0a484252f8052c6b817e947bb7",
+    "validation_inputs_sha256": "ea0bd4ae874df304edc19e1d7e1ff95f197b1fb7bf341bbe16dbe9e6c880961d",
+    "validation_references_sha256": "7007c00ab0cb1bf5feb25f8197824395e4a7863b35797fcada1afc3981a4d562",
+    "subset": {
+      "size": 200,
+      "selection": "sorted indices from random.Random(20261120).sample(range(876), 200)",
+      "subset_input_sha256": null,
+      "subset_indices_path": "checkpoints/base_highnoise_bond_weight_seed42_24to28/validation_subset_indices.json"
+    }
+  },
+  "training": {
+    "seed": 42,
+    "epochs": "24->28",
+    "mode": "global_only",
+    "batch_size_per_gpu": 16,
+    "world_size": 2,
+    "learning_rate": 0.001,
+    "precision": "bfloat16",
+    "positive_weight": 1.0,
+    "high_noise_positive_weight": 1.5,
+    "high_noise_threshold_t_normalized": 0.5,
+    "optimizer": "resume source checkpoint optimizer state",
+    "config_snapshot": "experiment_records/config_snapshots/base_highnoise_bond_weight_1p5_global_only.yaml",
+    "config_sha256": "df0e9ee562339d92009386df243aba3e558a889abe55a6ea9c6b3d60712f1902",
+    "run_dir": "checkpoints/base_highnoise_bond_weight_seed42_24to28/high_noise",
+    "gpus": [
+      3,
+      4
+    ]
+  },
+  "validation": {
+    "split": "NIST20 validation paired screen",
+    "spectra": 200,
+    "seed": 42,
+    "candidates_per_spectrum": 10,
+    "final_step_attempts": 8,
+    "shards": 2,
+    "exact_match": "full InChIKey",
+    "references_used_for_ranking": false,
+    "control_checkpoint": "checkpoints/base_bond_weight_seed42_24to28/control/latest.pt",
+    "control_output_dir": "checkpoints/base_highnoise_bond_weight_seed42_24to28/control/validation_top10_subset200",
+    "treatment_output_dir": "checkpoints/base_highnoise_bond_weight_seed42_24to28/high_noise/validation_top10_subset200",
+    "comparison_file": "checkpoints/base_highnoise_bond_weight_seed42_24to28/paired_control_vs_high_noise.json",
+    "ranking_diagnoses": [
+      "checkpoints/base_highnoise_bond_weight_seed42_24to28/control/validation_top10_subset200/ranking_diagnosis.json",
+      "checkpoints/base_highnoise_bond_weight_seed42_24to28/high_noise/validation_top10_subset200/ranking_diagnosis.json"
+    ]
+  },
+  "artifacts": [],
+  "notes": [
+    "This is a validation screening run, not a test-set evaluation.",
+    "The full-876 validation control and its model checkpoint are reused; only its matching 200-spectrum subset inference is newly sampled.",
+    "A positive screening result is required before spending time on full validation inference."
+  ]
+}
