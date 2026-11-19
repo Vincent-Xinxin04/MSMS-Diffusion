@@ -6,6 +6,7 @@ This directory is the lightweight, version-controlled index for reusable experim
 
 - `base24_validation_registry.md` / `.json`: Base24, Kekulé representation, differentiable valence projection, encoder reuse, and paired validation results.
 - `candidate_budget_100_run_manifest.json`: exact spectrum/chunk assignment and input hash for the 100-draw validation run.
+- `bond_weight_ablation_run_manifest.json`: matched 24-to-28 continuation with bond-positive weight 1.0 vs 1.5, paired InChIKey hits, candidate-pool diagnosis, checkpoints, configs, and artifact hashes.
 - `evaluation_protocol.json`: ranking, filtering, matching, and metric definitions for candidate-budget comparisons.
 - `shard_aggregate_summary.json`: saved aggregate for the complete control shards.
 - `config_snapshots/`: immutable copies of the original run configs used by the registered experiments.

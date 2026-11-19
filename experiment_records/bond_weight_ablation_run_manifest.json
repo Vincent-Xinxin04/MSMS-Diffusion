@@ -1,0 +1,214 @@
+{
+  "protocol": "base_bond_positive_weight_matched_continuation_v1",
+  "status": "complete",
+  "purpose": "Matched Base24 continuation to epoch 28, testing model.bond_positive_weight 1.0 vs 1.5.",
+  "source": {
+    "checkpoint": "checkpoints/experiment_nist20_third_cascade_fullencoder_v4/seed42/global_only_extended/latest.pt",
+    "sha256": "63ee0d3a6742d4469836221d0aa1a205202db889c109be25df8610e65de584a8",
+    "epoch": 24,
+    "config": "checkpoints/experiment_nist20_third_cascade_fullencoder_v4/seed42/global_only_extended/run_config.yaml",
+    "config_sha256": "bf4ef4d94a43b8693decea4e4ad90b58a0c4c95ac475c5410ec682d460de7552"
+  },
+  "data": {
+    "train_annotation_sha256": "3160753b0de2c28beca4006498af8bb3eda57dbe42eedf860ba141bec8597ea4",
+    "validation_annotation_sha256": "088b8a90405c4f7f6e7505dc9fee66f614e80d0a484252f8052c6b817e947bb7",
+    "train_references_sha256": "0e22f8150015b843a01e45d3ba994d0636c53bc1b1c20e07448dd3f68deb44f1",
+    "validation_inputs_sha256": "ea0bd4ae874df304edc19e1d7e1ff95f197b1fb7bf341bbe16dbe9e6c880961d",
+    "validation_references_sha256": "7007c00ab0cb1bf5feb25f8197824395e4a7863b35797fcada1afc3981a4d562"
+  },
+  "training": {
+    "seed": 42,
+    "mode": "global_only",
+    "epochs": "24->28",
+    "batch_size_per_gpu": 16,
+    "learning_rate": 0.001,
+    "warmup_updates": 541,
+    "precision": "bfloat16",
+    "arms": {
+      "control": {
+        "bond_positive_weight": 1.0,
+        "run_config": "checkpoints/base_bond_weight_seed42_24to28/control/run_config.yaml",
+        "run_config_sha256": "288ecfc97202b99ea4532c531cb32c2901a6882116c2b95ab222f642dc5fd33b",
+        "config_snapshot": "experiment_records/config_snapshots/base_bond_weight_control_global_only.yaml",
+        "latest_checkpoint": "checkpoints/base_bond_weight_seed42_24to28/control/latest.pt",
+        "checkpoint_sha256": "f14f55b917d977ebbb91ed031c95e06783d86d01f4f0f3da7774b71e1edae75e",
+        "epoch28_val": {
+          "L_diff": 0.2004,
+          "L_diff_bond": 1.5976,
+          "precision": 0.89004,
+          "recall": 0.4417,
+          "pred_bonds_per_molecule": 10.7945,
+          "expected_bonds_per_molecule": 22.5274
+        }
+      },
+      "weighted": {
+        "bond_positive_weight": 1.5,
+        "run_config": "checkpoints/base_bond_weight_seed42_24to28/bond_weighted/run_config.yaml",
+        "run_config_sha256": "f99689e112b5480d5ace0ece6f11b53576b88d0d0c52390f5060b841c0f8f89d",
+        "config_snapshot": "experiment_records/config_snapshots/base_bond_weight_1p5_global_only.yaml",
+        "latest_checkpoint": "checkpoints/base_bond_weight_seed42_24to28/bond_weighted/latest.pt",
+        "checkpoint_sha256": "9d9349f463b01bc393d51950813a97961b49f36289236b5c159b8ca31bfc789e",
+        "epoch28_val": {
+          "L_diff": 0.2573,
+          "L_diff_bond": 1.4169,
+          "precision": 0.85447,
+          "recall": 0.4679,
+          "pred_bonds_per_molecule": 11.9075,
+          "expected_bonds_per_molecule": 27.504
+        }
+      }
+    },
+    "only_config_difference": "model.bond_positive_weight (1.0 vs 1.5)"
+  },
+  "validation": {
+    "split": "NIST20 validation",
+    "spectra": 876,
+    "seed": 42,
+    "candidates_per_spectrum": 10,
+    "final_step_attempts": 8,
+    "shards": 2,
+    "exact_match": "full InChIKey",
+    "references_used_for_ranking": false,
+    "control_dir": "checkpoints/base_bond_weight_seed42_24to28/control/validation_top10_current_protocol",
+    "weighted_dir": "checkpoints/base_bond_weight_seed42_24to28/bond_weighted/validation_top10",
+    "paired_file": "checkpoints/base_bond_weight_seed42_24to28/paired_control_vs_bond_weighted.json",
+    "metrics": {
+      "control": {
+        "Accuracy@1": 0.005707762557077625,
+        "Accuracy@5": 0.014840182648401826,
+        "Accuracy@10": 0.01598173515981735,
+        "hits": {
+          "1": 5,
+          "5": 13,
+          "10": 14
+        },
+        "validity": 0.5496575342465753,
+        "formula_match": 0.24189497716894975,
+        "Morgan Tanimoto@10": 0.18362255920322024,
+        "Tanimoto@10": 0.2770879963455666,
+        "Inference Time": 7.868430855594678
+      },
+      "weighted": {
+        "Accuracy@1": 0.001141552511415525,
+        "Accuracy@5": 0.0136986301369863,
+        "Accuracy@10": 0.0136986301369863,
+        "hits": {
+          "1": 1,
+          "5": 12,
+          "10": 12
+        },
+        "validity": 0.458675799086758,
+        "formula_match": 0.19771689497716896,
+        "Morgan Tanimoto@10": 0.16799291491125143,
+        "Tanimoto@10": 0.24551751960200532,
+        "Inference Time": 7.8596387310272515
+      }
+    },
+    "paired_inchikey": {
+      "top1": {
+        "gained": [
+          448
+        ],
+        "lost": [
+          32,
+          182,
+          257,
+          404,
+          523
+        ]
+      },
+      "top5": {
+        "gained": [
+          78,
+          274,
+          406,
+          448,
+          500,
+          586,
+          851,
+          862
+        ],
+        "lost": [
+          22,
+          182,
+          243,
+          392,
+          404,
+          494,
+          523,
+          690,
+          809
+        ]
+      },
+      "top10": {
+        "gained": [
+          78,
+          274,
+          406,
+          448,
+          500,
+          586,
+          851,
+          862
+        ],
+        "lost": [
+          22,
+          182,
+          243,
+          265,
+          392,
+          404,
+          494,
+          523,
+          690,
+          809
+        ]
+      }
+    },
+    "candidate_diagnosis": {
+      "control": {
+        "ranked_top10_exact_rate": 0.01598173515981735,
+        "raw_oracle_exact_rate": 0.01598173515981735,
+        "ranking_morgan_headroom": 0.05280620092115984,
+        "mean_raw_valid": 5.4965753424657535,
+        "mean_formula_matched_accepted": 2.4189497716894977,
+        "diagnosis": "checkpoints/base_bond_weight_seed42_24to28/control/validation_top10_current_protocol/validation_top10_ranking_diagnosis.json"
+      },
+      "weighted": {
+        "ranked_top10_exact_rate": 0.0136986301369863,
+        "raw_oracle_exact_rate": 0.0136986301369863,
+        "ranking_morgan_headroom": 0.04805170699702624,
+        "mean_raw_valid": 4.5867579908675795,
+        "mean_formula_matched_accepted": 1.9771689497716896,
+        "diagnosis": "checkpoints/base_bond_weight_seed42_24to28/bond_weighted/validation_top10/validation_top10_ranking_diagnosis.json"
+      }
+    }
+  },
+  "artifacts": [
+    {
+      "path": "checkpoints/base_bond_weight_seed42_24to28/bond_weighted/validation_top10/validation_top10.json",
+      "sha256": "4e107adb95cbd8a77442beb800b815633fc7403b946262e8fdc081cc876991ee"
+    },
+    {
+      "path": "checkpoints/base_bond_weight_seed42_24to28/control/validation_top10_current_protocol/validation_top10.json.progress.jsonl",
+      "sha256": "b0365d279514d44e2e108b2eaa7798f4c486da7530b0ff68e3853eb8202df21d"
+    },
+    {
+      "path": "checkpoints/base_bond_weight_seed42_24to28/bond_weighted/validation_top10/validation_top10.json.progress.jsonl",
+      "sha256": "a49ff2f538596ea80b97878bd50db9a9713a0d219406a5749ec6c90b254e3844"
+    },
+    {
+      "path": "checkpoints/base_bond_weight_seed42_24to28/paired_control_vs_bond_weighted.json",
+      "sha256": "84ab7cbf9c7fe5f49be37b6b978d1320520972add727cab56d5a741f759f5075"
+    },
+    {
+      "path": "checkpoints/base_bond_weight_seed42_24to28/control/validation_top10_current_protocol/validation_top10_ranking_diagnosis.json",
+      "sha256": "4a9591de49d7fbbb21b6579a5245509fce66cb87cfaed0f87e8f2ebb3c133e32"
+    },
+    {
+      "path": "checkpoints/base_bond_weight_seed42_24to28/bond_weighted/validation_top10/validation_top10_ranking_diagnosis.json",
+      "sha256": "912565f924c29bccf7378538e1b22bf3614662dc85705f1d03a57fd013b6bb4b"
+    }
+  ],
+  "conclusion": "Weight 1.5 raised epoch-28 recall only from 44.17% to 46.79%, while precision fell and expected bonds/molecule overshot 27.50 vs 21.76 true. In matched sampling it reduced InChIKey hits from 5/13/14 to 1/12/12 and also lowered validity, formula match, Morgan@10 and Tanimoto@10. Exact-hit oracle equaled actual Top-10 in both arms, so generation coverage is limiting exact accuracy. Do not rerun this weight-1.5 experiment."
+}
