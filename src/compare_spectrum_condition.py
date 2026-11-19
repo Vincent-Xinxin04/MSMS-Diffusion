@@ -119,7 +119,7 @@ def reference_adjacency(formula: str, smiles: str, atom_types: list[str],
         Chem.BondType.SINGLE: 1,
         Chem.BondType.DOUBLE: 2,
         Chem.BondType.TRIPLE: 3,
-        Chem.BondType.AROMATIC: 1,
+        Chem.BondType.AROMATIC: 4,
     }
     for bond in molecule.GetBonds():
         label = bond_class.get(bond.GetBondType(), 1)
@@ -248,7 +248,7 @@ def same_noise_condition_sensitivity(samples_path: Path, donor_path: Path,
     result = {"protocol": "same_formula_same_reference_graph_same_forward_noise",
               "checkpoint": _file_signature(str(checkpoint)), "molecules": len(inputs) - skipped,
               "skipped_missing_reference_or_mapping": skipped, "timesteps": timesteps, "paired": {},
-              "note": "Reference graphs are used only to construct the common forward-noised state; aromatic reference bonds map to the model's single-bond class for this sensitivity diagnostic."}
+              "note": "Reference graphs are used only to construct the common forward-noised state; bond classes match the training graph encoding, including the dedicated aromatic class."}
     for step in timesteps:
         result["paired"][str(step)] = {}
         for mode in ("zero", "same_formula_other"):
