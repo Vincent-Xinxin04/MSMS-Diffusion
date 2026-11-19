@@ -190,17 +190,59 @@ def same_noise_condition_sensitivity(samples_path: Path, donor_path: Path,
                     for mode, cache in encoded.items()
                 }
                 normal = probs["normal"][pair].clamp_min(1e-8)
+                target = clean[pair].argmax(-1)
+                target_is_bond = target != 0
+                normal_class = normal.argmax(-1)
+                normal_is_bond = normal_class != 0
+                normal_tp = (normal_is_bond & target_is_bond).sum()
+                normal_nll = -normal.gather(1, target[:, None]).log().mean()
+                normal_precision = normal_tp / normal_is_bond.sum().clamp_min(1)
+                normal_recall = normal_tp / target_is_bond.sum().clamp_min(1)
+                normal_type_accuracy = (
+                    ((normal_class == target) & target_is_bond).sum()
+                    / target_is_bond.sum().clamp_min(1)
+                )
                 for mode in ("zero", "same_formula_other"):
                     changed = probs[mode][pair].clamp_min(1e-8)
                     midpoint = (normal + changed) * 0.5
                     js = 0.5 * ((normal * (normal.log() - midpoint.log())).sum(-1)
                                 + (changed * (changed.log() - midpoint.log())).sum(-1))
+                    predicted_class = changed.argmax(-1)
+                    predicted_is_bond = predicted_class != 0
+                    true_positive = (predicted_is_bond & target_is_bond).sum()
                     observations[step][mode].append({
                         "mean_abs_probability_change": float((normal - changed).abs().mean()),
                         "mean_abs_bond_probability_change": float(
                             ((normal[:, 1:].sum(-1) - changed[:, 1:].sum(-1)).abs()).mean()
                         ),
                         "jensen_shannon": float(js.mean()),
+                        # The clean reference graph is the denoising target, not a
+                        # condition. These scores test whether the real spectrum
+                        # guides the same noisy state toward its correct bonds.
+                        "edge_nll": float(-changed.gather(1, target[:, None]).log().mean()),
+                        "bond_precision": float(
+                            true_positive / predicted_is_bond.sum().clamp_min(1)
+                        ),
+                        "bond_recall": float(
+                            true_positive / target_is_bond.sum().clamp_min(1)
+                        ),
+                        "bond_type_accuracy": float(
+                            ((predicted_class == target) & target_is_bond).sum()
+                            / target_is_bond.sum().clamp_min(1)
+                        ),
+                        "edge_nll_delta_vs_normal": float(
+                            -changed.gather(1, target[:, None]).log().mean() - normal_nll
+                        ),
+                        "bond_precision_delta_vs_normal": float(
+                            true_positive / predicted_is_bond.sum().clamp_min(1) - normal_precision
+                        ),
+                        "bond_recall_delta_vs_normal": float(
+                            true_positive / target_is_bond.sum().clamp_min(1) - normal_recall
+                        ),
+                        "bond_type_accuracy_delta_vs_normal": float(
+                            ((predicted_class == target) & target_is_bond).sum()
+                            / target_is_bond.sum().clamp_min(1) - normal_type_accuracy
+                        ),
                     })
 
     result = {"protocol": "same_formula_same_reference_graph_same_forward_noise",
@@ -213,7 +255,10 @@ def same_noise_condition_sensitivity(samples_path: Path, donor_path: Path,
             result["paired"][str(step)][mode] = {
                 metric: _paired_interval([row[metric] for row in observations[step][mode]], seed)
                 for metric in ("mean_abs_probability_change", "mean_abs_bond_probability_change",
-                               "jensen_shannon")
+                               "jensen_shannon", "edge_nll", "bond_precision", "bond_recall",
+                               "bond_type_accuracy", "edge_nll_delta_vs_normal",
+                               "bond_precision_delta_vs_normal", "bond_recall_delta_vs_normal",
+                               "bond_type_accuracy_delta_vs_normal")
             }
     return result
 
