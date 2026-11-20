@@ -1,0 +1,112 @@
+{
+  "protocol": "nist20_test_top10_seed42_inchikey_v1",
+  "status": "complete_results_on_server",
+  "purpose": "Preserve the 10-candidate NIST20 test comparison and its post-hoc full-InChIKey exact-match recalculation so the expensive sampling run is not repeated.",
+  "data": {
+    "dataset": "NIST20",
+    "split": "test",
+    "spectra": 885,
+    "inputs": "checkpoints/experiment_nist20_third/data/test_inputs.jsonl.gz",
+    "inputs_sha256": "f1c637d75a6630fd69f6fd74423c47cb8a0c04b8a49d561eccca89336542327c",
+    "references": "checkpoints/experiment_nist20_third/data/test_references.json.gz",
+    "references_sha256": "002a072610730a5bec4c1a07c990a870d898e0506830b5768203a547d349f859"
+  },
+  "ours": {
+    "run_config": "checkpoints/experiment_nist20_third_cascade_base24_supervised12_gpu12/seed42/cascade_supervised/run_config.yaml",
+    "config_snapshot": "experiment_records/config_snapshots/full_method_cascade_supervised.yaml",
+    "config_snapshot_sha256": "8af82fef1cfccad1bd2128d8465cd1237d88a0d37c66a5c0540f2dd3c22f39a0",
+    "run_config_sha256": null,
+    "checkpoint": "checkpoints/experiment_nist20_third_cascade_base24_supervised12_gpu12/seed42/cascade_supervised/latest.pt",
+    "checkpoint_epoch": 12,
+    "checkpoint_mode": "cascade_supervised",
+    "checkpoint_sha256": null,
+    "selection_note": "The test command used latest.pt at epoch 12. best.pt was epoch 10, but was not used for this reported test result.",
+    "training_setup": "Base: 24 rounds; supervised cascade: 12 rounds",
+    "sampling": {
+      "seed": 42,
+      "candidates_per_spectrum": 10,
+      "final_step_attempts_per_candidate": 8,
+      "shards": 2,
+      "gpu_ids": null,
+      "save_graphs": true
+    },
+    "outputs": {
+      "merged_candidates": "checkpoints/nist20_third_top10_seed42/test_top10.json",
+      "candidate_progress": "checkpoints/nist20_third_top10_seed42/test_top10.json.progress.jsonl",
+      "posthoc_inchikey_metrics": "checkpoints/nist20_third_top10_seed42/test_top10_inchikey.json",
+      "baseline_summary": "checkpoints/experiment_nist20_third/baseline_comparison/report/summary.csv",
+      "artifact_sha256": null
+    },
+    "metric_provenance": {
+      "accuracy_at_k": "Recomputed from the saved candidates using full InChIKey equality; no new inference.",
+      "mces_and_similarity": "Structure-level metrics from the existing evaluation; these measure graph similarity, not identifier equality.",
+      "validation_or_test_reference_used_for_candidate_generation_or_ranking": false
+    },
+    "metrics": {
+      "Accuracy@1": 0.011299435028248588,
+      "Accuracy@5": 0.030508474576271188,
+      "Accuracy@10": 0.031638418079096044,
+      "MCES@1": 26.72090395480226,
+      "MCES@5": 23.56271186440678,
+      "MCES@10": 23.538983050847456,
+      "Tanimoto@1": 0.18915300336742777,
+      "Tanimoto@5": 0.25705993873533955,
+      "Tanimoto@10": 0.25815038376271976,
+      "Morgan Tanimoto@1": 0.12545371988019813,
+      "Morgan Tanimoto@5": 0.17449860146911111,
+      "Morgan Tanimoto@10": 0.1758063327498536
+    }
+  },
+  "baselines": [
+    {
+      "model": "MIST+Neuraldecipher",
+      "Accuracy@1": 0.0327683615819209,
+      "Accuracy@5": 0.04745762711864407,
+      "Accuracy@10": 0.05536723163841808,
+      "MCES@1": 29.845197740112994,
+      "MCES@5": 29.206214689406214,
+      "MCES@10": 29.016949152542374,
+      "Tanimoto@1": 0.19326152760762116,
+      "Tanimoto@5": 0.2293881019289922,
+      "Tanimoto@10": 0.2418215619739098,
+      "Morgan Tanimoto@1": 0.1662043706155482,
+      "Morgan Tanimoto@5": 0.19494581011589596,
+      "Morgan Tanimoto@10": 0.20427872850455817
+    },
+    {
+      "model": "MIST+MolForge",
+      "Accuracy@1": 0.006779661016949152,
+      "Accuracy@5": 0.02598870056497175,
+      "Accuracy@10": 0.030508474576271188,
+      "MCES@1": 33.90847457627119,
+      "MCES@5": 33.164406779661014,
+      "MCES@10": 33.034463276836156,
+      "Tanimoto@1": 0.11736671900825164,
+      "Tanimoto@5": 0.15349933246960645,
+      "Tanimoto@10": 0.1592178455593903,
+      "Morgan Tanimoto@1": 0.12143794620393955,
+      "Morgan Tanimoto@5": 0.1481244365893264,
+      "Morgan Tanimoto@10": 0.1527263827835276
+    },
+    {
+      "model": "MIST+MSNovelist",
+      "Accuracy@1": 0.02824858757062147,
+      "Accuracy@5": 0.05649717514124294,
+      "Accuracy@10": 0.059887005649717516,
+      "MCES@1": 38.79435028248587,
+      "MCES@5": 38.601694915254235,
+      "MCES@10": 38.57909604519774,
+      "Tanimoto@1": 0.09065173189159749,
+      "Tanimoto@5": 0.11017760462144695,
+      "Tanimoto@10": 0.1126761293999742,
+      "Morgan Tanimoto@1": 0.07948300100084266,
+      "Morgan Tanimoto@5": 0.1001666589993443,
+      "Morgan Tanimoto@10": 0.10278828644712155
+    }
+  ],
+  "limitations": [
+    "The full candidate outputs and final summary CSV remain on the HPC server; this manifest indexes them but does not contain the large candidates.",
+    "The actual checkpoint hash and generated run_config.yaml hash were not available during registration; null means unknown, not zero or verified absent.",
+    "The copied Neuraldecipher MCES@5 value came from the user's supplied report row; preserve its digits exactly as supplied until checked against the CSV."
+  ]
+}
