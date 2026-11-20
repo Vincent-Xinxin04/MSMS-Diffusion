@@ -2,6 +2,7 @@
   "protocol": "matched_base24_valence_projection_continuation_v1",
   "status": "prepared_not_run",
   "purpose": "Isolate the effect of enabling differentiable whole-graph valence projection in Base24 training and sampling, reusing the same checkpoint and optimizer state.",
+  "projection_semantics": "In src/models/diffusion_model.py, the iterative valence projection produces guided_probs in the model forward pass; src/train.py computes diffusion NLL from those probabilities. Therefore the enabled arm changes the probabilities being optimized and gradients backpropagate through the projection. It is neither an auxiliary penalty-only loss nor an inference-only post-processing step.",
   "source": {
     "checkpoint": "checkpoints/experiment_nist20_third_cascade_base24_supervised12_gpu12/seed42/global_only/latest.pt",
     "epoch": 24,
