@@ -10,6 +10,8 @@
 
 当前保留的主流程入口是 `src.train`、`src.sample`、`src.experiment_nist20`、`src.experiment_subset_nist20`、`src.pretrain_nist20_encoder`、`src.run_top10_nist20` 和正式汇总/基线评测代码。一次性诊断、实验专用重排序和消融比较代码均已清理。
 
+后续 Base24 准确率提升计划见 [`experiment_records/accuracy_improvement_plan.md`](experiment_records/accuracy_improvement_plan.md)。
+
 ### 已归档的失败实验：Base24 候选重排序（2026-11-21）
 
 本次训练使用三分之一训练注释，10 epoch、AdamW、学习率 `3e-4`、每个正例 32 个同分子式负例，seed 42；测试只重排已保存的 Base24 100 候选池。对 885 条测试谱图的统一评测结果如下：
