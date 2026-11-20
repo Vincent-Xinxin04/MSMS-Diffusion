@@ -1,0 +1,79 @@
+{
+  "protocol": "matched_base24to28_high_noise_bond_weight_1p25_validation_v1",
+  "status": "running_at_last_observation_current_status_unverified",
+  "status_note": "Last observed actively training on HPC; a fresh status check could not authenticate through the current shell session. Do not relaunch until checking the existing run directory/processes.",
+  "purpose": "Matched continuation from Base24 to compare high-noise-only positive-bond loss weight 1.0 vs 1.25, then screen on the same 200 validation spectra.",
+  "server_repository": {
+    "path": "/hpc2hdd/home/qxiao183/LDX/MSMS-Diffusion",
+    "execution_commit": null,
+    "execution_commit_note": "Not yet captured from the server; record as unknown until the server is accessible."
+  },
+  "source": {
+    "checkpoint": "checkpoints/experiment_nist20_third_cascade_fullencoder_v4/seed42/global_only_extended/latest.pt",
+    "epoch": 24,
+    "sha256": "63ee0d3a6742d4469836221d0aa1a205202db889c109be25df8610e65de584a8",
+    "base_config_snapshot": "experiment_records/config_snapshots/base24_official_global_only.yaml",
+    "base_config_sha256": "bf4ef4d94a43b8693decea4e4ad90b58a0c4c95ac475c5410ec682d460de7552"
+  },
+  "training": {
+    "seed": 42,
+    "mode": "global_only",
+    "epochs": "24->28",
+    "batch_size_per_gpu": 16,
+    "world_size": 2,
+    "gpus": [3, 4],
+    "learning_rate": 0.001,
+    "precision": "bfloat16",
+    "optimizer_state_resumed": true,
+    "high_noise_threshold_t_normalized": 0.5,
+    "control_high_noise_positive_bond_weight": 1.0,
+    "treatment_high_noise_positive_bond_weight": 1.25,
+    "only_intended_pair_difference": "high_noise_bond_positive_weight",
+    "config_overrides_snapshot": "experiment_records/config_snapshots/highnoise_matched_base24to28_overrides.yaml",
+    "generated_control_run_config_sha256": null,
+    "generated_treatment_run_config_sha256": null,
+    "control_run_dir": "checkpoints/high_noise_weight_matched_base24to28_seed42_bs16/control",
+    "treatment_run_dir": "checkpoints/high_noise_weight_matched_base24to28_seed42_bs16/high_noise_w125",
+    "copied_resume_checkpoint": "resume_epoch24.pt",
+    "copied_resume_checkpoint_sha256": "63ee0d3a6742d4469836221d0aa1a205202db889c109be25df8610e65de584a8",
+    "checkpoint_epoch28_sha256": null
+  },
+  "data": {
+    "dataset": "NIST20",
+    "train_annotation_sha256": "3160753b0de2c28beca4006498af8bb3eda57dbe42eedf860ba141bec8597ea4",
+    "validation_annotation_sha256": "088b8a90405c4f7f6e7505dc9fee66f614e80d0a484252f8052c6b817e947bb7",
+    "validation_inputs_sha256": "ea0bd4ae874df304edc19e1d7e1ff95f197b1fb7bf341bbe16dbe9e6c880961d",
+    "validation_references_sha256": "7007c00ab0cb1bf5feb25f8197824395e4a7863b35797fcada1afc3981a4d562",
+    "screen_subset_size": 200,
+    "screen_subset_source": "checkpoints/base_bond_weight_seed42_24to28/validation_200.jsonl.gz",
+    "screen_subset_sha256": "2f61174e34ac9fab68814d2972afc853d10ce7db71527f649af6b03bdb0d3bf3"
+  },
+  "validation_sampling": {
+    "status": "planned_after_training",
+    "candidates_per_spectrum": 10,
+    "final_step_attempts_per_candidate": 8,
+    "seed": 42,
+    "reference_used_only_after_generation": true,
+    "test_set_used": false,
+    "control_output_dir": "checkpoints/high_noise_weight_matched_base24to28_seed42_bs16/control/validation_top10_200",
+    "treatment_output_dir": "checkpoints/high_noise_weight_matched_base24to28_seed42_bs16/high_noise_w125/validation_top10_200"
+  },
+  "artifacts": {
+    "server_root": "checkpoints/high_noise_weight_matched_base24to28_seed42_bs16",
+    "launcher_script": "checkpoints/high_noise_weight_matched_base24to28_seed42_bs16/run_pair.sh",
+    "launcher_log": "checkpoints/high_noise_weight_matched_base24to28_seed42_bs16/run_pair.log",
+    "paired_report": null,
+    "metrics": null
+  },
+  "result": {
+    "status": "pending",
+    "interpretation": "Use fixed epoch-28 checkpoints for the matched comparison; the resumed checkpoint's inherited best-epoch metadata must not select an earlier checkpoint from the source run."
+  },
+  "reproducibility_gaps_to_fill_on_next_server_access": [
+    "Verify current training process and completion state before doing anything else.",
+    "Copy the generated control and treatment run_config.yaml files and record their hashes.",
+    "Record actual control/treatment epoch-28 checkpoint hashes and train.log summaries.",
+    "Record the exact launch Git commit and complete validation output files/hashes after sampling.",
+    "Update this manifest with paired validation metrics and whether both arms completed the same 200 spectra."
+  ]
+}

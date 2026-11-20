@@ -1,0 +1,36 @@
+# Exact launch-time overrides applied on top of
+# base24_official_global_only.yaml. This is an override snapshot, not a copy of
+# the generated per-arm run_config.yaml; retrieve and hash those generated files
+# when the HPC run is accessible again.
+general:
+  seed: 42
+model:
+  ablation: global_only
+  high_noise_bond_positive_weight: 1.25 # treatment only; control is 1.0
+  high_noise_threshold_t_normalized: 0.5
+train:
+  batch_size: 16 # per GPU
+  num_epochs: 28 # resume from epoch 24
+  lr: 0.001
+  amp: true
+  amp_dtype: bfloat16
+continuation:
+  source_checkpoint: checkpoints/experiment_nist20_third_cascade_fullencoder_v4/seed42/global_only_extended/latest.pt
+  source_epoch: 24
+  resume_optimizer_state: true
+  target_epochs: 28
+distributed:
+  world_size: 2
+  gpus: [3, 4]
+pairs:
+  control:
+    high_noise_bond_positive_weight: 1.0
+  treatment:
+    high_noise_bond_positive_weight: 1.25
+validation_sampling:
+  split: NIST20 validation subset
+  spectra: 200
+  candidates_per_spectrum: 10
+  final_step_attempts_per_candidate: 8
+  seed: 42
+  test_set_used_for_selection: false
