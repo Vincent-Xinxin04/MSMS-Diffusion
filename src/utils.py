@@ -87,6 +87,17 @@ def load_config(
     return merged
 
 
+def get_sampling_defaults(cfg: DictConfig | None = None) -> tuple[int, int]:
+    """Return the shared default candidate and final-step budgets."""
+    if cfg is None:
+        cfg = load_config()
+    sampling = cfg.get("sampling", {})
+    return (
+        int(sampling.get("samples_per_input", 100)),
+        int(sampling.get("final_step_attempts", 32)),
+    )
+
+
 def set_seed(seed: int) -> None:
     """设置 Python/numpy/torch 的随机种子以保证可复现性。"""
     random.seed(seed)

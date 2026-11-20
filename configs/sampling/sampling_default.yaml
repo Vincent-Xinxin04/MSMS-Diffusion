@@ -1,3 +1,3 @@
-# 默认推理预算；具体实验配置可以在根 YAML 中覆盖。
-samples_per_input: 10
+# 全项目通用推理预算；单次运行可通过 CLI 参数覆盖。
+samples_per_input: 100
 final_step_attempts: 32

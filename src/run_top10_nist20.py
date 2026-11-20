@@ -8,8 +8,8 @@ import sys
 from pathlib import Path
 
 from src.continue_base_nist20 import _merge_shards, _run_parallel
-from src.experiment_subset_nist20 import ROOT
-from src.utils import load_config
+from src.experiment_subset_nist20 import NIST20_FULL_DATASET_DIR, ROOT
+from src.utils import get_sampling_defaults, load_config
 
 
 def main() -> None:
@@ -19,7 +19,7 @@ def main() -> None:
     parser.add_argument("--config", type=Path, default=None,
                         help="可选配置；省略时使用 <stage>/run_config.yaml")
     parser.add_argument("--checkpoint", type=Path, required=True)
-    parser.add_argument("--data-dir", type=Path, required=True)
+    parser.add_argument("--data-dir", type=Path, default=NIST20_FULL_DATASET_DIR)
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--gpus", nargs="+", type=int, required=True)
     parser.add_argument("--split", choices=("validation", "test"), default="test")
@@ -36,16 +36,16 @@ def main() -> None:
         if not path.is_file():
             parser.error(f"缺少文件: {path}")
     cfg = load_config(str(config.parent), config.name)
-    sampling_cfg = cfg.get("sampling", {})
+    default_samples, default_attempts = get_sampling_defaults(cfg)
     candidate_budget = int(
         args.samples_per_input
         if args.samples_per_input is not None
-        else sampling_cfg.get("samples_per_input", 10)
+        else default_samples
     )
     final_step_attempts = int(
         args.final_step_attempts
         if args.final_step_attempts is not None
-        else sampling_cfg.get("final_step_attempts", 32)
+        else default_attempts
     )
     if candidate_budget < 1 or final_step_attempts < 1:
         parser.error("候选数和 final-step-attempts 必须为正数")

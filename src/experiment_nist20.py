@@ -1,8 +1,6 @@
-"""Fixed-third NIST20 five-arm study on user-selected CUDA devices.
+"""Train and evaluate NIST20 graph models on user-selected CUDA devices.
 
-Example: python -m src.experiment_nist20 --gpus 4 7
-Fresh runs train the full-train encoder, five graph models, then evaluate
-validation and the fixed one-third test subset in the same protocol.
+The default data fraction is full; pass --fraction and --data-dir to select a subset.
 """
 from __future__ import annotations
 
@@ -16,7 +14,8 @@ import sys
 import threading
 from pathlib import Path
 
-from src.experiment_subset_nist20 import ROOT, file_state, prepare
+from src.experiment_subset_nist20 import NIST20_FULL_DATASET_DIR, ROOT, file_state, prepare
+from src.utils import get_sampling_defaults
 
 ABLATIONS = (
     "global_only", "global_only_extended", "cascade_masked", "cascade_unsupervised", "cascade_supervised",
@@ -186,18 +185,18 @@ def seed_extended_baseline(base: Path, stage: Path) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--phase", choices=("prepare", "train", "evaluate", "diagnose", "report", "all", "test"), default="all")
+    parser.add_argument("--phase", choices=("prepare", "train", "evaluate", "report", "all", "test"), default="all")
     parser.add_argument("--gpus", nargs="+", default=["2"], help="物理 GPU 编号，如 2 3 4 5、2,3,4,5 或 2-5")
     parser.add_argument("--run-dir", type=Path,
-                        default=ROOT / "checkpoints" / "experiment_nist20_third_cascade_fullencoder_v4")
+                        default=ROOT / "checkpoints" / "runs" / "nist20_experiment")
     parser.add_argument("--base-checkpoint", type=Path, default=None,
                         help="复用旧实验的 global_only/latest.pt，跳过基础模型重训；配合 --ablations 选择级联组")
     parser.add_argument(
         "--data-dir", type=Path,
-        default=ROOT / "checkpoints" / "experiment_nist20_third" / "data",
-        help="复用已准备的固定三分之一数据",
+        default=NIST20_FULL_DATASET_DIR,
+        help="默认全量数据目录；三分之一实验需传入 --fraction 0.333333 和对应 --data-dir",
     )
-    parser.add_argument("--fraction", type=float, default=1 / 3)
+    parser.add_argument("--fraction", type=float, default=1.0)
     parser.add_argument("--subset-seed", type=int, default=42)
     parser.add_argument("--train-spectra-per-molecule", type=int, default=4)
     parser.add_argument("--seeds", type=int, nargs="+", default=[42], help="先用 42；验证通过后可用 42 43 44")
@@ -213,15 +212,20 @@ def main() -> None:
         "--phase2-precision", choices=("bf16", "fp32"), default="bf16",
         help="第二阶段训练精度；正式对照可在新实验目录统一选择 fp32",
     )
+    parser.add_argument("--set", dest="config_overrides", nargs="+", default=[],
+                        help="模型配置覆盖，如 model.base_valence_projection=true")
     parser.add_argument("--loader-workers", type=int, default=2, help="每张 GPU 的 DataLoader 进程数")
     parser.add_argument("--prior-workers", type=int, default=8)
-    parser.add_argument("--samples-per-input", type=int, default=5)
-    parser.add_argument("--final-step-attempts", type=int, default=32)
+    parser.add_argument("--samples-per-input", type=int, default=None)
+    parser.add_argument("--final-step-attempts", type=int, default=None)
     parser.add_argument("--max-train-batches", type=int, default=None, help="每轮每进程批数；仅用于工程试跑")
     parser.add_argument("--max-val-batches", type=int, default=None, help="每轮每进程批数；仅用于工程试跑")
-    parser.add_argument("--diagnostic-molecules", type=int, default=128)
-    parser.add_argument("--diagnostic-draws", type=int, default=3)
     args = parser.parse_args()
+    default_samples, default_attempts = get_sampling_defaults()
+    if args.samples_per_input is None:
+        args.samples_per_input = default_samples
+    if args.final_step_attempts is None:
+        args.final_step_attempts = default_attempts
     if (args.phase in ("train", "all") and any(name != "global_only" for name in args.ablations)
             and "global_only" not in args.ablations and args.base_checkpoint is None):
         parser.error("级联训练必须包括 global_only，或提供 --base-checkpoint")
@@ -277,6 +281,7 @@ def main() -> None:
             "gpu_count": len(gpus), "epochs": args.epochs, "batch_size_per_gpu": args.batch_size,
             "seeds": args.seeds, "ablations": args.ablations,
             "phase2_precision": args.phase2_precision,
+            "config_overrides": args.config_overrides,
             "encoder_epochs": args.encoder_epochs,
             "encoder_batch_size": args.encoder_batch_size,
             "encoder_effective_batch_size": args.encoder_effective_batch_size,
@@ -351,13 +356,17 @@ def main() -> None:
                     if not base.is_file():
                         raise FileNotFoundError(f"级联训练缺少基础模型: {base}")
                     command += ["--initialize-from-base", str(base)]
-                command += ["--set", "model.timesteps=500", "general.device=cuda"]
-                command += ["model.freeze_spectrum_encoder=true",
-                            "model.freeze_unused_baseline=true",
-                            "model.cascade_valence_projection=false",
-                            "model.cascade_fragment_weight=0.1"]
+                config_overrides = [
+                    "model.timesteps=500", "general.device=cuda",
+                    "model.freeze_spectrum_encoder=true",
+                    "model.freeze_unused_baseline=true",
+                    "model.cascade_valence_projection=false",
+                    "model.cascade_fragment_weight=0.1",
+                    *args.config_overrides,
+                ]
                 if args.phase2_precision == "fp32":
-                    command.append("train.amp=false")
+                    config_overrides.append("train.amp=false")
+                command += ["--set", *config_overrides]
                 run(command, environment)
 
     if args.phase in ("evaluate", "all", "test"):
@@ -414,12 +423,5 @@ def main() -> None:
         for split in (("test",) if args.phase == "all" else
                       (("test",) if args.phase == "test" else ("validation",))):
             report(run_dir, split, args.seeds, comparison_ablations)
-    if args.phase in ("diagnose", "all") and set(CASCADE_ABLATIONS).issubset(comparison_ablations):
-        from src.experiment_bond_diagnostics import diagnose
-        for seed in args.seeds:
-            diagnose(run_dir, seed, 0, args.diagnostic_molecules,
-                     args.diagnostic_draws, [1, 5, 10, 50, 250, 500], data)
-
-
 if __name__ == "__main__":
     main()

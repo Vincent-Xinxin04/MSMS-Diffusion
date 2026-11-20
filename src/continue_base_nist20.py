@@ -19,7 +19,8 @@ import torch
 from tqdm.auto import tqdm
 
 from src.experiment_nist20 import _stop_stage, check_gpus, gpu_ids, module_command, run
-from src.experiment_subset_nist20 import ROOT, file_state
+from src.experiment_subset_nist20 import NIST20_FULL_DATASET_DIR, ROOT, file_state
+from src.utils import get_sampling_defaults
 
 
 def _checkpoint_epoch(path: Path) -> int:
@@ -163,15 +164,20 @@ def main() -> None:
     parser.add_argument("--output-dir", type=Path, required=True,
                         help="新的独立续训目录；不得与来源目录相同")
     parser.add_argument("--data-dir", type=Path,
-                        default=ROOT / "checkpoints/experiment_nist20_third/data")
+                        default=NIST20_FULL_DATASET_DIR)
     parser.add_argument("--gpus", nargs="+", required=True,
                         help="本次使用的物理 GPU 编号，可指定单卡或多卡，如 3 或 4 7")
     parser.add_argument("--end-epoch", type=int, default=36)
     parser.add_argument("--interval", type=int, default=4)
     parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--samples-per-input", type=int, default=5)
-    parser.add_argument("--final-step-attempts", type=int, default=32)
+    parser.add_argument("--samples-per-input", type=int, default=None)
+    parser.add_argument("--final-step-attempts", type=int, default=None)
     args = parser.parse_args()
+    default_samples, default_attempts = get_sampling_defaults()
+    if args.samples_per_input is None:
+        args.samples_per_input = default_samples
+    if args.final_step_attempts is None:
+        args.final_step_attempts = default_attempts
 
     source = args.source.expanduser().resolve()
     output = args.output_dir.expanduser().resolve()

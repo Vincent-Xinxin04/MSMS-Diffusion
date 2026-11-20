@@ -1,4 +1,4 @@
-"""Build a fixed molecule-level NIST20 subset from the existing three splits.
+"""Prepare molecule-level NIST20 data at a requested sampling fraction.
 
 The original files are read only. Validation and test answers are copied to
 separate reference files; they are never included in training inputs.
@@ -18,6 +18,7 @@ from pathlib import Path
 from tqdm.auto import tqdm
 
 ROOT = Path(__file__).resolve().parents[1]
+NIST20_FULL_DATASET_DIR = ROOT / "data" / "Processed data" / "NIST20_full_dataset"
 SPLIT_DIR = ROOT / "data" / "Processed data" / "NIST20_json_split_seed42"
 ANNOTATION_DIR = ROOT / "data" / "Processed data" / "NIST20_json_split_seed42_annotation_chem"
 ELEMENT_RE = re.compile(r"([A-Z][a-z]?)(\d*)")
@@ -302,12 +303,12 @@ def prepare(output: Path, fraction: float, seed: int, train_spectra: int = 4) ->
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--run-dir", type=Path, default=ROOT / "checkpoints" / "experiment_nist20_third")
-    parser.add_argument("--fraction", type=float, default=1 / 3)
+    parser.add_argument("--output-dir", type=Path, default=NIST20_FULL_DATASET_DIR)
+    parser.add_argument("--fraction", type=float, default=1.0)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--train-spectra-per-molecule", type=int, default=4)
     args = parser.parse_args()
-    manifest = prepare(args.run_dir / "data", args.fraction, args.seed, args.train_spectra_per_molecule)
+    manifest = prepare(args.output_dir, args.fraction, args.seed, args.train_spectra_per_molecule)
     print(json.dumps(manifest["counts"], ensure_ascii=False, indent=2))
 
 

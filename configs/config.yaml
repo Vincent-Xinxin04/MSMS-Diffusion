@@ -4,3 +4,4 @@ defaults:
   - general: general_default
   - model: model_default
   - train: train_default
+  - sampling/sampling_default

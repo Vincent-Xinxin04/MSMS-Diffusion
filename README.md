@@ -2,6 +2,15 @@
 
 给定串联质谱峰列表及目标分子式，模型推断满足元素组成约束的分子连接图。目标分子式确定图的原子类别与数量；离散扩散过程仅生成原子对的化学键类别。方法先在完整 train split 上预训练并独立保存谱图编码器，再用固定三分之一 train 子集训练基础图去噪器，最后冻结基础图去噪器，训练碎片证据预测器与级联键修正器。推理时，在每个反向扩散步将局部碎片证据投影到当前母体图，对键类别分布进行修正。
 
+## 当前默认配置与目录约定
+
+`configs/config.yaml` 是唯一通用模型配置，数据集、训练、模型和采样配置由它组合。默认训练/验证注释读取 `data/Processed data/NIST20_json_split_seed42_annotation_chem/` 下的全量文件。推理默认每谱图生成 100 个候选，每个候选末步最多尝试 32 次（初始采样加最多 31 次补抽）；单次运行可通过 `--samples-per-input`、`--final-step-attempts` 以及 `--set key=value` 调整。
+
+需要使用三分之一数据时，显式传入 `--fraction 0.3333333333333333` 和 `--data-dir "data/Processed data/NIST20_third_subset"`；默认值保持全量。原始数据放在 `data/Raw data/`，全量拆分与注释放在 `data/Processed data/`，派生子集也只放在 `data/Processed data/`。编码器权重统一放入 `checkpoints/encoders/`，新训练输出放入 `checkpoints/runs/<run-name>/`；已登记的旧实验目录和 `experiment_records/` 历史快照保留原位，避免破坏可复现路径。
+
+当前保留的主流程入口是 `src.train`、`src.sample`、`src.experiment_nist20`、`src.experiment_subset_nist20`、`src.pretrain_nist20_encoder`、`src.run_top10_nist20` 和正式汇总/基线评测代码。一次性诊断、消融比较和候选重排脚本已清理；正式的 `src.compare_baselines_nist20` 保留用于基线对比。
+
+
 ## 1. 任务输入、输出与符号
 
 **推理输入**：一张 MS/MS 谱图 $S=\{(m_k,I_k)\}_{k=1}^{K}$ 与已知目标分子式 $F$。$m_k$ 是第 $k$ 个峰的质荷比，$I_k$ 是归一化强度，$K\leq64$。分子式给出元素清单；输入不包含真实分子图、碎片注释或原子映射。
@@ -426,7 +435,7 @@ $$
 
 其中 $r_t=E_t^{ij}$ 是当前键类别，$r_0$ 是假设的干净键类别，$r_{\rm prev}$ 是待采样的前一步类别。$H_t$ 是已知干净类别与当前类别时的解析后验；对所有可能的 $r_0$ 按模型输出 $q_{ijr_0}^{(t)}$ 加权，才得到下一步采样分布。采样器不直接把 $q^{(t)}$ 当作 $E_{t-1}$。
 
-最终的分子解码器接收原子类别矩阵 $X$ 和采样所得的 one-hot 键张量 $E_0$：第 $i$ 行 $X_i$ 指定第 $i$ 个原子的元素，$E_{0,ij,:}$ 指定第 $i,j$ 个原子的键类型。解码器按这些离散标签构造化学图，检查化学有效性，并转换成规范化 SMILES。由于当前原子类别不区分芳香 `[nH]` 与 `n`，解码器对两邻接芳香氮枚举可行的氢赋值，并用输入分子式选择；此操作不修改原子或键的预测类别，但不能解决形式电荷等未编码属性。每个生成候选先解码原始扩散图；若其分子式不匹配，再从同一最终边分布最多补抽 7 张图，优先选分子式正确的合法图，否则保留第一个合法图。默认 `--final-step-attempts 8`，两组实验必须使用相同值。结果同时记录补抽前的 `initial_validity`、`initial_formula_match` 和补抽后的 `validity`、`formula_match`；后者属于固定额外采样预算的指标，不能与旧 pilot 的单次结果直接比较。无效分子或分子式不匹配者不进入候选列表；其余候选按规范化 SMILES 去重。
+最终的分子解码器接收原子类别矩阵 $X$ 和采样所得的 one-hot 键张量 $E_0$：第 $i$ 行 $X_i$ 指定第 $i$ 个原子的元素，$E_{0,ij,:}$ 指定第 $i,j$ 个原子的键类型。解码器按这些离散标签构造化学图，检查化学有效性，并转换成规范化 SMILES。由于当前原子类别不区分芳香 `[nH]` 与 `n`，解码器对两邻接芳香氮枚举可行的氢赋值，并用输入分子式选择；此操作不修改原子或键的预测类别，但不能解决形式电荷等未编码属性。每个生成候选先解码原始扩散图；若其分子式不匹配，再从同一最终边分布最多补抽 31 张图，优先选分子式正确的合法图，否则保留第一个合法图。默认每谱图生成 100 个候选，每个候选末步最多尝试 32 次（至多补抽 31 次）；可分别用 `--samples-per-input` 与 `--final-step-attempts` 覆盖。对比实验必须使用相同预算。结果同时记录补抽前的 `initial_validity`、`initial_formula_match` 和补抽后的 `validity`、`formula_match`；后者属于固定额外采样预算的指标，不能与旧 pilot 的单次结果直接比较。无效分子或分子式不匹配者不进入候选列表；其余候选按规范化 SMILES 去重。
 
 排序分数来自对**补抽前**的最终采样图 $E_0^{\rm init}$ 再运行一次 $\tau=0$ 去噪所得到的分布 $q^{(0)}(E_0^{\rm init})$。同一输入的补抽候选也在这一次分布下打分；实现不会对每个补抽图重新去噪。对最终选中的图 $E_0^{\rm chosen}$，平均对数概率为：
 
@@ -556,160 +565,53 @@ python -m src.pretrain_nist20_encoder --gpus 4 5 --seed 42 --batch-size 256 --ef
 
 新产物独立保存在 `checkpoints/encoders/nist20_full_train_seed42_gpu45_bs256_v2/`：`best.pt` 供后续生成实验复用，`latest.pt` 用于中断续训，`metrics.jsonl` 记录每轮验证分数、每秒谱图数和显存峰值，`train_config.yaml` 和 `manifest.json` 记录输入文件状态、GPU、随机种子和有效批大小。新目录不会覆盖上一版编码器权重。每卡 256 组、两卡合计 512 组、梯度累积 1 次；相较之前每卡 64 组、累积 4 次，保持每次更新的全局分子组数 512，同时给 GPU 更大的连续计算批次。批内对比学习的负例池随微批变大，因此是否改善表征仍以固定验证指标为准。逐峰增强损失和跨能量损失已改为批量张量计算，减少逐谱图 GPU 同步；确定性的谱图预处理在首轮后从内存复用，原始谱图与训练标签没有删减。重跑相同命令会继续或复用完成的权重；数据或参数变化时需使用新 `--output-dir`。
 
-### B.2 三分之一数据上的基础模型与级联对照
+### B.2 Base24 训练、测试与基线比较
 
-生成实验复用已固定的 `checkpoints/experiment_nist20_third/data/`。这个目录的 train、validation、test 子集先按连接结构去重，再各自选取约三分之一分子；训练每个分子最多四张不同采集条件的谱图。程序检查子集 manifest 和源文件状态，不重新执行 NIST SDF 注释。完整 train 预训练编码器可能覆盖比生成子集更多的 train 分子，但不会用 validation/test 训练编码器；固定子集的 validation/test 与完整 train 的连接结构隔离。
+默认数据使用全量 NIST20 train/validation 注释，默认推理预算为 100 候选、32 次末步尝试。运行三分之一数据实验时，显式传入 `--fraction 0.3333333333333333` 和已准备好的 `--data-dir "data/Processed data/NIST20_third_subset"`。训练、验证、测试的结果写入独立目录 `checkpoints/runs/<run-name>/`；编码器权重从 `checkpoints/encoders/` 读取。
 
-当前新实验采用五组生成模型，使用同一个新训练的编码器 `best.pt`、固定子集和训练参数。旧 `v2/v3` 结果只留档，不作为这轮的初始化权重：
-
-| 组别 | 初始化及可训练模块 | 损失 | 检验内容 |
-| --- | --- | --- | --- |
-| `global_only` | 冻结编码器，仅训练基础去噪器 | $L_{\rm base}$ | 新编码器下的基础生成能力。 |
-| `global_only_extended` | 从 `global_only` 最终检查点继续训练相同轮数，恢复优化器和累计更新数 | $L_{\rm base}$ | 检验基础模型是否因训练不足而落后。 |
-| `cascade_masked` | 从同一基础检查点初始化并冻结它；只训练修正器，碎片证据置零 | $L_{\rm corr}$ | 修正网络本身的贡献。 |
-| `cascade_unsupervised` | 冻结基础，训练碎片分支与修正器 | $L_{\rm corr}$ | 生成损失能否自行学出有用碎片证据。 |
-| `cascade_supervised` | 与上一组相同 | $L_{\rm corr}+0.1L_{\rm frag}$ | 显式碎片监督的增量作用。 |
-
-三个级联组均从**同一个** `global_only/latest.pt` 初始化；修正器最后一层置零，使初始预测等于基础头。冻结基础参数后，修正损失只更新碎片分支和修正器；碎片预测、每步母体映射与修正器之间不断开梯度。当前主实验不在修正概率中启用软价态投影，避免与学习到的证据修正混淆；最终生成图仍接受 RDKit 合法性、连通性和分子式检查。
-
-**全新五组实验（v4）**：默认从零训练完整 train 集编码器，使用完整 validation 选择其 `best.pt`；固定三分之一生成子集上先训练 `global_only` 12 轮，再从同一检查点把 `global_only_extended` 继续训练 12 轮，同时把三个级联组各训练 12 轮。级联训练冻结相同的基础模型，只更新各组指定的分支。默认以 5 候选/谱图、8 次末步尝试依次评估三分之一 validation 与三分之一 test，保存配对报告和图。旧权重目录不变。物理 GPU 由 `--gpus` 自定，例如 4、7 号卡：
+下面的命令只训练 Base24 `global_only`，使用已保存的全量训练编码器，训练 24 轮，并通过通用配置的 CLI 覆盖启用 Base 投影。GPU 编号应换成当前空闲卡；若不做投影消融，删除整段 `--set` 参数即可。
 
 ```bash
-python -m src.experiment_nist20 --phase all --gpus 4 7 --seeds 42 --batch-size 16
+python -m src.experiment_nist20 \
+  --phase all --gpus 3 4 --seeds 42 --ablations global_only \
+  --run-dir checkpoints/runs/base24_seed42 \
+  --data-dir "data/Processed data/NIST20_third_subset" \
+  --fraction 0.3333333333333333 --epochs 24 --batch-size 16 \
+  --encoder-checkpoint checkpoints/encoders/nist20_fullencoder_v4/best_encoder_weights.pt \
+  --samples-per-input 100 --final-step-attempts 32 \
+  --set model.base_valence_projection=true model.base_valence_projection_weight=0.1 model.base_valence_projection_iterations=3
 ```
 
-默认编码器训练上限 20 轮（验证早停）、每卡 256 分子组、有效 batch 512；生成阶段每卡 batch 16。所有生成模型采用预先确定的最终轮 `latest.pt`，不依据 test 调整权重或推理参数。报告重点比较 `cascade_masked` 与 `global_only_extended`，以及 `cascade_supervised` 与另外四组；五组不等计算成本，报告推理时间并单独解释参数容量与训练步数。输出位于 `checkpoints/experiment_nist20_third_cascade_fullencoder_v4/`，分别查看 `reports/validation/summary.json` 和 `reports/test/summary.json`；若中断，原命令可按检查点续跑。测试集仅在所有组训练完成后评测一次，不应据此重新选择模型。
+`--phase all` 在训练完成后先评估 validation，再评估 test，并保存逐谱图输出和汇总。测试指标只作最终报告，不用于选择 checkpoint。可用 `--phase train`、`--phase evaluate`、`--phase test` 分开运行；继续使用同一个 `--run-dir` 可从该目录已有 checkpoint 恢复。正式对比需复用同一测试子集、100 候选/32 次末步尝试及同一评测器；基线比较入口为 `src.compare_baselines_nist20`。
 
-已有 24 轮基础模型可在独立目录继续训练，并按相同采样预算比较第 24、36、48 轮的**验证集**生成指标；命令复制旧的训练日志、验证结果和配置到新目录的 `history/`，将第 1–24 轮的逐轮记录合并到新 `train.log`，并复用检查点中的模型与优化器状态。先完成全部训练并保存指定轮次的检查点，再统一进行验证推理。各 GPU 同时处理不同谱图，最后合并逐谱图结果并重新计算完整指标；分片保持原始谱图的随机种子。不执行测试集推理，也不覆盖原实验。`--gpus` 由运行时指定，下面的 `3 4` 仅是例子，可换为其它物理卡号，单卡用 `--gpus 3`：
+训练入口默认从全量 `data/Processed data/NIST20_json_split_seed42_annotation_chem/` 读取注释；固定子集生成器支持 `--fraction` 参数，默认 1.0。指定 `--fraction 0.3333333333333333` 后会按分子连接结构和固定种子准备子集，validation/test 不会进入训练。
 
-```bash
-python -m src.continue_base_nist20 \
-  --source checkpoints/experiment_nist20_third_cascade_fullencoder_v4/seed42/global_only_extended/latest.pt \
-  --output-dir checkpoints/base_continuation_seed42_24to48 \
-  --data-dir checkpoints/experiment_nist20_third/data \
-  --gpus 3 4 --end-epoch 48 --interval 12
-```
+### 诊断与消融代码归档
 
-每轮检查点和汇总的 `validation_epoch*.json` 保存在新目录，各卡的推理进度可独立续跑。验证推理时终端显示两张卡合计完成的谱图进度条，完成后打印 Accuracy@1、Accuracy@5、Morgan Tanimoto@5、合法率与分子式一致率。运行中断后使用完全相同的命令续跑。根据验证集结果决定是否延长训练；不要用已有测试集结果选检查点。
+一次性诊断、消融比较和候选重排脚本已从 `src/` 移除，以保留基础训练、推理与正式基线评测流程。已完成实验的 manifest、汇总和配置快照仍保存在 `experiment_records/`，作为历史记录；其中记录的旧采样预算和旧数据路径仅用于复现历史结果。
 
-**基础模型编码器解冻对照**：沿用原来的谱图编码器预训练检查点和固定 NIST20 子集，从头训练一个 `global_only` 模型至第 12、24 轮。基础去噪器保持原学习率，谱图编码器用独立的 `1e-4` 学习率更新；不训练碎片证据器或修正器。全部训练完成后，以相同的 5 候选、8 次末步尝试和随机种子在验证集上做多卡推理，并与原冻结编码器基础模型的第 12、24 轮结果比较：
-
-```bash
-python -m src.experiment_base_encoder_finetune_nist20 \
-  --output-dir checkpoints/base_encoder_unfrozen_seed42_12to24 \
-  --gpus 3 4
-```
-
-结果保存在新目录的 `validation_epoch12.json`、`validation_epoch24.json` 和 `validation_comparison.json`；中断后用同一命令续跑。可用 `--frozen-dir`、`--frozen-24`、`--encoder-checkpoint`、`--data-dir` 指定其他已有路径。只使用验证集比较，不运行测试集。
-
-实验入口为每个训练或采样阶段创建独立进程组。按 `Ctrl+C` 或向实验入口发送 `SIGTERM` 时，会停止该阶段的 `torchrun` 与 GPU worker；阶段报错时也会清理同组残留进程。`SIGKILL` 无法被程序捕获；更新代码前已经脱离入口的旧进程需单独检查并停止。
-
-旧 `v3` 的局部键监督修复试跑只验证训练可执行；旧 `v2` 的基线权重复用方案已由上述从零实验取代。
-
-### B.3 评估、诊断和扩大实验
-
-如需分阶段执行，可先使用 `--phase train`，再分别使用 `--phase evaluate` 和 `--phase test`。两个评估阶段均以每谱图 5 个候选、每候选最多 8 次末步补抽评估五组，并生成逐谱图结果、配对 bootstrap 95% 区间和结构图：
-
-```bash
-python -m src.experiment_nist20 --phase evaluate --gpus 4 7 --seeds 42
-python -m src.experiment_nist20 --phase test --gpus 4 7 --seeds 42
-```
-
-主指标为原始候选 Morgan Tanimoto@5，无效候选记零；同时报告 RDKit 合法率、单连通且分子式正确的谱图比例、Accuracy@1/@5、失败类型和推理时间。`reports/validation/summary.json` 既比较各级联组与 `global_only`，也直接比较有无碎片证据及有无 $L_{\rm frag}$。真实图加噪诊断对相同 $E_t$ 在 $t=1,5,10,50,250,500$ 计算基础与级联预测的 NLL、Brier、AP、Top-$M$ 召回；它不能替代从随机边先验自由生成的指标。参考 SMILES 只在采样结束后计算指标或绘图，不进入模型输入、候选排序或修正器。
-
-先以种子 42 检查：`cascade_supervised` 相比 `cascade_unsupervised`、`cascade_masked`、`global_only_extended` 的配对原始 Morgan@5 是否提高，以及化学合法率是否下降。test 是固定三分之一 test 子集，不是完整 NIST20 test。只有 validation 的方案确定后才解释 test；训练、指标或方法若没有改善，应报告实际结果，不把真实图加噪排名改善表述为完整生成改善。
-
-### B.4 同一检查点的碎片证据干预
-
-为区分碎片证据的实际作用与四组模型的训练差异，可固定 `cascade_supervised/latest.pt`，在相同谱图及逐谱图随机种子下比较三种推理：`normal` 使用预测证据，`zero` 将投影后的边、节点、支持度和边界证据置零，`rotate` 将这些证据在母体原子位置循环错位。后两者只作因果诊断，不作为正式模型。基础去噪器权重、谱图、分子式、采样预算和随机数均保持一致。
-
-```bash
-python -m src.compare_fragment_evidence --gpu 4 --max-samples 128
-```
-
-每种模式的采样结果和 `comparison.json` 写入 `checkpoints/experiment_nist20_third_cascade_fullencoder_v2/diagnostics/fragment_evidence_seed42_n128/`。脚本复用已完成的模式并续跑中断的模式；报告给出按谱图配对的原始 Morgan@5、原始合法率、连通且分子式正确@5 及 95% bootstrap 区间。`rotate` 是故意破坏证据与母体原子位置对应的对照，不保证得到化学上合理的碎片解释。若 128 条结果显示明显变化，再用 `--max-samples 876` 复测。
-
-逐键机制检查复用同一 `cascade_supervised/latest.pt`，对相同的真实图在各时间步抽相同的加噪图，随后在同一个 (E_t) 上切换三种证据。验证集真实图仅用于构造 (E_t) 与计分，不进入模型条件。输出真实键及非键的平均成键概率变化、AP、Top-$M$ 召回、NLL、预期超价，以及每分子配对区间；它不代表自由生成效果。
-
-```bash
-python -m src.diagnose_fragment_evidence_edges --gpu 4 --max-molecules 128 --draws 3
-```
-
-结果写入 `checkpoints/experiment_nist20_third_cascade_fullencoder_v2/diagnostics/fragment_evidence_edges_seed42_n128.json`。
-
-### 推理期选择性碎片修正对照
-
-在逐键诊断中，正确对齐的证据相对错位证据带来很小的真实键排名增益，但正常修正也增加了非键成键概率与预期超价。因此固定已训练的 `cascade_supervised/latest.pt`，只改变推理规则，比较三组：`normal` 为原方法；`support` 仅在局部碎片边实际投影到的母体原子对上使用学习修正；`support_valence` 再对修正导致的额外预期超价施加软惩罚。所有模式仍经同一扩散反向后验采样及相同的化学解码。此对照不重新训练，也不改变基础模型或修正器权重。
-
-设 $s_{ij,t}\geq0$ 是局部碎片边投影到母体原子对 $(i,j)$ 的支持度，$\Delta_{ij,r,t}$ 是原修正器给第 $r$ 类键的 logit 修正，$\ell^{\rm base}_{ij,r,t}=\log P_{\rm base}(E_{0,ij}=r\mid E_t,S,F)$。第一组使用**确定性支持门控** $g_{ij,t}=\mathbf1[s_{ij,t}>0]$，并计算
-
-$$\ell^{\rm support}_{ij,r,t}=\ell^{\rm base}_{ij,r,t}+\lambda(t)g_{ij,t}\Delta_{ij,r,t},\qquad q^{\rm support}_{ij,t}=\operatorname{softmax}_r(\ell^{\rm support}_{ij,:,t}).$$
-
-其中 $\lambda(t)=\lambda_0(1-t)^\gamma$，代码中的 $t\in[0,1]$ 是归一化噪声时间。门控对称，并在每个反向步随局部碎片向当前母体节点的重新映射而更新。它不是新增可学习网络，也没有用真实碎片标签参与推理；$g=0$ 时该边保留基础头分布。这个设计检验一个具体假设：可信的碎片证据应主要修正其能映射到的原子对，不应在缺少局部边支持的位置传播无约束修正。
-
-第二组另设原子 $i$ 的预期价态 $v_i(q)=\sum_{j,r}o_rq_{ijr}$、元素价态上限 $V_i$ 和基础头超额 $e_i^{\rm base}=[v_i(P_{\rm base})-V_i]_+$。对当前修正分布 $q$，只惩罚**新增**超额 $a_i(q)=[[v_i(q)-V_i]_+-e_i^{\rm base}]_+$；把 $g_{ij,t}(a_i+a_j)o_r$ 从该原子对第 $r$ 类键的 logit 扣除。实现中迭代两次更新此软惩罚。它不保证最终采样图必然化学合法，仍须按相同规则解码和检查；其作用是检验局部修正造成的额外价态压力能否减小。论文中应将两组视为固定检查点上的推理消融，不能把结果解释为门控经过端到端训练后的收益。
-
-```bash
-python -m src.compare_selective_guidance --gpu 4 --max-samples 128
-```
-
-脚本复用先前 `compare_fragment_evidence` 生成的 `normal` 128 条结果，检查其输入和检查点签名，再分别运行两组新推理。结果保存于 `checkpoints/experiment_nist20_third_cascade_fullencoder_v2/diagnostics/selective_guidance_seed42_n128/comparison.json`，包含按谱图配对的原始 Morgan@5、合法率、连通且分子式匹配@5、失败类型及 95% bootstrap 区间。此处先作机制筛查；只有验证集出现一致改善后，才扩大评估规模。
-
-### 冻结检查点的完整诊断
-
-128 条筛查的连通且分子式匹配@5 提升约 0.055，但配对区间下界为零；Morgan@5 与合法率没有明确改善。为定位原因，可运行一个连续诊断：先在 256 个验证分子、每个噪声步三次相同前向加噪抽样上，比较 `normal`、`support`、`support_valence` 的真实键 AP、非键成键概率变化、预期超价，以及碎片投影对真实键和非键的覆盖率；再对完整 876 条 validation 谱图做三组自由生成配对比较。逐键诊断只用于机制分析，真实验证图不进入自由生成模型条件。
-
-```bash
-python -m src.full_diagnosis_nist20 --gpu 4
-```
-
-该入口复用已保存的 `cascade_supervised` 检查点及完整 `normal` 采样进度文件，不重新训练，也不重复正常模式采样。已有新模式结果可复用；未完成的新模式按逐谱图进度续跑。完整报告为 `checkpoints/experiment_nist20_third_cascade_fullencoder_v2/diagnostics/selective_guidance_audit_seed42.json`，同目录生成 `edge_mechanism.png/.svg` 和 `generation_metrics.png/.svg`。默认逐键阶段为 256 个分子，自由生成阶段为 876 条谱图；可分别用 `--edge-molecules`、`--generation-spectra` 修改。报告中须同时检查配对区间，不能把图上的点估计单独作为改善证据。
-
-### 投影支持度的辨别力检查
-
-在 256 个验证分子的相同前向加噪图上，`edge_support>0` 同时覆盖约 86% 真实键和 86% 非键，因此二值门控无法区分两类。下一步固定检查点，检验**连续支持度**本身是否能将真实键排在非键之前：按分子报告支持度 AP 与真实键占比、ROC AUC、Top-$M$ 召回、真实键与非键的支持度中位数和 90% 分位数，以及投影键类型在受支持真实键上的准确率与多数键类别基线。每个分子汇总三次前向加噪抽样，再给出支持度 AP 减去该分子键占比、ROC AUC 减去 0.5 的配对 bootstrap 区间。真实图只用于制造加噪图和计分；不作为模型输入，也不根据本次 validation 结果调门槛。
-
-```bash
-python -m src.diagnose_fragment_evidence_edges --gpu 4 --max-molecules 256 --draws 3 --support-scores
-```
-
-结果为 `checkpoints/experiment_nist20_third_cascade_fullencoder_v2/diagnostics/fragment_support_scores_seed42_n256.json` 及同名 PNG/SVG。若连续分数明显高于键占比且 AUROC 大于 0.5，可在训练子集确定稀疏阈值或校准软门控，再用 validation 验证；若连续分数也缺乏辨别力，则应先改局部碎片预测和母体映射。
-
-### 极小支持度与填充峰投影的定位
-
-已观察到母体键支持度中位数约为 $10^{-16}$，同时真实键与非键的连续支持度 ROC AUC 在 $t=50,250$ 分别约为 0.489、0.471。先前逐分子诊断的 batch 大小为 1，本身没有谱峰填充，因此极小支持度不能归因于填充峰；需检查解释置信度、局部原子存在概率、局部边概率和映射权重。另一方面，多谱图训练批次会填充峰，而当前 `map_to_parent` 使用 `choice × confidence × local_active × mapping_weight` 投影边时没有显式峰掩码。诊断脚本把单谱图显式补齐到 64 峰，分别对比未屏蔽与**临时屏蔽填充峰**的投影，不修改权重或正式推理结果。
-
-```bash
-python -m src.diagnose_fragment_projection --gpu 4 --max-molecules 128
-```
-
-输出 `checkpoints/experiment_nist20_third_cascade_fullencoder_v2/diagnostics/fragment_projection_seed42_n128.json`，汇总有效/填充峰的置信度、槽位权重、局部边分数、映射 top-1 权重、训练注释候选质量、填充峰对总支持质量的贡献，以及边证据数值尺度。它同时比较 `cascade_unsupervised` 与 `cascade_supervised`，用于区分质量监督是否令置信度收缩。代码目前以 `max(edge_support, 10^{-6})` 归一化投影边证据；若支持度处于 $10^{-16}$，归一化后的边证据也可能被压到极小，须以报告实测。这里的临时屏蔽仅是因果诊断；是否修正训练和推理应依据实测结果决定。
-
-旧版 `v2` 检查点的诊断显示：无监督组的有效峰置信度约为 $1.5\times10^{-9}$；有监督组约为 $0.91$，但局部边平均监督权重趋近零，投影支持度仍约为 $10^{-15}$。两组未屏蔽投影中约 86% 的支持质量来自填充峰。旧检查点的只读报告 `fragment_local_bond_seed42_n128.json` 保留这些数据，供新训练完成后比较；它不能代表修复后的 `v3` 模型。
-
-现有局部键损失用预测的 `local_edge_scores` 自身加权：$L_{\rm local\ bond}=\sum_e w_e\ell_e/\max(\sum_e w_e,10^{-6})$。如果所有预测边权趋近零，该损失存在同时压低权重与损失的路径。新诊断只量化是否进入该区间，不从观测到的低分数直接推断训练梯度；修复训练目标前需保留原检查点并做受控对照。
 
 ## 基线复现代码
 
 `baseline/` 是 `MS2Mol-baselines` 提交 `5a42d9e12f062f03c18fb9aedd9b4b977707097d` 的源码快照，保留原有目录结构和方法代码；未复制数据、检查点或运行结果。主项目的 [比较入口](src/compare_baselines_nist20.py) 直接传入根目录 `data/` 下的 SDF、实验划分、输出路径；不创建 `baseline/data` 链接，也不改基线网络或训练逻辑。
 
-基线项目默认对完整 NIST20 测试集生成至多 10 个候选；当前主线实验只从每个选定测试分子取一张谱图并生成 5 个候选。正式比较前必须对齐谱图 ID、候选预算与评测器，不可直接并列表中分数。
+基线项目默认对完整 NIST20 测试集生成至多 10 个候选；已登记的旧主线输出采用每谱图 5 个候选；新运行默认采用 100 个候选。比较时必须统一谱图 ID、候选预算与评测器，不可直接并列表中分数。
 
 ### 与三种 MIST 组合及 MSAnchor 在相同测试子集比较
 
-`--data-dir` 指定包含 `train.json`、`validation.json` 的划分目录。默认使用现有三分之一子集，并从该目录的 `test_inputs.jsonl.gz`、`test_references.json.gz` 生成标准测试输入与真值。全量划分也可传入 `--data-dir`，并用 `--test-input`、`--ground-truth` 指定已准备好的标准 JSONL 测试文件；每种设置使用独立的 `--comparison-dir`。三个 MIST 组合的 decoder 按指定 train/validation 训练，共用原方法公开预训练的 MIST 谱图编码器。先运行当前三分之一子集的 MSNovelist、MolForge，与最新的 24＋12 完整方法比较；`--gpus` 后填写该服务器实际可用的物理卡号：
+`--data-dir` 指定包含 `train.json`、`validation.json` 的划分目录。默认使用全量生成数据目录；若比较固定三分之一子集，应传入 `data/Processed data/NIST20_third_subset`，并从该目录的 `test_inputs.jsonl.gz`、`test_references.json.gz` 生成标准测试输入与真值。全量划分也可传入 `--data-dir`，并用 `--test-input`、`--ground-truth` 指定已准备好的标准 JSONL 测试文件；每种设置使用独立的 `--comparison-dir`。三个 MIST 组合的 decoder 按指定 train/validation 训练，共用原方法公开预训练的 MIST 谱图编码器。先运行当前三分之一子集的 MSNovelist、MolForge，与最新的 24＋12 完整方法比较；`--gpus` 后填写该服务器实际可用的物理卡号：
 
 ```bash
 python -m src.compare_baselines_nist20 \
   --phase all --gpus 0 \
-  --data-dir checkpoints/experiment_nist20_third/data \
-  --comparison-dir checkpoints/experiment_nist20_third/baseline_comparison \
+  --data-dir "data/Processed data/NIST20_third_subset" \
+  --comparison-dir checkpoints/runs/base24_baseline_comparison \
   --models MIST+MSNovelist MIST+MolForge \
-  --ours-output checkpoints/experiment_nist20_third_cascade_base24_supervised12_gpu12/seed42/cascade_supervised/test_samples.json \
+  --ours-output checkpoints/runs/base24_seed42/seed42/global_only/test_samples.json \
   --top-k 5
 ```
 
-命令依次调用原训练器、推理器和统一评测器；结果见 `checkpoints/experiment_nist20_third/baseline_comparison/report/summary.csv`。论文式主表评测各方法**最终输出**的候选：本方法使用 `test_samples.json` 中按推理策略筛选、排序后的 `smiles`，其他方法使用各自输出的候选；同一个评测器对它们执行 RDKit 合法性、单连通、去重和分子式检查，无效候选占据原名次，不递补。本方法 `raw_smiles` 的原始生成指标只作内部诊断，不能与主表混用。Accuracy、MCES、Tanimoto、Morgan Tanimoto 报告 @1/@5/@10；Formula Consistency 报告 @1/@10，表示前 k 个有效候选中是否至少一个满足目标分子式；MRR 限于前 10 名。MCES 求解失败时使用真值与候选的总键数作为惩罚。当前每谱图只生成 5 个候选，因此 @10 与 MRR@10 显示 `N/A`，不能用 @5 代替；要填写图中完整 @10 列，需要所有方法在相同 10 候选预算下重新推理。本地统一评测采用当前代码定义，不能直接声称与图中其他论文的公开数字完全同口径。服务器须已有该数据子集、NIST20 原始 SDF，以及上面指定的本方法 `test_samples.json` 和对应 `.progress.jsonl`。入口会核对本方法输出中每条谱图的分子式、参考结构与顺序，避免误配不同测试子集。可用 `--phase train` 与 `--phase evaluate` 分开执行。若只先跑一个方法，可加 `--models MIST+MSNovelist`。选择 Neuraldecipher 时，入口会在 `--gpus` 指定的可见卡上准备独立的 CDDD 环境，并关闭 JAX 的启动时显存预分配；MIST 权重只从当前项目的 `baseline/baselines/FRIGID/checkpoints/` 读取，用户可从旧项目手动复制。论文中必须分别报告本方法与 MIST 的编码器预训练来源。
+命令依次调用原训练器、推理器和统一评测器；结果见 `checkpoints/runs/base24_baseline_comparison/report/summary.csv`。论文式主表评测各方法**最终输出**的候选：本方法使用 `test_samples.json` 中按推理策略筛选、排序后的 `smiles`，其他方法使用各自输出的候选；同一个评测器对它们执行 RDKit 合法性、单连通、去重和分子式检查，无效候选占据原名次，不递补。本方法 `raw_smiles` 的原始生成指标只作内部诊断，不能与主表混用。Accuracy、MCES、Tanimoto、Morgan Tanimoto 报告 @1/@5/@10；Formula Consistency 报告 @1/@10，表示前 k 个有效候选中是否至少一个满足目标分子式；MRR 限于前 10 名。MCES 求解失败时使用真值与候选的总键数作为惩罚。旧结果每谱图生成 5 个候选时，@10 与 MRR@10 显示 `N/A`；新运行需所有对比方法统一使用相同候选预算。本地统一评测采用当前代码定义，不能直接声称与图中其他论文的公开数字完全同口径。服务器须已有该数据子集、NIST20 原始 SDF，以及上面指定的本方法 `test_samples.json` 和对应 `.progress.jsonl`。入口会核对本方法输出中每条谱图的分子式、参考结构与顺序，避免误配不同测试子集。可用 `--phase train` 与 `--phase evaluate` 分开执行。若只先跑一个方法，可加 `--models MIST+MSNovelist`。选择 Neuraldecipher 时，入口会在 `--gpus` 指定的可见卡上准备独立的 CDDD 环境，并关闭 JAX 的启动时显存预分配；MIST 权重只从当前项目的 `baseline/baselines/FRIGID/checkpoints/` 读取，用户可从旧项目手动复制。论文中必须分别报告本方法与 MIST 的编码器预训练来源。
 
 MSAnchor 是单独的可选实验：追加 `--include-msanchor`。它的原适配器两阶段均读取所指定的 `--data-dir`，不改变训练逻辑。该复现存在论文未公开参数的实现选择，不能标注为官方原始实现，训练量也明显高于三种 MIST decoder。
 
@@ -723,8 +625,8 @@ MSAnchor 是单独的可选实验：追加 `--include-msanchor`。它的原适�
 python -m src.compare_baselines_nist20 \
   --phase evaluate --gpus 1 --models \
   --other-models DiffMS \
-  --data-dir checkpoints/experiment_nist20_third/data \
-  --ours-output checkpoints/experiment_nist20_third_cascade_base24_supervised12_gpu12/seed42/cascade_supervised/test_samples.json
+  --data-dir "data/Processed data/NIST20_third_subset" \
+  --ours-output checkpoints/runs/base24_seed42/seed42/global_only/test_samples.json
 ```
 
 `--models` 不跟 MIST 名称时表示只运行 `--other-models`。其它方法换用相应名称；有本地权重时加 `--other-checkpoint 方法名=路径`。统一输出仍在 `--comparison-dir/report/summary.csv`。

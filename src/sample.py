@@ -44,7 +44,10 @@ from src.datasets.condition_vocab import collate_formula_features
 from src.datasets.fegdif_dataset import _iter_json_object
 from src.datasets.spectra_dataset import select_peaks
 from src.models.diffusion_model import ABLATION_MODES, FEGDiffModel
-from src.utils import training_run_name, experiment_signature, get_device, load_checkpoint, load_config, set_seed
+from src.utils import (
+    training_run_name, experiment_signature, get_device, get_sampling_defaults,
+    load_checkpoint, load_config, set_seed,
+)
 
 
 def _lock_output(output_path: Path):
@@ -669,11 +672,11 @@ def main():
     config_dir = os.path.dirname(args.config) or "configs"
     config_name = os.path.basename(args.config)
     cfg = load_config(config_dir, config_name, overrides=args.set)
-    sampling_cfg = cfg.get("sampling", {})
+    default_samples, default_attempts = get_sampling_defaults(cfg)
     if args.samples_per_input is None:
-        args.samples_per_input = int(sampling_cfg.get("samples_per_input", 10))
+        args.samples_per_input = default_samples
     if args.final_step_attempts is None:
-        args.final_step_attempts = int(sampling_cfg.get("final_step_attempts", 32))
+        args.final_step_attempts = default_attempts
     trace_steps = set(args.trace_steps)
     if any(step < 1 or step > int(cfg.model.timesteps) for step in trace_steps):
         parser.error(f"--trace-steps 必须在 1..{int(cfg.model.timesteps)} 之间")
