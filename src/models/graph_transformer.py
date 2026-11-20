@@ -166,9 +166,11 @@ class GraphTransformerLayer(nn.Module):
             if spectrum_peak_cross_attention else None
         )
         if self.spectrum_cross_attention is not None:
-            # Start as an exact no-op when warm-starting from a trained global-only model.
-            nn.init.zeros_(self.spectrum_cross_attention.out_proj.weight)
-            nn.init.zeros_(self.spectrum_cross_attention.out_proj.bias)
+            # A zero scalar gate makes the new branch an exact no-op at warm start,
+            # while allowing the gate itself to receive gradients on the first step.
+            self.spectrum_peak_attention_gate = nn.Parameter(torch.zeros(()))
+        else:
+            self.register_parameter("spectrum_peak_attention_gate", None)
 
         self.norm1 = nn.LayerNorm(hidden_dim)
         self.norm2 = nn.LayerNorm(hidden_dim)
@@ -241,7 +243,8 @@ class GraphTransformerLayer(nn.Module):
                 need_weights=False,
             )
             peak_context = peak_context * (~empty_spectra).view(bs, 1, 1)
-            h = h + F.dropout(peak_context, p=self.dropout, training=self.training)
+            gate = torch.tanh(self.spectrum_peak_attention_gate)
+            h = h + gate * F.dropout(peak_context, p=self.dropout, training=self.training)
         h = self.film(h, cond.unsqueeze(1))
         if self.stable_film:
             h = F.layer_norm(h.float(), (self.hidden_dim,)).to(h.dtype)

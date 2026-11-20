@@ -1004,7 +1004,8 @@ def main():
         incompatible = model.load_state_dict(warm_state, strict=False)
         allowed_missing = {
             name for name in model.state_dict()
-            if ".spectrum_cross_attention." in name
+            if (".spectrum_cross_attention." in name
+                or ".spectrum_peak_attention_gate" in name)
         }
         if incompatible.unexpected_keys or set(incompatible.missing_keys) != allowed_missing:
             raise ValueError(
