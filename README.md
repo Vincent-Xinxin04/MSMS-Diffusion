@@ -12,6 +12,19 @@
 
 后续 Base24 准确率提升计划见 [`experiment_records/accuracy_improvement_plan.md`](experiment_records/accuracy_improvement_plan.md)。
 
+### Base24 门控逐峰注意力实验（2026-11-21）
+
+从 Base24 epoch 24 `latest.pt` warm-start，冻结谱图编码器，增加逐层零初始化 `tanh` 门控的逐峰交叉注意力，续训至 epoch 33；使用三分之一 train 子集，8 张 GPU，目标全局 batch size 32，学习率 `2e-4`。测试使用 NIST20 third-subset 的全部 885 条谱图，每条 100 个候选、末步最多 32 次尝试。候选采样完整；MCES 汇总因一个分片在 MCES 耗时限制内未结束而不可用。
+
+| 方法 | Accuracy@1 | Accuracy@5 | Accuracy@10 | Tanimoto@10 | Morgan@10 | FGSIM（共享 top-1 协议） |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Base24 原始模型 | 1.469% | 3.616% | 5.085% | 0.4073 | 0.2719 | 0.3016 |
+| 门控逐峰注意力 | 1.808% | 4.294% | 5.537% | 0.4417 | 0.3044 | 0.3343 |
+| MIST+Neuraldecipher | 3.277% | 4.746% | 5.537% | 0.2418 | 0.2043 | 0.2792 |
+| MIST+MSNovelist | 2.825% | 5.650% | 5.989% | 0.1127 | 0.1028 | 0.1356 |
+
+该实验提升了原始 Base24 的 Accuracy@1/5/10 及列出的相似度指标；Accuracy@10 与 MIST+Neuraldecipher 持平，仍低于 MIST+MSNovelist，故尚未超过最强 baseline。验证损失较 warm-start 模型变差，说明训练 loss 选模与测试表现并不完全一致。详细结果、限制及产物路径记录于服务器 `checkpoints/runs/base24_gated_peak_attention_seed42/experiment_manifest.json`；测试候选保存在同目录下的 `test_latest_seed42/`。
+
 ### 已归档的失败实验：Base24 候选重排序（2026-11-21）
 
 本次训练使用三分之一训练注释，10 epoch、AdamW、学习率 `3e-4`、每个正例 32 个同分子式负例，seed 42；测试只重排已保存的 Base24 100 候选池。对 885 条测试谱图的统一评测结果如下：

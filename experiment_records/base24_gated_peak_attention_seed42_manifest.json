@@ -1,0 +1,53 @@
+{
+  "experiment": "base24_gated_peak_attention_seed42",
+  "status": "completed_non_mces_metrics; mces_unavailable",
+  "purpose": "Improve Base24 by letting the graph denoiser attend to individual spectrum peaks through gated residual cross-attention.",
+  "source_checkpoint": "checkpoints/base24_non_kekule_projection_seed42/global_only/latest.pt",
+  "source_epoch": 24,
+  "training": {
+    "split": "NIST20_third_subset train only",
+    "warm_start_epoch": 24,
+    "target_total_epochs": 33,
+    "epochs_completed": 33,
+    "freeze_spectrum_encoder": true,
+    "learning_rate": 0.0002,
+    "effective_batch_size_target": 32,
+    "gpus": [0, 1, 2, 3, 4, 5, 6, 7],
+    "best_epoch_by_validation_loss": 32,
+    "best_validation_loss": 0.2132074560748932,
+    "peak_attention": "per-layer tanh gate initialized at zero",
+    "git_commit": "51841cf"
+  },
+  "testing": {
+    "dataset": "NIST20_third_subset",
+    "split": "test",
+    "spectra": 885,
+    "candidates_per_spectrum": 100,
+    "final_step_attempts": 32,
+    "checkpoint": "latest.pt (epoch 33)",
+    "all_candidates_recovered": true,
+    "metrics": {
+      "accuracy@1": 0.01807909604519774,
+      "accuracy@5": 0.04293785310734463,
+      "accuracy@10": 0.05536723163841808,
+      "tanimoto@1": 0.3070204,
+      "tanimoto@5": 0.4024363,
+      "tanimoto@10": 0.44166,
+      "morgan_tanimoto@1": 0.1943098,
+      "morgan_tanimoto@5": 0.2714746,
+      "morgan_tanimoto@10": 0.3043986,
+      "fgsim_top1_binary_protocol": 0.334347704,
+      "formula_consistency@1": 0.7728813559,
+      "formula_consistency@10": 0.9717514124,
+      "mces@1": null,
+      "mces@5": null,
+      "mces@10": null
+    },
+    "notes": [
+      "MCES was not completed for one shard before its time limit; MCES metrics are unavailable.",
+      "Accuracy@10 ties MIST+Neuraldecipher and remains below MIST+MSNovelist.",
+      "NIST20 test has been used in prior project iterations; these results are internal iterative comparisons, not an untouched generalization estimate."
+    ],
+    "server_output_dir": "checkpoints/runs/base24_gated_peak_attention_seed42/test_latest_seed42/"
+  }
+}
