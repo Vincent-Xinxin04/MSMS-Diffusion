@@ -1,4 +1,4 @@
-"""Run an existing NIST20 model on validation or test with ten samples."""
+"""Run an existing NIST20 model using the sampling budget in its config."""
 from __future__ import annotations
 
 import argparse
@@ -9,38 +9,57 @@ from pathlib import Path
 
 from src.continue_base_nist20 import _merge_shards, _run_parallel
 from src.experiment_subset_nist20 import ROOT
+from src.utils import load_config
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--stage", type=Path, required=True,
-                        help="含 run_config.yaml 和已选 checkpoint 的模型目录")
+                        help="模型目录；默认配置从该目录的 run_config.yaml 读取")
+    parser.add_argument("--config", type=Path, default=None,
+                        help="可选配置；省略时使用 <stage>/run_config.yaml")
     parser.add_argument("--checkpoint", type=Path, required=True)
     parser.add_argument("--data-dir", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--gpus", nargs="+", type=int, required=True)
     parser.add_argument("--split", choices=("validation", "test"), default="test")
     parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--final-step-attempts", type=int, default=32)
+    parser.add_argument("--samples-per-input", type=int, default=None)
+    parser.add_argument("--final-step-attempts", type=int, default=None)
     args = parser.parse_args()
     stage, checkpoint, data, output = (p.resolve() for p in
                                         (args.stage, args.checkpoint, args.data_dir, args.output_dir))
-    config = stage / "run_config.yaml"
+    config = args.config.resolve() if args.config else stage / "run_config.yaml"
     samples = data / f"{args.split}_inputs.jsonl.gz"
     references = data / f"{args.split}_references.json.gz"
     for path in (config, checkpoint, samples, references):
         if not path.is_file():
             parser.error(f"缺少文件: {path}")
+    cfg = load_config(str(config.parent), config.name)
+    sampling_cfg = cfg.get("sampling", {})
+    candidate_budget = int(
+        args.samples_per_input
+        if args.samples_per_input is not None
+        else sampling_cfg.get("samples_per_input", 10)
+    )
+    final_step_attempts = int(
+        args.final_step_attempts
+        if args.final_step_attempts is not None
+        else sampling_cfg.get("final_step_attempts", 32)
+    )
+    if candidate_budget < 1 or final_step_attempts < 1:
+        parser.error("候选数和 final-step-attempts 必须为正数")
     if not args.gpus or any(gpu < 0 for gpu in args.gpus) or len(set(args.gpus)) != len(args.gpus):
         parser.error("--gpus 必须是不重复的非负 GPU 编号")
     output.mkdir(parents=True, exist_ok=True)
-    target = output / f"{args.split}_top10.json"
+    target = output / f"{args.split}_top{candidate_budget}.json"
     common = ["--config", str(config), "--checkpoint", str(checkpoint),
               "--samples", str(samples), "--reference-file", str(references),
               "--device", "cuda", "--seed", str(args.seed),
-              "--samples-per-input", "10", "--final-step-attempts",
-              str(args.final_step_attempts), "--save-graphs"]
-    parts = [output / f"{args.split}_top10_shard{i}.json" for i in range(len(args.gpus))]
+              "--samples-per-input", str(candidate_budget), "--final-step-attempts",
+              str(final_step_attempts), "--save-graphs"]
+    parts = [output / f"{args.split}_top{candidate_budget}_shard{i}.json"
+             for i in range(len(args.gpus))]
     commands = []
     for index, (gpu, part) in enumerate(zip(args.gpus, parts)):
         if part.is_file():
@@ -52,9 +71,9 @@ def main() -> None:
             command.append("--resume")
         commands.append((command, gpu))
     if commands:
-        _run_parallel(commands, parts, 10)
+        _run_parallel(commands, parts, candidate_budget)
     if not target.is_file():
-        _merge_shards(output, 10, len(parts), prefix=f"{args.split}_top")
+        _merge_shards(output, candidate_budget, len(parts), prefix=f"{args.split}_top")
         command = [sys.executable, "-m", "src.sample", *common,
                    "--output", str(target), "--resume", "--no-progress"]
         from subprocess import run
