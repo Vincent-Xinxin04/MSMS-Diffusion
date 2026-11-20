@@ -8,36 +8,9 @@
 
 需要使用三分之一数据时，显式传入 `--fraction 0.3333333333333333` 和 `--data-dir "data/Processed data/NIST20_third_subset"`；默认值保持全量。原始数据放在 `data/Raw data/`，全量拆分与注释放在 `data/Processed data/`，派生子集也只放在 `data/Processed data/`。编码器权重统一放入 `checkpoints/encoders/`，新训练输出放入 `checkpoints/runs/<run-name>/`；已登记的旧实验目录和 `experiment_records/` 历史快照保留原位，避免破坏可复现路径。
 
-当前保留的主流程入口是 `src.train`、`src.sample`、`src.experiment_nist20`、`src.experiment_subset_nist20`、`src.pretrain_nist20_encoder`、`src.run_top10_nist20` 和正式汇总/基线评测代码。一次性诊断和消融比较脚本已清理；`src.train_candidate_ranker` 是独立的性能实验入口，只用于训练集监督的谱图—候选重排序，并复用已有候选池，不重新采样。
+当前保留的主流程入口是 `src.train`、`src.sample`、`src.experiment_nist20`、`src.experiment_subset_nist20`、`src.pretrain_nist20_encoder`、`src.run_top10_nist20` 和正式汇总/基线评测代码。一次性诊断、实验专用重排序和消融比较代码均已清理。
 
-### 训练集监督候选重排序实验
-
-该实验从训练注释构建同分子式分子库，以训练谱图为查询、真实分子为正例、同分子式的其他训练分子为困难负例，使用谱图峰强度分箱与 Morgan 指纹进行双塔对比学习。测试阶段只对已保存的 Base24 候选排序，不把测试参考用于训练或模型选择。基础命令如下：
-
-```bash
-python -m src.train_candidate_ranker \
-  --train-annotations "data/Processed data/NIST20_third_subset/train_annotation.jsonl.gz" \
-  --test-inputs "data/Processed data/NIST20_third_subset/test_inputs.jsonl.gz" \
-  --test-candidates checkpoints/runs/base24_non_kekule_projection_seed42/test_top100.json \
-  --comparison-input checkpoints/runs/baseline_comparison/model_input.jsonl \
-  --output-dir checkpoints/runs/base24_candidate_ranker_seed42
-```
-
-训练默认 10 个 epoch、每个正例 32 个同分子式负例。排序结果写入 `predictions_top10.jsonl`，权重与训练元数据写入 `ranker.pt`。若只需从已保存权重重新生成排序文件，可在命令中增加 `--ranker-checkpoint checkpoints/runs/base24_candidate_ranker_seed42/ranker.pt`，这样不会重新训练。预测文件逐谱图记录重排耗时，供统一评测器统计。评测时使用相同测试输入与真值，并把原始 Base24 结果和重排结果交给统一评测器；`--models` 后不跟方法名表示不重新运行 MIST：
-
-```bash
-python -m src.compare_baselines_nist20 --phase evaluate --models \
-  --test-input checkpoints/runs/baseline_comparison/model_input.jsonl \
-  --ground-truth checkpoints/runs/baseline_comparison/ground_truth.jsonl \
-  --comparison-dir checkpoints/runs/base24_candidate_ranker_seed42/evaluation \
-  --ours-output checkpoints/runs/base24_non_kekule_projection_seed42/test_top100.json \
-  --baseline-prediction Base24-Ranker=checkpoints/runs/base24_candidate_ranker_seed42/predictions_top10.jsonl \
-  --top-k 10
-```
-
-该步骤不重新训练或采样基线。
-
-### Base24 候选重排序结果（2026-11-21）
+### 已归档的失败实验：Base24 候选重排序（2026-11-21）
 
 本次训练使用三分之一训练注释，10 epoch、AdamW、学习率 `3e-4`、每个正例 32 个同分子式负例，seed 42；测试只重排已保存的 Base24 100 候选池。对 885 条测试谱图的统一评测结果如下：
 
@@ -48,7 +21,7 @@ python -m src.compare_baselines_nist20 --phase evaluate --models \
 | MIST+Neuraldecipher | 3.28% | 4.75% | 5.54% | 29.0169 | 0.2418 | 0.2043 | 0.2792 |
 | MIST+MSNovelist | 2.82% | 5.65% | 5.99% | 38.5791 | 0.1127 | 0.1028 | 0.1356 |
 
-本次重排序没有带来提升，且 Top-1/Top-5/Top-10 与相似度指标均低于 Base24 原始排序；因此应保留为失败实验记录，不作为默认推理流程。详细结果在服务器 `checkpoints/runs/base24_candidate_ranker_seed42/evaluation/ranker_only/summary.csv`，权重和训练日志在同级实验目录。
+重排序实现已从代码库移除。本次结果仅作为历史记录：重排序没有带来提升，且 Top-1/Top-5/Top-10 与相似度指标均低于 Base24 原始排序。服务器上的指标、权重和训练日志保留在 `checkpoints/runs/base24_candidate_ranker_seed42/`，不属于当前训练/推理代码。
 
 `test/` 保留 9 个核心回归测试模块，分别覆盖数据准备与缓存、模型训练行为、采样、报告指标及基线评测协议；仅移除了已经删除的诊断功能专属测试。
 
