@@ -32,6 +32,8 @@ This directory is the lightweight, version-controlled index for reusable experim
 
 Use the run manifests as the source of truth for the exact config, checkpoint, data hashes, seed, candidate count, retry count, and artifact completion state. The JSONL progress files preserve per-spectrum candidates and are reusable for alternate metrics, ranking diagnoses, and paired InChIKey comparisons. If a requested metric can be recomputed from those saved rows, recompute it from the artifacts instead of invoking model inference again.
 
+The existing 100-draw validation pool and the 8-vs-32 final-step-attempt comparison both used the same Full Method `cascade_supervised/latest.pt` checkpoint (SHA-256 `d7cd6449d95f1681985aa546565e120b327f4ac84fea3e7ad738207581cfbc83`). Reuse those outputs when reasoning about candidate count or retries; they are not pure Base-only comparisons, and repeating them with that checkpoint adds no evidence.
+
 Large checkpoints and detailed outputs intentionally remain on HPC; the tracked records and config snapshots are enough to identify and verify them. Before a new run, compare its checkpoint/config/data hashes and sampling settings with this index. Matching complete artifacts should be reused; changed settings get a new output directory and manifest entry.
 
 The corresponding full outputs, checkpoints, and logs are in the HPC `checkpoints/` paths cited in the records. Preserve those directories; don't rerun a registered run just to recreate summary metrics.
