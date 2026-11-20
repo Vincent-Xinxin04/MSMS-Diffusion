@@ -1,6 +1,6 @@
 {
   "protocol": "matched_base24_valence_projection_continuation_v1",
-  "status": "prepared_not_run",
+  "status": "protocol_frozen_run_recorded",
   "purpose": "Isolate the effect of enabling differentiable whole-graph valence projection in Base24 training and sampling, reusing the same checkpoint and optimizer state.",
   "projection_semantics": "In src/models/diffusion_model.py, the iterative valence projection produces guided_probs in the model forward pass; src/train.py computes diffusion NLL from those probabilities. Therefore the enabled arm changes the probabilities being optimized and gradients backpropagate through the projection. It is neither an auxiliary penalty-only loss nor an inference-only post-processing step.",
   "source": {
@@ -77,6 +77,6 @@
     ],
     "checkpoint_policy": "Keep one checkpoint per epoch for the paired arms; first compare epoch-28 validation loss and bond diagnostics before sampling."
   },
-  "run_commit": "capture server git commit at launch; not inferred from the local worktree",
-  "result_status": "No training or sampling has been run for this prepared protocol."
+  "run_commit": "2563e86",
+  "result_status": "Completed run and validation screen are recorded in base24_valence_projection_run_manifest.json."
 }

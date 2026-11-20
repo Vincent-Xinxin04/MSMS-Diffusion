@@ -1,0 +1,141 @@
+{
+  "protocol": "matched_base24_valence_projection_continuation_v1",
+  "status": "screen_complete_do_not_expand_to_full_validation",
+  "started_at": "2026-11-20T14:24:43+08:00",
+  "validation_screen_completed_at": "2026-11-20T15:05:00+08:00",
+  "code_commit": "2563e86",
+  "source": {
+    "checkpoint": "checkpoints/experiment_nist20_third_cascade_base24_supervised12_gpu12/seed42/global_only/latest.pt",
+    "sha256": "63ee0d3a6742d4469836221d0aa1a205202db889c109be25df8610e65de584a8",
+    "epoch": 24,
+    "mode": "global_only",
+    "graph_representation": "non-Kekule"
+  },
+  "training": {
+    "epochs": "24->28",
+    "seed": 42,
+    "gpus": [3, 4],
+    "world_size": 2,
+    "batch_size_per_gpu": 16,
+    "optimizer_state_resumed": true,
+    "only_config_difference": "model.base_valence_projection false vs true",
+    "configs": {
+      "control": {
+        "path": "experiment_records/config_snapshots/base24_valence_projection_control.yaml",
+        "sha256": "3d004bb4a20809604c32e9d0bb35910a705537d4a71c4605d8b64cdf7d2a7844",
+        "projection_enabled": false,
+        "checkpoint_epoch28_sha256": "ae95fb21628be2925d9ff1dc9e5be79e9704f2a5ef60a17a4afb3873a21e737d",
+        "train_log_sha256": "0c20ecdbd5b147210c18265c77098fb99688a7c7cfab02062f64af187963a23f",
+        "epoch25_to28_validation": {
+          "val_L_diff": [0.1863, 0.1921, 0.1872, 0.2004],
+          "val_L_diff_bond": [1.5597, 1.5732, 1.5113, 1.5976],
+          "val_bond_presence_recall": [0.4956, 0.4635, 0.4826, 0.4417],
+          "val_bond_type_accuracy": [0.4915, 0.4603, 0.4792, 0.4390],
+          "epoch28_val_expected_bonds_per_molecule": 22.5274,
+          "epoch28_val_pred_bonds_per_molecule": 10.7945
+        }
+      },
+      "treatment": {
+        "path": "experiment_records/config_snapshots/base24_valence_projection_treatment.yaml",
+        "sha256": "df31dce7fc76330c71aa735944fb8428b8f45c7e052bb684187c2db42effc85c",
+        "projection_enabled": true,
+        "projection_weight": 0.1,
+        "projection_iterations": 3,
+        "checkpoint_epoch28_sha256": "b99848a4360973b5d786a8db9923f4b4b4e88b2d69926cbdb231e490d483be1d",
+        "train_log_sha256": "aa2cea293a85590b8ae0bf47a35442d6489dbc48332e164bacce2ac27bb96683",
+        "epoch25_to28_validation": {
+          "val_L_diff": [0.1864, 0.1918, 0.1872, 0.2019],
+          "val_L_diff_bond": [1.5683, 1.5541, 1.5068, 1.6342],
+          "val_bond_presence_recall": [0.4943, 0.4630, 0.4781, 0.4396],
+          "val_bond_type_accuracy": [0.4905, 0.4603, 0.4748, 0.4369],
+          "epoch28_val_expected_bonds_per_molecule": 22.0693,
+          "epoch28_val_pred_bonds_per_molecule": 10.7100
+        }
+      }
+    }
+  },
+  "validation_screen": {
+    "split": "NIST20 validation only",
+    "spectra": 128,
+    "selection": "sorted indices from random.Random(20261120).sample(range(876), 128)",
+    "selection_seed": 20261120,
+    "subset_indices_sha256": "e9ba24b046cafe7f6aa5541171f28c7486cde589894d5d42603687f3dd329a22",
+    "inputs_sha256": "2adc9d7f5b44a98287930f5a76a737e585d5ebe70a72d6411535362a6917bce7",
+    "references_sha256": "349b101f68aa637d9f005bde33ffef7030a86670cd9b530c48a7a8444f6717fd",
+    "seed": 42,
+    "candidates_per_spectrum": 10,
+    "final_step_attempts": 8,
+    "exact_match": "full Standard InChIKey equality",
+    "references_used_for_ranking": false,
+    "metrics": {
+      "control": {
+        "Accuracy@1": 0.015625,
+        "Accuracy@5": 0.03125,
+        "Accuracy@10": 0.03125,
+        "validity": 0.54765625,
+        "formula_match": 0.2484375,
+        "Tanimoto@1": 0.24468109655148224,
+        "Tanimoto@5": 0.29762970915526576,
+        "Tanimoto@10": 0.29844569358856854,
+        "Morgan Tanimoto@1": 0.15777761542648075,
+        "Morgan Tanimoto@5": 0.19664150079326723,
+        "Morgan Tanimoto@10": 0.19664150079326723,
+        "Inference Time": 4.89339448280225
+      },
+      "treatment": {
+        "Accuracy@1": 0.015625,
+        "Accuracy@5": 0.03125,
+        "Accuracy@10": 0.03125,
+        "validity": 0.59296875,
+        "formula_match": 0.2578125,
+        "Tanimoto@1": 0.2442587093961223,
+        "Tanimoto@5": 0.2915812004871911,
+        "Tanimoto@10": 0.29359382682406443,
+        "Morgan Tanimoto@1": 0.1628100131330977,
+        "Morgan Tanimoto@5": 0.1913992534455537,
+        "Morgan Tanimoto@10": 0.1923758159455537,
+        "Inference Time": 5.137623038463062
+      },
+      "delta_treatment_minus_control": {
+        "Accuracy@1": 0.0,
+        "Accuracy@5": 0.0,
+        "Accuracy@10": 0.0,
+        "validity": 0.0453125,
+        "formula_match": 0.009375,
+        "Tanimoto@10": -0.00485186676450413,
+        "Morgan Tanimoto@10": -0.004265684847713521
+      }
+    },
+    "paired_inchikey_hits": {
+      "top1": {"control": 2, "treatment": 2, "gained_indices": [63, 73], "lost_indices": [31, 60]},
+      "top5": {"control": 4, "treatment": 4, "gained_indices": [63, 73], "lost_indices": [6, 31]},
+      "top10": {"control": 4, "treatment": 4, "gained_indices": [63, 73], "lost_indices": [6, 31]}
+    },
+    "paired_bootstrap": {
+      "replicates": 10000,
+      "seed": 20261120,
+      "delta_treatment_minus_control_95ci": {
+        "Accuracy@1": [-0.03125, 0.03125],
+        "Accuracy@5": [-0.03125, 0.03125],
+        "Accuracy@10": [-0.03125, 0.03125],
+        "validity": [0.00546875, 0.0859375],
+        "formula_match": [-0.0203125, 0.03984375],
+        "Tanimoto@10": [-0.04353766120234828, 0.0346023760851525],
+        "Morgan Tanimoto@10": [-0.0324124531199871, 0.02466910063157308]
+      }
+    },
+    "paired_outputs": {
+      "inchikey_comparison": "checkpoints/base24_valence_projection_seed42_24to28/validation_screen_128/paired_control_vs_projection.json",
+      "bootstrap_report": "checkpoints/base24_valence_projection_seed42_24to28/validation_screen_128/paired_metrics_bootstrap.json"
+    },
+    "artifact_sha256": {
+      "control_result": "0ec2759c51cefbc86a0ff50e0189a5febbede8a9966fd5d837f1e7ec1f3f2527",
+      "control_progress": "1239ecaae977d488b3a21331f274f31e8c2bd084c9e3b39be5ee696fb96c5387",
+      "treatment_result": "32a51fdd2a45737996bc30af6c41d18b66c33267f1fee5bb83899d18e2b6cf39",
+      "treatment_progress": "b3fdb36de759600b5a075ebdd04387ea034246f3c7da06ba0bea618abb264cf2",
+      "paired_hits": "8c019b79ecc90c3c6e584a3110cb8e24b734b8432addffa91b5d7d1d15ba56df",
+      "paired_bootstrap": "78f3a11eb3a5311101b4e4f46d0badcb95e6bb3aed4b94d365cac608f394e654"
+    }
+  },
+  "decision": "The projection treatment improves validity on this 128-spectrum screen, but exact-match counts tie and Top-5/10 structural similarities decline with paired intervals crossing zero. Do not spend on full validation or claim an overall model improvement; retain the checkpoints and outputs for future reuse."
+}
