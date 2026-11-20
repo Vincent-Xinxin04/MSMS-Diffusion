@@ -1,0 +1,71 @@
+{
+  "experiment": "base24_peak_attention_encoder_joint_seed42_v2",
+  "status": "completed_non_mces_metrics; mces_unavailable",
+  "purpose": "Jointly fine-tune the spectrum encoder and gated per-peak attention to improve Base24 generation.",
+  "source_checkpoint": "checkpoints/base24_non_kekule_projection_seed42/global_only/latest.pt",
+  "source_epoch": 24,
+  "training": {
+    "dataset": "NIST20_third_subset train",
+    "epochs_total": 33,
+    "epochs_added": 9,
+    "gpus": [0, 1, 2, 3, 4, 5, 6, 7],
+    "per_gpu_batch_size": 4,
+    "global_batch_size": 32,
+    "spectrum_encoder_frozen": false,
+    "learning_rate": 0.00005,
+    "encoder_learning_rate": 0.000005,
+    "precision": "bfloat16",
+    "peak_attention": "enabled; per-layer tanh gates initialized at zero",
+    "best_epoch_by_validation_loss": 32,
+    "best_validation_loss": 0.21058457518277102,
+    "checkpoint_tested": "latest.pt, epoch 33"
+  },
+  "testing": {
+    "dataset": "NIST20_third_subset",
+    "split": "test",
+    "spectra": 885,
+    "candidates_per_spectrum": 100,
+    "final_step_attempts": 32,
+    "seed": 42,
+    "shards": 8,
+    "shard_spectrum_counts": [111, 111, 111, 111, 111, 110, 110, 110],
+    "candidate_count": 88500,
+    "candidate_progress_complete": true,
+    "metrics": {
+      "accuracy@1": 0.014689265536723164,
+      "accuracy@5": 0.04858757062146893,
+      "accuracy@10": 0.061016949152542375,
+      "tanimoto@1": 0.30441962442431364,
+      "tanimoto@5": 0.4081507433636308,
+      "tanimoto@10": 0.4457926735664916,
+      "morgan_tanimoto@1": 0.1918356114342724,
+      "morgan_tanimoto@5": 0.2743689219658912,
+      "morgan_tanimoto@10": 0.3037649252831229,
+      "FGSim_top1_binary_protocol": 0.43285756468222236,
+      "formula_consistency@1": 0.9819209039548022,
+      "formula_consistency@10": 0.9819209039548022,
+      "validity": 0.6109039548022599,
+      "uniqueness": 0.9054101544437252,
+      "MRR@10": 0.028385794995964483,
+      "formula_consistency_top10_fraction": 0.9583050847457627,
+      "raw_morgan_top5": 0.20325744787498246,
+      "raw_connected_validity": 0.4667796610169488,
+      "raw_connected_formula@5": 0.5276836158192091,
+      "inference_seconds_per_spectrum": 24.491291425496307,
+      "mces@1": null,
+      "mces@5": null,
+      "mces@10": null
+    },
+    "baseline_comparison": {
+      "Base24": {"accuracy@1": 0.014689265536723164, "accuracy@5": 0.03615819209039548, "accuracy@10": 0.05084745762711865, "FGSim_top1_binary_protocol": 0.30159251170838824},
+      "MIST+Neuraldecipher": {"accuracy@1": 0.0327683615819209, "accuracy@5": 0.04745762711864407, "accuracy@10": 0.05536723163841808},
+      "MIST+MSNovelist": {"accuracy@1": 0.02824858757062147, "accuracy@5": 0.05649717514124294, "accuracy@10": 0.059887005649717516}
+    },
+    "notes": [
+      "Accuracy@10 is 54/885 versus MIST+MSNovelist at 53/885; Accuracy@1 is 13/885 and equals original Base24.",
+      "MCES metrics are unavailable because time-consuming MCES aggregation was stopped after all progress rows and candidates were persisted.",
+      "NIST20 test has been reused in project iteration; this is internal tuning evidence, not an untouched generalization estimate."
+    ],
+    "server_output_dir": "checkpoints/runs/base24_peak_attention_encoder_joint_seed42_v2/test_latest_seed42/"
+  }
+}

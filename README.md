@@ -12,6 +12,22 @@
 
 后续 Base24 准确率提升计划见 [`experiment_records/accuracy_improvement_plan.md`](experiment_records/accuracy_improvement_plan.md)。
 
+### Base24 逐峰注意力 + 谱图编码器联合微调（2026-11-21）
+
+从 Base24 epoch 24 `latest.pt` 初始化，在三分之一 train 子集继续训练至总 epoch 33（新增 9 epoch）；启用逐层零门控逐峰注意力并解冻谱图编码器。8 张 GPU，每卡 batch size 4（全局 32），去噪器学习率 `5e-5`，编码器学习率 `5e-6`，BF16。只做训练内验证损失计算，没有验证集候选采样。最终以 epoch 33 `latest.pt` 按 100 候选/32 次末步尝试评测全部 885 条 test 谱图；MCES 汇总因耗时停止，其他指标由完整的 88,500 个候选重新汇总。
+
+| 方法 | Accuracy@1 | Accuracy@5 | Accuracy@10 | Tanimoto@10 | Morgan@10 | FGSIM（top-1 二值协议） |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Base24 原始模型 | 1.469% | 3.616% | 5.085% | 0.4073 | 0.2719 | 0.3016 |
+| 冻结编码器的门控逐峰注意力 | 1.808% | 4.294% | 5.537% | 0.4417 | 0.3044 | 0.3343 |
+| 联合微调（本实验） | 1.469% | 4.859% | 6.102% | 0.4458 | 0.3038 | 0.4329 |
+| MIST+Neuraldecipher | 3.277% | 4.746% | 5.537% | 0.2418 | 0.2043 | 0.2792 |
+| MIST+MSNovelist | 2.825% | 5.650% | 5.989% | 0.1127 | 0.1028 | 0.1356 |
+
+本实验在 Accuracy@10 上以 54/885 命中超过 MIST+MSNovelist 的 53/885；Accuracy@5 为 43/885，也略高于 Neuraldecipher 的 42/885。Accuracy@1 仍是 13/885，与 Base24 一样且低于两个强 baseline，因此当前提升集中在 Top‑k 覆盖，不能说所有排名位置都已超过 baseline。相较原 Base24，Accuracy@5/@10、Top‑k Tanimoto/Morgan、共享协议 FGSIM、公式一致率、有效率和唯一率均提高；验证损失仍高于原 Base24，且 raw connected formula@5 下降。NIST20 test 曾用于多轮迭代，这些数字仅作项目内部比较，单谱图优势也很小。
+
+完整配置和指标见 [`experiment_records/base24_peak_attention_encoder_joint_seed42_manifest.json`](experiment_records/base24_peak_attention_encoder_joint_seed42_manifest.json)；服务器产物位于 `checkpoints/runs/base24_peak_attention_encoder_joint_seed42_v2/`。
+
 ### Base24 门控逐峰注意力实验（2026-11-21）
 
 从 Base24 epoch 24 `latest.pt` warm-start，冻结谱图编码器，增加逐层零初始化 `tanh` 门控的逐峰交叉注意力，续训至 epoch 33；使用三分之一 train 子集，8 张 GPU，目标全局 batch size 32，学习率 `2e-4`。测试使用 NIST20 third-subset 的全部 885 条谱图，每条 100 个候选、末步最多 32 次尝试。候选采样完整；MCES 汇总因一个分片在 MCES 耗时限制内未结束而不可用。
