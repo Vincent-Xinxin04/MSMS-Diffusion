@@ -1007,13 +1007,17 @@ def main():
             if (".spectrum_cross_attention." in name
                 or ".spectrum_peak_attention_gate" in name)
         }
-        if incompatible.unexpected_keys or set(incompatible.missing_keys) != allowed_missing:
+        missing_keys = set(incompatible.missing_keys)
+        if incompatible.unexpected_keys or not missing_keys.issubset(allowed_missing):
             raise ValueError(
                 "初始化检查点与当前模型的权重差异超出新增逐峰注意力模块："
                 f"missing={incompatible.missing_keys}, "
                 f"unexpected={incompatible.unexpected_keys}"
             )
-        if not bool(cfg.model.get("spectrum_peak_cross_attention", False)) and allowed_missing:
+        if (
+            missing_keys
+            and not bool(cfg.model.get("spectrum_peak_cross_attention", False))
+        ):
             raise ValueError("源检查点要求启用 spectrum_peak_cross_attention")
     if bool(cfg.model.get("freeze_spectrum_encoder", False)):
         model.global_spectrum_encoder.requires_grad_(False)
