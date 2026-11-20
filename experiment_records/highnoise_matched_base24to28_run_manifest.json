@@ -1,7 +1,7 @@
 {
   "protocol": "matched_base24to28_high_noise_bond_weight_1p25_validation_v1",
-  "status": "running_at_last_observation_current_status_unverified",
-  "status_note": "Last observed actively training on HPC; a fresh status check could not authenticate through the current shell session. Do not relaunch until checking the existing run directory/processes.",
+  "status": "validation_sampling_in_progress",
+  "status_note": "Both paired arms completed epoch 28; training_status.json reports training_complete at 2026-11-20T01:06:40Z. Paired 200-spectrum validation sampling started with the fixed epoch-28 checkpoints on GPUs 3 and 4.",
   "purpose": "Matched continuation from Base24 to compare high-noise-only positive-bond loss weight 1.0 vs 1.25, then screen on the same 200 validation spectra.",
   "server_repository": {
     "path": "/hpc2hdd/home/qxiao183/LDX/MSMS-Diffusion",
@@ -30,13 +30,35 @@
     "treatment_high_noise_positive_bond_weight": 1.25,
     "only_intended_pair_difference": "high_noise_bond_positive_weight",
     "config_overrides_snapshot": "experiment_records/config_snapshots/highnoise_matched_base24to28_overrides.yaml",
-    "generated_control_run_config_sha256": null,
-    "generated_treatment_run_config_sha256": null,
+    "generated_control_run_config": "experiment_records/config_snapshots/highnoise_matched_control_run_config.yaml",
+    "generated_control_run_config_sha256": "e435305ed5eab93b737aedb8044605205bd6f095488e26111e2ec6d86b9f6889",
+    "generated_treatment_run_config": "experiment_records/config_snapshots/highnoise_matched_treatment_run_config.yaml",
+    "generated_treatment_run_config_sha256": "e7a1990a99d461b7a9ee0980c0d78c2cece2f6c335447a0396850640c8564fe6",
     "control_run_dir": "checkpoints/high_noise_weight_matched_base24to28_seed42_bs16/control",
     "treatment_run_dir": "checkpoints/high_noise_weight_matched_base24to28_seed42_bs16/high_noise_w125",
     "copied_resume_checkpoint": "resume_epoch24.pt",
     "copied_resume_checkpoint_sha256": "63ee0d3a6742d4469836221d0aa1a205202db889c109be25df8610e65de584a8",
-    "checkpoint_epoch28_sha256": null
+    "control_epoch28_checkpoint_sha256": "ae95fb21628be2925d9ff1dc9e5be79e9704f2a5ef60a17a4afb3873a21e737d",
+    "control_latest_checkpoint_sha256": "ae95fb21628be2925d9ff1dc9e5be79e9704f2a5ef60a17a4afb3873a21e737d",
+    "treatment_epoch28_checkpoint_sha256": "dcff204672bbf72a6c92911228088122f50833ed042f028f667370d5f21dc9bd",
+    "control_epoch28_validation": {
+      "val/L_diff": 0.2004,
+      "val/L_diff_bond": 1.5976,
+      "val/bond_presence_precision": 0.89004,
+      "val/bond_presence_recall": 0.4417,
+      "val/true_bonds_per_molecule": 21.7648,
+      "val/pred_bonds_per_molecule": 10.7945,
+      "val/expected_bonds_per_molecule": 22.5274
+    },
+    "treatment_epoch28_validation": {
+      "val/L_diff": 0.2275,
+      "val/L_diff_bond": 1.5331,
+      "val/bond_presence_precision": 0.8770,
+      "val/bond_presence_recall": 0.44516,
+      "val/true_bonds_per_molecule": 21.7648,
+      "val/pred_bonds_per_molecule": 11.1963,
+      "val/expected_bonds_per_molecule": 24.3831
+    }
   },
   "data": {
     "dataset": "NIST20",
@@ -49,14 +71,16 @@
     "screen_subset_sha256": "2f61174e34ac9fab68814d2972afc853d10ce7db71527f649af6b03bdb0d3bf3"
   },
   "validation_sampling": {
-    "status": "planned_after_training",
+    "status": "in_progress",
     "candidates_per_spectrum": 10,
     "final_step_attempts_per_candidate": 8,
     "seed": 42,
     "reference_used_only_after_generation": true,
     "test_set_used": false,
     "control_output_dir": "checkpoints/high_noise_weight_matched_base24to28_seed42_bs16/control/validation_top10_200",
-    "treatment_output_dir": "checkpoints/high_noise_weight_matched_base24to28_seed42_bs16/high_noise_w125/validation_top10_200"
+    "treatment_output_dir": "checkpoints/high_noise_weight_matched_base24to28_seed42_bs16/high_noise_w125/validation_top10_200",
+    "control_pid": 3650277,
+    "treatment_pid": 3650278
   },
   "artifacts": {
     "server_root": "checkpoints/high_noise_weight_matched_base24to28_seed42_bs16",
@@ -69,10 +93,9 @@
     "status": "pending",
     "interpretation": "Use fixed epoch-28 checkpoints for the matched comparison; the resumed checkpoint's inherited best-epoch metadata must not select an earlier checkpoint from the source run."
   },
-  "reproducibility_gaps_to_fill_on_next_server_access": [
-    "Verify current training process and completion state before doing anything else.",
-    "Copy the generated control and treatment run_config.yaml files and record their hashes.",
-    "Record actual control/treatment epoch-28 checkpoint hashes and train.log summaries.",
+  "reproducibility_gaps_to_fill_after_validation": [
+    "Control and treatment generated run_config.yaml files and hashes are saved locally and verified against the server.",
+    "Both epoch-28 checkpoint hashes and train.log validation summaries are recorded.",
     "Record the exact launch Git commit and complete validation output files/hashes after sampling.",
     "Update this manifest with paired validation metrics and whether both arms completed the same 200 spectra."
   ]
