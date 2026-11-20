@@ -1,7 +1,7 @@
 {
   "protocol": "matched_base24to28_high_noise_bond_weight_1p25_validation_v1",
-  "status": "validation_sampling_in_progress",
-  "status_note": "Both paired arms completed epoch 28; training_status.json reports training_complete at 2026-11-20T01:06:40Z. Paired 200-spectrum validation sampling started with the fixed epoch-28 checkpoints on GPUs 3 and 4.",
+  "status": "screen_complete_not_advanced_to_full_validation",
+  "status_note": "Both paired arms completed epoch 28 and the matched 200-spectrum validation screen completed on 2026-11-20. The high-noise 1.25 arm did not improve exact accuracy and reduced Top-5/10 structural similarity; do not spend on full validation for this setting.",
   "purpose": "Matched continuation from Base24 to compare high-noise-only positive-bond loss weight 1.0 vs 1.25, then screen on the same 200 validation spectra.",
   "server_repository": {
     "path": "/hpc2hdd/home/qxiao183/LDX/MSMS-Diffusion",
@@ -71,7 +71,7 @@
     "screen_subset_sha256": "2f61174e34ac9fab68814d2972afc853d10ce7db71527f649af6b03bdb0d3bf3"
   },
   "validation_sampling": {
-    "status": "in_progress",
+    "status": "complete",
     "candidates_per_spectrum": 10,
     "final_step_attempts_per_candidate": 8,
     "seed": 42,
@@ -79,24 +79,118 @@
     "test_set_used": false,
     "control_output_dir": "checkpoints/high_noise_weight_matched_base24to28_seed42_bs16/control/validation_top10_200",
     "treatment_output_dir": "checkpoints/high_noise_weight_matched_base24to28_seed42_bs16/high_noise_w125/validation_top10_200",
-    "control_pid": 3650277,
-    "treatment_pid": 3650278
+    "shards": 1,
+    "gpus": {
+      "control": 3,
+      "treatment": 4
+    },
+    "paired_input_rows": 200,
+    "same_input_indices_and_references": true,
+    "control_summary_json": "checkpoints/high_noise_weight_matched_base24to28_seed42_bs16/control/validation_top10_200/validation_top10.json",
+    "control_progress_jsonl": "checkpoints/high_noise_weight_matched_base24to28_seed42_bs16/control/validation_top10_200/validation_top10.json.progress.jsonl",
+    "treatment_summary_json": "checkpoints/high_noise_weight_matched_base24to28_seed42_bs16/high_noise_w125/validation_top10_200/validation_top10.json",
+    "treatment_progress_jsonl": "checkpoints/high_noise_weight_matched_base24to28_seed42_bs16/high_noise_w125/validation_top10_200/validation_top10.json.progress.jsonl"
   },
   "artifacts": {
     "server_root": "checkpoints/high_noise_weight_matched_base24to28_seed42_bs16",
     "launcher_script": "checkpoints/high_noise_weight_matched_base24to28_seed42_bs16/run_pair.sh",
     "launcher_log": "checkpoints/high_noise_weight_matched_base24to28_seed42_bs16/run_pair.log",
-    "paired_report": null,
-    "metrics": null
+    "paired_exact_report": "checkpoints/high_noise_weight_matched_base24to28_seed42_bs16/paired_validation_inchikey.json",
+    "paired_bootstrap_report": "checkpoints/high_noise_weight_matched_base24to28_seed42_bs16/paired_validation_bootstrap.json",
+    "control_ranking_diagnosis": "checkpoints/high_noise_weight_matched_base24to28_seed42_bs16/control/validation_top10_200/validation_top10_ranking_diagnosis.json",
+    "treatment_ranking_diagnosis": "checkpoints/high_noise_weight_matched_base24to28_seed42_bs16/high_noise_w125/validation_top10_200/validation_top10_ranking_diagnosis.json",
+    "sha256": {
+      "control_summary_json": "18948b863b3664100e9b18760b0e65c2f12cd95de16e41736c6cfab539cb76c",
+      "control_progress_jsonl": "25cc8660e5992f745ea7c75ec5b150b77e156d17b74fc5c1b6bd5b50a1c5c1a4",
+      "control_ranking_diagnosis": "af4b006e08249237e1d92a156014c0cfc868ac4f6343d90826eadeba28ef2129",
+      "treatment_summary_json": "1d8557ccde5db93ec710ff77f8fedfabe2a0658d4c7086261832ad3c1c4ba650",
+      "treatment_progress_jsonl": "fcaf6401b2dbe89ffce42c44735f522fa1125b3d38d36a054b1737a8f6a18654",
+      "treatment_ranking_diagnosis": "034694249165e2c459dbf95146e9ffd906ce5471043dec8028c0239ded77cb62",
+      "paired_exact_report": "2813a3d82501049cb67009629f545c980d66507038415fbb901d5a2682432615",
+      "paired_bootstrap_report": "16d3a20105873fe0d33393e84c1cab381edba8ca1a9b38231061ba5cebd41c29",
+      "control_sample_log": "b17ffbd0a65c8540bfb5b6073d4d8c1d05fdd2b645197f60f3c7a7101d3c4dd5",
+      "treatment_sample_log": "9600eda92df376b4b979b57424e64a7a13aa9d578e2f1ff21afbedbbe3cb57ba",
+      "control_state": "7148ba5c56f1b9baa580ff5543821c17f35a1ad1fdce371545cead66b7ece06d",
+      "treatment_state": "f838b7388d1dfe1dd338c2d243d68071eaae805822050f6b10b3c8ceefb69bb5"
+    }
   },
   "result": {
-    "status": "pending",
-    "interpretation": "Use fixed epoch-28 checkpoints for the matched comparison; the resumed checkpoint's inherited best-epoch metadata must not select an earlier checkpoint from the source run."
+    "status": "complete_screen_no_full_validation",
+    "metric_protocol": "10 candidates per spectrum, 8 final-step attempts, seed 42; exact identity uses full InChIKey equality; references are post-generation evaluation only.",
+    "control": {
+      "Accuracy@1": 0.005,
+      "Accuracy@5": 0.01,
+      "Accuracy@10": 0.01,
+      "validity": 0.547,
+      "formula_match": 0.2515,
+      "Formula Consistency": 0.2395,
+      "Tanimoto@1": 0.23604444267303784,
+      "Tanimoto@5": 0.27894676921827716,
+      "Tanimoto@10": 0.28089833238487183,
+      "Morgan Tanimoto@1": 0.15014292425974982,
+      "Morgan Tanimoto@5": 0.18367229108453526,
+      "Morgan Tanimoto@10": 0.18503936546945213,
+      "raw_connected_validity": 0.363,
+      "raw_connected_formula_at5": 0.52,
+      "Inference Time": 4.998258652137593
+    },
+    "high_noise_w125": {
+      "Accuracy@1": 0.005,
+      "Accuracy@5": 0.01,
+      "Accuracy@10": 0.01,
+      "validity": 0.5445,
+      "formula_match": 0.2395,
+      "Formula Consistency": 0.227,
+      "Tanimoto@1": 0.20891507787005595,
+      "Tanimoto@5": 0.2491888132567955,
+      "Tanimoto@10": 0.24933178153244817,
+      "Morgan Tanimoto@1": 0.14086929040899257,
+      "Morgan Tanimoto@5": 0.16700129672191907,
+      "Morgan Tanimoto@10": 0.1670430224344053,
+      "raw_connected_validity": 0.383,
+      "raw_connected_formula_at5": 0.5,
+      "Inference Time": 4.98946984582115
+    },
+    "paired_exact_inchikey": {
+      "Accuracy@1": {
+        "control_hits": 1,
+        "treatment_hits": 1,
+        "gained": [],
+        "lost": []
+      },
+      "Accuracy@5": {
+        "control_hits": 2,
+        "treatment_hits": 2,
+        "gained": [185],
+        "lost": [83]
+      },
+      "Accuracy@10": {
+        "control_hits": 2,
+        "treatment_hits": 2,
+        "gained": [185],
+        "lost": [83]
+      }
+    },
+    "paired_bootstrap_95ci_delta": {
+      "Accuracy@1": [0.0, 0.0],
+      "Accuracy@5": [-0.015, 0.015],
+      "Accuracy@10": [-0.015, 0.015],
+      "Tanimoto@5": [-0.05748636018158228, -0.0027034802297603282],
+      "Tanimoto@10": [-0.059582589212367525, -0.003828096055594731],
+      "Morgan Tanimoto@10": [-0.03547203170715738, -0.0004317986860779544]
+    },
+    "candidate_generation_vs_ranking": {
+      "control_raw_oracle_exact_rate": 0.01,
+      "control_ranked_top10_exact_rate": 0.01,
+      "treatment_raw_oracle_exact_rate": 0.01,
+      "treatment_ranked_top10_exact_rate": 0.01,
+      "control_ranking_morgan_headroom": 0.04356918782654415,
+      "treatment_ranking_morgan_headroom": 0.05900165890691256,
+      "interpretation": "Exact-match oracle equals actual Top-10 on both arms; the 10-candidate pool contains only 2 exact references of 200. This screen points to candidate generation/coverage, not a Top-10 ranking fix."
+    },
+    "decision": "Do not expand this 1.25 high-noise weight treatment to all 876 validation spectra. It ties exact accuracy and lowers structural similarity; preserve the candidates and focus the next experiment on generating better candidates."
   },
-  "reproducibility_gaps_to_fill_after_validation": [
-    "Control and treatment generated run_config.yaml files and hashes are saved locally and verified against the server.",
-    "Both epoch-28 checkpoint hashes and train.log validation summaries are recorded.",
-    "Record the exact launch Git commit and complete validation output files/hashes after sampling.",
-    "Update this manifest with paired validation metrics and whether both arms completed the same 200 spectra."
+  "remaining_metadata_gaps": [
+    "The exact Git commit at launch was not recorded in the run artifacts; do not infer it from the current repository HEAD."
   ]
 }
