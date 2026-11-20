@@ -15,6 +15,8 @@ This directory is the lightweight, version-controlled index for reusable experim
 - `base24_valence_projection_matched_plan.json`: paired Base24→28 continuation protocol, with source/config/data hashes and fixed validation subset definition.
 - `base24_valence_projection_run_manifest.json`: completed matched Base24→28 control vs differentiable valence-projection screen, with checkpoint hashes, validation losses, paired InChIKey/similarity results, bootstrap intervals, and artifacts. Projection improved validity but not exact accuracy or overall similarity; do not expand to full validation.
 - `nist20_test_top10_comparison_manifest.json`: completed 885-spectrum NIST20 test comparison, saved candidate paths, sampling protocol, full-InChIKey accuracy recomputation, structural metrics, and baseline table. The actual model output used epoch-12 `latest.pt`, not epoch-10 `best.pt`.
+- `base24_non_kekule_projection_seed42_test100_manifest.json`: completed Base24 global-only training and 100-candidate / 32-final-attempt NIST20 test evaluation, including exact config, data/checkpoint/output hashes, MIST comparison, and an evaluation-timeout caveat.
+- `legacy_periodic_checkpoint_cleanup.json`: removed 144 unreferenced periodic epoch/step weights from the 2026-10-29 legacy pretraining ablation after recording their paths and SHA-256 values on the server; best/latest weights, logs, configs, per-epoch metrics, and summary were retained (4.87 GB reclaimed).
 - `evaluation_protocol.json`: ranking, filtering, matching, and metric definitions for candidate-budget comparisons.
 - `shard_aggregate_summary.json`: saved aggregate for the complete control shards.
 - `config_snapshots/`: immutable copies of the original run configs used by the registered experiments.
@@ -51,6 +53,23 @@ The paired configs and exact source/data hashes for the Base24 differentiable va
 Use the shared `configs/config.yaml` for all runs. Apply experiment-specific options through CLI overrides, for example `--set model.ablation=global_only --set model.base_valence_projection=true`; sampling defaults are 100 candidates and 32 final-step attempts, with `--samples-per-input` and `--final-step-attempts` available for per-run overrides. Preserve the paired historical artifacts above as the record of the completed projection screen.
 
 The existing 100-draw validation pool and the 8-vs-32 final-step-attempt comparison both used the same Full Method `cascade_supervised/latest.pt` checkpoint (SHA-256 `d7cd6449d95f1681985aa546565e120b327f4ac84fea3e7ad738207581cfbc83`). Reuse those outputs when reasoning about candidate count or retries; they are not pure Base-only comparisons, and repeating them with that checkpoint adds no evidence.
+
+## Base24 global-only test run: 100 candidates / 32 attempts
+
+The full run record is `base24_non_kekule_projection_seed42_test100_manifest.json`; the exact server `run_config.yaml` is preserved at `config_snapshots/base24_non_kekule_projection_seed42_run_config.yaml`. Training completed 24 epochs on the NIST20 third-subset training data. The saved model is `checkpoints/base24_non_kekule_projection_seed42/global_only/latest.pt` (seed 42; SHA-256 is in the manifest). The configuration used `model.base_valence_projection=true` and `dataset.kekulize_aromatic_bonds=false`, so this is the projection-enabled non-Kekulé Base24 variant rather than a plain unmodified Base24 control.
+
+All 885 test spectra were sampled with 100 candidates and 32 final-step attempts. The test input and reference hashes match the historical MIST comparison. The top-10 report is on the HPC at `checkpoints/runs/base24_non_kekule_projection_seed42/comparison_top10/report/summary.csv`.
+
+| Model | Accuracy@1 | Accuracy@5 | Accuracy@10 | MCES@10 | Tanimoto@10 | Morgan Tanimoto@10 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Base24 global-only projection (100/32) | 1.47% | 3.62% | 5.08% | 12.0458 | 0.4073 | 0.2719 |
+| MIST+Neuraldecipher | 3.28% | 4.75% | 5.54% | 29.0169 | 0.2418 | 0.2043 |
+| MIST+MolForge | 0.68% | 2.60% | 3.05% | 33.0345 | 0.1592 | 0.1527 |
+| MIST+MSNovelist | 2.82% | 5.65% | 5.99% | 38.5791 | 0.1127 | 0.1028 |
+
+The Base24 variant exceeds MolForge on exact accuracy and exceeds all three baselines on the reported MCES and fingerprint-similarity metrics. Its Top-10 accuracy remains below Neuraldecipher and MSNovelist; it does not beat the strongest baseline on exact-match accuracy. MCES evaluation emitted solver “not solved” warnings for some pairs under the 11-second limit, so interpret MCES values with that time-limit caveat. Sampling completed and all shard progress was saved; the sampler was stopped during its slower built-in MCES pass, and the merged candidate file was reconstructed from those complete progress rows before running the shared comparison evaluator. No inference samples were regenerated.
+
+The duplicate `checkpoint_epoch24.pt` was removed after verifying its SHA-256 exactly matched `latest.pt`; `latest.pt` and `best.pt` remain. Other historical and registered checkpoint runs are preserved.
 
 Large checkpoints and detailed outputs intentionally remain on HPC; the tracked records and config snapshots are enough to identify and verify them. Before a new run, compare its checkpoint/config/data hashes and sampling settings with this index. Matching complete artifacts should be reused; changed settings get a new output directory and manifest entry.
 

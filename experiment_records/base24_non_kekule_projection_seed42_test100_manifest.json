@@ -1,0 +1,164 @@
+{
+  "protocol": "base24_global_only_non_kekule_projection_test100_attempts32_v1",
+  "status": "complete_sampling_and_baseline_evaluation",
+  "purpose": "Train the Base24 global-only model with the current shared configuration, then evaluate all 885 NIST20 third-subset test spectra using the 100-candidate/32-attempt sampling protocol and compare against the saved MIST predictions.",
+  "git_commit": "881afc5688de60c723b111ddc0928510dfd28646",
+  "training": {
+    "run_config": "checkpoints/base24_non_kekule_projection_seed42/global_only/run_config.yaml",
+    "config_snapshot": "experiment_records/config_snapshots/base24_non_kekule_projection_seed42_run_config.yaml",
+    "config_sha256": "4fd2049fdf618ce3a4e953b5122313739a12628e15271c34217adc519f4a01f2",
+    "dataset": {
+      "name": "NIST20_third_subset",
+      "train_annotations_sha256": "3160753b0de2c28beca4006498af8bb3eda57dbe42eedf860ba141bec8597ea4",
+      "validation_annotations_sha256": "088b8a90405c4f7f6e7505dc9fee66f614e80d0a484252f8052c6b817e947bb7"
+    },
+    "seed": 42,
+    "epochs_completed": 24,
+    "initial_warm_start": "none",
+    "resume_note": "The run log records a restart during epoch 1 and continuation from the partial run. The recovered point was reported as epoch 1, batch 398; the exact intermediate checkpoint path was not retained in launch metadata.",
+    "gpu_ids": [3, 4],
+    "global_batch_size": 32,
+    "batches_per_epoch": 902,
+    "model": {
+      "ablation": "global_only",
+      "hidden_dim": 256,
+      "layers": 6,
+      "heads": 8,
+      "timesteps": 500,
+      "backbone": "hybrid",
+      "kekulize_aromatic_bonds": false,
+      "base_valence_projection": true,
+      "base_valence_projection_weight": 0.1,
+      "base_valence_projection_iterations": 3,
+      "spectrum_encoder_frozen": true
+    },
+    "optimizer": {
+      "name": "AdamW",
+      "learning_rate": 0.001,
+      "weight_decay": 0.0001,
+      "warmup_steps": 1000,
+      "gradient_clip": 1.0,
+      "mixed_precision": "bfloat16"
+    },
+    "final_validation_loss": 0.1902,
+    "checkpoints": {
+      "latest": "checkpoints/base24_non_kekule_projection_seed42/global_only/latest.pt",
+      "latest_sha256": "a08e9d9b7fd0e1b437e42fd63f1668cce5c6c018a9864103ff21e2bf3b8bde0e",
+      "best": "checkpoints/base24_non_kekule_projection_seed42/global_only/best.pt",
+      "best_sha256": "f09ff7cfd6a88e2c5dcbb7f55f4dd7f43d3fef84fba7a2569b3f8c2a5e3e1642",
+      "epoch24_duplicate_sha256": "a08e9d9b7fd0e1b437e42fd63f1668cce5c6c018a9864103ff21e2bf3b8bde0e"
+    },
+    "training_log": "checkpoints/base24_non_kekule_projection_seed42/global_only/train.log"
+  },
+  "test": {
+    "dataset": "NIST20_third_subset",
+    "split": "test",
+    "spectra": 885,
+    "input_sha256": "f1c637d75a6630fd69f6fd74423c47cb8a0c04b8a49d561eccca89336542327c",
+    "references_sha256": "002a072610730a5bec4c1a07c990a870d898e0506830b5768203a547d349f859",
+    "sampling": {
+      "checkpoint": "checkpoints/base24_non_kekule_projection_seed42/global_only/latest.pt",
+      "checkpoint_sha256": "a08e9d9b7fd0e1b437e42fd63f1668cce5c6c018a9864103ff21e2bf3b8bde0e",
+      "seed": 42,
+      "candidates_per_spectrum": 100,
+      "final_step_attempts_per_candidate": 32,
+      "shards": 2,
+      "shard_spectrum_counts": [443, 442],
+      "completed_shard_gpu_ids": [4, 1],
+      "save_graphs": true,
+      "state_files_confirm_sampling_settings": true
+    },
+    "outputs": {
+      "shard0_progress": "checkpoints/runs/base24_non_kekule_projection_seed42/test_top100_shard0.json.progress.jsonl",
+      "shard1_result": "checkpoints/runs/base24_non_kekule_projection_seed42/test_top100_shard1.json",
+      "merged_candidates": "checkpoints/runs/base24_non_kekule_projection_seed42/test_top100.json",
+      "merged_candidates_sha256": "f267534533fd741753f423953bd47ad88fae633a4f18f6cdd8986d849edcbd41",
+      "merged_progress": "checkpoints/runs/base24_non_kekule_projection_seed42/test_top100.json.progress.jsonl",
+      "merged_progress_sha256": "f7da3f071c34fe41040220727ec3be7d14c6fb6ef8cd3ed64c09435223576026",
+      "comparison_report_csv": "checkpoints/runs/base24_non_kekule_projection_seed42/comparison_top10/report/summary.csv",
+      "comparison_report_sha256": "6742986d2cf701cb3e421583d76f6817b6d780de171ea5edaf0d392d2bd6d388"
+    },
+    "artifact_recovery_note": "All 885 per-spectrum progress rows (443 + 442) and 100 ranked candidates per row were committed before the sampler entered its slow built-in MCES pass. The sampler was interrupted during that metric pass; the merged 88,500-candidate JSON and progress JSONL were reconstructed from the complete shard progress rows. No spectra or candidates were regenerated. The shared baseline evaluator then completed the top-10 comparison.",
+    "comparison": {
+      "top_k": 10,
+      "baseline_input_and_reference_hashes_match": true,
+      "baseline_prediction_files": [
+        "checkpoints/experiment_nist20_third/baseline_comparison/mist_neuraldecipher_seed42_top10.jsonl",
+        "checkpoints/experiment_nist20_third/baseline_comparison/mist_molforge_seed42_top10.jsonl",
+        "checkpoints/experiment_nist20_third/baseline_comparison/mist_msnovelist_seed42_top10.jsonl"
+      ],
+      "metrics": {
+        "Ours": {
+          "accuracy@1": 0.014689265536723164,
+          "accuracy@5": 0.03615819209039548,
+          "accuracy@10": 0.05084745762711865,
+          "mces@1": 22.5655367231636384,
+          "mces@5": 13.20225988700565,
+          "mces@10": 12.045762711864407,
+          "tanimoto@1": 0.21647749021531787,
+          "tanimoto@5": 0.3583416123417268,
+          "tanimoto@10": 0.4073299383497374,
+          "morgan_tanimoto@1": 0.14047864784086966,
+          "morgan_tanimoto@5": 0.23702779834966994,
+          "morgan_tanimoto@10": 0.2719215545685935,
+          "fgsim": 0.30159251170838824,
+          "formula_consistency@1": 0.7163841807909604,
+          "formula_consistency@10": 0.9672316384180791,
+          "spectra": 885
+        },
+        "MIST+Neuraldecipher": {
+          "accuracy@1": 0.0327683615819209,
+          "accuracy@5": 0.04745762711864407,
+          "accuracy@10": 0.05536723163841808,
+          "mces@1": 29.845197740112994,
+          "mces@5": 29.206214689265536,
+          "mces@10": 29.016949152542374,
+          "tanimoto@1": 0.19326152760762116,
+          "tanimoto@5": 0.2293881019289922,
+          "tanimoto@10": 0.2418215619739098,
+          "morgan_tanimoto@1": 0.1662043706155482,
+          "morgan_tanimoto@5": 0.19494581011589596,
+          "morgan_tanimoto@10": 0.20427872850455817
+        },
+        "MIST+MolForge": {
+          "accuracy@1": 0.006779661016949152,
+          "accuracy@5": 0.02598870056497175,
+          "accuracy@10": 0.030508474576271188,
+          "mces@1": 33.90847457627119,
+          "mces@5": 33.164406779661014,
+          "mces@10": 33.034463276836156,
+          "tanimoto@1": 0.11736671900825164,
+          "tanimoto@5": 0.153499933246960645,
+          "tanimoto@10": 0.1592178455593903,
+          "morgan_tanimoto@1": 0.12143794620393955,
+          "morgan_tanimoto@5": 0.1481244365893264,
+          "morgan_tanimoto@10": 0.1527263827835276
+        },
+        "MIST+MSNovelist": {
+          "accuracy@1": 0.02824858757062147,
+          "accuracy@5": 0.05649717514124294,
+          "accuracy@10": 0.059887005649717516,
+          "mces@1": 38.79435028248587,
+          "mces@5": 38.601694915254235,
+          "mces@10": 38.57909604519774,
+          "tanimoto@1": 0.09065173189159749,
+          "tanimoto@5": 0.110177760462144695,
+          "tanimoto@10": 0.1126761293999742,
+          "morgan_tanimoto@1": 0.07948300100084266,
+          "morgan_tanimoto@5": 0.1001666589993443,
+          "morgan_tanimoto@10": 0.10278828644712155
+        }
+      },
+      "mces_limit_seconds": 11,
+      "mces_solver_warnings": "Some candidate/reference pairs returned an unknown ILP status (not solved); the evaluation completed and these time-limited MCES values should be treated cautiously."
+    }
+  },
+  "cleanup": {
+    "removed_exact_duplicate": "checkpoints/base24_non_kekule_projection_seed42/global_only/checkpoint_epoch24.pt",
+    "duplicate_sha256": "a08e9d9b7fd0e1b437e42fd63f1668cce5c6c018a9864103ff21e2bf3b8bde0e",
+    "retained": [
+      "checkpoints/base24_non_kekule_projection_seed42/global_only/latest.pt",
+      "checkpoints/base24_non_kekule_projection_seed42/global_only/best.pt"
+    ]
+  }
+}
