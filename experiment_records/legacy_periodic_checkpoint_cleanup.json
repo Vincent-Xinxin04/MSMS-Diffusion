@@ -17,5 +17,6 @@
     "training_logs": true
   },
   "server_file_manifest": "checkpoints/legacy/periodic_checkpoint_cleanup_manifest.json",
+  "server_file_manifest_sha256": "04da70985dbbabbddb6fe3ca2250154bbd6d4177b7bffd60aec8dcbc1a190246",
   "note": "The server manifest lists every removed checkpoint path, byte size, and SHA-256. The legacy directory decreased from 5.5 GB to 912 MB. A separate exact duplicate, checkpoints/base24_non_kekule_projection_seed42/global_only/checkpoint_epoch24.pt, was also removed after confirming it had the same SHA-256 as latest.pt; best.pt and latest.pt were retained."
 }
