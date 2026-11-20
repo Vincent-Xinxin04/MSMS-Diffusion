@@ -1,6 +1,6 @@
 {
   "protocol": "base_high_noise_bond_positive_weight_paired_screen_v1",
-  "status": "planned",
+  "status": "screen_complete_not_advanced_to_full_validation",
   "purpose": "Test whether increasing positive-bond loss weight only for high-noise diffusion steps can improve generation while avoiding the overprediction and validity loss seen with global positive weight 1.5.",
   "source": {
     "checkpoint": "checkpoints/experiment_nist20_third_cascade_fullencoder_v4/seed42/global_only_extended/latest.pt",
@@ -26,8 +26,9 @@
     "subset": {
       "size": 200,
       "selection": "sorted indices from random.Random(20261120).sample(range(876), 200)",
-      "subset_input_sha256": null,
-      "subset_indices_path": "checkpoints/base_highnoise_bond_weight_seed42_24to28/validation_subset_indices.json"
+      "subset_input_sha256": "593a32fef1748415c53e74804d4d7bf1145daed8562518cae9b0735fb7ed7972",
+      "subset_indices_path": "checkpoints/base_highnoise_bond_weight_seed42_24to28/validation_subset_indices.json",
+      "indices_sha256": "5ce0a48229d9c7126ae861b51729ebf049dade47cbabe33292d8ee892d711ca5"
     }
   },
   "training": {
@@ -48,6 +49,60 @@
     "gpus": [
       3,
       4
+    ],
+    "run_config_sha256": "847e4fe2ae821178054b92c0f79c452523c3b82de72c49ad4c509f3bb86ae0a0",
+    "checkpoint_epoch28": "checkpoints/base_highnoise_bond_weight_seed42_24to28/high_noise/checkpoint_epoch28.pt",
+    "checkpoint_epoch28_sha256": "413a92b7131719d82a19d049a4fb39edaefdbacf449496fe44f84e491ae3e3a4",
+    "actual_epoch28_validation_metrics": {
+      "val/L_diff": 0.2511,
+      "val/L_diff_bond": 1.4493,
+      "val/bond_presence_precision": 0.8589,
+      "val/bond_presence_recall": 0.4681,
+      "val/true_bonds_per_molecule": 21.7648,
+      "val/expected_bonds_per_molecule": 26.7107
+    },
+    "epoch_history": {
+      "25": {
+        "val/L_diff": 0.2312,
+        "precision": 0.8674,
+        "recall": 0.5085,
+        "expected_bonds_per_molecule": 24.6652
+      },
+      "26": {
+        "val/L_diff": 0.2383,
+        "precision": 0.8784,
+        "recall": 0.4743,
+        "expected_bonds_per_molecule": 25.1796
+      },
+      "27": {
+        "val/L_diff": 0.2322,
+        "precision": 0.8721,
+        "recall": 0.4935,
+        "expected_bonds_per_molecule": 24.9241
+      },
+      "28": {
+        "val/L_diff": 0.2511,
+        "precision": 0.8589,
+        "recall": 0.4681,
+        "expected_bonds_per_molecule": 26.7107
+      }
+    },
+    "launch_attempts": [
+      {
+        "attempt": 1,
+        "status": "failed_before_training",
+        "reason": "Missing explicit --train-references; dataset load failed before training."
+      },
+      {
+        "attempt": 2,
+        "status": "completed",
+        "launcher_pid": 3598141,
+        "gpus": [
+          3,
+          4
+        ],
+        "log": "checkpoints/base_highnoise_bond_weight_seed42_24to28/high_noise/launcher_attempt2.log"
+      }
     ]
   },
   "validation": {
@@ -66,12 +121,187 @@
     "ranking_diagnoses": [
       "checkpoints/base_highnoise_bond_weight_seed42_24to28/control/validation_top10_subset200/ranking_diagnosis.json",
       "checkpoints/base_highnoise_bond_weight_seed42_24to28/high_noise/validation_top10_subset200/ranking_diagnosis.json"
-    ]
+    ],
+    "subset_indices_sha256": "5ce0a48229d9c7126ae861b51729ebf049dade47cbabe33292d8ee892d711ca5",
+    "metrics": {
+      "control": {
+        "Accuracy@1": 0.005,
+        "Accuracy@5": 0.03,
+        "Accuracy@10": 0.03,
+        "validity": 0.56,
+        "formula_match": 0.2455,
+        "Morgan Tanimoto@10": 0.20068075720074005,
+        "Tanimoto@10": 0.29191777374152905,
+        "Inference Time": 4.740976744149812,
+        "MCES@1": null,
+        "MCES@5": null,
+        "MCES@10": null,
+        "exact_hits": {
+          "1": 1,
+          "5": 6,
+          "10": 6
+        }
+      },
+      "high_noise": {
+        "Accuracy@1": 0.01,
+        "Accuracy@5": 0.02,
+        "Accuracy@10": 0.02,
+        "validity": 0.5935,
+        "formula_match": 0.248,
+        "Morgan Tanimoto@10": 0.19225144678508344,
+        "Tanimoto@10": 0.28237128412498014,
+        "Inference Time": 4.754642738937401,
+        "MCES@1": null,
+        "MCES@5": null,
+        "MCES@10": null,
+        "exact_hits": {
+          "1": 2,
+          "5": 4,
+          "10": 4
+        }
+      },
+      "delta_high_noise_minus_control": {
+        "Accuracy@1": 0.005,
+        "Accuracy@5": -0.01,
+        "Accuracy@10": -0.01,
+        "validity": 0.0335,
+        "formula_match": 0.0025,
+        "Morgan Tanimoto@10": -0.00842931041565661,
+        "Tanimoto@10": -0.00954648961654891
+      }
+    },
+    "paired_inchikey": {
+      "top1": {
+        "control_hits": 1,
+        "high_noise_hits": 2,
+        "gained": [
+          90,
+          152
+        ],
+        "lost": [
+          42
+        ]
+      },
+      "top5": {
+        "control_hits": 6,
+        "high_noise_hits": 4,
+        "gained": [
+          90,
+          152
+        ],
+        "lost": [
+          42,
+          52,
+          175,
+          199
+        ]
+      },
+      "top10": {
+        "control_hits": 6,
+        "high_noise_hits": 4,
+        "gained": [
+          90,
+          152
+        ],
+        "lost": [
+          42,
+          52,
+          175,
+          199
+        ]
+      }
+    },
+    "candidate_diagnosis": {
+      "control": {
+        "ranked_top1_morgan": 0.1535560307301504,
+        "ranked_top10_morgan": 0.20068075720074002,
+        "ranked_top10_exact_rate": 0.03,
+        "raw_oracle_morgan": 0.2621702860821036,
+        "raw_oracle_exact_rate": 0.03,
+        "ranking_morgan_headroom": 0.06148952888136355,
+        "mean_raw_valid_candidates": 5.6,
+        "mean_accepted_candidates": 2.455,
+        "spectra_with_valid_formula_mismatch_candidates": 187,
+        "valid_mismatch_candidates_beating_accepted_pool": 111
+      },
+      "high_noise": {
+        "ranked_top1_morgan": 0.15385732697184115,
+        "ranked_top10_morgan": 0.19225144678508357,
+        "ranked_top10_exact_rate": 0.02,
+        "raw_oracle_morgan": 0.25039404088003236,
+        "raw_oracle_exact_rate": 0.02,
+        "ranking_morgan_headroom": 0.05814259409494879,
+        "mean_raw_valid_candidates": 5.935,
+        "mean_accepted_candidates": 2.48,
+        "spectra_with_valid_formula_mismatch_candidates": 191,
+        "valid_mismatch_candidates_beating_accepted_pool": 111
+      },
+      "interpretation": "Exact-match oracle equals actual Top-10 exact rate for both arms; screening evidence points to candidate generation/coverage, not exact-match ranking."
+    },
+    "decision": "Do not extend this treatment to full 876-spectrum validation: the 200-spectrum paired screen is mixed (validity/formula and Top-1 improved slightly, but Top-5/10 hits and structural similarity declined). Require a new, stronger paired validation signal before spending on full-set inference."
   },
-  "artifacts": [],
+  "artifacts": [
+    {
+      "path": "checkpoints/base_highnoise_bond_weight_seed42_24to28/validation_subset_indices.json",
+      "sha256": "5ce0a48229d9c7126ae861b51729ebf049dade47cbabe33292d8ee892d711ca5"
+    },
+    {
+      "path": "checkpoints/base_highnoise_bond_weight_seed42_24to28/validation_inputs_subset200.jsonl.gz",
+      "sha256": "593a32fef1748415c53e74804d4d7bf1145daed8562518cae9b0735fb7ed7972"
+    },
+    {
+      "path": "checkpoints/base_highnoise_bond_weight_seed42_24to28/high_noise/run_config.yaml",
+      "sha256": "847e4fe2ae821178054b92c0f79c452523c3b82de72c49ad4c509f3bb86ae0a0"
+    },
+    {
+      "path": "checkpoints/base_highnoise_bond_weight_seed42_24to28/high_noise/checkpoint_epoch28.pt",
+      "sha256": "413a92b7131719d82a19d049a4fb39edaefdbacf449496fe44f84e491ae3e3a4"
+    },
+    {
+      "path": "checkpoints/base_highnoise_bond_weight_seed42_24to28/high_noise/train.log",
+      "sha256": "1b08fa3fbf9ffd3ec4f4484fa3cf425b4d37c623ecfe7cdd0717b0a4e1befa9a"
+    },
+    {
+      "path": "checkpoints/base_highnoise_bond_weight_seed42_24to28/high_noise/launcher_attempt2.log",
+      "sha256": "c391b692a500e34141bdb75780e38ace05a70e6c7d29afd806689f58737f17b2"
+    },
+    {
+      "path": "checkpoints/base_highnoise_bond_weight_seed42_24to28/control/validation_top10_subset200/validation_top10_subset200.json",
+      "sha256": "e0c494230165249a5ce390346323949d70d610b787479f4648e7ce2c304d8611"
+    },
+    {
+      "path": "checkpoints/base_highnoise_bond_weight_seed42_24to28/control/validation_top10_subset200/validation_top10_subset200.json.progress.jsonl",
+      "sha256": "acfbdfb3afebf202cab330c687652ec67e262ad0be6859bb698a3dc677cc78ca"
+    },
+    {
+      "path": "checkpoints/base_highnoise_bond_weight_seed42_24to28/control/validation_top10_subset200/validation_top10_subset200_ranking_diagnosis.json",
+      "sha256": "0288da6a3b3249aeed753850d1c3f7824461819155eb1dfb0a7d94a418b057ee"
+    },
+    {
+      "path": "checkpoints/base_highnoise_bond_weight_seed42_24to28/high_noise/validation_top10_subset200/validation_top10_subset200.json",
+      "sha256": "f391fbed5ec7dfa8431e631b6d3eadee04643d5f036fa2be2b72819e316d7986"
+    },
+    {
+      "path": "checkpoints/base_highnoise_bond_weight_seed42_24to28/high_noise/validation_top10_subset200/validation_top10_subset200.json.progress.jsonl",
+      "sha256": "439e28bdb58a4cb7b00f01472325b8cc6254dd9c4708801b2c1cfc7326bb6767"
+    },
+    {
+      "path": "checkpoints/base_highnoise_bond_weight_seed42_24to28/high_noise/validation_top10_subset200/validation_top10_subset200_ranking_diagnosis.json",
+      "sha256": "0ece3b6fdb013c001780dad7cce261a3fce7baad6161a47529b578a35cf26696"
+    },
+    {
+      "path": "checkpoints/base_highnoise_bond_weight_seed42_24to28/paired_control_vs_high_noise.json",
+      "sha256": "b042b30fbccd4abd8549a1b716a7070b15bccd8d312d7eb2fbe258bab0e2b402"
+    }
+  ],
   "notes": [
     "This is a validation screening run, not a test-set evaluation.",
     "The full-876 validation control and its model checkpoint are reused; only its matching 200-spectrum subset inference is newly sampled.",
-    "A positive screening result is required before spending time on full validation inference."
-  ]
+    "A positive screening result is required before spending time on full validation inference.",
+    "Subset was sampled reproducibly with random.Random(20261120) from the 876 validation rows, sorted by original row index; both arms used the exact same subset file, seed 42, 10 candidates, and 8 final-step attempts.",
+    "The paired screen completed on 200 validation spectra. Full 876-spectrum sampling was intentionally not run because the screen did not show consistent gains.",
+    "MCES aggregate values are null in this screen; MCES solver timeouts occurred. Similarity comparisons use Tanimoto and Morgan Tanimoto.",
+    "Control sampling was repeated on the subset to guarantee a matched random stream; the existing full-validation control checkpoint was reused without retraining."
+  ],
+  "conclusion": "High-noise-only weight 1.5 increased epoch-28 validation bond recall from control 44.17% to 46.81%, but lowered precision from 89.00% to 85.89% and raised expected bonds per molecule from 22.53 to 26.71 (true mean 21.76). On the matched 200-spectrum, 10-candidate, 8-attempt validation screen, validity rose 3.35 percentage points and formula match 0.25 points; Accuracy@1 changed from 1/200 to 2/200, while Accuracy@5/10 fell from 6/200 to 4/200, Morgan@10 fell by 0.00843, and Tanimoto@10 fell by 0.00955. The result is mixed and too small to justify full validation; do not treat it as a model improvement."
 }
