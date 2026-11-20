@@ -613,11 +613,11 @@ def main():
         help="使用与训练一致的消融模式；默认读取配置",
     )
     parser.add_argument(
-        "--samples-per-input", type=int, default=10,
+        "--samples-per-input", type=int, default=None,
         help="每条谱图独立生成的分子图数量，用于 Top-k 评估",
     )
     parser.add_argument(
-        "--final-step-attempts", type=int, default=32,
+        "--final-step-attempts", type=int, default=None,
         help="每个候选最多从最终边分布抽取的图数；仅用分子式和化学合法性选图",
     )
     parser.add_argument(
@@ -669,6 +669,11 @@ def main():
     config_dir = os.path.dirname(args.config) or "configs"
     config_name = os.path.basename(args.config)
     cfg = load_config(config_dir, config_name, overrides=args.set)
+    sampling_cfg = cfg.get("sampling", {})
+    if args.samples_per_input is None:
+        args.samples_per_input = int(sampling_cfg.get("samples_per_input", 10))
+    if args.final_step_attempts is None:
+        args.final_step_attempts = int(sampling_cfg.get("final_step_attempts", 32))
     trace_steps = set(args.trace_steps)
     if any(step < 1 or step > int(cfg.model.timesteps) for step in trace_steps):
         parser.error(f"--trace-steps 必须在 1..{int(cfg.model.timesteps)} 之间")

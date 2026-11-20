@@ -1,0 +1,3 @@
+# 默认推理预算；具体实验配置可以在根 YAML 中覆盖。
+samples_per_input: 10
+final_step_attempts: 32
