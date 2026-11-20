@@ -7,6 +7,7 @@ This directory is the lightweight, version-controlled index for reusable experim
 - `base24_validation_registry.md` / `.json`: Base24, Kekulé representation, differentiable valence projection, encoder reuse, and paired validation results.
 - `candidate_budget_100_run_manifest.json`: exact spectrum/chunk assignment and input hash for the 100-draw validation run.
 - `bond_weight_ablation_run_manifest.json`: matched 24-to-28 continuation with bond-positive weight 1.0 vs 1.5, paired InChIKey hits, candidate-pool diagnosis, checkpoints, configs, and artifact hashes.
+- `highnoise_t250_w125_run_manifest.json`: epoch-32 high-noise weight-1.25 run with saved 200-spectrum validation and full 885-spectrum test outputs. The manifest records the control/treatment batch-size mismatch (16 vs 8 per GPU), so this is exploratory and does not isolate the loss-weight effect.
 - `evaluation_protocol.json`: ranking, filtering, matching, and metric definitions for candidate-budget comparisons.
 - `shard_aggregate_summary.json`: saved aggregate for the complete control shards.
 - `config_snapshots/`: immutable copies of the original run configs used by the registered experiments.
@@ -21,6 +22,7 @@ This directory is the lightweight, version-controlled index for reusable experim
 | Per-peak spectrum cross-attention continuation | `base_peak_attention_run_manifest.json` | Best and fixed-epoch validation outputs under `checkpoints/base_peak_attention_seed42_24to36/{control,peak_attention}/`; includes paired comparisons and checkpoint hashes | Complete 876-spectrum validation; no need to retrain or resample these arms |
 | Bond-positive weight 1.0 vs 1.5 | `bond_weight_ablation_run_manifest.json` | Paired report and ranking diagnoses under `checkpoints/base_bond_weight_seed42_24to28/` | Complete 876-spectrum validation; weight 1.5 did not improve outcomes |
 | High-noise-only positive-bond weight (screen complete) | `base_highnoise_bond_weight_run_manifest.json` and `config_snapshots/base_highnoise_bond_weight_1p5_global_only.yaml` | Paired outputs and ranking diagnoses under `checkpoints/base_highnoise_bond_weight_seed42_24to28/`; mixed results, so full validation was not run | Reuses the weight-1.0 control; same 200 validation spectra, 10 candidates, 8 final-step attempts; only t-normalized ≥0.5 uses weight 1.5 |
+| Timestep-250 high-noise weight 1.25 vs 1.0 control | `highnoise_t250_w125_run_manifest.json` and its two `highnoise_t250_*_global_only.yaml` snapshots | Validation and test JSON/JSONL plus paired bootstrap under `checkpoints/high_noise_bond_weight_seed42_t250_w125/` | Full 885-spectrum test already sampled; do not rerun. Batch sizes differ, so this is not a clean causal ablation. |
 
 Use the run manifests as the source of truth for the exact config, checkpoint, data hashes, seed, candidate count, retry count, and artifact completion state. The JSONL progress files preserve per-spectrum candidates and are reusable for alternate metrics, ranking diagnoses, and paired InChIKey comparisons. If a requested metric can be recomputed from those saved rows, recompute it from the artifacts instead of invoking model inference again.
 
@@ -30,14 +32,16 @@ The corresponding full outputs, checkpoints, and logs are in the HPC `checkpoint
 
 ## Record every new run
 
-For each new experiment, save beside its HPC outputs:
+For each new experiment, save beside its HPC outputs and register it here:
 
-1. The exact `run_config.yaml` and sampling config; also copy configs into `checkpoints/experiment_registry/config_snapshots/`.
+1. The exact `run_config.yaml` and sampling config; copy configs into `experiment_records/config_snapshots/` as well.
 2. A manifest with run name, purpose, source checkpoint path and SHA-256, config SHA-256, Git commit, dataset/split and input SHA-256, seed, training epochs, graph representation, candidate count, retry count, shard assignments, GPU IDs, output paths, and completion state.
 3. Complete shard JSON/JSONL files, logs, merged output, and metrics. Preserve incomplete progress files for resumption; mark them incomplete in the manifest.
 4. A concise result summary with the metric definitions and comparison limits. Never overwrite a prior run; use a new output directory when any setting changes.
 
 Before launching, check the registry and output directory for matching complete artifacts. Reuse existing checkpoints/results when the configuration and data hash match.
+
+If an earlier run is missing launch metadata (for example, the exact source checkpoint or execution commit), record it as unknown rather than reconstructing it from filenames. Record known confounds such as batch-size or checkpoint-selection differences before interpreting results.
 
 ## Base per-peak conditioning comparison (complete)
 

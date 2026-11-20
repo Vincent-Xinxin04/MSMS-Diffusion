@@ -1,0 +1,183 @@
+{
+  "protocol": "high_noise_bond_positive_weight_t250_w125_test_pair_v1",
+  "status": "complete_exploratory_pair_with_training_config_confound",
+  "purpose": "Evaluate a high-noise-only positive-bond weighting of 1.25 against the weight-1.0 control using saved validation and NIST20 test candidates.",
+  "server_repository": {
+    "path": "/hpc2hdd/home/qxiao183/LDX/MSMS-Diffusion",
+    "head_at_audit": "d04b580ce0a2ce9610f2c8881911078ba3261c46",
+    "execution_commit": null,
+    "execution_commit_note": "The run artifacts do not record the Git commit at launch; d04b580 is the clean server HEAD observed during this audit, not asserted as the execution commit."
+  },
+  "data": {
+    "dataset": "NIST20",
+    "validation_split": "checkpoints/experiment_nist20_third/data/validation_inputs.jsonl.gz",
+    "test_inputs": "checkpoints/experiment_nist20_third/data/test_inputs.jsonl.gz",
+    "test_inputs_sha256": "f1c637d75a6630fd69f6fd74423c47cb8a0c04b8a49d561eccca89336542327c",
+    "test_references": "checkpoints/experiment_nist20_third/data/test_references.json.gz",
+    "test_references_sha256": "002a072610730a5bec4c1a07c990a870d898e0506830b5768203a547d349f859",
+    "test_spectra": 885,
+    "reference_smiles_used_only_for_post_generation_evaluation": true
+  },
+  "training": {
+    "seed": 42,
+    "mode": "global_only",
+    "diffusion_timesteps": 500,
+    "high_noise_threshold_t_normalized": 0.5,
+    "control_bond_positive_weight": 1.0,
+    "control_high_noise_bond_positive_weight": 1.0,
+    "treatment_bond_positive_weight": 1.0,
+    "treatment_high_noise_bond_positive_weight": 1.25,
+    "control_batch_size_per_gpu": 16,
+    "treatment_batch_size_per_gpu": 8,
+    "world_size": 2,
+    "learning_rate": 0.001,
+    "precision": "bfloat16",
+    "configured_num_epochs": 32,
+    "logged_epochs": "29-32",
+    "control_config": {
+      "server_path": "checkpoints/high_noise_bond_weight_seed42_t250_w15/control/run_config.yaml",
+      "snapshot": "experiment_records/config_snapshots/highnoise_t250_control_global_only.yaml",
+      "sha256": "1e96bb283fbbc8dbfdc82fd327d92fc4a826021347b15a8d5c0b15cca82ad4f7"
+    },
+    "treatment_config": {
+      "server_path": "checkpoints/high_noise_bond_weight_seed42_t250_w125/high_noise_w125/run_config.yaml",
+      "snapshot": "experiment_records/config_snapshots/highnoise_t250_w125_global_only.yaml",
+      "sha256": "c796c67af12a262a32493dd7e9f2ca1ac8a0ccfd9e09a06d79455c77fabc05d5"
+    },
+    "control_checkpoint": {
+      "path": "checkpoints/high_noise_bond_weight_seed42_t250_w15/control/latest.pt",
+      "epoch": 32,
+      "sha256": "0a31b2c4603a91891f6ab0ecc6a17d3cf6349bfdc77b46c7aa7930c75909d0a4"
+    },
+    "treatment_checkpoint": {
+      "path": "checkpoints/high_noise_bond_weight_seed42_t250_w125/high_noise_w125/checkpoint_epoch32.pt",
+      "epoch": 32,
+      "global_step": 32472,
+      "sha256": "b2160e5ec87fb2e6bcff227a38a5c9f6066f51d15ff9cde26be0f5a545f4ed3d",
+      "latest_pt_has_same_sha256": true,
+      "checkpoint_metadata_best_epoch": 10,
+      "checkpoint_metadata_best_val": 0.18428414053024222
+    },
+    "source_checkpoint": null,
+    "source_checkpoint_note": "The saved run_config and logs do not identify the exact resume checkpoint path or hash. Preserve this gap; do not infer lineage from epoch labels."
+  },
+  "sampling": {
+    "seed": 42,
+    "candidates_per_spectrum": 10,
+    "final_step_attempts_per_candidate": 8,
+    "shards": 2,
+    "require_connected": false,
+    "bond_presence_logit_bias": 0.0,
+    "selection_checkpoint": "latest.pt (epoch 32)",
+    "test_control_progress": "checkpoints/high_noise_bond_weight_seed42_t250_w125/test_top10/control/test_top10.json.progress.jsonl",
+    "test_treatment_progress": "checkpoints/high_noise_bond_weight_seed42_t250_w125/test_top10/high_noise_w125/test_top10.json.progress.jsonl"
+  },
+  "validation_screen_200": {
+    "control_output": "checkpoints/high_noise_bond_weight_seed42_t250_w125/control/validation_200.json",
+    "treatment_output": "checkpoints/high_noise_bond_weight_seed42_t250_w125/high_noise_w125/validation_200.json",
+    "control": {
+      "Accuracy@1": 0.005,
+      "Accuracy@5": 0.005,
+      "Accuracy@10": 0.005,
+      "validity": 0.496,
+      "formula_match": 0.211,
+      "Morgan Tanimoto@5": 0.10595514531633705,
+      "Tanimoto@5": 0.1644496908476042
+    },
+    "treatment": {
+      "Accuracy@1": 0.015,
+      "Accuracy@5": 0.025,
+      "Accuracy@10": 0.025,
+      "validity": 0.525,
+      "formula_match": 0.217,
+      "Morgan Tanimoto@5": 0.13483370678354153,
+      "Tanimoto@5": 0.20507598902170773
+    },
+    "paired_bootstrap": "checkpoints/high_noise_bond_weight_seed42_t250_w125/paired_bootstrap.json",
+    "paired_exact_inchikey": "checkpoints/high_noise_bond_weight_seed42_t250_w125/paired_exact.json"
+  },
+  "test_885": {
+    "control_result": "checkpoints/high_noise_bond_weight_seed42_t250_w125/test_top10/control/test_top10.json",
+    "control_result_sha256": "f75e277692bacb1fc26aceffca285b81d99a0a07e743dd075181700e643eb7be",
+    "control_progress_sha256": "3942b5df920c6ac6380656cd909d28f289fd97ecee23ea02f757b49c6d6dfafd",
+    "treatment_result": "checkpoints/high_noise_bond_weight_seed42_t250_w125/test_top10/high_noise_w125/test_top10.json",
+    "treatment_result_sha256": "3dd021a07f406c2a9fefc5e1887c36a7f48ef80cad5e58c768f9675ef5ca2046",
+    "treatment_progress_sha256": "6baf9165fb91b841a852ac5feed17df6865752be51d52677ce70a88f03f6ab3c",
+    "paired_bootstrap": "checkpoints/high_noise_bond_weight_seed42_t250_w125/test_top10/paired_bootstrap.json",
+    "paired_bootstrap_sha256": "4d5cc2f9c94d29f6983861d5faff4ef2d57a7cf80569f4b67ac69a88090f8e00",
+    "control": {
+      "Accuracy@1": 0.005649717514124294,
+      "Accuracy@5": 0.01807909604519774,
+      "Accuracy@10": 0.0192090395480226,
+      "Morgan Tanimoto@1": 0.1320816491040938,
+      "Morgan Tanimoto@5": 0.17243733131317196,
+      "Morgan Tanimoto@10": 0.17332901049921245,
+      "Tanimoto@1": 0.22065200361144474,
+      "Tanimoto@5": 0.2723188698070629,
+      "Tanimoto@10": 0.2732436480779073,
+      "validity": 0.5168361581920904,
+      "formula_match": 0.2246327683615819
+    },
+    "treatment": {
+      "Accuracy@1": 0.006779661016949152,
+      "Accuracy@5": 0.01807909604519774,
+      "Accuracy@10": 0.01807909604519774,
+      "Morgan Tanimoto@1": 0.147190869934956,
+      "Morgan Tanimoto@5": 0.181589296992154,
+      "Morgan Tanimoto@10": 0.1825285335294853,
+      "Tanimoto@1": 0.24169872511221724,
+      "Tanimoto@5": 0.28896857921918184,
+      "Tanimoto@10": 0.29029633797729776,
+      "validity": 0.5464406779661017,
+      "formula_match": 0.23502824858757063
+    },
+    "paired_deltas_treatment_minus_control": {
+      "Accuracy@1": {
+        "mean": 0.0011299435028248588,
+        "ci95": [-0.005649717514124294, 0.007909604519774011]
+      },
+      "Accuracy@5": {
+        "mean": 0.0,
+        "ci95": [-0.010169491525423728, 0.010169491525423728]
+      },
+      "Accuracy@10": {
+        "mean": -0.0011299435028248588,
+        "ci95": [-0.011299435028248588, 0.00903954802259887]
+      },
+      "Morgan Tanimoto@1": {
+        "mean": 0.015109220830862182,
+        "ci95": [0.006069998531247133, 0.024391711595572733]
+      },
+      "Morgan Tanimoto@5": {
+        "mean": 0.009151965678982034,
+        "ci95": [-0.001257388005333058, 0.01970425776257741]
+      },
+      "Morgan Tanimoto@10": {
+        "mean": 0.009199523030272848,
+        "ci95": [-0.0013929460915766121, 0.019593028431930934]
+      },
+      "validity": {
+        "mean": 0.029604519774011302,
+        "ci95": [0.01389830508474578, 0.04564971751412432]
+      },
+      "Connected and Formula-Matched@10": {
+        "mean": 0.07231638418079096,
+        "ci95": [0.03615819209039548, 0.10847457627118644]
+      }
+    }
+  },
+  "interpretation": {
+    "summary": "The 1.25 arm improves validity and Morgan similarity, while exact accuracy is effectively unchanged: Top-1 gains one hit, Top-5 ties, and Top-10 loses one hit on 885 spectra.",
+    "causal_comparison_valid": false,
+    "confound": "The control used batch_size=16 per GPU while the treatment used batch_size=8 per GPU; therefore the test difference cannot be attributed to the high-noise loss weight alone.",
+    "decision": "Reuse these completed artifacts; do not rerun either test arm. Treat the result as exploratory, and use validation-only selection for any follow-up. The test set has already been evaluated and must not guide further parameter tuning."
+  },
+  "artifact_paths": {
+    "run_root": "checkpoints/high_noise_bond_weight_seed42_t250_w125/",
+    "training_log": "checkpoints/high_noise_bond_weight_seed42_t250_w125/high_noise_w125/train.log",
+    "control_test_log": "checkpoints/high_noise_bond_weight_seed42_t250_w125/test_top10/control/sample.log",
+    "treatment_test_log": "checkpoints/high_noise_bond_weight_seed42_t250_w125/test_top10/high_noise_w125/sample.log",
+    "gpu_training_telemetry": "checkpoints/high_noise_bond_weight_seed42_t250_w125/gpu_training_telemetry.csv",
+    "gpu_test_telemetry": "checkpoints/high_noise_bond_weight_seed42_t250_w125/test_top10/gpu_telemetry.csv"
+  }
+}
