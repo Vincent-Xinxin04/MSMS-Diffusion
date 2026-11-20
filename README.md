@@ -10,6 +10,8 @@
 
 当前保留的主流程入口是 `src.train`、`src.sample`、`src.experiment_nist20`、`src.experiment_subset_nist20`、`src.pretrain_nist20_encoder`、`src.run_top10_nist20` 和正式汇总/基线评测代码。一次性诊断、消融比较和候选重排脚本已清理；正式的 `src.compare_baselines_nist20` 保留用于基线对比。
 
+`test/` 保留 9 个核心回归测试模块，分别覆盖数据准备与缓存、模型训练行为、采样、报告指标及基线评测协议；仅移除了已经删除的诊断功能专属测试。
+
 
 ## 1. 任务输入、输出与符号
 
