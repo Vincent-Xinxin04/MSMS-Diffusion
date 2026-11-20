@@ -10,6 +10,7 @@ import gzip
 import json
 import math
 import random
+import time
 from collections import defaultdict
 from pathlib import Path
 
@@ -240,8 +241,9 @@ def _rerank(model, fingerprints: dict[str, np.ndarray], candidates, inputs, args
             canonical = _canonical_smiles(row.get("smiles"))
             if canonical and canonical not in known:
                 known[canonical] = _fingerprint(canonical, fingerprint_generator)
-    output_groups, invalid = [], 0
+    output_groups, inference_seconds, invalid = [], [], 0
     for input_index, record in enumerate(inputs):
+        sample_started = time.perf_counter()
         group = candidates[input_index]
         formula = str(record.get("formula") or group[0].get("formula") or "")
         spec = _spectrum_features(record, formula)
@@ -257,6 +259,7 @@ def _rerank(model, fingerprints: dict[str, np.ndarray], candidates, inputs, args
             fps.append(known[canonical])
         if not rows:
             output_groups.append([])
+            inference_seconds.append(time.perf_counter() - sample_started)
             continue
         spectrum_tensor = torch.from_numpy(spec).to(device).unsqueeze(0)
         fp_tensor = torch.from_numpy(np.stack(fps)).to(device).unsqueeze(0)
@@ -269,12 +272,13 @@ def _rerank(model, fingerprints: dict[str, np.ndarray], candidates, inputs, args
         molecule_embedding = torch.cat(molecule_parts, dim=0)
         scores = (molecule_embedding @ spec_embedding[0]) * model.logit_scale.exp().clamp(max=100.0)
         order = torch.argsort(scores, descending=True).cpu().tolist()
+        inference_seconds.append(time.perf_counter() - sample_started)
         output_groups.append([
             {**rows[position], "ranker_score": float(scores[position].cpu()),
              "ranker_original_candidate_index": int(rows[position].get("candidate_index", position))}
             for position in order
         ])
-    return output_groups, invalid
+    return output_groups, inference_seconds, invalid
 
 
 def main() -> None:
@@ -285,6 +289,8 @@ def main() -> None:
     parser.add_argument("--comparison-input", type=Path, required=True,
                         help="已有统一基线评测目录中的 model_input.jsonl")
     parser.add_argument("--output-dir", type=Path, required=True)
+    parser.add_argument("--ranker-checkpoint", type=Path, default=None,
+                        help="从已训练权重只重算候选排序，不重新训练")
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--epochs", type=int, default=10)
@@ -311,12 +317,24 @@ def main() -> None:
             raise ValueError(f"Formula/candidate mismatch at test input {index}")
         if comparison.get("sample_id") is None:
             raise ValueError(f"Missing comparison sample_id at test input {index}")
-    model, train_fingerprints, training_stats = _train(args)
-    reranked_groups, invalid_candidates = _rerank(model, train_fingerprints, candidate_groups,
-                                                  inputs, args)
+    if args.ranker_checkpoint is None:
+        model, train_fingerprints, training_stats = _train(args)
+    else:
+        checkpoint = torch.load(args.ranker_checkpoint, map_location="cpu", weights_only=False)
+        training_stats = checkpoint["training"]
+        model = RetrievalRanker(MASS_BINS + len(encode_formula("C"))).to(args.device)
+        model.load_state_dict(checkpoint["state_dict"], strict=True)
+        model.eval()
+        train_fingerprints = {}
+    reranked_groups, inference_seconds, invalid_candidates = _rerank(
+        model, train_fingerprints, candidate_groups, inputs, args
+    )
     checkpoint_path = args.output_dir / "ranker.pt"
-    torch.save({"state_dict": model.cpu().state_dict(), "training": training_stats,
-                "source_candidate_file": str(args.test_candidates)}, checkpoint_path)
+    if args.ranker_checkpoint is None:
+        torch.save({"state_dict": model.cpu().state_dict(), "training": training_stats,
+                    "source_candidate_file": str(args.test_candidates)}, checkpoint_path)
+    else:
+        checkpoint_path = args.ranker_checkpoint
     prediction_path = args.output_dir / "predictions_top10.jsonl"
     full_path = args.output_dir / "reranked_candidates.json"
     with prediction_path.open("w", encoding="utf-8", newline="\n") as stream:
@@ -324,6 +342,7 @@ def main() -> None:
             stream.write(json.dumps({
                 "sample_id": comparison_rows[index]["sample_id"],
                 "candidates": [{"smiles": row["smiles"]} for row in group[:10]],
+                "inference_seconds": inference_seconds[index],
             }, ensure_ascii=False) + "\n")
     for index, group in enumerate(reranked_groups):
         for rank, row in enumerate(group):

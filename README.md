@@ -23,7 +23,7 @@ python -m src.train_candidate_ranker \
   --output-dir checkpoints/runs/base24_candidate_ranker_seed42
 ```
 
-训练默认 10 个 epoch、每个正例 32 个同分子式负例。排序结果写入 `predictions_top10.jsonl`，权重与训练元数据写入 `ranker.pt`。评测时使用相同测试输入与真值，并把原始 Base24 结果和重排结果交给统一评测器；`--models` 后不跟方法名表示不重新运行 MIST：
+训练默认 10 个 epoch、每个正例 32 个同分子式负例。排序结果写入 `predictions_top10.jsonl`，权重与训练元数据写入 `ranker.pt`。若只需从已保存权重重新生成排序文件，可在命令中增加 `--ranker-checkpoint checkpoints/runs/base24_candidate_ranker_seed42/ranker.pt`，这样不会重新训练。预测文件逐谱图记录重排耗时，供统一评测器统计。评测时使用相同测试输入与真值，并把原始 Base24 结果和重排结果交给统一评测器；`--models` 后不跟方法名表示不重新运行 MIST：
 
 ```bash
 python -m src.compare_baselines_nist20 --phase evaluate --models \
