@@ -1,0 +1,139 @@
+{
+  "name": "base24_spectrum_condition_intervention_seed42_n57_attempts32",
+  "status": "complete",
+  "purpose": "Check whether the Base24 denoiser benefits from the matched MS/MS spectrum when the formula and candidate sampling protocol are held fixed.",
+  "code_commit_on_server": "d04b580",
+  "model": {
+    "stage": "global_only",
+    "epoch": 24,
+    "checkpoint": "checkpoints/experiment_nist20_third_cascade_base24_supervised12_gpu12/seed42/global_only/latest.pt",
+    "checkpoint_sha256": "63ee0d3a6742d4469836221d0aa1a205202db889c109be25df8610e65de584a8",
+    "reusable_full_train_encoder_matches_base24": true
+  },
+  "config": {
+    "path": "checkpoints/experiment_nist20_third_cascade_base24_supervised12_gpu12/seed42/global_only/run_config.yaml",
+    "local_snapshot": "experiment_records/config_snapshots/base24_official_global_only.yaml",
+    "local_snapshot_sha256": "bf4ef4d94a43b8693decea4e4ad90b58a0c4c95ac475c5410ec682d460de7552",
+    "sha256": "bf4ef4d94a43b8693decea4e4ad90b58a0c4c95ac475c5410ec682d460de7552"
+  },
+  "data": {
+    "split": "NIST20 validation only",
+    "source_inputs": "checkpoints/experiment_nist20_third/data/validation_inputs.jsonl.gz",
+    "source_inputs_sha256": "ea0bd4ae874df304edc19e1d7e1ff95f197b1fb7bf341bbe16dbe9e6c880961d",
+    "references": "checkpoints/experiment_nist20_third/data/validation_references.json.gz",
+    "references_sha256": "7007c00ab0cb1bf5feb25f8197824395e4a7863b35797fcada1afc3981a4d562",
+    "matched_subset": "checkpoints/experiment_nist20_third_cascade_base24_supervised12_gpu12/diagnostics/spectrum_condition_seed42_n128/matched_formula_inputs.jsonl.gz",
+    "matched_subset_sha256": "35dd4a16c39e72186e9e0a3aa9f1a31e1b32ea276a74c3f8d4d8630e2e6744e4",
+    "subset_selection": {
+      "eligible_same_formula_spectra": 57,
+      "selected_spectra": 57,
+      "distinct_formulas": 27,
+      "max_spectra_per_formula": 3,
+      "donors_from_different_parent_molecule": 57
+    },
+    "target_reference_inchikey_matches": "57/57",
+    "donor_formula_matches": "57/57",
+    "donors": "checkpoints/experiment_nist20_third_cascade_base24_supervised12_gpu12/diagnostics/spectrum_condition_seed42_n128/same_formula_donors.json",
+    "donors_sha256": "8c13cc92a9bef4f82617baad7bcd28c1886a0fdf6002e2d62cda42dd233136ac"
+  },
+  "sampling": {
+    "seed": 42,
+    "candidates_per_spectrum": 5,
+    "final_step_attempts": 32,
+    "output_split": "NIST20 validation; matched selected subset only",
+    "references_used_for_candidate_ranking": false,
+    "gpu_ids": [3, 4, 5],
+    "reference_use": "Scoring after candidate generation; the separate same-noise denoiser diagnostic uses reference graphs only to construct an identical forward-noised state."
+  },
+  "conditions": {
+    "normal": "Original spectrum and formula.",
+    "zero": "Zeroed peak list; formula unchanged.",
+    "same_formula_other": "Different spectrum from another molecule with the same formula; target formula unchanged."
+  },
+  "results": {
+    "metric_exact_match": "Standard InChIKey equality",
+    "normal": {
+      "accuracy@1": 0.0,
+      "accuracy@5": 0.0,
+      "Morgan@5": 0.19406554143979135,
+      "validity": 0.592982456140351,
+      "connected_formula@5": 0.6491228070175439
+    },
+    "zero": {
+      "accuracy@1": 0.017543859649122806,
+      "accuracy@5": 0.017543859649122806,
+      "Morgan@5": 0.21723124397123372,
+      "validity": 0.6350877192982457,
+      "connected_formula@5": 0.7719298245614035
+    },
+    "same_formula_other": {
+      "accuracy@1": 0.017543859649122806,
+      "accuracy@5": 0.03508771929824561,
+      "Morgan@5": 0.23375439537122122,
+      "validity": 0.607017543859649,
+      "connected_formula@5": 0.7543859649122807
+    },
+    "paired_deltas_vs_normal": {
+      "zero": {
+        "Morgan@5": {"mean": 0.023165702531442334, "ci95": [-0.015210129646059662, 0.07228164234370724]},
+        "validity": {"mean": 0.04210526315789472, "ci95": [-0.028070175438596492, 0.11578947368421053]},
+        "connected_formula@5": {"mean": 0.12280701754385964, "ci95": [-0.03508771929824561, 0.2982456140350877]},
+        "accuracy@1": {"mean": 0.017543859649122806, "ci95": [0.0, 0.05263157894736842]},
+        "accuracy@5": {"mean": 0.017543859649122806, "ci95": [0.0, 0.05263157894736842]}
+      },
+      "same_formula_other": {
+        "Morgan@5": {"mean": 0.03968885393142995, "ci95": [0.0020945578449438323, 0.08457651409253686]},
+        "validity": {"mean": 0.014035087719298244, "ci95": [-0.04912280701754386, 0.07719298245614037]},
+        "connected_formula@5": {"mean": 0.10526315789473684, "ci95": [-0.05263157894736842, 0.2631578947368421]},
+        "accuracy@1": {"mean": 0.017543859649122806, "ci95": [0.0, 0.05263157894736842]},
+        "accuracy@5": {"mean": 0.03508771929824561, "ci95": [0.0, 0.08771929824561403]}
+      }
+    },
+    "same_noise_edge_nll_delta_vs_normal": {
+      "zero": {
+        "t500": {"mean": 0.016726818523908917, "ci95": [0.006015081677520484, 0.027374381036089176]},
+        "t250": {"mean": 0.02259836332839832, "ci95": [0.008044593951158356, 0.03772689846524021]},
+        "t50": {"mean": 0.002178109913074877, "ci95": [0.0000809450007523208, 0.004298311498387831]}
+      },
+      "same_formula_other": {
+        "t500": {"mean": -0.002262168286139505, "ci95": [-0.0064131241095693485, 0.0019616620582446715]},
+        "t250": {"mean": -0.004454971144073888, "ci95": [-0.013221556680244311, 0.0018090339083420602]},
+        "t50": {"mean": 0.0006504534543828891, "ci95": [-0.0006303071102337798, 0.002068725266374378]}
+      }
+    }
+  },
+  "interpretation": "The reference spectrum measurably changes Base24 denoiser predictions, and zeroing it worsens same-noise edge NLL at the sampled timesteps. Yet on this small selected 57-spectrum generation subset, zero or mismatched spectra did not reduce output quality and some summaries increased. Exact-match counts are only 0–2 spectra, paired confidence intervals are wide, and zero-spectrum inference is out of training distribution; this is a diagnostic signal of a possible conditioning/sampling mismatch, not evidence that spectra should be removed or a reliable performance estimate.",
+  "next_step": "Keep formula and spectrum inputs. Investigate condition strength and calibration on a larger validation subset, with exact same noise streams, before changing the encoder architecture or removing spectral conditioning.",
+  "artifacts": {
+    "run_dir": "checkpoints/experiment_nist20_third_cascade_base24_supervised12_gpu12/diagnostics/base24_spectrum_condition_seed42_n57_attempts32",
+    "availability": "Full generated candidates and detailed reports remain on the HPC server; this local manifest preserves their paths, hashes, protocol, and summary metrics.",
+    "comparison_report": {
+      "path": "checkpoints/experiment_nist20_third_cascade_base24_supervised12_gpu12/diagnostics/base24_spectrum_condition_seed42_n57_attempts32/base24_comparison_inchikey.json",
+      "sha256": "92ff7d7f1a7c45b958476732c17a644c9018779287d9aaa97fdca0c60570a8a8"
+    },
+    "candidate_outputs": {
+      "normal": {
+        "json": "checkpoints/experiment_nist20_third_cascade_base24_supervised12_gpu12/diagnostics/base24_spectrum_condition_seed42_n57_attempts32/normal.json",
+        "json_sha256": "993636b6b9a4ed41b3362d75105754c16f7de190b720f2e3e557c70dc68005fa",
+        "progress_jsonl_sha256": "c0cb929e4de6fa9293dc789486d464c0b9d680b7afb412a21635fddae6ca970b"
+      },
+      "zero": {
+        "json": "checkpoints/experiment_nist20_third_cascade_base24_supervised12_gpu12/diagnostics/base24_spectrum_condition_seed42_n57_attempts32/zero.json",
+        "json_sha256": "422d12271508d63c4ad0f6251c04e2395461251f70edb6fe014c31476979c83d",
+        "progress_jsonl_sha256": "b9a172dad9562cccfd084e2f23ebd141f81234026369f2ab6d73a9559a92e2cf"
+      },
+      "same_formula_other": {
+        "json": "checkpoints/experiment_nist20_third_cascade_base24_supervised12_gpu12/diagnostics/base24_spectrum_condition_seed42_n57_attempts32/same_formula_other.json",
+        "json_sha256": "ab26e25e8eb0c11ec50168138eba3759b4578a8d410a01611e0bcc21bbbfe4e9",
+        "progress_jsonl_sha256": "352ceed17b3646290a792e3feae61facf5230f073b6ab6710126ce7df3a3d380"
+      }
+    }
+  },
+  "limitations": [
+    "Only 57 selected validation spectra from 27 formulas; this is a focused intervention subset, not full validation.",
+    "Only one seed and five candidates per spectrum.",
+    "The zero-spectrum branch is out of distribution because training did not use spectrum dropout.",
+    "The same-noise edge-NLL probe builds the shared noised state from validation reference graphs and is diagnostic only; it is not a generation metric.",
+    "No test spectra were used."
+  ]
+}

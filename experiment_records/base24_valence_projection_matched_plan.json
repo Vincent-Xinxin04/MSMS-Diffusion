@@ -1,0 +1,81 @@
+{
+  "protocol": "matched_base24_valence_projection_continuation_v1",
+  "status": "prepared_not_run",
+  "purpose": "Isolate the effect of enabling differentiable whole-graph valence projection in Base24 training and sampling, reusing the same checkpoint and optimizer state.",
+  "source": {
+    "checkpoint": "checkpoints/experiment_nist20_third_cascade_base24_supervised12_gpu12/seed42/global_only/latest.pt",
+    "epoch": 24,
+    "sha256": "63ee0d3a6742d4469836221d0aa1a205202db889c109be25df8610e65de584a8",
+    "config_snapshot": "experiment_records/config_snapshots/base24_official_global_only.yaml",
+    "config_sha256": "bf4ef4d94a43b8693decea4e4ad90b58a0c4c95ac475c5410ec682d460de7552",
+    "graph_representation": "non-Kekule"
+  },
+  "training": {
+    "seed": 42,
+    "epochs": "24->28",
+    "batch_size_per_gpu": 16,
+    "learning_rate": 0.001,
+    "precision": "bfloat16",
+    "world_size": 2,
+    "gpu_ids": null,
+    "gpu_note": "Choose two idle GPUs at launch; use the same pair for both arms.",
+    "optimizer_state_resumed": true,
+    "projection_weight": 0.1,
+    "projection_iterations": 3,
+    "only_pair_difference": "model.base_valence_projection (false vs true)",
+    "control_config": {
+      "path": "experiment_records/config_snapshots/base24_valence_projection_control.yaml",
+      "sha256": "3d004bb4a20809604c32e9d0bb35910a705537d4a71c4605d8b64cdf7d2a7844",
+      "enabled": false
+    },
+    "treatment_config": {
+      "path": "experiment_records/config_snapshots/base24_valence_projection_treatment.yaml",
+      "sha256": "df31dce7fc76330c71aa735944fb8428b8f45c7e052bb684187c2db42effc85c",
+      "enabled": true
+    },
+    "save_interval_epochs": 1
+  },
+  "data": {
+    "dataset": "NIST20",
+    "train_annotation_sha256": "3160753b0de2c28beca4006498af8bb3eda57dbe42eedf860ba141bec8597ea4",
+    "validation_annotation_sha256": "088b8a90405c4f7f6e7505dc9fee66f614e80d0a484252f8052c6b817e947bb7",
+    "validation_inputs_sha256": "ea0bd4ae874df304edc19e1d7e1ff95f197b1fb7bf341bbe16dbe9e6c880961d",
+    "validation_references_sha256": "7007c00ab0cb1bf5feb25f8197824395e4a7863b35797fcada1afc3981a4d562"
+  },
+  "validation_screen": {
+    "split": "validation only; no test data",
+    "subset_size": 128,
+    "subset_selection_seed": 20261120,
+    "subset_selection": "Read the 876 validation_inputs.jsonl.gz records in source order; choose 128 unique zero-based line indices with Python random.Random(20261120).sample(range(876), 128), sort the selected indices, and write those records in source order. Filter the reference JSON to the selected records' full InChIKeys. Save the indices and hashes of both subset files in the run manifest.",
+    "sampler_seed": 42,
+    "candidates_per_spectrum": 10,
+    "final_step_attempts_per_candidate": 8,
+    "exact_match": "full InChIKey equality",
+    "comparisons": [
+      "Accuracy@1/5/10",
+      "validity",
+      "formula consistency",
+      "Morgan Tanimoto@1/5/10",
+      "Tanimoto@1/5/10",
+      "paired per-spectrum intervals"
+    ]
+  },
+  "server_output_root": "checkpoints/base24_valence_projection_seed42_24to28",
+  "launch": {
+    "data_dir": "checkpoints/experiment_nist20_third/data",
+    "source_checkpoint_copy": "Copy the same source checkpoint to <server_output_root>/<arm>/latest.pt for each arm; do not overwrite an existing run directory.",
+    "arm_order": "Run control and treatment sequentially on the same two idle GPUs. This preserves the two-GPU effective batch size without requiring four GPUs at once.",
+    "cuda_visible_devices": "Set CUDA_VISIBLE_DEVICES to the selected idle GPU pair for each training process.",
+    "torchrun_command_template": [
+      "python -m torch.distributed.run --standalone --nnodes=1 --nproc_per_node=2 -m src.train",
+      "--config experiment_records/config_snapshots/base24_valence_projection_<arm>.yaml",
+      "--train-annotations checkpoints/experiment_nist20_third/data/train_annotation.jsonl.gz",
+      "--val-annotations checkpoints/experiment_nist20_third/data/validation_annotation.jsonl.gz",
+      "--train-references checkpoints/experiment_nist20_third/data/train_references.json.gz",
+      "--resume checkpoints/base24_valence_projection_seed42_24to28/<arm>/latest.pt --epochs 28 --seed 42"
+    ],
+    "checkpoint_policy": "Keep one checkpoint per epoch for the paired arms; first compare epoch-28 validation loss and bond diagnostics before sampling."
+  },
+  "run_commit": "capture server git commit at launch; not inferred from the local worktree",
+  "result_status": "No training or sampling has been run for this prepared protocol."
+}
