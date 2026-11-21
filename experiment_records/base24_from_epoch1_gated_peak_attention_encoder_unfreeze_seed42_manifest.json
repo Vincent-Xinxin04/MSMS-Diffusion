@@ -97,10 +97,10 @@
     "monitor_pid": 302590,
     "log": "checkpoints/runs/base24_from_epoch1_gated_peak_attention_encoder_unfreeze_seed42/evaluations/auto_eval_skip_mces.log",
     "current_output_dir": "checkpoints/runs/base24_from_epoch1_gated_peak_attention_encoder_unfreeze_seed42/evaluations/epoch30",
-    "candidate_rows_completed_at_recording": 738,
+    "candidate_rows_completed_at_recording": 845,
     "candidate_rows_expected": 885,
-    "shard_rows_at_recording": [90, 98, 98, 88, 92, 107, 79, 86],
-    "progress_observed_at": "2026-11-21 18:01 Asia/Shanghai",
+    "shard_rows_at_recording": [107, 110, 111, 105, 109, 109, 91, 103],
+    "progress_observed_at": "2026-11-21 18:08 Asia/Shanghai",
     "all_eight_gpus_in_use": true,
     "planned_sequence": [24, 30, 36],
     "result": null,
@@ -174,6 +174,21 @@
       "comparison_accuracy_hits": [14, 51, 64],
       "accuracy_hit_difference": [-3, -21, -25],
       "comparison_note": "Epoch24 is below the current connected epoch36 model in exact accuracy and reported similarity, validity, formula match/consistency, and FGSim. Uniqueness is higher. Same test subset is reused for iteration; these are internal selection results."
+    },
+    "epoch30_partial_results": {
+      "status": "evaluation_running; MCES skipped",
+      "completed_shards": [0, 6],
+      "spectra": 221,
+      "Accuracy@1_hits": 3,
+      "Accuracy@5_hits": 9,
+      "Accuracy@10_hits": 14,
+      "validity_shard0": 0.5814,
+      "validity_shard6": 0.567,
+      "formula_match_shard0": 0.2694,
+      "formula_match_shard6": 0.2727,
+      "same_shards_epoch24_hits": [2, 5, 10],
+      "partial_hit_difference_vs_epoch24": [1, 4, 4],
+      "interpretation": "early same-shard signal only; wait for all 885 spectra before comparing"
     }
   },
   "training_diagnostics_at_epoch12": {
