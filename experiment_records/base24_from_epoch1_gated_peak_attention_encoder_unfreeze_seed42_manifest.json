@@ -93,14 +93,14 @@
     "validation": "not run by design"
   },
   "evaluation_status": {
-    "status": "evaluation_running_epoch30; epoch24_complete_non_mces_metrics",
+    "status": "evaluation_running_epoch36; epochs24_and30_complete_non_mces_metrics",
     "monitor_pid": 302590,
     "log": "checkpoints/runs/base24_from_epoch1_gated_peak_attention_encoder_unfreeze_seed42/evaluations/auto_eval_skip_mces.log",
-    "current_output_dir": "checkpoints/runs/base24_from_epoch1_gated_peak_attention_encoder_unfreeze_seed42/evaluations/epoch30",
-    "candidate_rows_completed_at_recording": 883,
+    "current_output_dir": "checkpoints/runs/base24_from_epoch1_gated_peak_attention_encoder_unfreeze_seed42/evaluations/epoch36",
+    "candidate_rows_completed_at_recording": 21,
     "candidate_rows_expected": 885,
-    "shard_rows_at_recording": [111, 110, 111, 111, 111, 110, 109, 110],
-    "progress_observed_at": "2026-11-21 18:13 Asia/Shanghai",
+    "shard_rows_at_recording": [2, 3, 5, 2, 2, 3, 2, 2],
+    "progress_observed_at": "2026-11-21 18:17 Asia/Shanghai",
     "all_eight_gpus_in_use": true,
     "planned_sequence": [24, 30, 36],
     "result": null,
@@ -193,6 +193,32 @@
         "formula_match": 0.0254749354
       },
       "interpretation": "paired partial-shard signal: Top5/Top10, validity, and formula match are higher while Top1 is lower; wait for all 885 spectra before concluding"
+    },
+    "epoch30_full_results": {
+      "status": "complete; MCES skipped after repeated timeouts",
+      "spectra": 885,
+      "samples_per_spectrum": 100,
+      "final_step_attempts_per_candidate": 32,
+      "Accuracy@1_hits": 9,
+      "Accuracy@5_hits": 40,
+      "Accuracy@10_hits": 57,
+      "validity": 0.5419548023,
+      "uniqueness": 0.9255452233,
+      "formula_match": 0.2606666667,
+      "Formula Consistency": 0.8733333333,
+      "Tanimoto@1": 0.2890031923,
+      "Tanimoto@5": 0.3890972276,
+      "Tanimoto@10": 0.4242213944,
+      "Morgan Tanimoto@1": 0.1850871700,
+      "Morgan Tanimoto@5": 0.2673669612,
+      "Morgan Tanimoto@10": 0.2995384662,
+      "FGSim": 0.6292779320,
+      "MRR@10": 0.0241928975,
+      "Inference Time": 24.8404586291,
+      "MCES": null,
+      "difference_vs_epoch24_hits": [-2, 10, 18],
+      "difference_vs_connected_epoch36_best_hits": [-5, -11, -7],
+      "conclusion": "Improves Top5/Top10 and most similarity/formula metrics over epoch24, with lower Top1. Still below the current connected epoch36 model in all three accuracy cutoffs and most other metrics. Epoch36 from this training run remains necessary to assess the start-from-epoch1 hypothesis."
     }
   },
   "training_diagnostics_at_epoch12": {
