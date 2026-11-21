@@ -24,6 +24,12 @@
 
 因此，当前 epoch36 checkpoint 的模型同时包含门控逐峰注意力和编码器微调，但它来自 A1→A2 分支，**不是**表中独立的 B 分支。epoch36 的推理后处理又有单独分支：原始采样 13/45/62；仅加连通性筛选 14/51/64；再加分子式引导修复仍为 14/51/64。当前另测的 `bond_presence_logit_bias=0.1` 是从 epoch36 + 连通性筛选派生的推理分支，尚未完成。
 
+## 下一条主训练分支：从第1轮联合启用注意力和编码器微调
+
+用户提出的关键组合尚未直接测试。现有最好模型在 Base24 已训练24轮后才加入门控逐峰交叉注意力，之后才解冻编码器。下一条训练分支拟从扩散模型第1轮就启用 `model.spectrum_peak_cross_attention=true`，并将 `model.freeze_spectrum_encoder=false`；使用同一个 `checkpoints/encoders/nist20_fullencoder_v4/best_encoder_weights.pt` 预训练编码器初始化（SHA-256 `f66b8a426654d66415b111b2be5e0bd1cb5b87c455220c6cc890d1b894566e3a`），编码器学习率从现有较稳定的 `2e-6` 起步，扩散去噪器沿用 Base24 初始配置。保持 `global_only`、non-Kekulé、Base valence projection、NIST20 三分之一 train 子集、seed42、8卡、全局 batch32、BF16，不加新的辅助损失、分子式修复或键概率偏置。
+
+训练36轮且不加载验证集；每6轮保存 checkpoint。用 epoch24、30、36 三个预定节点按同一 NIST20 test 设置评测：100候选、32次末步尝试、启用连通性约束。三组指标用于项目内部选轮数，不能视为独立 holdout。当前偏置推理实验结束并释放 GPU 后再启动此分支。候选纳入标准是相对现有最佳的 14/51/64 至少一个 Top-k 提升、其它 Top-k 不倒退，并确认 Tanimoto、Morgan、有效率和唯一率没有明显损失；最终目标仍是超过 MIST+MSNovelist 的 25/50/53，而不仅是超过 Base24。
+
 ## 目标与当前基准
 
 当前 Base24 使用 NIST20 三分之一训练子集，`global_only`、non-Kekulé 图表示、Base valence projection 开启；训练 24 epochs，冻结预训练谱图编码器。测试推理固定为每谱图 100 个候选、末步最多尝试 32 次。
