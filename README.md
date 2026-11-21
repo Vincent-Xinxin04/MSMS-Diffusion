@@ -28,6 +28,19 @@
 
 完整配置和指标见 [`experiment_records/base24_peak_attention_encoder_joint_seed42_manifest.json`](experiment_records/base24_peak_attention_encoder_joint_seed42_manifest.json)；服务器产物位于 `checkpoints/runs/base24_peak_attention_encoder_joint_seed42_v2/`。
 
+### 门控逐峰模型的低学习率编码器续训（2026-11-21）
+
+从冻结编码器的门控逐峰注意力模型 epoch 33 初始化，解冻谱图编码器续训 6 epoch 至 epoch 39；去噪器学习率 `2e-5`、编码器学习率 `2e-6`，其余仍是三分之一 train 子集、8 卡、全局 batch 32、BF16。测试 `latest.pt` 使用同一 885 条谱图、100 候选/32 次末步尝试。完整记录见 [`experiment_records/base24_gated_peak_attention_encoder_unfreeze_seed42_manifest.json`](experiment_records/base24_gated_peak_attention_encoder_unfreeze_seed42_manifest.json)。
+
+| checkpoint | Accuracy@1 | Accuracy@5 | Accuracy@10 | Tanimoto@10 | Morgan@10 | FGSIM top-1 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 原始 Base24 | 1.469% | 3.616% | 5.085% | 0.4073 | 0.2719 | 0.3016 |
+| 联合微调 epoch 33 | 1.469% | 4.859% | 6.102% | 0.4458 | 0.3038 | 0.4329 |
+| 低 LR 编码器微调 latest epoch 39 | 1.356% | 4.520% | 5.989% | 0.4485 | 0.3089 | 0.4415 |
+| MIST+MSNovelist | 2.825% | 5.650% | 5.989% | 0.1127 | 0.1028 | 0.1356 |
+
+epoch 39 的 Top‑10 为 53/885，与 MIST+MSNovelist 持平，低于联合微调 epoch 33 的 54/885；Top‑1/5 也未改善。Top‑k Tanimoto、Morgan、FGSim、有效率和公式一致率进一步提高，但唯一率由 0.9054 降至 0.8855。MCES 不可用，因为耗时汇总超时；epoch 36 `best.pt` 的同协议评测仍在进行，尚不能决定此训练 run 应保留哪个 checkpoint。
+
 ### Base24 门控逐峰注意力实验（2026-11-21）
 
 从 Base24 epoch 24 `latest.pt` warm-start，冻结谱图编码器，增加逐层零初始化 `tanh` 门控的逐峰交叉注意力，续训至 epoch 33；使用三分之一 train 子集，8 张 GPU，目标全局 batch size 32，学习率 `2e-4`。测试使用 NIST20 third-subset 的全部 885 条谱图，每条 100 个候选、末步最多 32 次尝试。候选采样完整；MCES 汇总因一个分片在 MCES 耗时限制内未结束而不可用。

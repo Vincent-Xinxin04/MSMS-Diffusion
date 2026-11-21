@@ -1,0 +1,79 @@
+{
+  "experiment": "base24_gated_peak_attention_encoder_unfreeze_seed42",
+  "status": "latest_test_complete; best_checkpoint_test_running",
+  "purpose": "Continue gated per-peak attention with conservative joint spectrum encoder fine-tuning.",
+  "source_checkpoint": "checkpoints/runs/base24_gated_peak_attention_seed42/seed42/global_only/latest.pt",
+  "source_epoch": 33,
+  "training": {
+    "dataset": "NIST20_third_subset train",
+    "target_total_epochs": 39,
+    "epochs_added": 6,
+    "gpus": [0, 1, 2, 3, 4, 5, 6, 7],
+    "per_gpu_batch_size": 4,
+    "global_batch_size": 32,
+    "spectrum_encoder_frozen": false,
+    "learning_rate": 0.00002,
+    "encoder_learning_rate": 0.000002,
+    "precision": "bfloat16",
+    "best_epoch_by_validation_loss": 36,
+    "best_validation_loss": 0.2190878685206583
+  },
+  "testing": {
+    "dataset": "NIST20_third_subset",
+    "split": "test",
+    "spectra": 885,
+    "candidates_per_spectrum": 100,
+    "final_step_attempts": 32,
+    "seed": 42,
+    "latest_checkpoint_epoch": 39,
+    "candidate_count": 88500,
+    "latest_metrics": {
+      "accuracy@1": 0.013559322033898305,
+      "accuracy@5": 0.04519774011299435,
+      "accuracy@10": 0.059887005649717516,
+      "tanimoto@1": 0.3043734940603887,
+      "tanimoto@5": 0.4116616536696339,
+      "tanimoto@10": 0.4485249132914704,
+      "morgan_tanimoto@1": 0.19681947631523153,
+      "morgan_tanimoto@5": 0.2784453796426207,
+      "morgan_tanimoto@10": 0.30891664900149757,
+      "FGSim_top1_binary_protocol": 0.4415086214947674,
+      "formula_consistency@1": 0.9830508474576272,
+      "formula_consistency@10": 0.9830508474576272,
+      "validity": 0.6394463276836159,
+      "uniqueness": 0.8855471718117722,
+      "MRR@10": 0.027334768182225806,
+      "formula_consistency_top10_fraction": 0.9583050847457627,
+      "raw_morgan_top5": 0.2130668419045976,
+      "raw_connected_validity": 0.48677966101694886,
+      "raw_connected_formula@5": 0.5807909604519774,
+      "inference_seconds_per_spectrum": 24.488346879393134,
+      "mces@1": null,
+      "mces@5": null,
+      "mces@10": null
+    },
+    "previous_best_on_same_split": {
+      "accuracy@1": 0.014689265536723164,
+      "accuracy@5": 0.04858757062146893,
+      "accuracy@10": 0.061016949152542375
+    },
+    "MIST+MSNovelist_accuracy": {
+      "accuracy@1": 0.02824858757062147,
+      "accuracy@5": 0.05649717514124294,
+      "accuracy@10": 0.059887005649717516
+    },
+    "best_checkpoint_evaluation": {
+      "checkpoint": "best.pt",
+      "epoch": 36,
+      "status": "sampling_running",
+      "output_dir": "checkpoints/runs/base24_gated_peak_attention_encoder_unfreeze_seed42/test_best36_seed42/"
+    },
+    "notes": [
+      "Latest epoch 39 ties MIST+MSNovelist at Accuracy@10 (53/885) but is below the prior joint fine-tuning run (54/885).",
+      "Tanimoto, Morgan, top-1 binary FGSim, validity, and formula consistency increased versus the prior joint run, while uniqueness decreased.",
+      "MCES metrics are unavailable because time-consuming MCES aggregation was stopped after all candidate progress was persisted.",
+      "NIST20 test has been reused in project iteration; results are internal tuning evidence, not an untouched generalization estimate."
+    ],
+    "server_output_dir": "checkpoints/runs/base24_gated_peak_attention_encoder_unfreeze_seed42/test_latest_seed42/"
+  }
+}
