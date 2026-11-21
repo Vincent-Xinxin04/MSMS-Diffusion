@@ -4,7 +4,7 @@
 
 ## 当前默认配置与目录约定
 
-`configs/config.yaml` 是唯一通用模型配置，数据集、训练、模型和采样配置由它组合。默认训练/验证注释读取 `data/Processed data/NIST20_json_split_seed42_annotation_chem/` 下的全量文件。推理默认每谱图生成 100 个候选，每个候选末步最多尝试 32 次（初始采样加最多 31 次补抽）；单次运行可通过 `--samples-per-input`、`--final-step-attempts` 以及 `--set key=value` 调整。
+`configs/config.yaml` 是唯一通用模型配置，数据集、训练、模型和采样配置由它组合。默认训练/验证注释读取 `data/Processed data/NIST20_json_split_seed42_annotation_chem/` 下的全量文件。推理默认每谱图生成 100 个候选，每个候选末步最多尝试 32 次（初始采样加最多 31 次补抽），并要求最终候选为单连通分子；可通过 `--no-require-connected` 显式关闭。单次运行也可用 `--samples-per-input`、`--final-step-attempts` 和 `--set key=value` 覆盖相应配置。连通性默认来自 epoch36 的完整测试实验（Accuracy@1/5/10 为 14/51/64），不绑定任何 checkpoint 或训练轮数。
 
 固定轮次续训且不使用验证集时，训练入口支持 `--skip-validation`：它不会加载或评估验证集，并会把每轮最后的模型保存为 `best.pt`；此模式的 `eval_metrics.json` 中验证损失为 `null`。
 

@@ -1,3 +1,5 @@
 # 全项目通用推理预算；单次运行可通过 CLI 参数覆盖。
 samples_per_input: 100
 final_step_attempts: 32
+# 末步只接受分子式匹配且为单连通分子的候选；可用 --no-require-connected 覆盖。
+require_connected: true

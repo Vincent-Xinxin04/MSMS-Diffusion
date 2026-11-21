@@ -8,6 +8,7 @@
 - 从 best epoch36 以去噪器学习率 `1e-5`、编码器学习率 `1e-6` 不读取验证集续训到 epoch42。Top-5 比 epoch36 多 2 个命中，但 Top-10 少 3 个，故 epoch36 仍为首选；完整结果见 `base24_best36_low_lr_continuation_seed42_manifest.json`。
 - 用 epoch36 固定权重评测现有 `--require-connected` 推理约束，仍为 885 条谱图、100 候选、32 次末步尝试。Accuracy@1/5/10 为 14/51/64，较原采样的 13/45/62 提升；Formula Consistency 从 0.9567 降至 0.9261。与 MIST+MSNovelist 相比，Top-5/10 高 1/11 个命中，Top-1 仍低 11 个命中；还没有全面超过 baseline。详见 `base24_best36_require_connected_seed42_manifest.json`。
 - 在连通性约束上叠加已有的 `--formula-guided-edge-repair`，完整生成 88,500 个候选。Accuracy@1/5/10 仍是 14/51/64；Tanimoto@10、Morgan@10 和 Formula Consistency 上升，uniqueness 从 0.8912 降至 0.8738。分子式引导修复暂不作为默认设置，因为它没有提升准确率。详见 `base24_best36_connected_formula_repair_seed42_manifest.json`。
+- 将已测得提高 Accuracy@1/5/10 的末步连通性筛选纳入通用推理默认：`configs/sampling/sampling_default.yaml` 设置 `require_connected: true`，可用 `--no-require-connected` 显式关闭。该默认只控制候选筛选，不固定 checkpoint/epoch；分子式引导修复和仍在评测的键概率偏置不设为默认。
 - 本项目多次查看了 NIST20 test，因此以上只能作为项目内部选择证据。MCES 因耗时未计算。
 
 ## 目标与当前基准
@@ -47,7 +48,7 @@ Base24 已完整训练到 epoch 24、21,648 optimizer steps；这不等于 epoch
 
 ### 3. 检查现有约束是否漏掉结构先验
 
-在 checkpoint 选择固定后，优先查看默认关闭的连通性约束：采样入口已有 `--require-connected`，可在不改模型的情况下要求末步候选连通，并仍保持 100/32。它有机会减少明显不合理候选，但可能减少候选覆盖，必须以 Accuracy@k 和相似度共同判定，不能只看 validity。
+连通性约束已在 epoch36 checkpoint 上完成 885 条谱图的评测，并因 Accuracy@1/5/10 从 13/45/62 提升至 14/51/64 而纳入通用推理默认。仍可用 `--no-require-connected` 显式恢复无筛选采样；评估时同时查看 Accuracy@k、相似度、有效率和唯一率。
 
 valence projection 已开启且历史 128 谱图筛查没有提高 exact accuracy；不再仅仅调大 projection 或键正样本权重。当前 Top-1 分子式一致率约 71.6%，Top-10 约 96.7%，但 Top-10 exact accuracy 只有 5.08%；因此元素/分子式和一般合法性不是主要充分条件，键拓扑仍需谱图提供更强区分信号。
 

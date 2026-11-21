@@ -628,8 +628,8 @@ def main():
         help="仅在最终反向步给所有成键类别增加的对数几率偏置；默认 0 保持原行为",
     )
     parser.add_argument(
-        "--require-connected", action="store_true",
-        help="末步重采样要求候选为单连通分子；默认关闭以保持原采样行为",
+        "--require-connected", action=argparse.BooleanOptionalAction, default=None,
+        help="末步重采样要求候选为单连通分子；默认读取通用采样配置",
     )
     parser.add_argument(
         "--formula-guided-edge-repair", action="store_true",
@@ -677,6 +677,10 @@ def main():
         args.samples_per_input = default_samples
     if args.final_step_attempts is None:
         args.final_step_attempts = default_attempts
+    if args.require_connected is None:
+        args.require_connected = bool(
+            cfg.get("sampling", {}).get("require_connected", True)
+        )
     trace_steps = set(args.trace_steps)
     if any(step < 1 or step > int(cfg.model.timesteps) for step in trace_steps):
         parser.error(f"--trace-steps 必须在 1..{int(cfg.model.timesteps)} 之间")
