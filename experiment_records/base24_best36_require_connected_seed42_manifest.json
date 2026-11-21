@@ -1,0 +1,91 @@
+{
+  "experiment": "base24_best36_require_connected_seed42",
+  "status": "complete",
+  "date": "2026-11-21",
+  "git_commit": "e9244d7a915e38d8a03b848c2984a6234da38c29",
+  "purpose": "Evaluate the existing hard connectivity constraint on the preferred epoch-36 Base24 checkpoint without changing model weights or the 100-candidate/32-attempt budget.",
+  "checkpoint": "checkpoints/runs/base24_gated_peak_attention_encoder_unfreeze_seed42/seed42/global_only/best.pt",
+  "checkpoint_sha256": "3a926cd8c2f58654307b2ba962c9646b15f63d132f59149e930ae8ea54043c32",
+  "run_config": "checkpoints/runs/base24_gated_peak_attention_encoder_unfreeze_seed42/seed42/global_only/run_config.yaml",
+  "run_config_sha256": "fb85f50fdea815beafe870e3a919f6e7d91843f0f55706697374b1cd0c86caf9",
+  "inference": {
+    "server_output_dir": "checkpoints/runs/base24_gated_peak_attention_encoder_unfreeze_best36_require_connected_seed42/test_best36_seed42/",
+    "split": "test",
+    "dataset": "NIST20 third subset",
+    "spectra": 885,
+    "test_input_sha256": "f1c637d75a6630fd69f6fd74423c47cb8a0c04b8a49d561eccca89336542327c",
+    "test_reference_sha256": "002a072610730a5bec4c1a07c990a870d898e0506830b5768203a547d349f859",
+    "samples_per_spectrum": 100,
+    "final_step_attempts_per_candidate": 32,
+    "require_connected": true,
+    "gpus": [0, 1, 2, 3, 4, 5, 6, 7],
+    "candidate_count": 88500,
+    "candidate_completeness_verified": true,
+    "shard_progress_rows": [111, 111, 111, 111, 111, 110, 110, 110],
+    "merged_output": "checkpoints/runs/base24_gated_peak_attention_encoder_unfreeze_best36_require_connected_seed42/test_best36_seed42/test_top100.json",
+    "merged_output_sha256": "030e52e726100f73cb14fb1d0c451f3a389f8af632792c1d420027d590863298",
+    "MCES": "not computed; exact searches repeatedly timed out after candidate generation completed"
+  },
+  "metrics": {
+    "Accuracy@1": 0.015819209039548022,
+    "Accuracy@1_hits": 14,
+    "Accuracy@5": 0.0576271186440678,
+    "Accuracy@5_hits": 51,
+    "Accuracy@10": 0.07231638418079096,
+    "Accuracy@10_hits": 64,
+    "Tanimoto@1": 0.3203630319944976,
+    "Tanimoto@5": 0.41788924077619205,
+    "Tanimoto@10": 0.4537499777972567,
+    "Morgan Tanimoto@1": 0.20213160319156673,
+    "Morgan Tanimoto@5": 0.28586017951144227,
+    "Morgan Tanimoto@10": 0.31466283741987044,
+    "FGSim top1 binary connected": 0.44460596118338685,
+    "output FGSim top10 maximum": 0.6412020442076256,
+    "formula_consistency_top10": 0.9261016949152542,
+    "formula_match": 0.3289265536723164,
+    "validity": 0.6349378531073446,
+    "uniqueness": 0.8912478644646925,
+    "inference_time_seconds_per_spectrum": 24.73265939310067,
+    "MCES@1": null,
+    "MCES@5": null,
+    "MCES@10": null
+  },
+  "comparison": {
+    "reference_checkpoint": "base24_gated_peak_attention_encoder_unfreeze_seed42/test_best36_seed42/test_top100.json",
+    "reference_metrics": {
+      "Accuracy@1_hits": 13,
+      "Accuracy@5_hits": 45,
+      "Accuracy@10_hits": 62,
+      "Tanimoto@10": 0.44932303985328653,
+      "Morgan Tanimoto@10": 0.3133043967676315,
+      "FGSim top1 binary connected recomputed": 0.35793701704862985,
+      "formula_consistency_top10": 0.956723163841808,
+      "validity": 0.6348022598870057,
+      "uniqueness": 0.8909220363118547
+    },
+    "differences": {
+      "Accuracy@1_hits": 1,
+      "Accuracy@5_hits": 6,
+      "Accuracy@10_hits": 2,
+      "Tanimoto@10": 0.00442693794397017,
+      "Morgan Tanimoto@10": 0.00135844065223894,
+      "FGSim top1 binary connected": 0.086668944134757,
+      "formula_consistency_top10": -0.0306214689265538,
+      "validity": 0.0001355932203389,
+      "uniqueness": 0.0003258281528378
+    },
+    "comparison_to_MIST_MSNovelist_hits": {
+      "Accuracy@1": "14 vs 25; below by 11",
+      "Accuracy@5": "51 vs 50; above by 1",
+      "Accuracy@10": "64 vs 53; above by 11"
+    },
+    "conclusion": "The connected constraint modestly improves exact accuracy at all three cutoffs relative to the same epoch-36 checkpoint and improves reported structural-similarity metrics. Formula consistency declines. Top-5/10 now exceed MIST+MSNovelist on this internal test comparison, but Top-1 remains substantially below; this is not a full baseline win."
+  },
+  "metric_notes": [
+    "Top-1 binary FGSim is computed as Jaccard similarity over the 85 RDKit fr_* binary functional-group indicators; disconnected or invalid predictions score zero.",
+    "The epoch-36 reference output was recomputed with the same script for this matched comparison (0.357937); its earlier manifest records a slightly different prior recomputation (0.356807).",
+    "The output JSON FGSim field is the maximum count-Tanimoto FGSim over the top ten and is not comparable to top-1 binary FGSim.",
+    "MCES values are null because exact searches were skipped after candidate completeness was verified; null does not mean zero.",
+    "The NIST20 test split has been used in project iteration and is not an untouched holdout."
+  ]
+}

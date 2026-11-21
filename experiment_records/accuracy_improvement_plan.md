@@ -1,7 +1,13 @@
 # Base24 准确率提升实验计划
 
 日期：2026-11-21  
-状态：计划中；当前不安排全量训练，也不启动训练或采样。
+状态：迭代中；暂不做全量训练。逐峰注意力/编码器微调实验已完成，当前首选为 epoch36；低学习率续训和 epoch36 连通性约束评测已完成，记录见对应 manifest。下一步根据连通约束结果决定是否修改 Base 去噪训练或条件结构。
+
+## 最新进展（2026-11-21）
+
+- 从 best epoch36 以去噪器学习率 `1e-5`、编码器学习率 `1e-6` 不读取验证集续训到 epoch42。Top-5 比 epoch36 多 2 个命中，但 Top-10 少 3 个，故 epoch36 仍为首选；完整结果见 `base24_best36_low_lr_continuation_seed42_manifest.json`。
+- 用 epoch36 固定权重评测现有 `--require-connected` 推理约束，仍为 885 条谱图、100 候选、32 次末步尝试。Accuracy@1/5/10 为 14/51/64，较原采样的 13/45/62 提升；Formula Consistency 从 0.9567 降至 0.9261。与 MIST+MSNovelist 相比，Top-5/10 高 1/11 个命中，Top-1 仍低 11 个命中；还没有全面超过 baseline。详见 `base24_best36_require_connected_seed42_manifest.json`。
+- 本项目多次查看了 NIST20 test，因此以上只能作为项目内部选择证据。MCES 因耗时未计算。
 
 ## 目标与当前基准
 

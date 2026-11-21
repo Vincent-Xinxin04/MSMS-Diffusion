@@ -57,6 +57,23 @@ epoch 42 相比 epoch 36 的 Accuracy@1 持平、Accuracy@5 增加 2 个命中�
 
 详细参数、产物路径及指标口径见 [`experiment_records/base24_best36_low_lr_continuation_seed42_manifest.json`](experiment_records/base24_best36_low_lr_continuation_seed42_manifest.json)。
 
+### best epoch 36 的连通性约束推理（2026-11-21）
+
+使用同一个 epoch36 checkpoint、同一 885 条测试谱图和 seed 42，在每个候选末步增加现有的 `--require-connected` 约束；候选数和末步尝试数仍为 100/32，没有训练或修改模型代码。88500 个候选均已保存。精确 MCES 搜索耗时过长，候选完整后跳过，MCES 指标记为不可用。
+
+| checkpoint / 推理设置 | Accuracy@1 | Accuracy@5 | Accuracy@10 | Tanimoto@10 | Morgan@10 | top-1 二值 FGSim（连通） |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| epoch36，原始采样约束 | 1.469% | 5.085% | 7.006% | 0.4493 | 0.3133 | 0.3579* |
+| epoch36，要求候选连通 | 1.582% | 5.763% | 7.232% | 0.4537 | 0.3147 | 0.4446 |
+| MIST+Neuraldecipher | 3.277% | 4.746% | 5.537% | 0.2418 | 0.2043 | 0.2792 |
+| MIST+MSNovelist | 2.825% | 5.650% | 5.989% | 0.1127 | 0.1028 | 0.1356 |
+
+要求连通后，Accuracy@1/5/10 分别比 epoch36 原始采样多 1/6/2 个命中；Tanimoto@10、Morgan@10 和按相同代码重算的 top-1 二值 FGSim 也提高。Validity 从 0.6348 到 0.6349、uniqueness 从 0.8909 到 0.8912，变化很小；Formula Consistency 从 0.9567 降到 0.9261。与 MIST+MSNovelist 相比，Top-5/10 现高 1/11 个命中，但 Top-1 仍低 11 个命中，因此还没有全面超过最强 baseline。该测试集已用于多轮迭代，结果仅用于项目内部比较。
+
+* epoch36 的二值 FGSim 使用本次同一脚本从保存的原始候选文件重算为 0.3579；历史 manifest 的 0.3568 来自早先一次重算。两者均使用连通结构置零规则，本表采用同口径重算值。推理输出内的 `FGSim` 字段是 top-10 最大值，不等于此处 top-1 二值 FGSim。
+
+完整参数、sha256、原始输出路径及指标口径见 [`experiment_records/base24_best36_require_connected_seed42_manifest.json`](experiment_records/base24_best36_require_connected_seed42_manifest.json)。
+
 ### Base24 门控逐峰注意力实验（2026-11-21）
 
 从 Base24 epoch 24 `latest.pt` warm-start，冻结谱图编码器，增加逐层零初始化 `tanh` 门控的逐峰交叉注意力，续训至 epoch 33；使用三分之一 train 子集，8 张 GPU，目标全局 batch size 32，学习率 `2e-4`。测试使用 NIST20 third-subset 的全部 885 条谱图，每条 100 个候选、末步最多 32 次尝试。候选采样完整；MCES 汇总因一个分片在 MCES 耗时限制内未结束而不可用。
