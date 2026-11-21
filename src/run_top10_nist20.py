@@ -26,6 +26,10 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--samples-per-input", type=int, default=None)
     parser.add_argument("--final-step-attempts", type=int, default=None)
+    parser.add_argument(
+        "--skip-mces", action="store_true",
+        help="跳过可能耗时很长的精确 MCES 搜索；仍计算其余评测指标",
+    )
     args = parser.parse_args()
     stage, checkpoint, data, output = (p.resolve() for p in
                                         (args.stage, args.checkpoint, args.data_dir, args.output_dir))
@@ -58,6 +62,8 @@ def main() -> None:
               "--device", "cuda", "--seed", str(args.seed),
               "--samples-per-input", str(candidate_budget), "--final-step-attempts",
               str(final_step_attempts), "--save-graphs"]
+    if args.skip_mces:
+        common.append("--skip-mces")
     parts = [output / f"{args.split}_top{candidate_budget}_shard{i}.json"
              for i in range(len(args.gpus))]
     commands = []

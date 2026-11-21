@@ -140,7 +140,8 @@ class MolecularMetrics(AbstractMetric):
         }
 
 
-def ranked_metrics(candidate_groups, references, formulas, inference_seconds=None, show_progress=True):
+def ranked_metrics(candidate_groups, references, formulas, inference_seconds=None,
+                   show_progress=True, compute_mces=True):
     """Fixed ranked Top-10 protocol. Invalid ranks are retained as failures.
 
     MCES distance = |E_ref| + |E_pred| - 2 |E_MCES|. Invalid molecules receive
@@ -149,17 +150,21 @@ def ranked_metrics(candidate_groups, references, formulas, inference_seconds=Non
     """
     import numpy as np
     from rdkit import DataStructs
-    from rdkit.Chem import rdFingerprintGenerator, rdRascalMCES, Fragments
+    from rdkit.Chem import rdFingerprintGenerator, Fragments
+    if compute_mces:
+        from rdkit.Chem import rdRascalMCES
     if not (len(candidate_groups) == len(references) == len(formulas)):
         raise ValueError("候选组、参考结构和目标分子式数量必须一致")
     fg = [getattr(Fragments, name) for name in sorted(dir(Fragments)) if name.startswith('fr_')]
     morgan = rdFingerprintGenerator.GetMorganGenerator(radius=2, fpSize=2048)
-    options = rdRascalMCES.RascalOptions()
-    options.similarityThreshold = 0.0
-    options.timeout = 10
-    options.returnEmptyMCES = True
-    options.maxBondMatchPairs = 1000000000
-    options.ignoreAtomAromaticity = False
+    options = None
+    if compute_mces:
+        options = rdRascalMCES.RascalOptions()
+        options.similarityThreshold = 0.0
+        options.timeout = 10
+        options.returnEmptyMCES = True
+        options.maxBondMatchPairs = 1000000000
+        options.ignoreAtomAromaticity = False
     buckets = {f'{name}@{k}': [] for name in ('Accuracy','MCES','Tanimoto','Morgan Tanimoto') for k in (1,5,10)}
     rr, functional, formula_ok = [], [], []
     timeouts = 0
@@ -207,6 +212,8 @@ def ranked_metrics(candidate_groups, references, formulas, inference_seconds=Non
             fgs.append(float((mf*rf).sum()/denom) if denom else 1.)
             if is_exact:
                 distances.append(0.)
+            elif not compute_mces:
+                distances.append(None)
             else:
                 matches = rdRascalMCES.FindMCES(truth,mol,options)
                 if any(result.timedOut for result in matches):
@@ -228,5 +235,6 @@ def ranked_metrics(candidate_groups, references, formulas, inference_seconds=Non
         'MRR@10':float(np.mean(rr)) if rr else None,
         'Formula Consistency':float(np.mean(formula_ok)) if formula_ok else None,
         'Inference Time': inference_seconds, 'MCES timeouts':timeouts,
+        'MCES evaluation': 'computed' if compute_mces else 'skipped by request',
         'reference_count':len(rr), 'spectrum_count':len(candidate_groups)})
     return result

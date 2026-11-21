@@ -658,6 +658,10 @@ def main():
     )
     parser.add_argument("--no-progress", action="store_true", help="关闭推理进度条")
     parser.add_argument(
+        "--skip-mces", action="store_true",
+        help="跳过可能耗时很长的精确 MCES 搜索；其余准确率与相似度指标照常计算",
+    )
+    parser.add_argument(
         "--trace-steps", type=int, nargs="+", default=[],
         help="在指定反向扩散步保存采样键数、超价原子数和连通分量；例如 500 250 50 10 1",
     )
@@ -1202,6 +1206,7 @@ def main():
     metrics.update(ranked_metrics(
         ranked_groups, references, target_formulas, inference_seconds,
         show_progress=not args.no_progress,
+        compute_mces=not args.skip_mces,
     ))
     metrics.update(raw_generation_metrics(
         raw_candidate_groups, references, target_formulas,

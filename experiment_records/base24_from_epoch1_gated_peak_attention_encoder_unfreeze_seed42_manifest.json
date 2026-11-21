@@ -93,15 +93,61 @@
     "validation": "not run by design"
   },
   "evaluation_status": {
-    "status": "running_epoch24",
+    "status": "sampling_complete_shard_metrics_running_epoch24",
     "monitor_pid": 302590,
     "log": "checkpoints/runs/base24_from_epoch1_gated_peak_attention_encoder_unfreeze_seed42/evaluations/auto_eval.log",
     "current_output_dir": "checkpoints/runs/base24_from_epoch1_gated_peak_attention_encoder_unfreeze_seed42/evaluations/epoch24",
-    "candidate_rows_completed_at_recording": 58,
+    "candidate_rows_completed_at_recording": 885,
     "candidate_rows_expected": 885,
-    "shard_rows_at_recording": [7, 9, 5, 8, 5, 9, 6, 9],
+    "shard_rows_at_recording": [111, 110, 111, 111, 111, 110, 111, 110],
+    "progress_observed_at": "2026-11-21 17:15 Asia/Shanghai",
     "all_eight_gpus_in_use": true,
-    "planned_sequence": [24, 30, 36]
+    "planned_sequence": [24, 30, 36],
+    "result": null,
+    "adoption_decision": "pending evaluation; retain as a candidate method and do not promote to the general configuration yet",
+    "observed_runtime_notes": [
+      "Evaluation log emitted repeated RDKit MCES 11-second timeout warnings from about 91% completion onward; remaining shard processing is consequently slow."
+    ],
+    "partial_shard_results": {
+      "shard6_of_8": {
+        "spectra": 110,
+        "Accuracy@1_hits": 0,
+        "Accuracy@5_hits": 1,
+        "Accuracy@10_hits": 4,
+        "validity": 0.5511818182,
+        "formula_match": 0.2450909091,
+        "MCES_timeouts": 9,
+        "interpretation": "single shard only; preliminary and not comparable to full-test totals"
+      },
+      "shard0_of_8": {
+        "spectra": 111,
+        "Accuracy@1_hits": 2,
+        "Accuracy@5_hits": 4,
+        "Accuracy@10_hits": 6,
+        "validity": 0.5448648649,
+        "formula_match": 0.2535135135,
+        "MCES_timeouts": 13,
+        "interpretation": "single shard only; preliminary and not comparable to full-test totals"
+      },
+      "shard7_of_8": {
+        "spectra": 110,
+        "Accuracy@1_hits": 1,
+        "Accuracy@5_hits": 4,
+        "Accuracy@10_hits": 5,
+        "validity": 0.4756363636,
+        "formula_match": 0.2234545455,
+        "MCES_timeouts": 11,
+        "interpretation": "single shard only; preliminary and not comparable to full-test totals"
+      },
+      "completed_shards_as_of_recording": {
+        "shards": [0, 1, 2, 3, 5, 6, 7],
+        "spectra": 774,
+        "Accuracy@1_hits": 10,
+        "Accuracy@5_hits": 28,
+        "Accuracy@10_hits": 37,
+        "interpretation": "7 of 8 shard JSON results; preliminary subset, not comparable to full-test totals"
+      }
+    }
   },
   "training_diagnostics_at_epoch12": {
     "global_step": 10824,
