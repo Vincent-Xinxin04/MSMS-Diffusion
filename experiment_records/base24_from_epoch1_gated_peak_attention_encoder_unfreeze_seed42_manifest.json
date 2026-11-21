@@ -28,6 +28,11 @@
       "path": "checkpoints/runs/base24_from_epoch1_gated_peak_attention_encoder_unfreeze_seed42/seed42/global_only/checkpoint_epoch24.pt",
       "size_bytes": 148245244,
       "sha256": "752e4c096aa3ff768fb8463b333fc425fae7361530651aa157af802312f96215"
+    },
+    "epoch30": {
+      "path": "checkpoints/runs/base24_from_epoch1_gated_peak_attention_encoder_unfreeze_seed42/seed42/global_only/checkpoint_epoch30.pt",
+      "size_bytes": 148245244,
+      "sha256": "83dafd41a47dc7eeebc8c434c9735d389c44e8f8346be4ea00111c0f2abf57d6"
     }
   },
   "training": {
@@ -65,12 +70,12 @@
   },
   "progress_at_recording": {
     "training_pid": 281093,
-    "last_observed_epoch": 25,
-    "last_observed_batch": 433,
+    "last_observed_epoch": 31,
+    "last_observed_batch": 416,
     "batches_in_epoch": 902,
-    "diffusion_loss_at_observation": 0.198,
-    "elapsed_at_observation": "about 46 minutes",
-    "last_saved_epoch_checkpoint": 24,
+    "diffusion_loss_at_observation": 0.19,
+    "elapsed_at_observation": "about 57 minutes",
+    "last_saved_epoch_checkpoint": 30,
     "training_process_verified_live": true,
     "all_eight_gpus_in_use": true
   },
