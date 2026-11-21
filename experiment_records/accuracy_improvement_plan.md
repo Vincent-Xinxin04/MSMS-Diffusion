@@ -11,6 +11,19 @@
 - 将已测得提高 Accuracy@1/5/10 的末步连通性筛选纳入通用推理默认：`configs/sampling/sampling_default.yaml` 设置 `require_connected: true`，可用 `--no-require-connected` 显式关闭。该默认只控制候选筛选，不固定 checkpoint/epoch；分子式引导修复和仍在评测的键概率偏置不设为默认。
 - 本项目多次查看了 NIST20 test，因此以上只能作为项目内部选择证据。MCES 因耗时未计算。
 
+## 已完成实验的 checkpoint 来源关系
+
+表格中的训练行不是一条连续链：
+
+| 分支 | 来源与训练 | 评测结果（Top-1/5/10 命中） |
+| --- | --- | ---: |
+| A1 | Base24 epoch24 → 冻结编码器，训练门控逐峰注意力至 epoch33 | 16/38/49 |
+| A2 | A1 的 epoch33 → 解冻编码器继续训练；最佳 epoch36，latest epoch39 | best36 为 13/45/62；epoch39 为 12/40/53 |
+| B | 从 Base24 epoch24 独立 warm-start，启用门控逐峰注意力并解冻编码器训练至 epoch33；与 A1 独立 | 13/43/54 |
+| A2 续训 | A2 的 best epoch36 → 低学习率续训至 epoch42 | 13/47/59 |
+
+因此，当前 epoch36 checkpoint 的模型同时包含门控逐峰注意力和编码器微调，但它来自 A1→A2 分支，**不是**表中独立的 B 分支。epoch36 的推理后处理又有单独分支：原始采样 13/45/62；仅加连通性筛选 14/51/64；再加分子式引导修复仍为 14/51/64。当前另测的 `bond_presence_logit_bias=0.1` 是从 epoch36 + 连通性筛选派生的推理分支，尚未完成。
+
 ## 目标与当前基准
 
 当前 Base24 使用 NIST20 三分之一训练子集，`global_only`、non-Kekulé 图表示、Base valence projection 开启；训练 24 epochs，冻结预训练谱图编码器。测试推理固定为每谱图 100 个候选、末步最多尝试 32 次。
