@@ -710,6 +710,10 @@ def main():
     parser.add_argument("--config", type=str, default="configs/config.yaml")
     parser.add_argument("--train-annotations", type=str, default=None)
     parser.add_argument("--val-annotations", type=str, default=None)
+    parser.add_argument(
+        "--skip-validation", action="store_true",
+        help="不加载或评估验证集；每轮将 latest.pt 同步保存为 best.pt",
+    )
     parser.add_argument("--test-annotations", type=str, default=None)
     parser.add_argument(
         "--train-references", type=str, default=None,
@@ -821,13 +825,19 @@ def main():
         cfg.general.outdir = args.outdir
 
     train_annotation = args.train_annotations or cfg.dataset.get("train_annotations")
-    val_annotation = args.val_annotations or cfg.dataset.get("val_annotations")
+    val_annotation = (
+        None if args.skip_validation
+        else args.val_annotations or cfg.dataset.get("val_annotations")
+    )
     test_annotation = args.test_annotations or cfg.dataset.get("test_annotations")
     cfg.dataset.train_annotations = train_annotation
     cfg.dataset.val_annotations = val_annotation
     cfg.dataset.test_annotations = test_annotation
-    if not (train_annotation and val_annotation):
-        raise ValueError("必须提供 train_annotations 与 val_annotations；当前训练入口只接受稀疏注释 JSON/JSONL")
+    if not train_annotation or (not args.skip_validation and not val_annotation):
+        raise ValueError(
+            "必须提供 train_annotations；除非使用 --skip-validation，"
+            "否则还必须提供 val_annotations。"
+        )
     train_references = _resolve_train_references(args.train_references, train_annotation)
 
     device, rank, world_size, distributed = _init_distributed(str(cfg.general.device))
@@ -841,7 +851,10 @@ def main():
     is_main = rank == 0
 
     train_ds = _make_annotation_dataset(train_annotation, cfg, rank, world_size, shuffle=True)
-    val_ds = _make_annotation_dataset(val_annotation, cfg, rank, world_size, shuffle=False)
+    val_ds = (
+        _make_annotation_dataset(val_annotation, cfg, rank, world_size, shuffle=False)
+        if val_annotation else None
+    )
     test_ds = (
         _make_annotation_dataset(test_annotation, cfg, rank, world_size, shuffle=False)
         if test_annotation else None
@@ -894,7 +907,8 @@ def main():
         )
 
     configure_rank_shards(train_ds, train_annotation, "Preparing train annotation shards")
-    configure_rank_shards(val_ds, val_annotation, "Preparing validation annotation shards")
+    if val_ds is not None:
+        configure_rank_shards(val_ds, val_annotation, "Preparing validation annotation shards")
     if test_ds is not None:
         configure_rank_shards(test_ds, test_annotation, "Preparing test annotation shards")
 
@@ -917,7 +931,7 @@ def main():
         return DataLoader(dataset, **loader_kwargs)
 
     train_loader = make_loader(train_ds, train_sampler, keep_workers=True)
-    val_loader = make_loader(val_ds, val_sampler)
+    val_loader = make_loader(val_ds, val_sampler) if val_ds is not None else None
     test_loader = make_loader(test_ds, test_sampler) if test_ds is not None else None
 
     resume_payload = (
@@ -1173,10 +1187,14 @@ def main():
             f"factorized={model.fragment_relation_encoder.factorized_local_bond_decoder}",
         )
 
-    best_val = float(resume_state.get("best_val", float("inf")))
+    best_val = (
+        float("inf") if args.skip_validation
+        else float(resume_state.get("best_val", float("inf")))
+    )
     best_epoch = int(resume_state.get("best_epoch", start_epoch))
-    best_validation_losses: dict[str, float] = dict(
-        resume_state.get("best_validation_losses", {})
+    best_validation_losses: dict[str, float] = (
+        {} if args.skip_validation
+        else dict(resume_state.get("best_validation_losses", {}))
     )
     num_epochs = int(cfg.train.num_epochs)
     def progress_batches(dataset):
@@ -1193,7 +1211,7 @@ def main():
         return (records + world_size * batch_size - 1) // (world_size * batch_size)
 
     train_progress_total = progress_batches(train_ds)
-    val_progress_total = progress_batches(val_ds)
+    val_progress_total = progress_batches(val_ds) if val_ds is not None else None
     requested_warmup = max(0, int(cfg.train.get("warmup_steps", 0)))
     planned_batches = min(train_progress_total, args.max_train_batches) if (
         train_progress_total is not None and args.max_train_batches is not None
@@ -1255,24 +1273,27 @@ def main():
         )
         global_step += int(train_losses["n_batches"])
         resume_batch_in_epoch = 0
-        val_losses = run_epoch(
-            model, val_loader, schedule, transition, None, device, cfg,
-            training=False, rank=rank, distributed=distributed,
-            description=f"Validation {epoch + 1}/{num_epochs}",
-            progress_total=val_progress_total,
-            max_batches=args.max_val_batches,
-            precision_state=precision_state,
-        )
+        val_losses = {}
+        if val_loader is not None:
+            val_losses = run_epoch(
+                model, val_loader, schedule, transition, None, device, cfg,
+                training=False, rank=rank, distributed=distributed,
+                description=f"Validation {epoch + 1}/{num_epochs}",
+                progress_total=val_progress_total,
+                max_batches=args.max_val_batches,
+                precision_state=precision_state,
+            )
         if is_main:
             log = {f"train/{key}": value for key, value in train_losses.items()}
             log.update({f"val/{key}": value for key, value in val_losses.items()})
             log_str = "  ".join(f"{key}={value:.4f}" for key, value in log.items())
             _log_line(log_path, f"[epoch {epoch + 1}/{num_epochs}] {log_str}")
             val_total = val_losses.get("L_total", float("inf"))
-            if val_total < best_val:
-                best_val = val_total
+            if args.skip_validation or val_total < best_val:
+                if not args.skip_validation:
+                    best_val = val_total
                 best_epoch = epoch + 1
-                best_validation_losses = dict(val_losses)
+                best_validation_losses = dict(val_losses) if not args.skip_validation else {}
                 best_state = {
                     "model": model.state_dict(),
                     "optimizer": optimizer.state_dict(),
@@ -1334,7 +1355,7 @@ def main():
             "ablation_mode": str(cfg.model.ablation),
             "seed": int(cfg.general.seed),
             "best_epoch": best_epoch,
-            "best_validation_loss": best_val,
+            "best_validation_loss": None if args.skip_validation else best_val,
             "metrics": best_validation_losses,
             "test_metrics": test_losses,
             "checkpoint": "best.pt",

@@ -6,6 +6,8 @@
 
 `configs/config.yaml` 是唯一通用模型配置，数据集、训练、模型和采样配置由它组合。默认训练/验证注释读取 `data/Processed data/NIST20_json_split_seed42_annotation_chem/` 下的全量文件。推理默认每谱图生成 100 个候选，每个候选末步最多尝试 32 次（初始采样加最多 31 次补抽）；单次运行可通过 `--samples-per-input`、`--final-step-attempts` 以及 `--set key=value` 调整。
 
+固定轮次续训且不使用验证集时，训练入口支持 `--skip-validation`：它不会加载或评估验证集，并会把每轮最后的模型保存为 `best.pt`；此模式的 `eval_metrics.json` 中验证损失为 `null`。
+
 需要使用三分之一数据时，显式传入 `--fraction 0.3333333333333333` 和 `--data-dir "data/Processed data/NIST20_third_subset"`；默认值保持全量。原始数据放在 `data/Raw data/`，全量拆分与注释放在 `data/Processed data/`，派生子集也只放在 `data/Processed data/`。编码器权重统一放入 `checkpoints/encoders/`，新训练输出放入 `checkpoints/runs/<run-name>/`；已登记的旧实验目录和 `experiment_records/` 历史快照保留原位，避免破坏可复现路径。
 
 当前保留的主流程入口是 `src.train`、`src.sample`、`src.experiment_nist20`、`src.experiment_subset_nist20`、`src.pretrain_nist20_encoder`、`src.run_top10_nist20` 和正式汇总/基线评测代码。一次性诊断、实验专用重排序和消融比较代码均已清理。
