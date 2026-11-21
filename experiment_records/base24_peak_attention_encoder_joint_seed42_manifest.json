@@ -41,7 +41,7 @@
       "morgan_tanimoto@1": 0.1918356114342724,
       "morgan_tanimoto@5": 0.2743689219658912,
       "morgan_tanimoto@10": 0.3037649252831229,
-      "FGSim_top1_binary_protocol": 0.43285756468222236,
+      "FGSim_top1_binary_protocol": 0.34644901400726036,
       "formula_consistency@1": 0.9819209039548022,
       "formula_consistency@10": 0.9819209039548022,
       "validity": 0.6109039548022599,

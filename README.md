@@ -20,11 +20,11 @@
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Base24 原始模型 | 1.469% | 3.616% | 5.085% | 0.4073 | 0.2719 | 0.3016 |
 | 冻结编码器的门控逐峰注意力 | 1.808% | 4.294% | 5.537% | 0.4417 | 0.3044 | 0.3343 |
-| 联合微调（本实验） | 1.469% | 4.859% | 6.102% | 0.4458 | 0.3038 | 0.4329 |
+| 联合微调（本实验） | 1.469% | 4.859% | 6.102% | 0.4458 | 0.3038 | 0.3464 |
 | MIST+Neuraldecipher | 3.277% | 4.746% | 5.537% | 0.2418 | 0.2043 | 0.2792 |
 | MIST+MSNovelist | 2.825% | 5.650% | 5.989% | 0.1127 | 0.1028 | 0.1356 |
 
-本实验在 Accuracy@10 上以 54/885 命中超过 MIST+MSNovelist 的 53/885；Accuracy@5 为 43/885，也略高于 Neuraldecipher 的 42/885。Accuracy@1 仍是 13/885，与 Base24 一样且低于两个强 baseline，因此当前提升集中在 Top‑k 覆盖，不能说所有排名位置都已超过 baseline。相较原 Base24，Accuracy@5/@10、Top‑k Tanimoto/Morgan、共享协议 FGSIM、公式一致率、有效率和唯一率均提高；验证损失仍高于原 Base24，且 raw connected formula@5 下降。NIST20 test 曾用于多轮迭代，这些数字仅作项目内部比较，单谱图优势也很小。
+本实验在 Accuracy@10 上以 54/885 命中超过 MIST+MSNovelist 的 53/885；Accuracy@5 为 43/885，也略高于 Neuraldecipher 的 42/885。Accuracy@1 仍是 13/885，与 Base24 一样且低于两个强 baseline，因此当前提升集中在 Top‑k 覆盖，不能说所有排名位置都已超过 baseline。FGSim top‑1 数值已按统一评测器的连通结构规则重算；先前未排除不连通预测的值不再用于横向比较。NIST20 test 曾用于多轮迭代，这些数字仅作项目内部比较。
 
 完整配置和指标见 [`experiment_records/base24_peak_attention_encoder_joint_seed42_manifest.json`](experiment_records/base24_peak_attention_encoder_joint_seed42_manifest.json)；服务器产物位于 `checkpoints/runs/base24_peak_attention_encoder_joint_seed42_v2/`。
 
@@ -35,11 +35,12 @@
 | checkpoint | Accuracy@1 | Accuracy@5 | Accuracy@10 | Tanimoto@10 | Morgan@10 | FGSIM top-1 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | 原始 Base24 | 1.469% | 3.616% | 5.085% | 0.4073 | 0.2719 | 0.3016 |
-| 联合微调 epoch 33 | 1.469% | 4.859% | 6.102% | 0.4458 | 0.3038 | 0.4329 |
-| 低 LR 编码器微调 latest epoch 39 | 1.356% | 4.520% | 5.989% | 0.4485 | 0.3089 | 0.4415 |
+| 联合微调 epoch 33 | 1.469% | 4.859% | 6.102% | 0.4458 | 0.3038 | 0.3464 |
+| 低 LR 编码器微调 latest epoch 39 | 1.356% | 4.520% | 5.989% | 0.4485 | 0.3089 | 0.3487 |
+| 低 LR 编码器微调 best epoch 36 | 1.469% | 5.085% | 7.006% | 0.4493 | 0.3133 | 0.3568 |
 | MIST+MSNovelist | 2.825% | 5.650% | 5.989% | 0.1127 | 0.1028 | 0.1356 |
 
-epoch 39 的 Top‑10 为 53/885，与 MIST+MSNovelist 持平，低于联合微调 epoch 33 的 54/885；Top‑1/5 也未改善。Top‑k Tanimoto、Morgan、FGSim、有效率和公式一致率进一步提高，但唯一率由 0.9054 降至 0.8855。MCES 不可用，因为耗时汇总超时；epoch 36 `best.pt` 的同协议评测仍在进行，尚不能决定此训练 run 应保留哪个 checkpoint。
+best epoch 36 的 Top‑1/5/10 为 13/45/62 条：Top‑1 与 Base24 持平，Top‑5 比 Base24 多 13 条，Top‑10 多 17 条；Top‑10 比 MIST+MSNovelist 的 53/885 多 9 条，但 Top‑1 和 Top‑5 仍落后。相较 epoch 39，epoch 36 的 Top‑1/5/10 分别多 1/5/9 条，Morgan@10 也由 0.3089 增至 0.3133。统一连通结构协议下的 top‑1 FGSim 为 0.3568，高于 Base24 的 0.3016。epoch 36 的有效率为 0.6348、唯一率为 0.8909；与 epoch 39 相比有效率略低、唯一率略高。MCES 因耗时汇总停止而不可用。本实验已完成 best checkpoint 评测，但仍未在所有准确率位置超过最强 baseline。
 
 ### Base24 门控逐峰注意力实验（2026-11-21）
 
