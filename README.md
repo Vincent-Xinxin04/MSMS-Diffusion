@@ -14,6 +14,17 @@
 
 后续 Base24 准确率提升计划见 [`experiment_records/accuracy_improvement_plan.md`](experiment_records/accuracy_improvement_plan.md)。
 
+### Base24 注意力阶段提前解冻时机实验（2026-11-21）
+
+从门控逐峰注意力分支第 30 轮检查点继续训练：注意力保持开启，在第 30 轮开始联合微调谱图编码器，训练至总第 36 轮；训练期间不加载验证集。使用与此前第 33 轮解冻实验相同的去噪器/编码器学习率 `2e-5`/`2e-6`、三分之一训练集、全局 batch 32 和 BF16。测试时统一开启连通性过滤，采用 885 条谱图、每条 100 个候选和 32 次末步尝试，88500 个候选完整生成；MCES 按要求跳过。
+
+| 解冻时机 | Top1 / Top5 / Top10 命中数 | Validity | Uniqueness | Formula consistency | Tanimoto@10 | Morgan@10 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 第 30 轮解冻，训练到第 36 轮（本实验） | **20 / 44 / 55** | 0.6278 | 0.8958 | 0.9198 | 0.4485 | 0.3092 |
+| 第 33 轮解冻，训练到第 36 轮（当前均衡最佳） | 14 / **51 / 64** | 0.6349 | 0.8912 | 0.9261 | 0.4537 | 0.3147 |
+
+提前解冻让 Top1 多 6 个命中，但 Top5 少 7 个、Top10 少 9 个；有效率、分子式一致性和结构相似度也略低，唯一率略高。它适合偏重 Top1 的设置，但没有全面优于第 33 轮解冻方案，因此目前继续保留第 33 轮解冻的 epoch36 模型作为更均衡方案。相对 MIST+MSNovelist 的 25/50/53 命中，本次为 20/44/55：Top10 高 2 个，Top1/Top5 仍低。详细参数、哈希和完整指标见 [`experiment_records/base24_attention_freeze6_unfreeze6_seed42_manifest.json`](experiment_records/base24_attention_freeze6_unfreeze6_seed42_manifest.json)。NIST20 test 已用于项目内部迭代，不是未触碰的最终泛化集。
+
 ### Base24 逐峰注意力 + 谱图编码器联合微调（2026-11-21）
 
 从 Base24 epoch 24 `latest.pt` 初始化，在三分之一 train 子集继续训练至总 epoch 33（新增 9 epoch）；启用逐层零门控逐峰注意力并解冻谱图编码器。8 张 GPU，每卡 batch size 4（全局 32），去噪器学习率 `5e-5`，编码器学习率 `5e-6`，BF16。只做训练内验证损失计算，没有验证集候选采样。最终以 epoch 33 `latest.pt` 按 100 候选/32 次末步尝试评测全部 885 条 test 谱图；MCES 汇总因耗时停止，其他指标由完整的 88,500 个候选重新汇总。
