@@ -64,6 +64,21 @@
     "training_process_verified_live": true,
     "all_eight_gpus_in_use": true
   },
+  "training_diagnostics_at_epoch12": {
+    "global_step": 10824,
+    "attention_gate_values_by_layer": [
+      0.04826727,
+      -0.01684636,
+      0.03258586,
+      -0.03640292,
+      -0.03039366,
+      -0.026411626
+    ],
+    "attention_gates_all_moved_from_zero": true,
+    "encoder_parameter_tensors_matched_to_pretrained": "83/83",
+    "encoder_mean_absolute_parameter_change": 0.00016116423359497013,
+    "encoder_max_absolute_parameter_change": 0.0026393234729766846
+  },
   "evaluation_plan": {
     "epochs": [24, 30, 36],
     "split": "NIST20 third-subset test",
