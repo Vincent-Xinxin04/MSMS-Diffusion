@@ -1,6 +1,6 @@
 {
   "experiment": "base24_from_epoch1_gated_peak_attention_encoder_unfreeze_seed42",
-  "status": "training_complete_evaluation_running",
+  "status": "complete",
   "date_started": "2026-11-21",
   "purpose": "Test whether gated per-peak spectrum cross-attention and joint spectrum-encoder fine-tuning from diffusion epoch 1 outperform adding them after Base24 epoch 24.",
   "code_commit": "497259c",
@@ -93,20 +93,23 @@
     "validation": "not run by design"
   },
   "evaluation_status": {
-    "status": "evaluation_running_epoch36; epochs24_and30_complete_non_mces_metrics",
+    "status": "complete; epochs24_30_36_evaluated_non_mces_metrics",
     "monitor_pid": 302590,
     "log": "checkpoints/runs/base24_from_epoch1_gated_peak_attention_encoder_unfreeze_seed42/evaluations/auto_eval_skip_mces.log",
     "current_output_dir": "checkpoints/runs/base24_from_epoch1_gated_peak_attention_encoder_unfreeze_seed42/evaluations/epoch36",
-    "candidate_rows_completed_at_recording": 136,
+    "spectra_completed_at_recording": 885,
+    "sampled_candidates_completed_at_recording": 88500,
     "candidate_rows_expected": 885,
-    "shard_rows_at_recording": [19, 15, 19, 11, 18, 19, 16, 19],
-    "progress_observed_at": "2026-11-21 18:23 Asia/Shanghai",
+    "shard_spectrum_counts": [111, 111, 111, 111, 111, 110, 110, 110],
+    "progress_observed_at": "2026-11-21 19:09 Asia/Shanghai",
     "all_eight_gpus_in_use": true,
     "planned_sequence": [24, 30, 36],
-    "result": null,
-    "adoption_decision": "do not promote based on epoch24; wait for epochs30 and36 before final decision",
+    "result": "complete; merged test_top100.json contains all 885 spectra and 88,500 candidates",
+    "merged_output": "checkpoints/runs/base24_from_epoch1_gated_peak_attention_encoder_unfreeze_seed42/evaluations/epoch36/test_top100.json",
+    "merged_output_sha256": "6f010b4015a90b9dff3304d3dd1c4b614165c5f2153e89a7488c4e5730f2561c",
+    "adoption_decision": "do not promote from-epoch1 attention plus encoder fine-tuning: epoch36 scores 11/34/49, below the current connected epoch36 checkpoint at 14/51/64; validity, formula match, formula consistency, and reported similarity are also lower, though uniqueness is higher",
     "observed_runtime_notes": [
-      "Evaluation log emitted repeated RDKit MCES 11-second timeout warnings from about 91% completion onward; remaining shard processing is consequently slow."
+      "Final epoch36 evaluation skipped MCES by request; the merged metrics cover all 885 spectra and 88,500 candidates."
     ],
     "historical_partial_shard_results_before_mces_skip": {
       "shard6_of_8": {
@@ -218,7 +221,37 @@
       "MCES": null,
       "difference_vs_epoch24_hits": [-2, 10, 18],
       "difference_vs_connected_epoch36_best_hits": [-5, -11, -7],
-      "conclusion": "Improves Top5/Top10 and most similarity/formula metrics over epoch24, with lower Top1. Still below the current connected epoch36 model in all three accuracy cutoffs and most other metrics. Epoch36 from this training run remains necessary to assess the start-from-epoch1 hypothesis."
+      "conclusion": "Improves Top5/Top10 and most similarity/formula metrics over epoch24, with lower Top1. It remains below the current connected epoch36 model in all three accuracy cutoffs and most other metrics; the completed epoch36 result from this run also remains below that model."
+    },
+    "epoch36_full_results": {
+      "status": "complete; MCES skipped by request",
+      "spectra": 885,
+      "samples_per_spectrum": 100,
+      "final_step_attempts_per_candidate": 32,
+      "require_connected": true,
+      "sampled_candidate_count": 88500,
+      "Accuracy@1_hits": 11,
+      "Accuracy@5_hits": 34,
+      "Accuracy@10_hits": 49,
+      "validity": 0.5778305084745763,
+      "uniqueness": 0.9272528160200251,
+      "formula_match": 0.2944293785310734,
+      "Formula Consistency": 0.9206779661016948,
+      "Tanimoto@1": 0.29609605445098797,
+      "Tanimoto@5": 0.3909018236205362,
+      "Tanimoto@10": 0.4289560941035042,
+      "Morgan Tanimoto@1": 0.18072579167393207,
+      "Morgan Tanimoto@5": 0.25595444955216506,
+      "Morgan Tanimoto@10": 0.2869392194951569,
+      "FGSim": 0.6284099976517171,
+      "MRR@10": 0.024547125818312258,
+      "Inference Time": 24.732190830874295,
+      "MCES": null,
+      "output_sha256": "6f010b4015a90b9dff3304d3dd1c4b614165c5f2153e89a7488c4e5730f2561c",
+      "shard_spectrum_counts": [111, 111, 111, 111, 111, 110, 110, 110],
+      "difference_vs_connected_epoch36_best_hits": [-3, -17, -15],
+      "difference_vs_mist_msnovelist_hits": [-14, -16, -4],
+      "conclusion": "Starting gated per-peak attention and encoder fine-tuning at diffusion epoch 1 does not improve the current best: all three exact-accuracy cutoffs are lower, as are validity, formula match/consistency, and reported Tanimoto/FGSim metrics. Uniqueness is higher. Do not adopt as the general default."
     }
   },
   "training_diagnostics_at_epoch12": {
