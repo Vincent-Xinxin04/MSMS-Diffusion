@@ -97,10 +97,10 @@
     "monitor_pid": 302590,
     "log": "checkpoints/runs/base24_from_epoch1_gated_peak_attention_encoder_unfreeze_seed42/evaluations/auto_eval_skip_mces.log",
     "current_output_dir": "checkpoints/runs/base24_from_epoch1_gated_peak_attention_encoder_unfreeze_seed42/evaluations/epoch30",
-    "candidate_rows_completed_at_recording": 845,
+    "candidate_rows_completed_at_recording": 883,
     "candidate_rows_expected": 885,
-    "shard_rows_at_recording": [107, 110, 111, 105, 109, 109, 91, 103],
-    "progress_observed_at": "2026-11-21 18:08 Asia/Shanghai",
+    "shard_rows_at_recording": [111, 110, 111, 111, 111, 110, 109, 110],
+    "progress_observed_at": "2026-11-21 18:13 Asia/Shanghai",
     "all_eight_gpus_in_use": true,
     "planned_sequence": [24, 30, 36],
     "result": null,
@@ -177,18 +177,22 @@
     },
     "epoch30_partial_results": {
       "status": "evaluation_running; MCES skipped",
-      "completed_shards": [0, 6],
-      "spectra": 221,
-      "Accuracy@1_hits": 3,
-      "Accuracy@5_hits": 9,
-      "Accuracy@10_hits": 14,
-      "validity_shard0": 0.5814,
-      "validity_shard6": 0.567,
-      "formula_match_shard0": 0.2694,
-      "formula_match_shard6": 0.2727,
-      "same_shards_epoch24_hits": [2, 5, 10],
-      "partial_hit_difference_vs_epoch24": [1, 4, 4],
-      "interpretation": "early same-shard signal only; wait for all 885 spectra before comparing"
+      "completed_shards": [0, 1, 2, 3, 5, 6, 7],
+      "spectra": 774,
+      "Accuracy@1_hits": 9,
+      "Accuracy@5_hits": 39,
+      "Accuracy@10_hits": 53,
+      "validity": 0.5484883721,
+      "formula_match": 0.2643354005,
+      "matched_epoch24_shards_hits": [10, 28, 37],
+      "matched_epoch24_shards_validity": 0.5162273902,
+      "matched_epoch24_shards_formula_match": 0.2388604651,
+      "partial_difference_vs_epoch24_same_774_spectra": {
+        "accuracy_hits_top1_top5_top10": [-1, 11, 16],
+        "validity": 0.0322609819,
+        "formula_match": 0.0254749354
+      },
+      "interpretation": "paired partial-shard signal: Top5/Top10, validity, and formula match are higher while Top1 is lower; wait for all 885 spectra before concluding"
     }
   },
   "training_diagnostics_at_epoch12": {
