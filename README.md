@@ -4,7 +4,7 @@
 
 ## 当前默认配置与目录约定
 
-`configs/config.yaml` 是唯一通用模型配置，数据集、训练、模型和采样配置由它组合。默认训练/验证注释读取 `data/Processed data/NIST20_json_split_seed42_annotation_chem/` 下的全量文件。推理默认每谱图生成 100 个候选，每个候选末步最多尝试 32 次（初始采样加最多 31 次补抽），并要求最终候选为单连通分子；末步成键对数几率偏置默认关闭，可通过 `--bond-presence-logit-bias 0.1` 显式启用。连通性默认来自 epoch36 完整测试实验（14/51/64）；偏置实验得到 14/53/65，已记录供后续权衡，暂不作为默认。参数可按单次运行覆盖，通用默认不绑定任何 checkpoint 或训练轮数。
+`configs/config.yaml` 是唯一通用模型配置，数据集、训练、模型和采样配置由它组合。默认训练/验证注释读取 `data/Processed data/NIST20_json_split_seed42_annotation_chem/` 下的全量文件。推理默认每谱图生成 100 个候选，每个候选末步最多尝试 32 次（初始采样加最多 31 次补抽），并要求最终候选为单连通分子；末步成键对数几率偏置默认关闭，可通过 `--bond-presence-logit-bias 0.1` 显式启用。当前最佳 epoch36 时机方案在连通性筛选下为 21/52/67；叠加偏置0.1后为22/52/66，属于Top1与Top10之间的轻微权衡，因此暂不作为默认。参数可按单次运行覆盖，通用默认不绑定任何 checkpoint 或训练轮数。
 
 固定轮次续训且不使用验证集时，训练入口支持 `--skip-validation`：它不会加载或评估验证集，并会把每轮最后的模型保存为 `best.pt`；此模式的 `eval_metrics.json` 中验证损失为 `null`。
 
@@ -14,16 +14,39 @@
 
 后续 Base24 准确率提升计划见 [`experiment_records/accuracy_improvement_plan.md`](experiment_records/accuracy_improvement_plan.md)。
 
-### Base24 注意力阶段提前解冻时机实验（2026-11-21）
+### Base24 第 30 轮解冻时机实验（2026-11-21）
 
 从门控逐峰注意力分支第 30 轮检查点继续训练：注意力保持开启，在第 30 轮开始联合微调谱图编码器，训练至总第 36 轮；训练期间不加载验证集。使用与此前第 33 轮解冻实验相同的去噪器/编码器学习率 `2e-5`/`2e-6`、三分之一训练集、全局 batch 32 和 BF16。测试时统一开启连通性过滤，采用 885 条谱图、每条 100 个候选和 32 次末步尝试，88500 个候选完整生成；MCES 按要求跳过。
 
 | 解冻时机 | Top1 / Top5 / Top10 命中数 | Validity | Uniqueness | Formula consistency | Tanimoto@10 | Morgan@10 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | 第 30 轮解冻，训练到第 36 轮（本实验） | **20 / 44 / 55** | 0.6278 | 0.8958 | 0.9198 | 0.4485 | 0.3092 |
-| 第 33 轮解冻，训练到第 36 轮（当前均衡最佳） | 14 / **51 / 64** | 0.6349 | 0.8912 | 0.9261 | 0.4537 | 0.3147 |
+| 第 33 轮解冻，训练到第 36 轮（此前均衡方案） | 14 / **51 / 64** | 0.6349 | 0.8912 | 0.9261 | 0.4537 | 0.3147 |
 
-提前解冻让 Top1 多 6 个命中，但 Top5 少 7 个、Top10 少 9 个；有效率、分子式一致性和结构相似度也略低，唯一率略高。它适合偏重 Top1 的设置，但没有全面优于第 33 轮解冻方案，因此目前继续保留第 33 轮解冻的 epoch36 模型作为更均衡方案。相对 MIST+MSNovelist 的 25/50/53 命中，本次为 20/44/55：Top10 高 2 个，Top1/Top5 仍低。详细参数、哈希和完整指标见 [`experiment_records/base24_attention_freeze6_unfreeze6_seed42_manifest.json`](experiment_records/base24_attention_freeze6_unfreeze6_seed42_manifest.json)。NIST20 test 已用于项目内部迭代，不是未触碰的最终泛化集。
+提前到第 30 轮解冻的结果为 20/44/55；第 32 轮解冻的后续实验达到 21/52/67，成为目前更均衡的 epoch36 方案。见 [`experiment_records/base24_attention_freeze8_unfreeze4_seed42_manifest.json`](experiment_records/base24_attention_freeze8_unfreeze4_seed42_manifest.json)。NIST20 test 已用于项目内部迭代，不是未触碰的最终泛化集。
+
+### Base24 第 32 轮解冻时机实验（2026-11-21）
+
+从已启用门控逐峰注意力、编码器冻结的第 30 轮权重继续冻结训练 2 轮至第 32 轮，然后以去噪器/编码器学习率 `2e-5`/`2e-6` 联合微调 4 轮至第 36 轮。两阶段均用三分之一 train 子集、8 张 GPU、全局 batch 32、BF16；训练不加载验证集。测试开启连通性过滤，885 条谱图均生成 100 个候选、每候选最多 32 次末步尝试，88500 个候选完整保存；MCES 跳过。
+
+| 解冻时机 | Top1 / Top5 / Top10 命中 | Validity | Uniqueness | Formula consistency | Tanimoto@10 | Morgan@10 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 第 30 轮解冻，训练到第 36 轮 | 20 / 44 / 55 | 0.6278 | 0.8958 | 0.9198 | 0.4485 | 0.3092 |
+| 第 32 轮解冻，训练到第 36 轮（当前最佳） | **21 / 52 / 67** | **0.6381** | **0.8920** | 0.9209 | **0.4561** | **0.3188** |
+| 第 33 轮解冻，训练到第 36 轮 | 14 / 51 / 64 | 0.6349 | 0.8912 | **0.9261** | 0.4537 | 0.3147 |
+
+第 32 轮解冻方案在三项准确率上都优于另外两个时机。它比第 33 轮解冻多 7/1/3 个 Top1/5/10 命中，比第 30 轮解冻多 1/8/12 个命中；有效率、唯一率、Tanimoto@10 和 Morgan@10 也较高，分子式一致性则略低于第 33 轮方案。相比 MIST+MSNovelist 的 25/50/53，本模型 Top5/10 多 2/14 个命中，Top1 仍少 4 个。当前连通性筛选的最佳 checkpoint 为该分支 epoch36，但尚未全面超过 baseline。完整记录见上述 manifest。
+
+### 当前最佳 checkpoint 上的末步成键偏置组合（2026-11-21）
+
+固定第32轮解冻、联合微调到第36轮的 checkpoint 和100候选/32次末步尝试，在连通性筛选基础上只增加 `bond_presence_logit_bias=0.1`。885条测试谱图全部完成，共88,500个候选；MCES跳过。
+
+| 推理设置 | Top1 / Top5 / Top10 命中 | Validity | Formula consistency | Tanimoto@10 | Morgan@10 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 连通性筛选，偏置0 | 21 / 52 / 67 | 0.6381 | 0.9209 | 0.4561 | 0.3188 |
+| 连通性筛选，偏置0.1 | **22** / 52 / 66 | 0.6375 | 0.9212 | 0.4556 | 0.3187 |
+
+偏置带来1个Top1命中、Top5持平、Top10少1个；其余变化都很小，不构成一致提升。保留偏置关闭为当前默认。完整配置、哈希及指标见 [`experiment_records/base24_epoch36_connected_bias01_unfreeze32_seed42_manifest.json`](experiment_records/base24_epoch36_connected_bias01_unfreeze32_seed42_manifest.json)。
 
 ### Base24 逐峰注意力 + 谱图编码器联合微调（2026-11-21）
 

@@ -1,0 +1,72 @@
+{
+  "experiment": "base24_epoch36_connected_bias01_unfreeze32_seed42",
+  "status": "complete",
+  "date": "2026-11-21",
+  "purpose": "Test whether a small final-step bond-presence logit bias improves the current best epoch-32-unfreeze Base24 checkpoint when combined with hard connectivity filtering.",
+  "training": {
+    "checkpoint_lineage": "Base24 epoch 24 -> gated peak attention with frozen encoder through epoch 32 -> joint encoder/denoiser fine-tuning epochs 33-36",
+    "checkpoint": "checkpoints/runs/base24_attention_freeze8_unfreeze4_seed42/joint36/seed42/global_only/checkpoint_epoch36.pt",
+    "checkpoint_sha256": "0b3cc8dfbd85a7c38bb8b3594cb85abedb64fc40ce2b6d13e0e2c0afe537d3d5",
+    "run_config_sha256": "8258229639010005e84980df68c0814878c9e49b2e2031cd899145ffc52f5611"
+  },
+  "inference": {
+    "server_output_dir": "checkpoints/runs/base24_attention_freeze8_unfreeze4_seed42/test_epoch36_connected_bias01/",
+    "split": "test",
+    "dataset": "NIST20 third subset",
+    "spectra": 885,
+    "test_input_sha256": "f1c637d75a6630fd69f6fd74423c47cb8a0c04b8a49d561eccca89336542327c",
+    "test_reference_sha256": "002a072610730a5bec4c1a07c990a870d898e0506830b5768203a547d349f859",
+    "seed": 42,
+    "samples_per_spectrum": 100,
+    "final_step_attempts_per_candidate": 32,
+    "require_connected": true,
+    "formula_guided_edge_repair": false,
+    "bond_presence_logit_bias": 0.1,
+    "candidate_count": 88500,
+    "candidate_completeness_verified": true,
+    "merged_output": "checkpoints/runs/base24_attention_freeze8_unfreeze4_seed42/test_epoch36_connected_bias01/test_top100.json",
+    "merged_output_sha256": "493085e8e7fd199aa595dea877cf987032c5d53325f17e81efdafceb891d08d9",
+    "MCES": "not computed; skipped after complete candidate generation"
+  },
+  "metrics": {
+    "Accuracy@1": 0.024858757062146894,
+    "Accuracy@1_hits": 22,
+    "Accuracy@5": 0.05875706214689266,
+    "Accuracy@5_hits": 52,
+    "Accuracy@10": 0.07457627118644068,
+    "Accuracy@10_hits": 66,
+    "Tanimoto@1": 0.3253193840295791,
+    "Tanimoto@5": 0.41487175395583503,
+    "Tanimoto@10": 0.45561747434654126,
+    "Morgan_Tanimoto@1": 0.21042995177238374,
+    "Morgan_Tanimoto@5": 0.2882093268475972,
+    "Morgan_Tanimoto@10": 0.3187314948586809,
+    "validity": 0.6374802259887006,
+    "uniqueness": 0.8921228020419739,
+    "formula_consistency": 0.9212429378531073,
+    "FGSim": 0.6398942676974921,
+    "MRR@10": 0.03909066451439333,
+    "inference_seconds_per_spectrum": 24.662414299898735,
+    "MCES@1": null,
+    "MCES@5": null,
+    "MCES@10": null
+  },
+  "comparisons": {
+    "same_checkpoint_connected_bias0_hits": [21, 52, 67],
+    "bias01_hits": [22, 52, 66],
+    "hit_differences_vs_bias0": [1, 0, -1],
+    "same_checkpoint_connected_bias0_metrics": {
+      "validity": 0.638090395480226,
+      "uniqueness": 0.8920153707212551,
+      "formula_consistency": 0.9209039548022598,
+      "Tanimoto@10": 0.45614707649488184,
+      "Morgan_Tanimoto@10": 0.31881691796395073
+    },
+    "conclusion": "Bias 0.1 adds one Top-1 hit, leaves Top-5 unchanged, and loses one Top-10 hit. Similarity and validity are marginally lower while formula consistency and uniqueness are marginally higher. This is a trade-off rather than a consistent improvement, so bias 0.1 is not promoted to the shared default."
+  },
+  "metric_notes": [
+    "The NIST20 test split has been used for iterative project comparisons and is not an untouched holdout.",
+    "Hard connectivity is applied at inference only, not as a training loss or constraint.",
+    "MCES was skipped after all 88,500 candidates had been generated and saved."
+  ]
+}

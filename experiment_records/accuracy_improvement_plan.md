@@ -1,15 +1,20 @@
 # Base24 准确率提升实验计划
 
 日期：2026-11-21  
-状态：迭代中；暂不做全量训练。epoch36 的连通性与键存在偏置实验均已完成并分别记录；偏置结果先作为候选方法，不纳入默认。从第1轮启用门控逐峰交叉注意力并解冻编码器的36轮训练及 epoch24/30/36 测试评估已完成；epoch36 为 11/34/49，未达到当前最佳连通性结果 14/51/64，也未全面胜过外部 baseline，因此不纳入通用默认。下一候选是把现成的实验元数据作为扩散条件；train/test 覆盖审计完成，代码变更清单已明确，待批准后实施。
+状态：迭代中；暂不做全量训练。当前最佳训练时机是门控逐峰注意力配合编码器冻结至第32轮、再联合微调至第36轮；加连通性筛选得21/52/67。该 checkpoint 上叠加末步键存在偏置0.1后为22/52/66，只多1个Top1、Top5持平、Top10少1个，指标变化混合，暂不纳入默认。正在从该 checkpoint 以去噪器/编码器学习率1e-5/1e-6续训至第40轮，不加载验证集；随后按相同100候选/32次末步尝试/连通性筛选完整评测。
 
 ## 最新进展（2026-11-21）
+
+- **第32轮解冻时机（当前最佳）**：先冻结编码器训练门控逐峰注意力至第32轮，再联合微调4轮到第36轮；相同100候选/32次末步尝试并开启连通性约束，结果为21/52/67。相比第33轮解冻的14/51/64，三项分别增加7/1/3个命中；相比第30轮解冻的20/44/55，分别增加1/8/12个命中。有效率0.6381、唯一率0.8920、Tanimoto@10 0.4561、Morgan@10 0.3188，分子式一致性0.9209（比第33轮方案略低）。详见 `base24_attention_freeze8_unfreeze4_seed42_manifest.json`。
+- **最佳 checkpoint + 末步键存在偏置0.1**：同一 checkpoint、相同885条测试谱图和采样预算，结果22/52/66；相较偏置0的21/52/67，Top1+1、Top5不变、Top10-1。Validity、Tanimoto@10和Morgan@10略低，分子式一致性与唯一率略高，变化很小且不一致；不设为默认。详见 `base24_epoch36_connected_bias01_unfreeze32_seed42_manifest.json`。
+- **第36轮低学习率延续至第40轮（运行中）**：从当前第32轮解冻分支的 epoch36 权重续训4轮，学习率 `1e-5`/`1e-6`，重置优化器状态，不读取验证集。目标是验证当前最优分阶段策略是否还需更长联合微调。
+- 第30轮解冻并微调至第36轮：20/44/55，Top1 较第33轮解冻提高，但 Top5/10 下降；现已被第32轮时机方案全面超过。详见 `base24_attention_freeze6_unfreeze6_seed42_manifest.json`。
 
 - 从 best epoch36 以去噪器学习率 `1e-5`、编码器学习率 `1e-6` 不读取验证集续训到 epoch42。Top-5 比 epoch36 多 2 个命中，但 Top-10 少 3 个，故 epoch36 仍为首选；完整结果见 `base24_best36_low_lr_continuation_seed42_manifest.json`。
 - 用 epoch36 固定权重评测现有 `--require-connected` 推理约束，仍为 885 条谱图、100 候选、32 次末步尝试。Accuracy@1/5/10 为 14/51/64，较原采样的 13/45/62 提升；Formula Consistency 从 0.9567 降至 0.9261。与 MIST+MSNovelist 相比，Top-5/10 高 1/11 个命中，Top-1 仍低 11 个命中；还没有全面超过 baseline。详见 `base24_best36_require_connected_seed42_manifest.json`。
 - 在连通性约束上叠加已有的 `--formula-guided-edge-repair`，完整生成 88,500 个候选。Accuracy@1/5/10 仍是 14/51/64；Tanimoto@10、Morgan@10 和 Formula Consistency 上升，uniqueness 从 0.8912 降至 0.8738。分子式引导修复暂不作为默认设置，因为它没有提升准确率。详见 `base24_best36_connected_formula_repair_seed42_manifest.json`。
 - 单独评测末步连通性筛选加 `bond_presence_logit_bias=0.1`，相较仅连通筛选的 14/51/64 得到 14/53/65：Top-1 持平、Top-5/10 分别增加2/1，相似度、有效率和FGSim略有下降。结果及完整协议已记录在 `base24_best36_connected_bias01_seed42_manifest.json`；偏置仍为实验选项，暂不设为通用默认。
-- **从扩散第1轮开始启用零门控逐峰交叉注意力，并联合微调谱图编码器：已完成，不纳入通用默认。** 三分之一训练集训练36轮且不读取验证集；在同一测试集和100候选/32次末步尝试/连通性约束下，epoch24/30/36 分别为 11/30/39、9/40/57、11/34/49。epoch36 对比当前最佳连通性模型 14/51/64，Top-1/5/10 少3/17/15；有效率、分子式匹配/一致性和结构相似度也较低，唯一率较高。相较 MIST+MSNovelist 的 25/50/53，仍少14/16/4。结果不支持“从第1轮加入就会更好”这一假设；精确指标、哈希与限制见 `base24_from_epoch1_gated_peak_attention_encoder_unfreeze_seed42_manifest.json`。
+- **从扩散第1轮开始启用零门控逐峰交叉注意力，并联合微调谱图编码器：已完成，不纳入通用默认。** 三分之一训练集训练36轮且不读取验证集；在同一测试集和100候选/32次末步尝试/连通性约束下，epoch24/30/36 分别为11/30/39、9/40/57、11/34/49。对比当时较好的连通性模型14/51/64，Top-1/5/10 少3/17/15；后续第32轮解冻方案达到21/52/67。相较 MIST+MSNovelist 的25/50/53，该早期联合分支仍少14/16/4。结果不支持“从第1轮加入就会更好”这一假设；精确指标、哈希与限制见 `base24_from_epoch1_gated_peak_attention_encoder_unfreeze_seed42_manifest.json`。
 - 本项目多次查看了 NIST20 test，因此以上只能作为项目内部选择证据。MCES 因耗时未计算。
 
 ## 已完成实验的 checkpoint 来源关系
@@ -23,13 +28,13 @@
 | B | 从 Base24 epoch24 独立 warm-start，启用门控逐峰注意力并解冻编码器训练至 epoch33；与 A1 独立 | 13/43/54 |
 | A2 续训 | A2 的 best epoch36 → 低学习率续训至 epoch42 | 13/47/59 |
 
-因此，当前 epoch36 checkpoint 的模型同时包含门控逐峰注意力和编码器微调，但它来自 A1→A2 分支，**不是**表中独立的 B 分支。epoch36 的推理后处理又有单独分支：原始采样 13/45/62；仅加连通性筛选 14/51/64；再加分子式引导修复仍为 14/51/64；在连通性筛选上加 `bond_presence_logit_bias=0.1` 得到 14/53/65。
+当前最佳 epoch36 checkpoint 同时包含门控逐峰注意力和编码器微调，来自分阶段 Base24 分支，**不是**表中独立的 B 分支。此前旧 checkpoint 的推理后处理结果仍有参考价值：原始采样13/45/62；仅加连通性筛选14/51/64；再加分子式引导修复仍为14/51/64；旧 checkpoint 连通性筛选加 `bond_presence_logit_bias=0.1` 得到14/53/65。第32轮解冻的新 checkpoint 在相同连通性协议下为21/52/67，叠加偏置0.1后为22/52/66；偏置的效果依 checkpoint 而不同，且在新 checkpoint 上不是一致提升。
 
-## 当前主训练分支：从第1轮联合启用注意力和编码器微调
+## 历史分支：从第1轮联合启用注意力和编码器微调
 
-用户提出的关键组合此前尚未直接测试。现有最好模型在 Base24 已训练24轮后才加入门控逐峰交叉注意力，之后才解冻编码器。新的独立分支已从扩散模型第1轮启用 `model.spectrum_peak_cross_attention=true`，并设 `model.freeze_spectrum_encoder=false`；使用同一个 `checkpoints/encoders/nist20_fullencoder_v4/best_encoder_weights.pt` 预训练编码器初始化（SHA-256 `f66b8a426654d66415b111b2be5e0bd1cb5b87c455220c6cc890d1b894566e3a`），编码器学习率 `2e-6`，扩散去噪器沿用 Base24 初始配置。保持 `global_only`、non-Kekulé、Base valence projection、NIST20 三分之一 train 子集、seed42、8卡、全局 batch32、BF16，不加新的辅助损失、分子式修复或键概率偏置。
+该独立分支从扩散模型第1轮启用 `model.spectrum_peak_cross_attention=true`，并设 `model.freeze_spectrum_encoder=false`；使用同一个 `checkpoints/encoders/nist20_fullencoder_v4/best_encoder_weights.pt` 预训练编码器初始化（SHA-256 `f66b8a426654d66415b111b2be5e0bd1cb5b87c455220c6cc890d1b894566e3a`），编码器学习率 `2e-6`，扩散去噪器沿用 Base24 初始配置。保持 `global_only`、non-Kekulé、Base valence projection、NIST20 三分之一 train 子集、seed42、8卡、全局 batch32、BF16，不加新的辅助损失、分子式修复或键概率偏置。该早期联合方案历史结果低于后续分阶段时机方案。
 
-训练36轮且不加载验证集；每6轮保存 checkpoint，训练使用 step checkpoint 100。用 epoch24、30、36 三个预定节点按同一 NIST20 test 设置评测：100候选、32次末步尝试、启用连通性约束，不启用 `bond_presence_logit_bias`。三组指标用于项目内部选轮数，不能视为独立 holdout。候选纳入标准是相对现有最佳连通性结果 14/51/64 至少一个 Top-k 提升、其它 Top-k 不倒退，并确认 Tanimoto、Morgan、有效率和唯一率没有明显损失；偏置0.1 的 14/53/65 单独保留为待权衡实验。最终目标仍是超过 MIST+MSNovelist 的 25/50/53，而不仅是超过 Base24。
+训练36轮且不加载验证集；每6轮保存 checkpoint，训练使用 step checkpoint 100。用 epoch24、30、36 三个预定节点按同一 NIST20 test 设置评测：100候选、32次末步尝试、启用连通性约束，不启用 `bond_presence_logit_bias`。三组指标用于项目内部选轮数，不能视为独立 holdout。该实验最初用于检验“从第1轮加入”的假设；后续阶段时机比较已显示第32轮解冻的分阶段方案更优，达到21/52/67。最终目标仍是超过 MIST+MSNovelist 的25/50/53，而不仅是超过 Base24。
 
 ## 目标与当前基准
 
@@ -90,7 +95,7 @@ Base 逐峰实验采用逐层可学习 `tanh` 门控残差：门控初值为 0�
 
 数据审计确认元数据可用于训练和推理：三分之一数据的 train 输入 28,842 条、test 输入 885 条；`precursor_type`、`precursor_mz`、`collision_energy`、`instrument_type`、`ion_mode` 五个原始字段均为 100% 非空。现有解析器对碰撞能量、仪器和离子模式均可编码；前体 m/z 全覆盖、前体电荷/多聚体可解析 28,624/28,842 条 train 与 873/885 条 test；已知加合物词表覆盖约 84.2%/83.2%。谱图编码器预训练含有预测部分元数据的辅助头，但扩散训练的 `conditions` 只传分子式，`GlobalSpectrumEncoder.forward` 只接收峰和分子式，元数据目前没有直接条件化去噪器。
 
-建议做一次增量训练：把碰撞能量六维解析值、前体质量/电荷/多聚体五维值、仪器类别、离子模式和已知加合物类别编码成低维条件；用零初始化门控残差加到 `g_S`，令新条件分支在初始化时严格保留旧 checkpoint 行为。通过现有 warm-start 从最佳 epoch36 连通性模型起步，冻结原谱图编码器；固定训练6轮，去噪器学习率 `1e-5`、新条件适配器学习率 `1e-3`，其余沿用 seed42、三分之一 train split、8卡、全局 batch32、BF16，不跑验证集采样。末尾按885条test、100候选/32次末步尝试、连通性约束评估一次。只有相较14/51/64有准确率改善且主要次级指标没有明显回退，才将条件分支设为通用默认；本项目测试集已用于选择，结果仍属内部迭代证据。
+建议做一次增量训练：把碰撞能量六维解析值、前体质量/电荷/多聚体五维值、仪器类别、离子模式和已知加合物类别编码成低维条件；用零初始化门控残差加到 `g_S`，令新条件分支在初始化时严格保留旧 checkpoint 行为。通过现有 warm-start 从当前最佳的第32轮解冻 epoch36 连通性 checkpoint 起步，冻结原谱图编码器；固定训练6轮，去噪器学习率 `1e-5`、新条件适配器学习率 `1e-3`，其余沿用 seed42、三分之一 train split、8卡、全局 batch32、BF16，不跑验证集采样。末尾按885条test、100候选/32次末步尝试、连通性约束评估一次。只有相较21/52/67有准确率改善且主要次级指标没有明显回退，才将条件分支设为通用默认；本项目测试集已用于选择，结果仍属内部迭代证据。
 
 若实施，预期改动文件：`src/datasets/condition_vocab.py`（共享元数据张量编码）、`src/datasets/fegdif_dataset.py`（将现有监督元数据放入模型条件）、`src/sample.py`（推理时从输入记录构造同一条件）、`src/models/diffusion_model.py`（配置开关和零门控条件残差）、`src/train.py`（warm-start 允许新增条件模块并设置其学习率）、`src/utils.py`（实验签名记录新增输入字段）、`configs/model/model_default.yaml`（通用开关）、`configs/train/train_default.yaml`（通用条件适配器学习率）。不新增一次性脚本或独立实验配置；训练时通过通用配置参数传入本实验设置。代码修改在获得批准前不实施。
 
