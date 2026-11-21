@@ -1,7 +1,7 @@
 # Base24 准确率提升实验计划
 
 日期：2026-11-21  
-状态：迭代中；暂不做全量训练。epoch36 的连通性与键存在偏置实验均已完成并分别记录；偏置结果先作为候选方法，不纳入默认。新的从第1轮启用门控逐峰交叉注意力并解冻编码器的训练已启动，记录见 `base24_from_epoch1_gated_peak_attention_encoder_unfreeze_seed42_manifest.json`。
+状态：迭代中；暂不做全量训练。epoch36 的连通性与键存在偏置实验均已完成并分别记录；偏置结果先作为候选方法，不纳入默认。新的从第1轮启用门控逐峰交叉注意力并解冻编码器的36轮训练已完成，目前按计划评测 epoch24、30、36，记录见 `base24_from_epoch1_gated_peak_attention_encoder_unfreeze_seed42_manifest.json`。
 
 ## 最新进展（2026-11-21）
 

@@ -1,6 +1,6 @@
 {
   "experiment": "base24_from_epoch1_gated_peak_attention_encoder_unfreeze_seed42",
-  "status": "running",
+  "status": "training_complete_evaluation_running",
   "date_started": "2026-11-21",
   "purpose": "Test whether gated per-peak spectrum cross-attention and joint spectrum-encoder fine-tuning from diffusion epoch 1 outperform adding them after Base24 epoch 24.",
   "code_commit": "497259c",
@@ -33,6 +33,11 @@
       "path": "checkpoints/runs/base24_from_epoch1_gated_peak_attention_encoder_unfreeze_seed42/seed42/global_only/checkpoint_epoch30.pt",
       "size_bytes": 148245244,
       "sha256": "83dafd41a47dc7eeebc8c434c9735d389c44e8f8346be4ea00111c0f2abf57d6"
+    },
+    "epoch36": {
+      "path": "checkpoints/runs/base24_from_epoch1_gated_peak_attention_encoder_unfreeze_seed42/seed42/global_only/checkpoint_epoch36.pt",
+      "size_bytes": 148245244,
+      "sha256": "094bcc8e931fce371ff267bbe218adcbf96efa691f69f65c78fda4e5d0b09106"
     }
   },
   "training": {
@@ -70,14 +75,33 @@
   },
   "progress_at_recording": {
     "training_pid": 281093,
-    "last_observed_epoch": 31,
-    "last_observed_batch": 416,
+    "last_observed_epoch": 36,
+    "last_observed_batch": 902,
     "batches_in_epoch": 902,
-    "diffusion_loss_at_observation": 0.19,
-    "elapsed_at_observation": "about 57 minutes",
-    "last_saved_epoch_checkpoint": 30,
-    "training_process_verified_live": true,
-    "all_eight_gpus_in_use": true
+    "diffusion_loss_at_observation": 0.1914,
+    "global_step_at_completion": 32472,
+    "elapsed_at_completion": "about 1 hour 7 minutes",
+    "last_saved_epoch_checkpoint": 36,
+    "training_process_verified_live": false,
+    "training_completed": true
+  },
+  "final_training_metrics": {
+    "train/L_base": 0.4624,
+    "train/L_diff": 0.1914,
+    "train/L_diff_bond": 1.4499,
+    "train/L_diff_none": 0.0609,
+    "validation": "not run by design"
+  },
+  "evaluation_status": {
+    "status": "running_epoch24",
+    "monitor_pid": 302590,
+    "log": "checkpoints/runs/base24_from_epoch1_gated_peak_attention_encoder_unfreeze_seed42/evaluations/auto_eval.log",
+    "current_output_dir": "checkpoints/runs/base24_from_epoch1_gated_peak_attention_encoder_unfreeze_seed42/evaluations/epoch24",
+    "candidate_rows_completed_at_recording": 58,
+    "candidate_rows_expected": 885,
+    "shard_rows_at_recording": [7, 9, 5, 8, 5, 9, 6, 9],
+    "all_eight_gpus_in_use": true,
+    "planned_sequence": [24, 30, 36]
   },
   "training_diagnostics_at_epoch12": {
     "global_step": 10824,
