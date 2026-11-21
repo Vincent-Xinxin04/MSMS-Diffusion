@@ -44,6 +44,19 @@
 
 best epoch 36 的 Top‑1/5/10 为 13/45/62 条：Top‑1 与 Base24 持平，Top‑5 比 Base24 多 13 条，Top‑10 多 17 条；Top‑10 比 MIST+MSNovelist 的 53/885 多 9 条，但 Top‑1 和 Top‑5 仍落后。相较 epoch 39，epoch 36 的 Top‑1/5/10 分别多 1/5/9 条，Morgan@10 也由 0.3089 增至 0.3133。统一连通结构协议下的 top‑1 FGSim 为 0.3568，高于 Base24 的 0.3016。epoch 36 的有效率为 0.6348、唯一率为 0.8909；与 epoch 39 相比有效率略低、唯一率略高。MCES 因耗时汇总停止而不可用。本实验已完成 best checkpoint 评测，但仍未在所有准确率位置超过最强 baseline。
 
+### best epoch 36 的低学习率续训（2026-11-21）
+
+从上述 best epoch 36 权重续训至 epoch 42，使用三分之一 train 子集、8 张 A800、全局 batch size 32、BF16；去噪器学习率 `1e-5`、编码器学习率 `1e-6`，新增 6 轮，训练期间不加载验证集。测试沿用 885 条谱图、每条 100 个候选和末步最多 32 次尝试。88500 个候选已完整生成并完成非 MCES 指标计算；为避免 MCES 长时间阻塞，在候选完整保存后跳过精确 MCES 搜索，因此 MCES 指标不可用。
+
+| checkpoint | Accuracy@1 | Accuracy@5 | Accuracy@10 | Tanimoto@10 | Morgan@10 | FGSIM top-1（连通结构） |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| best epoch 36 | 1.469% | 5.085% | 7.006% | 0.4493 | 0.3133 | 0.3568 |
+| 低学习率续训 epoch 42 | 1.469% | 5.311% | 6.667% | 0.4496 | 0.3176 | 0.3393 |
+
+epoch 42 相比 epoch 36 的 Accuracy@1 持平、Accuracy@5 增加 2 个命中，但 Accuracy@10 减少 3 个命中，top-1 连通 FGSim 下降；Tanimoto@10、Morgan@10 和有效率略升。该续训没有全面优于 epoch 36，因此 epoch 36 仍是当前首选 checkpoint。相较 Base24 原始模型，epoch 42 的 Accuracy@1 持平、Accuracy@5/10 更高；但相较 MIST+MSNovelist，Top-1/5 仍较低，只有 Top-10 较高，不能称为全面超过 baseline。
+
+详细参数、产物路径及指标口径见 [`experiment_records/base24_best36_low_lr_continuation_seed42_manifest.json`](experiment_records/base24_best36_low_lr_continuation_seed42_manifest.json)。
+
 ### Base24 门控逐峰注意力实验（2026-11-21）
 
 从 Base24 epoch 24 `latest.pt` warm-start，冻结谱图编码器，增加逐层零初始化 `tanh` 门控的逐峰交叉注意力，续训至 epoch 33；使用三分之一 train 子集，8 张 GPU，目标全局 batch size 32，学习率 `2e-4`。测试使用 NIST20 third-subset 的全部 885 条谱图，每条 100 个候选、末步最多 32 次尝试。候选采样完整；MCES 汇总因一个分片在 MCES 耗时限制内未结束而不可用。
