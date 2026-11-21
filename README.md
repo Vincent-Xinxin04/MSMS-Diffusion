@@ -74,6 +74,19 @@ epoch 42 相比 epoch 36 的 Accuracy@1 持平、Accuracy@5 增加 2 个命中�
 
 完整参数、sha256、原始输出路径及指标口径见 [`experiment_records/base24_best36_require_connected_seed42_manifest.json`](experiment_records/base24_best36_require_connected_seed42_manifest.json)。
 
+### epoch36 连通性约束 + 分子式引导修复（2026-11-21）
+
+在上一轮 epoch36 + `--require-connected` 推理上增加现有的 `--formula-guided-edge-repair`，仍使用相同 checkpoint、seed 42、885 条测试谱图、100 候选/32 次末步尝试；未修改代码或模型权重。88500 个候选完整保存。MCES 指标未计算。
+
+| 设置 | Accuracy@1/5/10 命中 | Tanimoto@10 | Morgan@10 | 输出 FGSim（top-10 最大） | Formula Consistency | Validity | Uniqueness |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 仅连通性约束 | 14 / 51 / 64 | 0.4537 | 0.3147 | 0.6412 | 0.9261 | 0.6349 | 0.8912 |
+| 连通性 + 分子式引导修复 | 14 / 51 / 64 | 0.4580 | 0.3182 | 0.6469 | 0.9618 | 0.6349 | 0.8738 |
+
+分子式引导修复提高了结构相似度和 Formula Consistency，但准确率没有变化，uniqueness 下降约 0.0175；因此目前保留“仅连通性约束”作为首选推理设置。两种设置都只在 Top-5/10 超过 MIST+MSNovelist，Top-1 仍低 11 个命中，尚未全面超过 baseline。top-1 二值 FGSim 用同一临时脚本重算为 0.4461 → 0.4471（仅 +0.0011）；历史 manifest 中的 0.4446 使用较早的重算口径，不与此处小差值混用。MCES 搜索为跳过耗时计算而关闭，其 timeout 字段已清空，不代表 0 次超时或实际测得的超时数。NIST20 test 多次用于项目内比较，不能视为独立留出集。
+
+完整配置、产物路径、哈希与指标说明见 [`experiment_records/base24_best36_connected_formula_repair_seed42_manifest.json`](experiment_records/base24_best36_connected_formula_repair_seed42_manifest.json)。
+
 ### Base24 门控逐峰注意力实验（2026-11-21）
 
 从 Base24 epoch 24 `latest.pt` warm-start，冻结谱图编码器，增加逐层零初始化 `tanh` 门控的逐峰交叉注意力，续训至 epoch 33；使用三分之一 train 子集，8 张 GPU，目标全局 batch size 32，学习率 `2e-4`。测试使用 NIST20 third-subset 的全部 885 条谱图，每条 100 个候选、末步最多 32 次尝试。候选采样完整；MCES 汇总因一个分片在 MCES 耗时限制内未结束而不可用。
