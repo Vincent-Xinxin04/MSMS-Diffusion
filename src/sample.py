@@ -624,8 +624,8 @@ def main():
         help="每个候选最多从最终边分布抽取的图数；仅用分子式和化学合法性选图",
     )
     parser.add_argument(
-        "--bond-presence-logit-bias", type=float, default=0.0,
-        help="仅在最终反向步给所有成键类别增加的对数几率偏置；默认 0 保持原行为",
+        "--bond-presence-logit-bias", type=float, default=None,
+        help="覆盖通用配置中的末步成键对数几率偏置",
     )
     parser.add_argument(
         "--require-connected", action=argparse.BooleanOptionalAction, default=None,
@@ -680,6 +680,10 @@ def main():
     if args.require_connected is None:
         args.require_connected = bool(
             cfg.get("sampling", {}).get("require_connected", True)
+        )
+    if args.bond_presence_logit_bias is None:
+        args.bond_presence_logit_bias = float(
+            cfg.get("sampling", {}).get("bond_presence_logit_bias", 0.0)
         )
     trace_steps = set(args.trace_steps)
     if any(step < 1 or step > int(cfg.model.timesteps) for step in trace_steps):

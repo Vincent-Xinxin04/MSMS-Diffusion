@@ -3,3 +3,5 @@ samples_per_input: 100
 final_step_attempts: 32
 # 末步只接受分子式匹配且为单连通分子的候选；可用 --no-require-connected 覆盖。
 require_connected: true
+# 实验性末步成键对数几率偏置；默认关闭，可在单次运行中显式开启。
+bond_presence_logit_bias: 0.0

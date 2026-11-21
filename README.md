@@ -4,7 +4,7 @@
 
 ## 当前默认配置与目录约定
 
-`configs/config.yaml` 是唯一通用模型配置，数据集、训练、模型和采样配置由它组合。默认训练/验证注释读取 `data/Processed data/NIST20_json_split_seed42_annotation_chem/` 下的全量文件。推理默认每谱图生成 100 个候选，每个候选末步最多尝试 32 次（初始采样加最多 31 次补抽），并要求最终候选为单连通分子；可通过 `--no-require-connected` 显式关闭。单次运行也可用 `--samples-per-input`、`--final-step-attempts` 和 `--set key=value` 覆盖相应配置。连通性默认来自 epoch36 的完整测试实验（Accuracy@1/5/10 为 14/51/64），不绑定任何 checkpoint 或训练轮数。
+`configs/config.yaml` 是唯一通用模型配置，数据集、训练、模型和采样配置由它组合。默认训练/验证注释读取 `data/Processed data/NIST20_json_split_seed42_annotation_chem/` 下的全量文件。推理默认每谱图生成 100 个候选，每个候选末步最多尝试 32 次（初始采样加最多 31 次补抽），并要求最终候选为单连通分子；末步成键对数几率偏置默认关闭，可通过 `--bond-presence-logit-bias 0.1` 显式启用。连通性默认来自 epoch36 完整测试实验（14/51/64）；偏置实验得到 14/53/65，已记录供后续权衡，暂不作为默认。参数可按单次运行覆盖，通用默认不绑定任何 checkpoint 或训练轮数。
 
 固定轮次续训且不使用验证集时，训练入口支持 `--skip-validation`：它不会加载或评估验证集，并会把每轮最后的模型保存为 `best.pt`；此模式的 `eval_metrics.json` 中验证损失为 `null`。
 
@@ -72,7 +72,7 @@ epoch 42 相比 epoch 36 的 Accuracy@1 持平、Accuracy@5 增加 2 个命中�
 
 * epoch36 的二值 FGSim 使用本次同一脚本从保存的原始候选文件重算为 0.3579；历史 manifest 的 0.3568 来自早先一次重算。两者均使用连通结构置零规则，本表采用同口径重算值。推理输出内的 `FGSim` 字段是 top-10 最大值，不等于此处 top-1 二值 FGSim。
 
-完整参数、sha256、原始输出路径及指标口径见 [`experiment_records/base24_best36_require_connected_seed42_manifest.json`](experiment_records/base24_best36_require_connected_seed42_manifest.json)。
+完整参数、sha256、原始输出路径及指标口径见 [`experiment_records/base24_best36_connected_bias01_seed42_manifest.json`](experiment_records/base24_best36_connected_bias01_seed42_manifest.json) 和 [`experiment_records/base24_best36_require_connected_seed42_manifest.json`](experiment_records/base24_best36_require_connected_seed42_manifest.json)。
 
 ### epoch36 连通性约束 + 分子式引导修复（2026-11-21）
 

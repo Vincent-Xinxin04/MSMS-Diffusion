@@ -1,0 +1,69 @@
+{
+  "experiment": "base24_best36_connected_bias01_seed42",
+  "status": "complete",
+  "date": "2026-11-21",
+  "purpose": "Test a 0.1 final-step bond-presence logit bias on the preferred epoch-36 checkpoint with connectivity filtering, holding the test set, candidate budget, retries, seed, and weights fixed.",
+  "checkpoint": "checkpoints/runs/base24_gated_peak_attention_encoder_unfreeze_seed42/seed42/global_only/best.pt",
+  "checkpoint_sha256": "3a926cd8c2f58654307b2ba962c9646b15f63d132f59149e930ae8ea54043c32",
+  "run_config": "checkpoints/runs/base24_gated_peak_attention_encoder_unfreeze_seed42/seed42/global_only/run_config.yaml",
+  "run_config_sha256": "fb85f50fdea815beafe870e3a919f6e7d91843f0f55706697374b1cd0c86caf9",
+  "inference": {
+    "server_output_dir": "checkpoints/runs/base24_gated_peak_attention_encoder_unfreeze_best36_connected_bias01_seed42/test_best36_seed42/",
+    "split": "test",
+    "dataset": "NIST20 third subset",
+    "spectra": 885,
+    "test_input_sha256": "f1c637d75a6630fd69f6fd74423c47cb8a0c04b8a49d561eccca89336542327c",
+    "test_reference_sha256": "002a072610730a5bec4c1a07c990a870d898e0506830b5768203a547d349f859",
+    "seed": 42,
+    "samples_per_spectrum": 100,
+    "final_step_attempts_per_candidate": 32,
+    "require_connected": true,
+    "bond_presence_logit_bias": 0.1,
+    "gpus": [0, 1, 2, 3, 4, 5, 6, 7],
+    "candidate_count": 88500,
+    "candidate_completeness_verified": true,
+    "shard_progress_rows": [111, 111, 111, 111, 111, 110, 110, 110],
+    "merged_output": "checkpoints/runs/base24_gated_peak_attention_encoder_unfreeze_best36_connected_bias01_seed42/test_best36_seed42/test_top100.json",
+    "merged_output_sha256": "e5a2708d6d3a57d85aa692776ccc7d3c63a8300c03a5f2de581cfa9518f1db94",
+    "MCES": "not computed; skipped after candidate generation"
+  },
+  "metrics": {
+    "Accuracy@1_hits": 14,
+    "Accuracy@5_hits": 53,
+    "Accuracy@10_hits": 65,
+    "Accuracy@1": 0.015819209039548022,
+    "Accuracy@5": 0.05988700564971751,
+    "Accuracy@10": 0.07344632768361582,
+    "Tanimoto@10": 0.4535192765,
+    "Morgan Tanimoto@10": 0.3144430336,
+    "FGSim top1 binary connected": 0.4449376112,
+    "output FGSim top10 maximum": 0.6388007579,
+    "formula_consistency_top10": 0.9253107345,
+    "validity": 0.6341242938,
+    "uniqueness": 0.891233072,
+    "inference_time_seconds_per_spectrum": 24.6814,
+    "MCES@1": null,
+    "MCES@5": null,
+    "MCES@10": null
+  },
+  "comparison": {
+    "reference_experiment": "base24_best36_require_connected_seed42",
+    "reference_accuracy_hits": {
+      "Accuracy@1": 14,
+      "Accuracy@5": 51,
+      "Accuracy@10": 64
+    },
+    "accuracy_hit_differences": {
+      "Accuracy@1": 0,
+      "Accuracy@5": 2,
+      "Accuracy@10": 1
+    },
+    "tradeoffs": "Top-1 ties, Top-5 and Top-10 improve. Tanimoto@10, Morgan Tanimoto@10, FGSim, formula consistency, and validity are each slightly lower; uniqueness is effectively unchanged.",
+    "conclusion": "Retain bias 0.1 as an experimental option for later selection. It is a test-set-derived result, not an untouched benchmark result; it still does not beat MIST+MSNovelist on Top-1 (14 vs 25 hits)."
+  },
+  "metric_notes": [
+    "All 885 spectra have 100 ranked and sampled candidates; all eight shards were checked against expected row counts.",
+    "MCES was skipped after candidate generation and is not measured; null does not mean zero.",
+    "The NIST20 test split has been used in project iteration and is not an untouched holdout."
+  ]
+}

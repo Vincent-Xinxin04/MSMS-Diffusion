@@ -8,7 +8,7 @@
 - 从 best epoch36 以去噪器学习率 `1e-5`、编码器学习率 `1e-6` 不读取验证集续训到 epoch42。Top-5 比 epoch36 多 2 个命中，但 Top-10 少 3 个，故 epoch36 仍为首选；完整结果见 `base24_best36_low_lr_continuation_seed42_manifest.json`。
 - 用 epoch36 固定权重评测现有 `--require-connected` 推理约束，仍为 885 条谱图、100 候选、32 次末步尝试。Accuracy@1/5/10 为 14/51/64，较原采样的 13/45/62 提升；Formula Consistency 从 0.9567 降至 0.9261。与 MIST+MSNovelist 相比，Top-5/10 高 1/11 个命中，Top-1 仍低 11 个命中；还没有全面超过 baseline。详见 `base24_best36_require_connected_seed42_manifest.json`。
 - 在连通性约束上叠加已有的 `--formula-guided-edge-repair`，完整生成 88,500 个候选。Accuracy@1/5/10 仍是 14/51/64；Tanimoto@10、Morgan@10 和 Formula Consistency 上升，uniqueness 从 0.8912 降至 0.8738。分子式引导修复暂不作为默认设置，因为它没有提升准确率。详见 `base24_best36_connected_formula_repair_seed42_manifest.json`。
-- 将已测得提高 Accuracy@1/5/10 的末步连通性筛选纳入通用推理默认：`configs/sampling/sampling_default.yaml` 设置 `require_connected: true`，可用 `--no-require-connected` 显式关闭。该默认只控制候选筛选，不固定 checkpoint/epoch；分子式引导修复和仍在评测的键概率偏置不设为默认。
+- 单独评测末步连通性筛选加 `bond_presence_logit_bias=0.1`，相较仅连通筛选的 14/51/64 得到 14/53/65：Top-1 持平、Top-5/10 分别增加2/1，相似度、有效率和FGSim略有下降。结果及完整协议已记录在 `base24_best36_connected_bias01_seed42_manifest.json`；偏置仍为实验选项，暂不设为通用默认。
 - 本项目多次查看了 NIST20 test，因此以上只能作为项目内部选择证据。MCES 因耗时未计算。
 
 ## 已完成实验的 checkpoint 来源关系
@@ -22,7 +22,7 @@
 | B | 从 Base24 epoch24 独立 warm-start，启用门控逐峰注意力并解冻编码器训练至 epoch33；与 A1 独立 | 13/43/54 |
 | A2 续训 | A2 的 best epoch36 → 低学习率续训至 epoch42 | 13/47/59 |
 
-因此，当前 epoch36 checkpoint 的模型同时包含门控逐峰注意力和编码器微调，但它来自 A1→A2 分支，**不是**表中独立的 B 分支。epoch36 的推理后处理又有单独分支：原始采样 13/45/62；仅加连通性筛选 14/51/64；再加分子式引导修复仍为 14/51/64。当前另测的 `bond_presence_logit_bias=0.1` 是从 epoch36 + 连通性筛选派生的推理分支，尚未完成。
+因此，当前 epoch36 checkpoint 的模型同时包含门控逐峰注意力和编码器微调，但它来自 A1→A2 分支，**不是**表中独立的 B 分支。epoch36 的推理后处理又有单独分支：原始采样 13/45/62；仅加连通性筛选 14/51/64；再加分子式引导修复仍为 14/51/64；在连通性筛选上加 `bond_presence_logit_bias=0.1` 得到 14/53/65。
 
 ## 下一条主训练分支：从第1轮联合启用注意力和编码器微调
 
