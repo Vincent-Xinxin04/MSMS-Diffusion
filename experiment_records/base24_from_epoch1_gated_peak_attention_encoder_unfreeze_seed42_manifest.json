@@ -93,22 +93,22 @@
     "validation": "not run by design"
   },
   "evaluation_status": {
-    "status": "sampling_complete_shard_metrics_running_epoch24",
+    "status": "evaluation_running_epoch30; epoch24_complete_non_mces_metrics",
     "monitor_pid": 302590,
-    "log": "checkpoints/runs/base24_from_epoch1_gated_peak_attention_encoder_unfreeze_seed42/evaluations/auto_eval.log",
-    "current_output_dir": "checkpoints/runs/base24_from_epoch1_gated_peak_attention_encoder_unfreeze_seed42/evaluations/epoch24",
-    "candidate_rows_completed_at_recording": 885,
+    "log": "checkpoints/runs/base24_from_epoch1_gated_peak_attention_encoder_unfreeze_seed42/evaluations/auto_eval_skip_mces.log",
+    "current_output_dir": "checkpoints/runs/base24_from_epoch1_gated_peak_attention_encoder_unfreeze_seed42/evaluations/epoch30",
+    "candidate_rows_completed_at_recording": 58,
     "candidate_rows_expected": 885,
-    "shard_rows_at_recording": [111, 110, 111, 111, 111, 110, 111, 110],
-    "progress_observed_at": "2026-11-21 17:15 Asia/Shanghai",
+    "shard_rows_at_recording": [5, 6, 7, 8, 9, 9, 5, 9],
+    "progress_observed_at": "2026-11-21 17:24 Asia/Shanghai",
     "all_eight_gpus_in_use": true,
     "planned_sequence": [24, 30, 36],
     "result": null,
-    "adoption_decision": "pending evaluation; retain as a candidate method and do not promote to the general configuration yet",
+    "adoption_decision": "do not promote based on epoch24; wait for epochs30 and36 before final decision",
     "observed_runtime_notes": [
       "Evaluation log emitted repeated RDKit MCES 11-second timeout warnings from about 91% completion onward; remaining shard processing is consequently slow."
     ],
-    "partial_shard_results": {
+    "historical_partial_shard_results_before_mces_skip": {
       "shard6_of_8": {
         "spectra": 110,
         "Accuracy@1_hits": 0,
@@ -147,6 +147,33 @@
         "Accuracy@10_hits": 37,
         "interpretation": "7 of 8 shard JSON results; preliminary subset, not comparable to full-test totals"
       }
+    },
+    "epoch24_full_results": {
+      "status": "complete; MCES skipped after repeated timeouts",
+      "spectra": 885,
+      "samples_per_spectrum": 100,
+      "final_step_attempts_per_candidate": 32,
+      "Accuracy@1_hits": 11,
+      "Accuracy@5_hits": 30,
+      "Accuracy@10_hits": 39,
+      "validity": 0.5109830508,
+      "uniqueness": 0.9435622982,
+      "formula_match": 0.2353785311,
+      "Formula Consistency": 0.8590960452,
+      "Tanimoto@1": 0.2738582625,
+      "Tanimoto@5": 0.3724604832,
+      "Tanimoto@10": 0.4095077054,
+      "Morgan Tanimoto@1": 0.1772740322,
+      "Morgan Tanimoto@5": 0.2493266488,
+      "Morgan Tanimoto@10": 0.2786818280,
+      "FGSim": 0.6127925375,
+      "MRR@10": 0.0202892117,
+      "Inference Time": 24.8745071504,
+      "MCES": null,
+      "comparison_checkpoint": "base24_gated_peak_attention_encoder_unfreeze_seed42/test_best36_seed42/test_top100.json",
+      "comparison_accuracy_hits": [14, 51, 64],
+      "accuracy_hit_difference": [-3, -21, -25],
+      "comparison_note": "Epoch24 is below the current connected epoch36 model in exact accuracy and reported similarity, validity, formula match/consistency, and FGSim. Uniqueness is higher. Same test subset is reused for iteration; these are internal selection results."
     }
   },
   "training_diagnostics_at_epoch12": {
