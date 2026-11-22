@@ -660,9 +660,17 @@ def _candidate_local_bond_loss(prediction: dict, parent_edges: torch.Tensor,
 
 
 def fragment_relation_loss(module, prediction, batch, cfg):
-    """Marginal supervision for local graphs, sparse mapping, boundaries and peak relations."""
+    """Marginal local supervision plus optional direct parent-edge projection losses."""
     zero = prediction["evidence"].sum() * 0.0
     graph_terms, confidence_terms, relation_terms = [], [], []
+    projection_presence_terms, projection_type_terms = [], []
+    projection_true_positive = zero.detach().clone()
+    projection_predicted_positive = zero.detach().clone()
+    projection_target_positive = zero.detach().clone()
+    projection_type_correct = zero.detach().clone()
+    projection_type_count = zero.detach().clone()
+    projection_presence_brier = zero.detach().clone()
+    projection_presence_pair_count = zero.detach().clone()
     metadata_batch = batch.get("fragment_candidates", [])
     candidate_mappings_batch = batch.get("candidate_mappings", [])
     formula_weight = float(cfg.get("fragment_formula_loss_weight", 0.25))
@@ -866,10 +874,120 @@ def fragment_relation_loss(module, prediction, batch, cfg):
                     predicted[relation_mask], target[:5][relation_mask]
                 ))
 
-    return (
-        (torch.stack(graph_terms).mean() if graph_terms else zero)
-        + float(cfg.get("confidence_loss_weight", 0.2))
-        * (torch.stack(confidence_terms).mean() if confidence_terms else zero)
-        + float(cfg.get("fragment_relation_loss_weight", 0.2))
-        * (torch.stack(relation_terms).mean() if relation_terms else zero)
+    projection_presence_weight = float(cfg.get("projected_edge_presence_loss_weight", 0.0))
+    projection_type_weight = float(cfg.get("projected_edge_type_loss_weight", 0.0))
+    if projection_presence_weight < 0 or projection_type_weight < 0:
+        raise ValueError("母体边投影损失权重必须为非负数")
+    if ((projection_presence_weight > 0 or projection_type_weight > 0)
+            and "edge_support" in prediction and "edge_evidence" in prediction):
+        parent_edges = batch["A"].float()
+        node_mask = batch["node_mask"].bool()
+        batch_size, n, _, _ = parent_edges.shape
+        upper = torch.triu(
+            torch.ones(n, n, dtype=torch.bool, device=parent_edges.device), diagonal=1
+        )
+        valid_pairs = (node_mask[:, :, None] & node_mask[:, None, :] & upper)
+        target_classes = parent_edges.argmax(-1)
+        target_presence = target_classes != 0
+        projected_support = prediction["edge_support"].float().squeeze(-1).clamp_min(0)
+        # edge_support sums independent peak/slot/mapping contributions; the
+        # Poisson-union transform gives a smooth, bounded presence probability.
+        projected_presence = (-torch.expm1(-(projected_support + 1e-6))).clamp(max=1 - 1e-6)
+        predicted_presence = projected_presence >= 0.5
+        projection_true_positive = (
+            (predicted_presence & target_presence & valid_pairs).sum().detach().float()
+        )
+        projection_predicted_positive = (
+            (predicted_presence & valid_pairs).sum().detach().float()
+        )
+        projection_target_positive = (
+            (target_presence & valid_pairs).sum().detach().float()
+        )
+        projection_presence_brier = (
+            ((projected_presence - target_presence.float()).square() * valid_pairs).sum()
+            .detach().float()
+        )
+        projection_presence_pair_count = valid_pairs.sum().detach().float()
+        if projection_presence_weight > 0:
+            positive = valid_pairs & target_presence
+            negative = valid_pairs & ~target_presence
+            positive_count = positive.sum((-1, -2))
+            negative_count = negative.sum((-1, -2))
+            positive_loss = (
+                (-projected_presence.log() * positive).sum((-1, -2))
+                / positive_count.clamp_min(1)
+            )
+            negative_loss = (
+                (-torch.log1p(-projected_presence) * negative).sum((-1, -2))
+                / negative_count.clamp_min(1)
+            )
+            all_loss = (
+                (-projected_presence.log() * positive
+                 - torch.log1p(-projected_presence) * negative).sum((-1, -2))
+                / valid_pairs.sum((-1, -2)).clamp_min(1)
+            )
+            balanced_loss = (
+                positive_bond_weight * positive_loss
+                + (1 - positive_bond_weight) * negative_loss
+            )
+            has_both = (positive_count > 0) & (negative_count > 0)
+            projection_presence_terms.append(torch.where(has_both, balanced_loss, all_loss).mean())
+        if projection_type_weight > 0:
+            projected_types = prediction["edge_evidence"].float()[..., 1:]
+            projected_types = projected_types / projected_types.sum(-1, keepdim=True).clamp_min(1e-8)
+            projected_types = projected_types.clamp_min(1e-8)
+            projected_types = projected_types / projected_types.sum(-1, keepdim=True).clamp_min(1e-8)
+            type_targets = (target_classes - 1).clamp_min(0)
+            type_nll = -projected_types.log().gather(
+                -1, type_targets.unsqueeze(-1)
+            ).squeeze(-1)
+            type_prediction = projected_types.argmax(-1) + 1
+            supported_bonds = (
+                valid_pairs & target_presence & (projected_support > 1e-6)
+            )
+            supported_counts = supported_bonds.sum((-1, -2))
+            per_sample_type_loss = (
+                (type_nll * supported_bonds).sum((-1, -2)) / supported_counts.clamp_min(1)
+            )
+            supported_samples = supported_counts > 0
+            projection_type_terms.append(
+                (per_sample_type_loss * supported_samples).sum()
+                / supported_samples.sum().clamp_min(1)
+            )
+            projection_type_correct = (
+                (type_prediction == target_classes).logical_and(supported_bonds)
+                .sum().detach().float()
+            )
+            projection_type_count = supported_counts.sum().detach().float()
+
+    graph_loss = torch.stack(graph_terms).mean() if graph_terms else zero
+    confidence_loss = torch.stack(confidence_terms).mean() if confidence_terms else zero
+    relation_loss = torch.stack(relation_terms).mean() if relation_terms else zero
+    projection_presence_loss = (
+        torch.stack(projection_presence_terms).mean() if projection_presence_terms else zero
     )
+    projection_type_loss = (
+        torch.stack(projection_type_terms).mean() if projection_type_terms else zero
+    )
+    projection_presence_precision = projection_true_positive / projection_predicted_positive.clamp_min(1)
+    projection_presence_recall = projection_true_positive / projection_target_positive.clamp_min(1)
+    projection_type_accuracy = projection_type_correct / projection_type_count.clamp_min(1)
+    projection_presence_brier = (
+        projection_presence_brier / projection_presence_pair_count.clamp_min(1)
+    )
+    total = (
+        graph_loss
+        + float(cfg.get("confidence_loss_weight", 0.2)) * confidence_loss
+        + float(cfg.get("fragment_relation_loss_weight", 0.2)) * relation_loss
+        + projection_presence_weight * projection_presence_loss
+        + projection_type_weight * projection_type_loss
+    )
+    return {
+        "total": total,
+        "projection_presence": projection_presence_loss,
+        "projection_type": projection_type_loss,
+        "projection_presence_precision": projection_presence_precision,
+        "projection_presence_recall": projection_presence_recall,
+        "projection_presence_brier": projection_presence_brier,
+        "projection_type_accuracy": projection_type_accuracy,
+    }

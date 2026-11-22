@@ -180,6 +180,16 @@ def experiment_signature(cfg):
     selective = str(cfg.model.get("selective_fragment_guidance", "none"))
     if selective != "none":
         signature["selective_fragment_guidance"] = selective
+    projection_losses = {
+        key: float(cfg.model.get(key, 0.0))
+        for key in (
+            "projected_edge_presence_loss_weight",
+            "projected_edge_type_loss_weight",
+        )
+        if float(cfg.model.get(key, 0.0)) != 0.0
+    }
+    if projection_losses:
+        signature["projected_edge_losses"] = projection_losses
     return signature
 
 

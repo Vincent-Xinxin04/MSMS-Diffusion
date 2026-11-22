@@ -457,9 +457,16 @@ class FEGDiffModel(nn.Module):
         if (supervision is not None
                 and self.ablation == "cascade_supervised"):
             with torch.autocast(device_type=X.device.type, enabled=False):
-                relation_loss = fragment_relation_loss(
+                relation_losses = fragment_relation_loss(
                     self.fragment_relation_encoder, out["fragment_graph"], supervision, self.cfg
                 )
+                relation_loss = relation_losses["total"]
+                out["projection_presence_loss"] = relation_losses["projection_presence"]
+                out["projection_type_loss"] = relation_losses["projection_type"]
+                out["projection_presence_precision"] = relation_losses["projection_presence_precision"]
+                out["projection_presence_recall"] = relation_losses["projection_presence_recall"]
+                out["projection_presence_brier"] = relation_losses["projection_presence_brier"]
+                out["projection_type_accuracy"] = relation_losses["projection_type_accuracy"]
         anchor = sum(
             (parameter.reshape(-1)[0] * 0.0 for parameter in self.parameters() if parameter.requires_grad),
             out["base_logits"].sum() * 0.0,
