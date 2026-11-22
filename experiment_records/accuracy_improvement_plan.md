@@ -10,7 +10,16 @@
 - 冻结 Base36 主模型后训练的 `cascade_supervised` 分支，在885条测试谱图、每谱图100个候选、末步最多32次尝试、连通性过滤下取得 Top-1/5/10 **25/52/67**；Base36 对照为 **21/52/67**。因此 Top-1 增加4条，Top-5/10 覆盖未增加。此分支没有替换或修改 Base36 最佳权重。
 - 按统一评测器的完整 InChIKey 口径逐样本复核：Top-1 是级联分支新增4条、Base36独有0条；Top-5 两侧各有4条独有命中；Top-10 两侧各有5条独有命中；Top-100 为级联新增6条、Base36独有5条（净增1条）。这说明当前收益集中在少数 Top-1 排名变化，没有证据表明 Top-5/10 候选覆盖整体扩大。
 - 级联分支的 Tanimoto@10、Morgan Tanimoto@10 和 MRR 略高，FGSim 略低，推理时间更长；Validity、Formula Match 略低。MCES 有求解失败，不能用作结构距离结论。结果属于已多次迭代使用过的 NIST20 测试集内部证据。
-- 候选级变化不支持继续手调当前碎片证据分数做重排；既有 OOF 实验也未增加精确命中。下一项 Base 改进应针对去噪器所接收的谱图条件，而不是修改或覆盖 Base36 权重。
+- 候选级变化不支持继续手调当前碎片证据分数做重排；既有 OOF 实验也未增加精确命中。下一步集中改进碎片证据到母体边分布的投影与修正，不改元数据条件，不覆盖 Base36 权重。
+
+### 碎片证据级联为何只带来有限提升，以及下一步
+
+- 这次级联并非完全没有提升：Base36 的 Top1/5/10 为 21/52/67，`cascade_supervised` 为 25/52/67。按 InChIKey 逐样本对照，Top1 新增4条且没有丢失；Top5 有4条级联独有、4条 Base36 独有，Top10 分别为5条和5条。Top100 oracle 从85条到86条，只净增1条。当前更符合“证据改变了少数候选的排序，但没明显增加正确结构覆盖”，不能称为 Top-k 全面提升。
+- 训练日志里的 bond-presence precision/recall 与 bond-type accuracy 是最终扩散键分布的指标，不是局部碎片证据器的 precision/recall。当前记录了平均 fragment confidence、平均局部成键概率和 support，但没有局部键类型/召回、局部原子映射命中率或 parent-edge 投影准确率。因此现有日志不能判定瓶颈在局部证据预测、映射到母体，还是最终 edge corrector。
+- 目标存在层级差异：监督损失主要学习局部碎片图、母体映射、边界、分子式和峰间关系；最终目标是完整母体图的键类别去噪。完整结构只通过 diffusion edge NLL 间接约束。多个局部候选的模糊映射和平均 support 可能把峰级证据扩散到错误母体原子对，这是待验证假设，不是已证实原因。
+- 当前默认 `selective_fragment_guidance=none`，corrector 可对没有投影碎片 support 的原子对也输出修正。这可能让不确定证据造成额外改动。下一轮建议从相同 Base36 冻结权重另开 `cascade_supervised` 分支，唯一改变为 `selective_fragment_guidance=support`，只允许已有局部边证据的母体原子对接收 learned correction；保持三分之一训练集、其他碎片监督权重、seed、12轮和采样预算不变。它直接检验“限制修正范围能否减少无证据误改”，不动 Base36 权重，也不重做手调重排。
+- 成功标准：完整测试集上的 Top1/5/10 至少超过现有级联 25/52/67，重点要求 Top1 超过 29/885 的 NeuralDecipher，同时 Top5/10 不退步；Validity、Tanimoto、Morgan 等主要指标不应出现明显回退。NIST20 test 已用于选择，结果仅作内部证据。当前服务器 SSH 在密码认证前后均出现连接重置；服务器可用后先核对这条新分支的训练配置及当前空闲 GPU，再启动并在同一固定协议下评测。
+- checkpoint 选择需要核实：旧的 Base24 full-method 记录明确写着测试用了 epoch12 `latest.pt`，而 `best.pt` 是 epoch10；这提示短级联训练可能有 checkpoint 选择风险，但尚不能据此推断最近 Base36 级联也使用了错误轮次。恢复服务器后应先查看该分支的 epoch 级日志、`best.pt` 选择规则和实际测试 checkpoint。
 
 - **第32轮解冻时机（当前最佳）**：先冻结编码器训练门控逐峰注意力至第32轮，再联合微调4轮到第36轮；相同100候选/32次末步尝试并开启连通性约束，结果为21/52/67。相比第33轮解冻的14/51/64，三项分别增加7/1/3个命中；相比第30轮解冻的20/44/55，分别增加1/8/12个命中。有效率0.6381、唯一率0.8920、Tanimoto@10 0.4561、Morgan@10 0.3188，分子式一致性0.9209（比第33轮方案略低）。详见 `base24_attention_freeze8_unfreeze4_seed42_manifest.json`。
 - **最佳 checkpoint + 末步键存在偏置0.1**：同一 checkpoint、相同885条测试谱图和采样预算，结果22/52/66；相较偏置0的21/52/67，Top1+1、Top5不变、Top10-1。Validity、Tanimoto@10和Morgan@10略低，分子式一致性与唯一率略高，变化很小且不一致；不设为默认。详见 `base24_epoch36_connected_bias01_unfreeze32_seed42_manifest.json`。
