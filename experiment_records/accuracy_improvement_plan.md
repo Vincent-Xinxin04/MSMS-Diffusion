@@ -16,9 +16,10 @@
 
 - 这次级联并非完全没有提升：Base36 的 Top1/5/10 为 21/52/67，`cascade_supervised` 为 25/52/67。按 InChIKey 逐样本对照，Top1 新增4条且没有丢失；Top5 有4条级联独有、4条 Base36 独有，Top10 分别为5条和5条。Top100 oracle 从85条到86条，只净增1条。当前更符合“证据改变了少数候选的排序，但没明显增加正确结构覆盖”，不能称为 Top-k 全面提升。
 - 后续支持约束推理结果为 22/55/70（Top1/5/10），有效率 0.6351、Tanimoto@10 0.4575、Morgan Tanimoto@10 0.3216、FGSim 0.6441、MRR@10 0.0407；对 Base36 为 +1/+3/+3 命中，对无 support 级联为 -3/+3/+3。该测试跳过精确 MCES，推理约 34.34 秒/谱图。结论是 support 限制改善了 Top5/10 但牺牲无 support 级联相对的 Top1，且较 Base36 有效率仍略低，需继续评估带价态修正的 support_valence 推理配置。
+- `support_valence` 全量测试结果同为 22/55/70，Validity 0.6352、Tanimoto@10 0.4575、Morgan Tanimoto@10 0.3215、FGSim 0.6436、MRR@10 0.0407，推理约34.45秒/谱图；相对 `support` 没有 Top-k 提升，其他变化极小且方向混合。因此价态引导不作为效果提升结论，保留为采样期约束对照。
 - 训练日志里的 bond-presence precision/recall 与 bond-type accuracy 是最终扩散键分布的指标，不是局部碎片证据器的 precision/recall。当前记录了平均 fragment confidence、平均局部成键概率和 support，但没有局部键类型/召回、局部原子映射命中率或 parent-edge 投影准确率。因此现有日志不能判定瓶颈在局部证据预测、映射到母体，还是最终 edge corrector。
-- 目标存在层级差异：监督损失主要学习局部碎片图、母体映射、边界、分子式和峰间关系；最终目标是完整母体图的键类别去噪。完整结构只通过 diffusion edge NLL 间接约束。多个局部候选的模糊映射和平均 support 可能把峰级证据扩散到错误母体原子对，这是待验证假设，不是已证实原因。
-- 当前默认 `selective_fragment_guidance=none`，corrector 可对没有投影碎片 support 的原子对也输出修正。这可能让不确定证据造成额外改动。下一轮建议从相同 Base36 冻结权重另开 `cascade_supervised` 分支，唯一改变为 `selective_fragment_guidance=support`，只允许已有局部边证据的母体原子对接收 learned correction；保持三分之一训练集、其他碎片监督权重、seed、12轮和采样预算不变。它直接检验“限制修正范围能否减少无证据误改”，不动 Base36 权重，也不重做手调重排。
+- 目标存在层级差异：监督损失学习局部碎片图、母体映射、边界、分子式和峰间关系；投影后的母体边证据目前主要通过最终 diffusion edge NLL 间接约束。多个局部候选的模糊映射和平均 support 可能把峰级证据扩散到错误母体原子对，这是待验证假设，不是已证实原因。当前日志没有投影边级别的 precision/recall 或键类型准确率。
+- 下一轮模型能力实验：从相同 Base36 与现有 `cascade_supervised` 训练配方开独立分支，只新增投影级辅助监督。利用训练期真实母体图监督投影后的母体边存在概率与键类型，同时报告投影边级 precision/recall、键类型准确率和校准；保持推理为模型原生逐步 logits，不启用生成后修图。初始实验保持 Base36 冻结、三分之一训练集、seed、训练轮数和100候选/32次末步尝试不变，单独检验投影监督是否带来 Top1/5/10 和结构相似度提升。Base36 checkpoint 保持只读。NIST20 test 已被反复用于迭代，结果只作内部比较。
 - 成功标准：完整测试集上的 Top1/5/10 至少超过现有级联 25/52/67，重点要求 Top1 超过 29/885 的 NeuralDecipher，同时 Top5/10 不退步；Validity、Tanimoto、Morgan 等主要指标不应出现明显回退。NIST20 test 已用于选择，结果仅作内部证据。当前服务器 SSH 在密码认证前后均出现连接重置；服务器可用后先核对这条新分支的训练配置及当前空闲 GPU，再启动并在同一固定协议下评测。
 - checkpoint 选择需要核实：旧的 Base24 full-method 记录明确写着测试用了 epoch12 `latest.pt`，而 `best.pt` 是 epoch10；这提示短级联训练可能有 checkpoint 选择风险，但尚不能据此推断最近 Base36 级联也使用了错误轮次。恢复服务器后应先查看该分支的 epoch 级日志、`best.pt` 选择规则和实际测试 checkpoint。
 
