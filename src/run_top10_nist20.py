@@ -27,6 +27,10 @@ def main() -> None:
     parser.add_argument("--samples-per-input", type=int, default=None)
     parser.add_argument("--final-step-attempts", type=int, default=None)
     parser.add_argument(
+        "--set", nargs="*", default=[], metavar="KEY=VALUE",
+        help="传递给采样器的通用配置覆盖项，例如 model.selective_fragment_guidance=support_valence",
+    )
+    parser.add_argument(
         "--skip-mces", action="store_true",
         help="跳过可能耗时很长的精确 MCES 搜索；仍计算其余评测指标",
     )
@@ -62,6 +66,8 @@ def main() -> None:
               "--device", "cuda", "--seed", str(args.seed),
               "--samples-per-input", str(candidate_budget), "--final-step-attempts",
               str(final_step_attempts), "--save-graphs"]
+    if args.set:
+        common.extend(["--set", *args.set])
     if args.skip_mces:
         common.append("--skip-mces")
     parts = [output / f"{args.split}_top{candidate_budget}_shard{i}.json"
