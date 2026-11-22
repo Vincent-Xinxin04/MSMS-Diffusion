@@ -375,6 +375,30 @@ def repeat_inference_batch(
     return expanded, repeated_refs, repeated_formulas, input_indices.tolist()
 
 
+def repeat_encoded_condition(encoded: dict, repeats: int) -> dict:
+    """Broadcast one deterministic condition encoding across candidate draws.
+
+    In inference every candidate for a spectrum has the same spectrum and
+    molecular formula. Encoding that condition once avoids scaling the
+    fragment encoder's large local-bond activations with the candidate count.
+    Expanded tensors are read-only views; downstream model operations create
+    their own outputs as needed.
+    """
+    if repeats < 1:
+        raise ValueError("repeats 必须至少为 1")
+
+    def expand(value):
+        if isinstance(value, torch.Tensor):
+            if value.ndim == 0 or value.shape[0] != 1:
+                raise ValueError("condition 编码张量必须有单样本 batch 维")
+            return value.expand(repeats, *value.shape[1:])
+        if isinstance(value, dict):
+            return {key: expand(item) for key, item in value.items()}
+        raise TypeError(f"不支持的 condition 编码类型: {type(value).__name__}")
+
+    return expand(encoded)
+
+
 def sample_molecules(
     model: FEGDiffModel,
     schedule,
@@ -869,13 +893,20 @@ def main():
                 torch.cuda.synchronize()
             sample_started = time.perf_counter()
             batch, ref_smiles, formulas = collate_inference([sample], atom_types, device)
+            # All candidate draws for this input share an identical spectrum
+            # and formula. Encode once before repeating the graph batch; the
+            # previous order ran the heavy fragment encoder once per candidate.
+            single_encoded = model.encode_condition(
+                batch["X"], batch["S"], batch["peak_mask"],
+                batch["node_mask"], batch["conditions"],
+            )
             batch, ref_smiles, formulas, _ = repeat_inference_batch(
                 batch, ref_smiles, formulas, budget
             )
             x, spec = batch["X"], batch["S"]
             pm, nm = batch["peak_mask"], batch["node_mask"]
             cond = batch["conditions"]
-            encoded = model.encode_condition(x, spec, pm, nm, cond)
+            encoded = repeat_encoded_condition(single_encoded, budget)
             chain_trace = []
 
             def record_chain_step(step: int, before: torch.Tensor, output: dict,
