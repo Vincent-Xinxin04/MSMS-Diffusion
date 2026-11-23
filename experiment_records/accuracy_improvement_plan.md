@@ -5,6 +5,11 @@
 
 ## 最新进展（2026-11-23）
 
+### Base36 `projected_pairs` 结果与下一项监督修正（2026-11-24）
+
+- 冻结 Base36 的 `projected_pairs` 级联已完成 12 轮训练和 885 条测试谱图评测（100 候选、32 次末步尝试、连通性筛选、无 support 硬门控、seed 42）。Top-1/5/10 为 **24/52/67**：相对 Base36 的 21/52/67，Top-1 净增 3 且没有丢失原 Top-1 命中，Top-5/10 不变；仍未超过旧无门控级联的 25/52/67，也未达到旧 support 级联的 22/55/70。精确 MCES 在候选完整落盘后跳过，其他指标完整。记录和哈希见 `base36_projected_pairs_v4_seed42_manifest.json`。
+- `projected_pairs` 的存在性监督范围由模型当前预测的 support 决定，会排除模型尚未支持、但注释实际覆盖的原子对，存在自我强化和负样本缺失。下一分支新增 `projected_edge_presence_loss_scope=annotation_pairs`：只监督候选映射内部、由训练注释明确定义键类别的母体原子对；跨碎片和未映射原子对保持未标注。推理侧不使用映射或覆盖率掩码，Base36 主干和编码器继续冻结，因此不增加测试标签泄漏，只修正训练期监督范围。
+
 ### Base36 投影辅助监督实验结果
 
 - 从 Base36 冻结主模型启动的 `projected_edge_presence_loss_weight=0.5`、`projected_edge_type_loss_weight=0.5` 级联训练已完成。测试集为885条谱图，每谱图100个候选、末步最多32次尝试，seed42。无 support 硬门控时为 **23/51/66**；同一 checkpoint 开启 `selective_fragment_guidance=support` 后为 **22/51/66**。Base36 对照为 **21/52/67**；此前最好级联为 **25/52/67**，旧版 support 级联为 **22/55/70**。旧、新两版均用 epoch12/step5424、相同测试集与采样预算，推理模式也都是 `support`；旧版投影辅助损失权重为默认0，新版两项权重均为0.5。因此本次 Top5/Top10 各少4条，差异来自训练分支而不是 support 推理模式。
