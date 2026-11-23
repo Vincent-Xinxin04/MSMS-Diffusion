@@ -1159,10 +1159,10 @@ def main():
     )
 
     base_outdir = str(cfg.general.outdir)
-    if args.resume:
-        run_dir = os.path.dirname(os.path.abspath(args.resume))
-    elif args.run_dir:
+    if args.run_dir:
         run_dir = os.path.abspath(args.run_dir)
+    elif args.resume:
+        run_dir = os.path.dirname(os.path.abspath(args.resume))
     else:
         timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S") if is_main else ""
         if distributed:
