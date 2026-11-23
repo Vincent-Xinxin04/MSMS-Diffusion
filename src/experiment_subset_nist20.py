@@ -65,6 +65,64 @@ def spectrum_key(spectrum: dict) -> str:
     ).hexdigest()
 
 
+def iter_annotation_rows(path: Path):
+    """Reuse a complete, source-validated JSONL annotation cache when available."""
+    path = Path(path).resolve()
+    stat = path.stat()
+    expected = {
+        "schema_version": 1,
+        "source_path": str(path),
+        "source_size": stat.st_size,
+        "source_mtime_ns": stat.st_mtime_ns,
+        "retain_unannotated": True,
+    }
+    cache_root = path.parent / ".training_shards"
+    valid_caches = []
+    for manifest_path in cache_root.glob(f"{path.name}.*/manifest.json"):
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            signature = manifest.get("signature", {})
+            if any(signature.get(key) != value for key, value in expected.items()):
+                continue
+            outputs = manifest.get("outputs", [])
+            if not outputs or int(signature.get("num_shards", 0)) != len(outputs):
+                continue
+            expected_count = manifest.get("record_count", manifest.get("estimated_record_count"))
+            shard_paths = []
+            for output in outputs:
+                shard_path = manifest_path.parent / output["name"]
+                if not shard_path.is_file() or shard_path.stat().st_size != output.get("size"):
+                    break
+                shard_paths.append(shard_path)
+            if len(shard_paths) == len(outputs):
+                valid_caches.append((len(shard_paths), manifest_path.parent, shard_paths, expected_count))
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+            continue
+
+    if valid_caches:
+        _, cache_dir, shard_paths, expected_count = min(valid_caches, key=lambda item: item[0])
+        print(f"复用已验证的注释分片缓存: {cache_dir}", flush=True)
+        row_count = 0
+        for shard_path in shard_paths:
+            with gzip.open(shard_path, "rt", encoding="utf-8") as stream:
+                for line_number, line in enumerate(stream, start=1):
+                    if not line.strip():
+                        continue
+                    try:
+                        row = json.loads(line)
+                    except json.JSONDecodeError as exc:
+                        raise ValueError(f"注释缓存 JSONL 第 {line_number} 行无法解析: {shard_path}") from exc
+                    if row.get("original_record"):
+                        row_count += 1
+                        yield row
+        if expected_count is not None and row_count != int(expected_count):
+            raise ValueError(f"注释缓存记录数不匹配: {row_count}/{expected_count}；{cache_dir}")
+        return
+
+    from src.datasets.fegdif_dataset import _iter_expanded_annotation_rows
+    yield from _iter_expanded_annotation_rows(path, retain_unannotated=True)
+
+
 def valid_spectrum(spectrum: dict) -> bool:
     if spectrum.get("spectrum_type") not in (None, "MS2"):
         return False
@@ -293,12 +351,11 @@ def prepare(output: Path, fraction: float, seed: int, train_spectra: int = 4) ->
         with gzip.open(prepared_file(output, f"{split}_references.json.gz"), "wt", encoding="utf-8") as stream:
             json.dump({"structures": {key: source_refs[key] for key in sorted(selected_keys[split])}}, stream, ensure_ascii=False)
 
-    from src.datasets.fegdif_dataset import _iter_expanded_annotation_rows
     for split, path in annotations.items():
         seen: dict[str, set[str]] = defaultdict(set)
         count = 0
         with gzip.open(prepared_file(output, f"{split}_annotation.jsonl.gz"), "wt", encoding="utf-8") as stream:
-            for row in tqdm(_iter_expanded_annotation_rows(path, retain_unannotated=True),
+            for row in tqdm(iter_annotation_rows(path),
                             desc=f"对齐 {split} 注释", unit="spectrum"):
                 record = row.get("original_record") or {}
                 key = str(record.get("inchikey") or "")
