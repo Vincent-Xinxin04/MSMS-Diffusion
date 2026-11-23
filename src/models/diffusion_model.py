@@ -60,6 +60,7 @@ class FEGDiffModel(nn.Module):
             "fragment_local_bond_loss_weight": (0.5, 0.0, True),
             "fragment_boundary_loss_weight": (0.5, 0.0, True),
             "fragment_relation_loss_weight": (0.2, 0.0, True),
+            "fragment_mapping_loss_weight": (0.5, 0.0, True),
             "fragment_valence_weight": (0.1, 0.0, True),
             "base_valence_projection_weight": (0.1, 0.0, True),
         }
@@ -461,6 +462,7 @@ class FEGDiffModel(nn.Module):
                     self.fragment_relation_encoder, out["fragment_graph"], supervision, self.cfg
                 )
                 relation_loss = relation_losses["total"]
+                out["fragment_mapping_loss"] = relation_losses["mapping"]
                 out["projection_presence_loss"] = relation_losses["projection_presence"]
                 out["projection_type_loss"] = relation_losses["projection_type"]
                 out["projection_presence_precision"] = relation_losses["projection_presence_precision"]

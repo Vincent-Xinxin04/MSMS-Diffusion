@@ -22,7 +22,8 @@ class StructuredDiffusionTests(unittest.TestCase):
         self.sample={'X':x.numpy(),'A':a.numpy(),'S':np.array([[31.,1.],[45.,.3]],dtype=np.float32),'candidate_mappings':[[[[0],[1]],[[2]]],[]],'formula':'C2H6O'}
         self.model=FEGDiffModel(self.cfg,torch.ones(5)/5,torch.device('cpu'))
     def forward(self,b,supervise=True):
-        return self.model(b['X'],b['A'],b['S'],b['peak_mask'],b['node_mask'],torch.tensor([.5]),conditions=b['conditions'],supervision=b if supervise else None)
+        t=torch.full((b['X'].shape[0],),.5)
+        return self.model(b['X'],b['A'],b['S'],b['peak_mask'],b['node_mask'],t,conditions=b['conditions'],supervision=b if supervise else None)
     def test_no_annotations_still_train_and_not_negative(self):
         s=copy.deepcopy(self.sample); s['candidate_mappings']=[[],[]]
         b=collate_fegdif_batch([s]); o=self.forward(b)
@@ -108,9 +109,13 @@ class StructuredDiffusionTests(unittest.TestCase):
         parent[0,1]=parent[1,0]=torch.tensor([0.,1.,0.,0.,0.])
         scores=np.array([[[[[10.,0.],[0.,10.],[0.,0.]]]]],dtype=np.float32)
         activity=np.ones((1,1,1,3),dtype=np.float32)
-        prediction={'local_bond_logits':logits}
-        loss=_candidate_local_bond_loss(prediction,parent,torch.tensor([0,1]),0,0,
-                                        0.5,scores,activity,[0,1]).mean()
+        prediction={
+            'local_bond_logits':logits,
+            'mapping_logits':torch.zeros(1,1,1,3,2),
+        }
+        loss,_=_candidate_local_bond_loss(prediction,parent,torch.tensor([0,1]),0,0,
+                                          0.5,scores,activity,[0,1])
+        loss=loss.mean()
         self.assertGreater(float(loss),20.0)
         loss.backward()
         self.assertLess(float(logits.grad[0,0,0,0,1,1]),-0.5)

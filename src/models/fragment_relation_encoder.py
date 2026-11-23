@@ -485,6 +485,7 @@ class FragmentRelationEncoder(nn.Module):
                 "mapping_indices": mapping_indices,
                 "mapping_weights": mapping_weights,
                 "mapping_scores": mapping_scores,
+                "mapping_logits": scores,
                 "membership": membership,
                 "boundary": boundary,
                 "node_evidence": parent_nodes.new_zeros(batch, n, self.hidden_dim),
@@ -565,6 +566,7 @@ class FragmentRelationEncoder(nn.Module):
             "mapping_indices": mapping_indices,
             "mapping_weights": mapping_weights,
             "mapping_scores": mapping_scores,
+            "mapping_logits": scores,
             "membership": membership,
             "boundary": boundary,
             "node_evidence": node_evidence,
@@ -652,15 +654,19 @@ def _source_graph_descriptor(x: torch.Tensor, edges: torch.Tensor, ids: torch.Te
     return torch.cat([atom_profile, bond_profile, degree_profile, cycle, size])
 
 
-def _candidate_local_bond_loss(prediction: dict, parent_edges: torch.Tensor,
-                               candidate_ids: torch.Tensor, b: int, k: int,
-                               positive_weight: float, mapping_scores_cpu: np.ndarray,
-                               activity_cpu: np.ndarray, candidate_indices: list[int]) -> torch.Tensor:
-    """Match unordered candidate atoms to local slots and score every pair."""
+def _candidate_local_bond_loss(
+    prediction: dict, parent_edges: torch.Tensor, candidate_ids: torch.Tensor,
+    b: int, k: int, positive_weight: float, mapping_scores_cpu: np.ndarray,
+    activity_cpu: np.ndarray, candidate_indices: list[int],
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Match unordered candidate atoms to slots, then score bonds and mappings."""
     slot_logits = prediction["local_bond_logits"][b, k].float()
+    mapping_logits = prediction["mapping_logits"][b, k].float()
     if candidate_ids.numel() < 2:
-        return slot_logits.sum(dim=(-1, -2, -3)) * 0.0
+        zero = slot_logits.sum(dim=(-1, -2, -3)) * 0.0
+        return zero, mapping_logits.sum() * 0.0
     slot_losses = []
+    mapping_losses = []
     for slot_id in range(slot_logits.shape[0]):
         scores = (mapping_scores_cpu[b, k, slot_id][:, candidate_indices]
                   + np.log(np.clip(activity_cpu[b, k, slot_id], 1e-8, 1))[:, None])
@@ -682,13 +688,24 @@ def _candidate_local_bond_loss(prediction: dict, parent_edges: torch.Tensor,
         balanced = positive_weight * positive_mean + (1 - positive_weight) * negative_mean
         slot_loss = torch.where(both, balanced, pair_losses.mean())
         slot_losses.append(slot_loss)
-    return torch.stack(slot_losses)
+        target_parent = parent_ids.detach()
+        row_logits = mapping_logits[slot_id].index_select(0, local_rows)
+        row_loss = F.cross_entropy(row_logits, target_parent, reduction="none")
+        row_weight = torch.as_tensor(
+            activity_cpu[b, k, slot_id, local_rows],
+            dtype=row_loss.dtype, device=row_loss.device,
+        )
+        mapping_losses.append(
+            (row_loss * row_weight).sum() / row_weight.sum().clamp_min(1e-6)
+        )
+    return torch.stack(slot_losses), torch.stack(mapping_losses)
 
 
 def fragment_relation_loss(module, prediction, batch, cfg):
     """Marginal local supervision plus optional direct parent-edge projection losses."""
     zero = prediction["evidence"].sum() * 0.0
     graph_terms, confidence_terms, relation_terms = [], [], []
+    mapping_terms = []
     projection_presence_terms, projection_type_terms = [], []
     projection_true_positive = zero.detach().clone()
     projection_predicted_positive = zero.detach().clone()
@@ -705,6 +722,7 @@ def fragment_relation_loss(module, prediction, batch, cfg):
     formula_weight = float(cfg.get("fragment_formula_loss_weight", 0.25))
     boundary_weight = float(cfg.get("fragment_boundary_loss_weight", 0.5))
     local_bond_weight = float(cfg.get("fragment_local_bond_loss_weight", 0.5))
+    mapping_weight = float(cfg.get("fragment_mapping_loss_weight", 0.5))
     positive_bond_weight = float(cfg.get("fragment_positive_bond_weight", 0.5))
     if not 0 < positive_bond_weight < 1:
         raise ValueError("fragment_positive_bond_weight 必须在 0 与 1 之间")
@@ -818,14 +836,16 @@ def fragment_relation_loss(module, prediction, batch, cfg):
                         ).mean(-1)
                     # Fixed-cardinality matching uses detached mapping scores;
                     # predicted bond presence cannot remove a supervised pair.
-                    bond_loss = _candidate_local_bond_loss(
+                    bond_loss, mapping_loss = _candidate_local_bond_loss(
                         prediction, parent_edges_padded, ids, b, k, positive_bond_weight,
                         mapping_scores_cpu, activity_cpu, mapping,
                     )
                     map_losses.append(
                         membership_loss + descriptor_loss + local_bond_weight * bond_loss
+                        + mapping_weight * mapping_loss
                         + formula_weight * formula_loss + boundary_weight * boundary_loss
                     )
+                    mapping_terms.append(mapping_loss)
                     map_priors.append(
                         math.log(quality) - math.log(max(len(selected_mapping_indices), 1))
                     )
@@ -1031,6 +1051,7 @@ def fragment_relation_loss(module, prediction, batch, cfg):
             projection_type_count = supported_counts.sum().detach().float()
 
     graph_loss = torch.stack(graph_terms).mean() if graph_terms else zero
+    mapping_loss = torch.stack(mapping_terms).mean() if mapping_terms else zero
     confidence_loss = torch.stack(confidence_terms).mean() if confidence_terms else zero
     relation_loss = torch.stack(relation_terms).mean() if relation_terms else zero
     projection_presence_loss = (
@@ -1062,6 +1083,7 @@ def fragment_relation_loss(module, prediction, batch, cfg):
     )
     return {
         "total": total,
+        "mapping": mapping_loss,
         "projection_presence": projection_presence_loss,
         "projection_type": projection_type_loss,
         "projection_presence_precision": projection_presence_precision,
