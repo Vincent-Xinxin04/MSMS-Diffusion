@@ -393,14 +393,14 @@ cascade_masked 将碎片证据全部置零，只训练修正器；cascade_unsupe
 
 可选的投影辅助监督在级联训练时，以真实母体图监督投影证据给出的边存在概率及条件键类型。边存在损失平衡正负边，键类型损失只作用于具有投影支持的真实键。对缺少投影支持的原子对，可以作为负例，也可以视作未标注；这一选择改变训练监督范围。该辅助目标默认关闭。开启后只改变训练信号，推理仍由模型逐扩散步生成候选，不会在生成后修图。
 
-令 $M_{uv}=1$ 表示母体原子对有效，且在 projected_pairs 模式下还有 $\mathrm{edge\_support}_{uv}>10^{-6}$；all_pairs 模式只要求原子对有效。投影边存在概率为 $p^{\rm proj}_{uv}=\min(1-10^{-6},1-\exp[-(\max(\mathrm{edge\_support}_{uv},0)+10^{-6})])$，其中 $10^{-6}$ 是数值稳定项。$y_{uv}=1$ 表示真实母体边存在。令 $L_{\rm proj-pres}^{M}$ 为仅在 $M_{uv}=1$ 的原子对上计算、按正负边平衡的 BCE，$L_{\rm proj-type}^{M}$ 为有投影支持的真实母体边上的条件键类型交叉熵，则级联训练的总目标是
+令 $M_{uv}=1$ 表示母体原子对进入边存在监督。all_pairs 模式只要求原子对有效；projected_pairs 模式还要求模型当前预测的 $\mathrm{edge\_support}_{uv}>10^{-6}$；annotation_pairs 模式要求两个原子属于同一训练候选碎片的至少一个已监督原子映射。annotation_pairs 中，同一映射碎片内的原子对具有完整键标签，跨碎片及未映射原子对仍视为未标注，避免把候选未覆盖误当成无键负例。投影边存在概率为 $p^{\rm proj}_{uv}=\min(1-10^{-6},1-\exp[-(\max(\mathrm{edge\_support}_{uv},0)+10^{-6})])$，其中 $10^{-6}$ 是数值稳定项。$y_{uv}=1$ 表示真实母体边存在。令 $L_{\rm proj-pres}^{M}$ 为仅在 $M_{uv}=1$ 的原子对上计算、按正负边平衡的 BCE，$L_{\rm proj-type}^{M}$ 为有投影支持的真实母体边上的条件键类型交叉熵，则级联训练的总目标是
 
 $$
 L_{\rm total}=L_{\rm corr}+\eta\left(L_{\rm frag}+\lambda_{\rm pres}L_{\rm proj-pres}^{M}+\lambda_{\rm type}L_{\rm proj-type}^{M}\right),
 \qquad \eta=\texttt{cascade\_fragment\_weight}.
 $$
 
-投影辅助监督是可选训练目标；关闭时，总目标退化为基础级联公式。
+投影辅助监督是可选训练目标；关闭时，总目标退化为基础级联公式。annotation_pairs 的映射和覆盖掩码只存在于训练损失中；推理不读取训练注释或尚未生成的覆盖率，因此不会把测试参考结构信息送入模型。
 
 ## 7. 推理、解码与候选排序
 
