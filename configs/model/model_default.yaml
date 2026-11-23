@@ -66,6 +66,7 @@ fragment_mapping_loss_weight: 0.5  # direct CE from local slots to annotated par
 # during cascade training; keep disabled until an experiment enables them.
 projected_edge_presence_loss_weight: 0.0
 projected_edge_type_loss_weight: 0.0
+projected_edge_ranking_loss_weight: 0.0  # multi-positive listwise ranking on covered parent pairs
 projected_edge_presence_loss_scope: all_pairs  # all_pairs | projected_pairs | annotation_pairs; last uses mapped-fragment coverage
 loss_max_mappings_per_candidate: 4  # 每个候选参与损失的映射数；超出的映射仍保留在数据中
 relation_pair_limit: 64

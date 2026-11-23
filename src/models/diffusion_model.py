@@ -61,6 +61,7 @@ class FEGDiffModel(nn.Module):
             "fragment_boundary_loss_weight": (0.5, 0.0, True),
             "fragment_relation_loss_weight": (0.2, 0.0, True),
             "fragment_mapping_loss_weight": (0.5, 0.0, True),
+            "projected_edge_ranking_loss_weight": (0.0, 0.0, True),
             "fragment_valence_weight": (0.1, 0.0, True),
             "base_valence_projection_weight": (0.1, 0.0, True),
         }
@@ -465,6 +466,7 @@ class FEGDiffModel(nn.Module):
                 out["fragment_mapping_loss"] = relation_losses["mapping"]
                 out["projection_presence_loss"] = relation_losses["projection_presence"]
                 out["projection_type_loss"] = relation_losses["projection_type"]
+                out["projection_ranking_loss"] = relation_losses["projection_ranking"]
                 out["projection_presence_precision"] = relation_losses["projection_presence_precision"]
                 out["projection_presence_recall"] = relation_losses["projection_presence_recall"]
                 out["projection_presence_brier"] = relation_losses["projection_presence_brier"]

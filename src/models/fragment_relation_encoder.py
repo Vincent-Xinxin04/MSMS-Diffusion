@@ -707,7 +707,7 @@ def fragment_relation_loss(module, prediction, batch, cfg):
     """Marginal local supervision plus optional direct parent-edge projection losses."""
     zero = prediction["evidence"].sum() * 0.0
     graph_terms, confidence_terms, relation_terms = [], [], []
-    mapping_terms = []
+    mapping_terms, projection_ranking_terms = [], []
     projection_presence_terms, projection_type_terms = [], []
     projection_true_positive = zero.detach().clone()
     projection_predicted_positive = zero.detach().clone()
@@ -935,10 +935,14 @@ def fragment_relation_loss(module, prediction, batch, cfg):
 
     projection_presence_weight = float(cfg.get("projected_edge_presence_loss_weight", 0.0))
     projection_type_weight = float(cfg.get("projected_edge_type_loss_weight", 0.0))
+    projection_ranking_weight = float(
+        cfg.get("projected_edge_ranking_loss_weight", 0.0)
+    )
     projection_presence_scope = str(
         cfg.get("projected_edge_presence_loss_scope", "all_pairs")
     )
-    if projection_presence_weight < 0 or projection_type_weight < 0:
+    if (projection_presence_weight < 0 or projection_type_weight < 0
+            or projection_ranking_weight < 0):
         raise ValueError("母体边投影损失权重必须为非负数")
     if projection_presence_scope not in (
         "all_pairs", "projected_pairs", "annotation_pairs"
@@ -947,7 +951,8 @@ def fragment_relation_loss(module, prediction, batch, cfg):
             "projected_edge_presence_loss_scope 必须为 "
             "all_pairs、projected_pairs 或 annotation_pairs"
         )
-    if ((projection_presence_weight > 0 or projection_type_weight > 0)
+    if ((projection_presence_weight > 0 or projection_type_weight > 0
+         or projection_ranking_weight > 0)
             and "edge_support" in prediction and "edge_evidence" in prediction):
         parent_edges = batch["A"].float()
         node_mask = batch["node_mask"].bool()
@@ -984,18 +989,18 @@ def fragment_relation_loss(module, prediction, batch, cfg):
             .detach().float()
         )
         projection_presence_pair_count = valid_pairs.sum().detach().float()
+        supervised_pairs = valid_pairs
+        if projection_presence_scope == "projected_pairs":
+            # Fragment annotations cover only part of the parent graph.
+            # Use the model's predicted support as an exploratory mask.
+            # This can be self-reinforcing, so it is not the default.
+            supervised_pairs = projected_pairs
+        elif projection_presence_scope == "annotation_pairs":
+            # Within a mapped candidate fragment every atom pair has a
+            # known parent bond label. Cross-fragment and unmapped pairs
+            # remain unobserved rather than being treated as negatives.
+            supervised_pairs = annotation_pairs
         if projection_presence_weight > 0:
-            supervised_pairs = valid_pairs
-            if projection_presence_scope == "projected_pairs":
-                # Fragment annotations cover only part of the parent graph.
-                # Use the model's predicted support as an exploratory mask.
-                # This can be self-reinforcing, so it is not the default.
-                supervised_pairs = projected_pairs
-            elif projection_presence_scope == "annotation_pairs":
-                # Within a mapped candidate fragment every atom pair has a
-                # known parent bond label. Cross-fragment and unmapped pairs
-                # remain unobserved rather than being treated as negatives.
-                supervised_pairs = annotation_pairs
             positive = supervised_pairs & target_presence
             negative = supervised_pairs & ~target_presence
             positive_count = positive.sum((-1, -2))
@@ -1051,6 +1056,22 @@ def fragment_relation_loss(module, prediction, batch, cfg):
                 .sum().detach().float()
             )
             projection_type_count = supported_counts.sum().detach().float()
+        if projection_ranking_weight > 0:
+            support_scores = torch.log1p(projected_support)
+            for sample_index in range(batch_size):
+                sample_pairs = supervised_pairs[sample_index]
+                positive_scores = support_scores[sample_index][
+                    sample_pairs & target_presence[sample_index]
+                ]
+                negative_scores = support_scores[sample_index][
+                    sample_pairs & ~target_presence[sample_index]
+                ]
+                if positive_scores.numel() and negative_scores.numel():
+                    all_scores = torch.cat((positive_scores, negative_scores))
+                    projection_ranking_terms.append(
+                        torch.logsumexp(all_scores, 0)
+                        - torch.logsumexp(positive_scores, 0)
+                    )
 
     graph_loss = torch.stack(graph_terms).mean() if graph_terms else zero
     mapping_loss = torch.stack(mapping_terms).mean() if mapping_terms else zero
@@ -1061,6 +1082,10 @@ def fragment_relation_loss(module, prediction, batch, cfg):
     )
     projection_type_loss = (
         torch.stack(projection_type_terms).mean() if projection_type_terms else zero
+    )
+    projection_ranking_loss = (
+        torch.stack(projection_ranking_terms).mean()
+        if projection_ranking_terms else zero
     )
     projection_presence_precision = projection_true_positive / projection_predicted_positive.clamp_min(1)
     projection_presence_recall = projection_true_positive / projection_target_positive.clamp_min(1)
@@ -1082,12 +1107,14 @@ def fragment_relation_loss(module, prediction, batch, cfg):
         + float(cfg.get("fragment_relation_loss_weight", 0.2)) * relation_loss
         + projection_presence_weight * projection_presence_loss
         + projection_type_weight * projection_type_loss
+        + projection_ranking_weight * projection_ranking_loss
     )
     return {
         "total": total,
         "mapping": mapping_loss,
         "projection_presence": projection_presence_loss,
         "projection_type": projection_type_loss,
+        "projection_ranking": projection_ranking_loss,
         "projection_presence_precision": projection_presence_precision,
         "projection_presence_recall": projection_presence_recall,
         "projection_presence_brier": projection_presence_brier,
