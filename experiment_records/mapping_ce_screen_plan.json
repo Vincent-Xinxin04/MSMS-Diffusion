@@ -1,0 +1,49 @@
+{
+  "protocol": "mapping_ce_paired_screen_v1",
+  "status": "running",
+  "date": "2026-11-24",
+  "purpose": "Test whether direct correspondence supervision for local-fragment-to-parent-atom mapping improves fragment-edge projection precision enough to justify a full training run.",
+  "source": {
+    "checkpoint": "checkpoints/runs/base36_fragment_projection_projected_pairs_v4_bs8_workers4_seed42/seed42/cascade_supervised/checkpoint_epoch12.pt",
+    "checkpoint_sha256": "b12b67bfe79ffba4bc223cc72ca6d951b345f4994edc08654e0d57c640f717d2",
+    "base_model_read_only": true
+  },
+  "matched_training": {
+    "source_epoch": 12,
+    "target_epoch": 13,
+    "max_train_batches": 300,
+    "max_validation_batches": 32,
+    "seed": 42,
+    "batch_size_per_gpu": 16,
+    "gpus_per_arm": 4,
+    "global_batch_size": 64,
+    "loader_workers_per_gpu": 4,
+    "optimizer": "reset",
+    "projected_edge_presence_loss_scope": "annotation_pairs",
+    "projected_edge_presence_loss_weight": 0.5,
+    "projected_edge_type_loss_weight": 0.5
+  },
+  "arms": {
+    "control": {
+      "run_dir": "checkpoints/runs/screen_mapping_ce_v3_control_seed42/seed42/cascade_supervised",
+      "fragment_mapping_loss_weight": 0.0,
+      "gpus": [0, 1, 2, 3]
+    },
+    "treatment": {
+      "run_dir": "checkpoints/runs/screen_mapping_ce_v3_treatment_seed42/seed42/cascade_supervised",
+      "fragment_mapping_loss_weight": 0.5,
+      "gpus": [4, 5, 6, 7]
+    }
+  },
+  "success_criteria": [
+    "Treatment validation L_mapping is materially lower than control.",
+    "Treatment projection-presence precision improves without a material recall loss.",
+    "Treatment projection-presence Brier score is lower.",
+    "Diffusion loss does not materially regress.",
+    "Only a passing screen proceeds to long training and 885-spectrum generation."
+  ],
+  "notes": [
+    "Candidate mappings are training labels only. Validation mappings are used only to measure the screen; inference does not receive mappings or references.",
+    "The screen reuses the same Base36 checkpoint and does not alter it."
+  ]
+}
