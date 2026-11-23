@@ -1,0 +1,48 @@
+{
+  "protocol": "base36_annotation_pairs_projection_v1",
+  "status": "ready_to_launch",
+  "date": "2026-11-24",
+  "purpose": "Replace self-selected projected-support supervision with annotation-covered parent atom pairs while keeping the Base36 backbone and spectrum encoder frozen.",
+  "single_variable": "model.projected_edge_presence_loss_scope: projected_pairs -> annotation_pairs",
+  "source": {
+    "checkpoint": "checkpoints/runs/base24_attention_freeze8_unfreeze4_seed42/joint36/seed42/global_only/checkpoint_epoch36.pt",
+    "checkpoint_sha256": "0b3cc8dfbd85a7c38bb8b3594cb85abedb64fc40ce2b6d13e0e2c0afe537d3d5",
+    "ablation": "global_only",
+    "base_checkpoint_read_only": true
+  },
+  "training": {
+    "dataset": "data/Processed data/NIST20_third_subset/train_annotation.jsonl.gz",
+    "seed": 42,
+    "epochs": 12,
+    "batch_size_per_gpu": 8,
+    "world_size": 8,
+    "loader_workers_per_gpu": 4,
+    "precision": "bfloat16",
+    "validation_used": false,
+    "projected_edge_presence_loss_weight": 0.5,
+    "projected_edge_type_loss_weight": 0.5,
+    "projected_edge_presence_loss_scope": "annotation_pairs",
+    "run_dir": "checkpoints/runs/base36_fragment_projection_annotation_pairs_bs8_workers4_seed42/seed42/cascade_supervised"
+  },
+  "smoke_gate": [
+    "Complete at least one optimizer update without non-finite loss or gradients.",
+    "Training log reports nonzero projection_annotation_coverage.",
+    "The existing structured-diffusion regression suite remains green."
+  ],
+  "inference": {
+    "split": "test",
+    "spectra": 885,
+    "seed": 42,
+    "samples_per_spectrum": 100,
+    "final_step_attempts_per_candidate": 32,
+    "require_connected": true,
+    "selective_fragment_guidance": "none",
+    "skip_exact_mces": true
+  },
+  "success_criteria": {
+    "current_comparator_hits_at_1_5_10": [24, 52, 67],
+    "minimum_useful_gain": "Exceed the current comparator at Top-1 without reducing Top-5/Top-10.",
+    "stretch_target": "Reach at least 26/55/70 and exceed the strongest baseline's Top-1 while retaining the current Top-5/Top-10 advantage.",
+    "interpretation_limit": "NIST20 test has been used repeatedly for project-internal selection and is not an untouched holdout."
+  }
+}
