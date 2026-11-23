@@ -574,6 +574,15 @@ $$
 
 可选的投影辅助监督在级联训练时直接以真实母体图监督 `edge_support` 导出的边存在概率和 `edge_evidence` 中的条件键类型：存在损失按分子平衡正负边，键类型损失只用于有预测 support 的真实键。`projected_edge_presence_loss_scope=all_pairs` 将无投影支持的母体边也作为负例；`projected_pairs` 则只监督 `edge_support > 1e-6` 覆盖到的原子对，将其他原子对视作未标注。两项损失权重默认均为0；开启后只改变训练目标，推理仍由逐扩散步的模型 logits 产生候选，不做生成后修图。训练日志的 precision/recall 和 Brier 仍按完整母体图统计，同时记录被投影证据覆盖的原子对比例；键类型准确率只统计有 support 的真实键。
 
+令 $M_{uv}=1$ 表示母体原子对有效，且在 `projected_pairs` 模式下还有 $\mathrm{edge\_support}_{uv}>10^{-6}$；`all_pairs` 模式只要求原子对有效。$p^{\rm proj}_{uv}=1-\exp(-\mathrm{edge\_support}_{uv})$，$y_{uv}=1$ 表示真实母体边存在。令 $L_{\rm proj-pres}^{M}$ 为仅在 $M_{uv}=1$ 的原子对上计算、按正负边平衡的 BCE，$L_{\rm proj-type}^{M}$ 为有投影支持的真实母体边上的条件键类型交叉熵，则级联训练的总目标是
+
+$$
+L_{\rm total}=L_{\rm corr}+\eta\left(L_{\rm frag}+\lambda_{\rm pres}L_{\rm proj-pres}^{M}+\lambda_{\rm type}L_{\rm proj-type}^{M}\right),
+\qquad \eta=\texttt{cascade\_fragment\_weight}.
+$$
+
+本轮 `projected_pairs` 实验使用 $\eta=0.1$、$\lambda_{\rm pres}=0.5$、$\lambda_{\rm type}=0.5$；因此两项投影损失在总目标中的系数分别为0.05。权重均为0时，目标退化为上面的基础级联公式。
+
 ## 7. 推理、解码与候选排序
 
 **输入**：谱峰 $S$、分子式 $F$ 和训练后的检查点。
