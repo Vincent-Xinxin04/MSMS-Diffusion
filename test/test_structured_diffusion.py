@@ -209,7 +209,8 @@ class StructuredDiffusionTests(unittest.TestCase):
                 '--output', str(output), '--device', 'cpu', '--samples-per-input', '2',
                 '--set', 'model.hidden_dim=32', 'model.num_layers=1', 'model.num_heads=4',
                 'model.global_spectrum_layers=1', 'model.global_spectrum_num_heads=4',
-                'model.timesteps=3', '--final-step-attempts', '8',
+                'model.timesteps=3', 'model.spectrum_peak_cross_attention=false',
+                '--final-step-attempts', '8',
             ]
             with patch.object(sys, 'argv', arguments):
                 sample_main()
