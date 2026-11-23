@@ -61,6 +61,7 @@ class StructuredDiffusionTests(unittest.TestCase):
         self.cfg.model.projected_edge_type_loss_weight = 0.5
         self.cfg.model.projected_edge_presence_loss_scope = 'annotation_pairs'
         self.model = FEGDiffModel(self.cfg, torch.ones(5) / 5, torch.device('cpu'))
+        self.model.ablation = 'cascade_supervised'
         batch = collate_fegdif_batch([sample])
         output = self.forward(batch)
         self.assertGreater(float(output['projection_annotation_coverage']), 0.0)

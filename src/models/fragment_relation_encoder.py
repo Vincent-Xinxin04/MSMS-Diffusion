@@ -630,7 +630,7 @@ def _mapping_pair_coverage(
             sorted(pairs), dtype=torch.long, device=device
         )
         coverage[pair_index[:, 0], pair_index[:, 1]] = True
-        coverage |= coverage.transpose(0, 1)
+        coverage = coverage | coverage.transpose(0, 1)
     return coverage
 
 
