@@ -189,6 +189,10 @@ def experiment_signature(cfg):
         if float(cfg.model.get(key, 0.0)) != 0.0
     }
     if projection_losses:
+        if float(cfg.model.get("projected_edge_presence_loss_weight", 0.0)) != 0.0:
+            projection_losses["projected_edge_presence_loss_scope"] = str(
+                cfg.model.get("projected_edge_presence_loss_scope", "all_pairs")
+            )
         signature["projected_edge_losses"] = projection_losses
     return signature
 

@@ -572,7 +572,7 @@ $$
 
 `cascade_masked` 将碎片证据全部置零，只训练修正器；`cascade_unsupervised` 输入模型预测的碎片证据，但仅优化 $L_{\rm corr}$；`cascade_supervised` 同时优化上式。局部原子/键、映射和置信度通过 $L_{\rm frag}$ 学习，也会通过影响 $q^{(t)}$ 接收 $L_{\rm corr}$ 的梯度。三组使用同一冻结基础模型，修正器输出层初始化为零，因此初始 $q=P_{\rm base}$。验证集用于比较与选择设置；测试集仅在方案冻结后评测。
 
-可选的投影辅助监督在级联训练时直接以真实母体图监督 `edge_support` 导出的边存在概率和 `edge_evidence` 中的条件键类型：存在损失按分子平衡正负边，键类型损失只用于有预测 support 的真实键。两项权重 `projected_edge_presence_loss_weight` 与 `projected_edge_type_loss_weight` 默认均为0；开启后只改变训练目标，推理仍由逐扩散步的模型 logits 产生候选，不做生成后修图。训练日志同时记录投影边 precision/recall、Brier 分数和有 support 的真实键类型准确率。
+可选的投影辅助监督在级联训练时直接以真实母体图监督 `edge_support` 导出的边存在概率和 `edge_evidence` 中的条件键类型：存在损失按分子平衡正负边，键类型损失只用于有预测 support 的真实键。`projected_edge_presence_loss_scope=all_pairs` 将无投影支持的母体边也作为负例；`projected_pairs` 则只监督 `edge_support > 1e-6` 覆盖到的原子对，将其他原子对视作未标注。两项损失权重默认均为0；开启后只改变训练目标，推理仍由逐扩散步的模型 logits 产生候选，不做生成后修图。训练日志的 precision/recall 和 Brier 仍按完整母体图统计，同时记录被投影证据覆盖的原子对比例；键类型准确率只统计有 support 的真实键。
 
 ## 7. 推理、解码与候选排序
 

@@ -225,6 +225,7 @@ def compute_losses(
         "projection_presence_precision": out.get("projection_presence_precision", loss_diffusion * 0).detach(),
         "projection_presence_recall": out.get("projection_presence_recall", loss_diffusion * 0).detach(),
         "projection_presence_brier": out.get("projection_presence_brier", loss_diffusion * 0).detach(),
+        "projection_pair_coverage": out.get("projection_pair_coverage", loss_diffusion * 0).detach(),
         "projection_type_accuracy": out.get("projection_type_accuracy", loss_diffusion * 0).detach(),
         "fragment_valid_confidence": fragment_confidence,
         "fragment_local_bond_probability": fragment_bond_probability,
@@ -610,6 +611,10 @@ def run_epoch(
             "bond_presence_precision", "bond_presence_recall", "bond_type_accuracy",
             "true_bonds_per_molecule", "pred_bonds_per_molecule",
             "expected_bonds_per_molecule", "L_relation",
+            "L_projection_presence", "L_projection_type",
+            "projection_presence_precision", "projection_presence_recall",
+            "projection_presence_brier", "projection_pair_coverage",
+            "projection_type_accuracy",
             "fragment_valid_confidence", "fragment_local_bond_probability",
             "fragment_support_per_pair", "L_total"]
     loss_summary = torch.stack([

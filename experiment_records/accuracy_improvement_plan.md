@@ -7,10 +7,10 @@
 
 ### Base36 投影辅助监督实验结果
 
-- 从 Base36 冻结主模型启动的 `projected_edge_presence_loss_weight=0.5`、`projected_edge_type_loss_weight=0.5` 级联训练已完成。测试集为885条谱图，每谱图100个候选、末步最多32次尝试，seed42。无 support 硬门控时为 **23/51/66**；同一 checkpoint 开启 `selective_fragment_guidance=support` 后为 **22/51/66**。Base36 对照为 **21/52/67**；此前最好级联为 **25/52/67**，support 配置为 **22/55/70**。因此本次投影辅助监督没有超过此前最佳级联，Top5/Top10 也没有超过 Base36。
+- 从 Base36 冻结主模型启动的 `projected_edge_presence_loss_weight=0.5`、`projected_edge_type_loss_weight=0.5` 级联训练已完成。测试集为885条谱图，每谱图100个候选、末步最多32次尝试，seed42。无 support 硬门控时为 **23/51/66**；同一 checkpoint 开启 `selective_fragment_guidance=support` 后为 **22/51/66**。Base36 对照为 **21/52/67**；此前最好级联为 **25/52/67**，旧版 support 级联为 **22/55/70**。旧、新两版均用 epoch12/step5424、相同测试集与采样预算，推理模式也都是 `support`；旧版投影辅助损失权重为默认0，新版两项权重均为0.5。因此本次 Top5/Top10 各少4条，差异来自训练分支而不是 support 推理模式。
 - support 评测汇总文件为服务器 `checkpoints/runs/base36_fragment_projection_aux_presence_type_bs8_workers4_seed42/seed42/cascade_supervised/test_eval_8gpu_support/test_top100.json`。汇总时跳过了精确 MCES 以避免长时间重复计算；Top-k accuracy、有效率、唯一率、分子式一致性与相似度指标已计算。support 结果：Accuracy@1/5/10 为 0.02486/0.05763/0.07458，Validity 0.6325，Uniqueness 0.8925，Formula Consistency 0.9217，Tanimoto@10 0.4567，Morgan Tanimoto@10 0.3188。
 - 当前更值得验证的原因是投影存在损失的标签范围：它把整个母体图的所有未支持原子对都当成负例，但碎片峰只覆盖部分母体局部结构，未被碎片覆盖的真实键并不等于负证据。这可能压低投影召回。该解释仍是基于目标函数的假设；本轮结果不能单独证明因果。
-- 下一步训练期实验建议：把没有任何碎片投影证据的母体边视作未标注，存在损失只监督被碎片证据覆盖的原子对；保留受支持真键的键类型损失，推理继续用扩散模型 logits，不加生成后规则或候选重排。训练仍从只读 Base36 初始化，以相同数据、seed、轮数和采样预算独立运行，并与当前无门控结果及 Base36 比较。
+- 下一步训练期实验针对监督范围：`projected_edge_presence_loss_scope=projected_pairs` 只对 `edge_support > 1e-6` 覆盖的原子对计算存在损失，未覆盖原子对按未标注处理；键型损失保持受支持真键监督。通用配置与训练日志已加入此选项及投影覆盖比例。运行时从只读 Base36 初始化，保留此前的数据、seed、轮数、学习率与批量大小，仅改变存在损失范围；推理用无 support 硬门控，避免混入另一个变量，不使用生成后规则或候选重排。
 
 ## 历史进展（2026-11-22）
 
