@@ -13,7 +13,11 @@ from src.metrics.molecular_metrics import ranked_metrics
 class StructuredDiffusionTests(unittest.TestCase):
     def setUp(self):
         torch.set_num_threads(1)
-        self.cfg=load_config(overrides=['model.hidden_dim=32','model.num_layers=1','model.num_heads=4','model.global_spectrum_layers=1','model.global_spectrum_num_heads=4','model.timesteps=3'])
+        self.cfg=load_config(overrides=[
+            'model.hidden_dim=32','model.num_layers=1','model.num_heads=4',
+            'model.global_spectrum_layers=1','model.global_spectrum_num_heads=4',
+            'model.timesteps=3','model.spectrum_peak_cross_attention=false',
+        ])
         x,a=mol_to_graph(smiles_to_mol('CCO'),list(self.cfg.dataset.atom_types),5)
         self.sample={'X':x.numpy(),'A':a.numpy(),'S':np.array([[31.,1.],[45.,.3]],dtype=np.float32),'candidate_mappings':[[[[0],[1]],[[2]]],[]],'formula':'C2H6O'}
         self.model=FEGDiffModel(self.cfg,torch.ones(5)/5,torch.device('cpu'))
@@ -205,7 +209,7 @@ class StructuredDiffusionTests(unittest.TestCase):
                 '--output', str(output), '--device', 'cpu', '--samples-per-input', '2',
                 '--set', 'model.hidden_dim=32', 'model.num_layers=1', 'model.num_heads=4',
                 'model.global_spectrum_layers=1', 'model.global_spectrum_num_heads=4',
-                'model.timesteps=3',
+                'model.timesteps=3', '--final-step-attempts', '8',
             ]
             with patch.object(sys, 'argv', arguments):
                 sample_main()
