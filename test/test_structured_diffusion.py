@@ -45,6 +45,30 @@ class StructuredDiffusionTests(unittest.TestCase):
         for key in ('mapping_indices','mapping_weights','membership','boundary'):
             self.assertTrue(torch.equal(full[key],skipped[key]),key)
 
+    def test_annotation_pair_coverage_excludes_cross_fragment_pairs(self):
+        from src.models.fragment_relation_encoder import _mapping_pair_coverage
+        coverage = _mapping_pair_coverage([[0, 2], [1, 3, 4]], 5, torch.device('cpu'))
+        expected = torch.zeros(5, 5, dtype=torch.bool)
+        expected[0, 2] = expected[2, 0] = True
+        for left, right in ((1, 3), (1, 4), (3, 4)):
+            expected[left, right] = expected[right, left] = True
+        self.assertTrue(torch.equal(coverage, expected))
+
+    def test_annotation_scope_supervises_mapped_fragment_pairs(self):
+        sample = copy.deepcopy(self.sample)
+        sample['candidate_mappings'] = [[[[0, 1, 2]]], []]
+        self.cfg.model.projected_edge_presence_loss_weight = 0.5
+        self.cfg.model.projected_edge_type_loss_weight = 0.5
+        self.cfg.model.projected_edge_presence_loss_scope = 'annotation_pairs'
+        self.model = FEGDiffModel(self.cfg, torch.ones(5) / 5, torch.device('cpu'))
+        batch = collate_fegdif_batch([sample])
+        output = self.forward(batch)
+        self.assertGreater(float(output['projection_annotation_coverage']), 0.0)
+        loss, values = compute_losses(output, batch, self.cfg, training=True)
+        self.assertTrue(torch.isfinite(loss))
+        self.assertTrue(torch.isfinite(values['L_projection_presence']))
+        self.assertTrue(torch.isfinite(values['L_projection_type']))
+
     def test_local_bond_loss_cannot_escape_by_predicting_no_bond(self):
         from src.models.fragment_relation_encoder import _candidate_local_bond_loss
         logits=torch.zeros(1,1,1,3,3,5,requires_grad=True)

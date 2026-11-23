@@ -467,6 +467,9 @@ class FEGDiffModel(nn.Module):
                 out["projection_presence_recall"] = relation_losses["projection_presence_recall"]
                 out["projection_presence_brier"] = relation_losses["projection_presence_brier"]
                 out["projection_pair_coverage"] = relation_losses["projection_pair_coverage"]
+                out["projection_annotation_coverage"] = relation_losses[
+                    "projection_annotation_coverage"
+                ]
                 out["projection_type_accuracy"] = relation_losses["projection_type_accuracy"]
         anchor = sum(
             (parameter.reshape(-1)[0] * 0.0 for parameter in self.parameters() if parameter.requires_grad),

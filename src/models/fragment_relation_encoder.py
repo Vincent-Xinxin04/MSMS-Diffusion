@@ -608,6 +608,32 @@ def _loss_mapping_indices(mapping_count: int, limit: int) -> list[int]:
     ]
 
 
+def _mapping_pair_coverage(
+    mappings: list[list[int]], atom_count: int, device: torch.device
+) -> torch.Tensor:
+    """Return parent atom pairs whose bond state is observed by a fragment map.
+
+    Two atoms in the same mapped fragment have an observed parent bond label,
+    including an observed absence of a bond. Pairs spanning different
+    fragments remain unobserved because an incomplete fragment is not evidence
+    that a parent edge is absent.
+    """
+    coverage = torch.zeros(atom_count, atom_count, dtype=torch.bool, device=device)
+    pairs = set()
+    for mapping in mappings:
+        unique = sorted(set(int(atom) for atom in mapping))
+        for left_pos, left in enumerate(unique):
+            for right in unique[left_pos + 1:]:
+                pairs.add((left, right))
+    if pairs:
+        pair_index = torch.tensor(
+            sorted(pairs), dtype=torch.long, device=device
+        )
+        coverage[pair_index[:, 0], pair_index[:, 1]] = True
+        coverage |= coverage.transpose(0, 1)
+    return coverage
+
+
 def _source_graph_descriptor(x: torch.Tensor, edges: torch.Tensor, ids: torch.Tensor,
                              bond_dim: int, local_nodes: int) -> torch.Tensor:
     sub_x = x[ids].float()
@@ -672,6 +698,8 @@ def fragment_relation_loss(module, prediction, batch, cfg):
     projection_presence_brier = zero.detach().clone()
     projection_presence_pair_count = zero.detach().clone()
     projection_presence_projected_pair_count = zero.detach().clone()
+    projection_annotation_pair_count = zero.detach().clone()
+    projection_coverage_by_sample: list[torch.Tensor] = []
     metadata_batch = batch.get("fragment_candidates", [])
     candidate_mappings_batch = batch.get("candidate_mappings", [])
     formula_weight = float(cfg.get("fragment_formula_loss_weight", 0.25))
@@ -723,6 +751,7 @@ def fragment_relation_loss(module, prediction, batch, cfg):
         n = int(batch["num_atoms"][b]) if "num_atoms" in batch else int(batch["node_mask"][b].sum())
         x, edges = batch["X"][b, :n].float(), batch["A"][b, :n, :n].float()
         parent_edges_padded = batch["A"][b].float()
+        coverage_mappings: list[list[int]] = []
         adjacency = edges[..., 1:].sum(-1).clamp(max=1.0)
         metadata = metadata_batch[b] if metadata_batch else []
         condition_rows = batch.get("supervision_metadata", [])
@@ -747,6 +776,7 @@ def fragment_relation_loss(module, prediction, batch, cfg):
                         continue
                     start, length = mapping_offsets[b][k][c][mapping_index]
                     ids = packed_mapping_indices.narrow(0, start, length)
+                    coverage_mappings.append([int(atom) for atom in mapping])
                     target_membership = x.new_zeros(n)
                     target_membership[ids] = 1.0
                     outside = target_membership == 0
@@ -832,6 +862,10 @@ def fragment_relation_loss(module, prediction, batch, cfg):
             if relation_choices:
                 supervised.append((k, relation_choices))
 
+        projection_coverage_by_sample.append(
+            _mapping_pair_coverage(coverage_mappings, n, x.device)
+        )
+
         relation_limit = max(1, int(cfg.get("relation_pair_limit", 64)))
         train_relations = True
         same_precursor_state = (
@@ -882,9 +916,12 @@ def fragment_relation_loss(module, prediction, batch, cfg):
     )
     if projection_presence_weight < 0 or projection_type_weight < 0:
         raise ValueError("母体边投影损失权重必须为非负数")
-    if projection_presence_scope not in ("all_pairs", "projected_pairs"):
+    if projection_presence_scope not in (
+        "all_pairs", "projected_pairs", "annotation_pairs"
+    ):
         raise ValueError(
-            "projected_edge_presence_loss_scope 必须为 all_pairs 或 projected_pairs"
+            "projected_edge_presence_loss_scope 必须为 "
+            "all_pairs、projected_pairs 或 annotation_pairs"
         )
     if ((projection_presence_weight > 0 or projection_type_weight > 0)
             and "edge_support" in prediction and "edge_evidence" in prediction):
@@ -900,6 +937,11 @@ def fragment_relation_loss(module, prediction, batch, cfg):
         projected_support = prediction["edge_support"].float().squeeze(-1).clamp_min(0)
         projected_pairs = valid_pairs & (projected_support.detach() > 1e-6)
         projection_presence_projected_pair_count = projected_pairs.sum().detach().float()
+        annotation_pairs = (
+            torch.stack(projection_coverage_by_sample).to(valid_pairs.device)
+            & valid_pairs
+        )
+        projection_annotation_pair_count = annotation_pairs.sum().detach().float()
         # edge_support sums independent peak/slot/mapping contributions; the
         # Poisson-union transform gives a smooth, bounded presence probability.
         projected_presence = (-torch.expm1(-(projected_support + 1e-6))).clamp(max=1 - 1e-6)
@@ -922,9 +964,14 @@ def fragment_relation_loss(module, prediction, batch, cfg):
             supervised_pairs = valid_pairs
             if projection_presence_scope == "projected_pairs":
                 # Fragment annotations cover only part of the parent graph.
-                # A pair with no projected evidence is unobserved, not proof
-                # that the parent edge is absent. Keep this mask non-differentiable.
+                # Use the model's predicted support as an exploratory mask.
+                # This can be self-reinforcing, so it is not the default.
                 supervised_pairs = projected_pairs
+            elif projection_presence_scope == "annotation_pairs":
+                # Within a mapped candidate fragment every atom pair has a
+                # known parent bond label. Cross-fragment and unmapped pairs
+                # remain unobserved rather than being treated as negatives.
+                supervised_pairs = annotation_pairs
             positive = supervised_pairs & target_presence
             negative = supervised_pairs & ~target_presence
             positive_count = positive.sum((-1, -2))
@@ -1000,6 +1047,10 @@ def fragment_relation_loss(module, prediction, batch, cfg):
         projection_presence_projected_pair_count
         / projection_presence_pair_count.clamp_min(1)
     )
+    projection_annotation_coverage = (
+        projection_annotation_pair_count
+        / projection_presence_pair_count.clamp_min(1)
+    )
     total = (
         graph_loss
         + float(cfg.get("confidence_loss_weight", 0.2)) * confidence_loss
@@ -1015,5 +1066,6 @@ def fragment_relation_loss(module, prediction, batch, cfg):
         "projection_presence_recall": projection_presence_recall,
         "projection_presence_brier": projection_presence_brier,
         "projection_pair_coverage": projection_pair_coverage,
+        "projection_annotation_coverage": projection_annotation_coverage,
         "projection_type_accuracy": projection_type_accuracy,
     }

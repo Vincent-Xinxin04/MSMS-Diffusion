@@ -1,0 +1,64 @@
+{
+  "experiment": "base36_projected_pairs_v4_seed42",
+  "status": "complete",
+  "date": "2026-11-24",
+  "purpose": "Test annotation-scope projected parent-edge presence supervision in the frozen-Base36 fragment-evidence cascade, with no support hard gate at inference.",
+  "code_commit": "85eaee3be8a0c6cafc76ffbbfbb201b7bf53d613",
+  "training": {
+    "dataset": "data/Processed data/NIST20_third_subset/train_annotation.jsonl.gz",
+    "seed": 42,
+    "epochs": 12,
+    "gpus": [0, 1, 2, 3, 4, 5, 6, 7],
+    "batch_size_per_gpu": 8,
+    "precision": "bfloat16",
+    "checkpoint": "checkpoints/runs/base36_fragment_projection_projected_pairs_v4_bs8_workers4_seed42/seed42/cascade_supervised/latest.pt",
+    "checkpoint_sha256": "b12b67bfe79ffba4bc223cc72ca6d951b345f4994edc08654e0d57c640f717d2",
+    "run_config": "checkpoints/runs/base36_fragment_projection_projected_pairs_v4_bs8_workers4_seed42/seed42/cascade_supervised/run_config.yaml",
+    "run_config_sha256": "2db6fa3fd542d5d823a649fa985fbc7aae21fcb7d8b4530fa5b56e3c7d5d3516",
+    "projected_edge_presence_loss_weight": 0.5,
+    "projected_edge_type_loss_weight": 0.5,
+    "projected_edge_presence_loss_scope": "projected_pairs"
+  },
+  "inference": {
+    "split": "test",
+    "spectra": 885,
+    "seed": 42,
+    "samples_per_spectrum": 100,
+    "final_step_attempts_per_candidate": 32,
+    "require_connected": true,
+    "selective_fragment_guidance": "none",
+    "MCES": "skipped after all 88500 candidates were saved",
+    "output": "checkpoints/runs/base36_fragment_projection_projected_pairs_v4_bs8_workers4_seed42/seed42/cascade_supervised/test_eval_100cand_32attempts/test_top100.json",
+    "output_sha256": "87ff3f576bb6221582e678ccc895bdad6a68e22dc2c8429cd9de4ca605af8f3d"
+  },
+  "metrics": {
+    "Accuracy@1": 0.02711864406779661,
+    "Accuracy@1_hits": 24,
+    "Accuracy@5": 0.05875706214689266,
+    "Accuracy@5_hits": 52,
+    "Accuracy@10": 0.07570621468926554,
+    "Accuracy@10_hits": 67,
+    "validity": 0.6335706214689265,
+    "uniqueness": 0.8927431292468477,
+    "Tanimoto@10": 0.45599825018842866,
+    "Morgan_Tanimoto@10": 0.3199990255909266,
+    "Formula Consistency": 0.9258757062146894,
+    "FGSim": 0.6413060554886598,
+    "MRR@10": 0.04120930858218995,
+    "inference_seconds_per_spectrum": 34.40211134770869
+  },
+  "comparisons": {
+    "Base36_hits": [21, 52, 67],
+    "v4_minus_Base36_hit_differences": [3, 0, 0],
+    "Base36_gained_hits_at_1_5_10": [3, 4, 6],
+    "Base36_lost_hits_at_1_5_10": [0, 4, 6],
+    "old_unsupported_cascade_hits": [25, 52, 67],
+    "old_support_cascade_hits": [22, 55, 70],
+    "auxiliary_projection_no_gate_hits": [23, 51, 66],
+    "conclusion": "Projected-pair supervision yields the best Base36 Top-1 so far (24 hits) without changing Top-5/Top-10, but it does not exceed the previous best unsupported cascade (25/52/67) or the support cascade's Top-5/Top-10 (22/55/70)."
+  },
+  "notes": [
+    "The NIST20 test split has already been used for iterative project comparisons and is not an untouched holdout.",
+    "Base36 backbone and encoder weights were frozen; only the fragment-evidence and explicit edge-correction branch was trained."
+  ]
+}
