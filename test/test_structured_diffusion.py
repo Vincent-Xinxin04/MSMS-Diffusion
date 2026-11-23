@@ -74,6 +74,29 @@ class StructuredDiffusionTests(unittest.TestCase):
         self.assertTrue(torch.isfinite(values['L_projection_presence']))
         self.assertTrue(torch.isfinite(values['L_projection_type']))
 
+    def test_annotation_scope_supports_mixed_graph_sizes(self):
+        first = copy.deepcopy(self.sample)
+        first['candidate_mappings'] = [[[[0, 1, 2]]], []]
+        x, a = mol_to_graph(smiles_to_mol('CCCC'), list(self.cfg.dataset.atom_types), 5)
+        second = {
+            'X': x.numpy(), 'A': a.numpy(),
+            'S': np.array([[29., 1.], [43., .5]], dtype=np.float32),
+            'candidate_mappings': [[[[0, 1, 2, 3]]], []],
+            'formula': 'C4H10',
+        }
+        self.cfg.model.projected_edge_presence_loss_weight = 0.5
+        self.cfg.model.projected_edge_type_loss_weight = 0.5
+        self.cfg.model.projected_edge_presence_loss_scope = 'annotation_pairs'
+        self.model = FEGDiffModel(self.cfg, torch.ones(5) / 5, torch.device('cpu'))
+        self.model.ablation = 'cascade_supervised'
+        batch = collate_fegdif_batch([first, second])
+        output = self.forward(batch)
+        self.assertEqual(
+            tuple(output['projection_annotation_coverage'].shape), ()
+        )
+        loss, _ = compute_losses(output, batch, self.cfg, training=True)
+        self.assertTrue(torch.isfinite(loss))
+
     def test_local_bond_loss_cannot_escape_by_predicting_no_bond(self):
         from src.models.fragment_relation_encoder import _candidate_local_bond_loss
         logits=torch.zeros(1,1,1,3,3,5,requires_grad=True)

@@ -863,7 +863,9 @@ def fragment_relation_loss(module, prediction, batch, cfg):
                 supervised.append((k, relation_choices))
 
         projection_coverage_by_sample.append(
-            _mapping_pair_coverage(coverage_mappings, n, x.device)
+            _mapping_pair_coverage(
+                coverage_mappings, parent_edges_padded.shape[0], x.device
+            )
         )
 
         relation_limit = max(1, int(cfg.get("relation_pair_limit", 64)))
