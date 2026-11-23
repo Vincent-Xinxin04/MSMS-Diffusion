@@ -7,6 +7,8 @@
   "source": {
     "checkpoint": "checkpoints/runs/base24_attention_freeze8_unfreeze4_seed42/joint36/seed42/global_only/checkpoint_epoch36.pt",
     "checkpoint_sha256": "0b3cc8dfbd85a7c38bb8b3594cb85abedb64fc40ce2b6d13e0e2c0afe537d3d5",
+    "spectrum_encoder_checkpoint": "checkpoints/runs/base36_fragment_evidence_cascade_supervised_seed42/encoder/base36_encoder_snapshot.pt",
+    "spectrum_encoder_checkpoint_sha256": "4f798a75089f54af74104053cd138deb0dd0085104a4fd3b6cff249182ca58d3",
     "ablation": "global_only",
     "base_checkpoint_read_only": true
   },
@@ -29,6 +31,19 @@
     "Training log reports nonzero projection_annotation_coverage.",
     "The existing structured-diffusion regression suite remains green."
   ],
+  "smoke_result": {
+    "status": "passed",
+    "run_dir": "checkpoints/runs/smoke_annotation_pairs_v3_seed42/seed42/cascade_supervised",
+    "gpu": 7,
+    "batch_size": 1,
+    "projection_annotation_coverage": 1.0,
+    "projection_pair_coverage": 0.3108,
+    "loss_values": {
+      "L_projection_presence": 5.3333,
+      "L_projection_type": 1.3569,
+      "L_total": 1.8083
+    }
+  },
   "inference": {
     "split": "test",
     "spectra": 885,
