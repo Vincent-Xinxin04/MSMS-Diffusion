@@ -295,7 +295,10 @@ class FEGDiffModel(nn.Module):
             presence = torch.expm1(
                 -fragment["edge_support"].float().clamp_min(0)
             ).neg().clamp(0, 1)
-            bond_types = evidence / evidence.sum(-1, keepdim=True).clamp_min(1e-8)
+            bond_types = evidence[..., 1:]
+            bond_types = bond_types / bond_types.sum(
+                -1, keepdim=True
+            ).clamp_min(1e-8)
             fragment_probs = torch.cat(
                 [(1 - presence), presence * bond_types], dim=-1
             )
