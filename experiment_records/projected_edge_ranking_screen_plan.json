@@ -1,6 +1,6 @@
 {
   "protocol": "projected_edge_ranking_screen_v1",
-  "status": "running",
+  "status": "complete_rejected",
   "date": "2026-11-24",
   "purpose": "Test whether listwise multi-positive ranking on annotation-covered parent pairs sharpens projected fragment support without sacrificing bond coverage.",
   "diagnosis": {
@@ -60,6 +60,71 @@
     "Diffusion and total validation losses do not materially regress after accounting for the explicit ranking term.",
     "Only a passing screen proceeds to full 8-GPU training and 885-spectrum generation."
   ],
+  "result": {
+    "threshold_metrics": {
+      "control": {
+        "projection_presence_precision": 0.1513,
+        "projection_presence_recall": 0.5870,
+        "projection_presence_brier": 0.2188,
+        "L_diff": 0.1989,
+        "L_total": 0.4472
+      },
+      "treatment": {
+        "projection_presence_precision": 0.1592,
+        "projection_presence_recall": 0.5514,
+        "projection_presence_brier": 0.2108,
+        "L_diff": 0.1989,
+        "L_total": 0.5349
+      }
+    },
+    "top_k_support_ranking": {
+      "ratio_1p0": {
+        "control": {"coverage": 0.109, "precision": 0.307, "recall": 0.305},
+        "treatment": {"coverage": 0.109, "precision": 0.352, "recall": 0.349}
+      },
+      "ratio_1p5": {
+        "control": {"coverage": 0.164, "precision": 0.278, "recall": 0.415},
+        "treatment": {"coverage": 0.164, "precision": 0.297, "recall": 0.443}
+      },
+      "ratio_2p0": {
+        "control": {"coverage": 0.219, "precision": 0.254, "recall": 0.506},
+        "treatment": {"coverage": 0.219, "precision": 0.257, "recall": 0.513}
+      }
+    },
+    "decision": "Conditional pass. Threshold precision improves only slightly and threshold recall falls, but actual top-K support ranking improves precision and recall together at ratio 1.0. Proceed only to a 200-spectrum validation generation screen with ranked_valence; do not yet start long training or test inference."
+  },
+  "generation_screen": {
+    "split": "validation",
+    "spectra": 200,
+    "seed": 42,
+    "samples_per_spectrum": 100,
+    "final_step_attempts_per_candidate": 32,
+    "selective_fragment_guidance": "ranked_valence",
+    "ranked_support_ratio": 1.0,
+    "ranked_positive_retain": 0.0,
+    "status": "complete",
+    "result": {
+      "control": {
+        "Accuracy@1_hits": 3,
+        "Accuracy@5_hits": 11,
+        "Accuracy@10_hits": 13,
+        "validity": 0.61745,
+        "uniqueness": 0.9161515339714938,
+        "Tanimoto@10": 0.449653671095914,
+        "Morgan_Tanimoto@10": 0.3161527193472145
+      },
+      "treatment": {
+        "Accuracy@1_hits": 3,
+        "Accuracy@5_hits": 11,
+        "Accuracy@10_hits": 12,
+        "validity": 0.6158,
+        "uniqueness": 0.9172583295951765,
+        "Tanimoto@10": 0.4513025849449933,
+        "Morgan_Tanimoto@10": 0.312609360615545
+      },
+      "decision": "Rejected for long training. Despite improved top-K support ranking, exact Top-1/5 are unchanged and Top-10 decreases by one; morphology metrics are mixed."
+    }
+  },
   "notes": [
     "Ranking uses only training annotations. Validation mappings are used to measure the screen; inference does not receive them.",
     "The Base36 checkpoint and spectrum encoder remain frozen."

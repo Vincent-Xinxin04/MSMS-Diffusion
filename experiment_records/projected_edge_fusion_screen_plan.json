@@ -1,0 +1,70 @@
+{
+  "protocol": "projected_edge_fusion_screen_v1",
+  "status": "running",
+  "date": "2026-11-24",
+  "purpose": "Test whether bounded probability-space fragment-evidence fusion produces a meaningful explicit edge correction from the Base36 checkpoint, unlike the weak additive logit correction.",
+  "diagnosis": {
+    "additive_logit_correction_probability_delta": {
+      "t_0p2": 0.00212114,
+      "t_0p5": 0.00519326,
+      "t_0p8": 0.00377261
+    },
+    "additive_logit_correction_argmax_change": {
+      "t_0p2": 0.0,
+      "t_0p5": 0.01009,
+      "t_0p8": 0.0
+    },
+    "lambda0_sweep_on_validation_edge_nll": {
+      "1": -0.000059,
+      "2": -0.000083,
+      "5": 0.000028,
+      "10": 0.000837
+    },
+    "conclusion": "The existing additive correction barely changes probabilities and cannot be repaired by increasing lambda0. A bounded evidence-fusion path is required."
+  },
+  "source": {
+    "checkpoint": "checkpoints/runs/base24_attention_freeze8_unfreeze4_seed42/joint36/seed42/global_only/checkpoint_epoch36.pt",
+    "checkpoint_sha256": "0b3cc8dfbd85a7c38bb8b3594cb85abedb64fc40ce2b6d13e0e2c0afe537d3d5",
+    "spectrum_encoder_checkpoint": "checkpoints/runs/base36_fragment_evidence_cascade_supervised_seed42/encoder/base36_encoder_snapshot.pt",
+    "spectrum_encoder_checkpoint_sha256": "4f798a75089f54af74104053cd138deb0dd0085104a4fd3b6cff249182ca58d3",
+    "base_model_read_only": true
+  },
+  "matched_training": {
+    "epochs": 1,
+    "max_train_batches": 300,
+    "max_validation_batches": 32,
+    "seed": 42,
+    "batch_size_per_gpu": 16,
+    "gpus_per_arm": 4,
+    "global_batch_size": 64,
+    "loader_workers_per_gpu": 4,
+    "projected_edge_presence_loss_scope": "annotation_pairs",
+    "projected_edge_presence_loss_weight": 0.5,
+    "projected_edge_type_loss_weight": 0.5,
+    "fragment_mapping_loss_weight": 0.0
+  },
+  "arms": {
+    "control": {
+      "run_dir": "checkpoints/runs/screen_fusion_from_base_control_seed42/seed42/cascade_supervised",
+      "projected_edge_ranking_loss_weight": 0.0,
+      "correction_fusion": "logit",
+      "gpus": [0, 1, 2, 3]
+    },
+    "treatment": {
+      "run_dir": "checkpoints/runs/screen_fusion_from_base_treatment_seed42/seed42/cascade_supervised",
+      "projected_edge_ranking_loss_weight": 0.5,
+      "correction_fusion": "evidence",
+      "gpus": [4, 5, 6, 7]
+    }
+  },
+  "success_criteria": [
+    "Treatment validation diffusion NLL is lower than control.",
+    "Treatment changes a nontrivial fraction of predicted edge classes rather than only recalibrating probabilities.",
+    "Projection precision and recall do not materially regress.",
+    "Only a passing screen proceeds to full training and 885-spectrum test evaluation."
+  ],
+  "notes": [
+    "The evidence fusion gate is zero initialized, so the first corrected prediction is exactly the frozen Base36 prediction.",
+    "The test split is not used by this screen."
+  ]
+}
