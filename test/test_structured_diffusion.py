@@ -61,7 +61,7 @@ class StructuredDiffusionTests(unittest.TestCase):
 
     def test_annotation_scope_supervises_mapped_fragment_pairs(self):
         sample = copy.deepcopy(self.sample)
-        sample['candidate_mappings'] = [[[[0, 1, 2]]], []]
+        sample['candidate_mappings'] = [[[[0, 1, 2]], [[0]]], []]
         self.cfg.model.projected_edge_presence_loss_weight = 0.5
         self.cfg.model.projected_edge_type_loss_weight = 0.5
         self.cfg.model.projected_edge_presence_loss_scope = 'annotation_pairs'

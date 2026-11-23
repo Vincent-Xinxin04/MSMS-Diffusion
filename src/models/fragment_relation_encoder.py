@@ -847,7 +847,7 @@ def fragment_relation_loss(module, prediction, batch, cfg):
                         + mapping_weight * mapping_loss
                         + formula_weight * formula_loss + boundary_weight * boundary_loss
                     )
-                    mapping_terms.append(mapping_loss)
+                    mapping_terms.append(mapping_loss.mean())
                     map_priors.append(
                         math.log(quality) - math.log(max(len(selected_mapping_indices), 1))
                     )
