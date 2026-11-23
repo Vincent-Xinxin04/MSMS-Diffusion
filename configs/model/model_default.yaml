@@ -71,5 +71,6 @@ projected_edge_presence_loss_scope: all_pairs  # all_pairs | projected_pairs | a
 loss_max_mappings_per_candidate: 4  # 每个候选参与损失的映射数；超出的映射仍保留在数据中
 relation_pair_limit: 64
 guidance: structured  # none | structured edge-distribution correction
+correction_fusion: logit  # logit | evidence; evidence blends bounded fragment probabilities
 
 confidence_temperature: 1.0

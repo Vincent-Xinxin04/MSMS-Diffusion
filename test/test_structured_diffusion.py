@@ -307,6 +307,29 @@ class StructuredDiffusionTests(unittest.TestCase):
         o=self.forward(b); loss,_=compute_losses(o,b,self.cfg,True); loss.backward()
         self.assertTrue(torch.isfinite(loss))
 
+    def test_evidence_fusion_preserves_zero_initialized_base(self):
+        self.cfg.model.correction_fusion = 'evidence'
+        self.cfg.model.ablation = 'cascade_supervised'
+        cascade = FEGDiffModel(
+            self.cfg, torch.ones(5) / 5, torch.device('cpu')
+        )
+        cascade.load_state_dict(self.model.state_dict())
+        torch.nn.init.zeros_(cascade.edge_corrector[-1].weight)
+        torch.nn.init.zeros_(cascade.edge_corrector[-1].bias)
+        batch = collate_fegdif_batch([self.sample])
+        output = cascade(
+            batch['X'], batch['A'], batch['S'], batch['peak_mask'],
+            batch['node_mask'], torch.tensor([.5]), conditions=batch['conditions'],
+        )
+        valid = torch.triu(
+            batch['node_mask'][:, :, None] & batch['node_mask'][:, None, :],
+            diagonal=1,
+        )
+        self.assertTrue(torch.allclose(
+            output['guided_probs'][valid], output['base_probs'][valid],
+            atol=1e-6,
+        ))
+
     def test_cascade_starts_at_base_and_keeps_base_frozen(self):
         self.cfg.model.ablation = 'cascade_unsupervised'
         cascade = FEGDiffModel(self.cfg, torch.ones(5) / 5, torch.device('cpu'))

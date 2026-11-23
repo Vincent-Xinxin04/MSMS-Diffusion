@@ -43,6 +43,10 @@ class FEGDiffModel(nn.Module):
             raise ValueError(f"未知消融模式 {self.ablation!r}；可选值: {', '.join(ABLATION_MODES)}")
         if str(self.cfg.get("guidance", "structured")) not in ("none", "structured"):
             raise ValueError("guidance 当前只支持 'none' 或 'structured'")
+        if str(self.cfg.get("correction_fusion", "logit")) not in (
+            "logit", "evidence"
+        ):
+            raise ValueError("correction_fusion 当前只支持 'logit' 或 'evidence'")
         if str(self.cfg.get("fragment_evidence_control", "normal")) not in ("normal", "zero", "rotate"):
             raise ValueError("fragment_evidence_control 只支持 normal、zero 或 rotate")
         if str(self.cfg.get("selective_fragment_guidance", "none")) not in ("none", "support", "support_valence", "ranked_valence"):
@@ -286,7 +290,30 @@ class FEGDiffModel(nn.Module):
         )
         if global_only:
             strength = torch.zeros_like(strength)
-        corrected_logits = base_log_probs + strength[:, None, None, None] * delta
+        fusion = str(self.cfg.get("correction_fusion", "logit"))
+        if fusion == "evidence":
+            presence = torch.expm1(
+                -fragment["edge_support"].float().clamp_min(0)
+            ).neg().clamp(0, 1)
+            bond_types = evidence / evidence.sum(-1, keepdim=True).clamp_min(1e-8)
+            fragment_probs = torch.cat(
+                [(1 - presence), presence * bond_types], dim=-1
+            )
+            gate = torch.tanh(delta[..., :1]).clamp_min(0)
+            correction_alpha = (
+                strength[:, None, None, None] * gate * presence
+            ).clamp(0, 1)
+            if supported is not None:
+                correction_alpha = correction_alpha * supported.to(
+                    correction_alpha.dtype
+                )
+            corrected_probabilities = (
+                (1 - correction_alpha) * base_log_probs.exp()
+                + correction_alpha * fragment_probs
+            )
+            corrected_logits = corrected_probabilities.clamp_min(1e-8).log()
+        else:
+            corrected_logits = base_log_probs + strength[:, None, None, None] * delta
         if selective in ("support_valence", "ranked_valence"):
             # Penalize only the additional expected valence excess caused by
             # the correction. Existing excess in the frozen base is unchanged.
