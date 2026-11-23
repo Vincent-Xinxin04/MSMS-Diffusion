@@ -18,7 +18,9 @@ from pathlib import Path
 from tqdm.auto import tqdm
 
 ROOT = Path(__file__).resolve().parents[1]
-NIST20_FULL_DATASET_DIR = ROOT / "data" / "Processed data" / "NIST20_full_dataset"
+NIST20_FULL_DATASET_DIR = ROOT / "data" / "Processed data" / "full_dataset"
+RAW_DATA_DIRNAME = "raw_data"
+ANNOTATION_DATA_DIRNAME = "annotation_data"
 SPLIT_DIR = ROOT / "data" / "Processed data" / "NIST20_json_split_seed42"
 ANNOTATION_DIR = ROOT / "data" / "Processed data" / "NIST20_json_split_seed42_annotation_chem"
 ELEMENT_RE = re.compile(r"([A-Z][a-z]?)(\d*)")
@@ -27,6 +29,22 @@ ELEMENT_RE = re.compile(r"([A-Z][a-z]?)(\d*)")
 def file_state(path: Path) -> dict:
     stat = path.stat()
     return {"path": str(path.resolve()), "size": stat.st_size, "mtime_ns": stat.st_mtime_ns}
+
+
+def prepared_file(data_dir: Path, filename: str) -> Path:
+    """Resolve a prepared dataset file in the organized or legacy flat layout."""
+    data_dir = Path(data_dir)
+    if filename.endswith("_annotation.jsonl.gz") or filename.endswith("_references.json.gz"):
+        subdir = ANNOTATION_DATA_DIRNAME
+    else:
+        subdir = RAW_DATA_DIRNAME
+    organized = data_dir / subdir / filename
+    legacy = data_dir / filename
+    if (data_dir / RAW_DATA_DIRNAME).is_dir() or (data_dir / ANNOTATION_DATA_DIRNAME).is_dir():
+        return organized
+    if legacy.is_file():
+        return legacy
+    return organized
 
 
 def stable_hash(seed: int, *parts: object) -> str:
@@ -149,7 +167,8 @@ def write_grouped(path: Path, rows) -> int:
 
 def ensure_encoder_validation_view(output: Path, manifest: dict, seed: int) -> Path:
     """Make a paired validation view without re-reading the large annotations."""
-    target = output / "encoder_validation.json"
+    target = prepared_file(output, "encoder_validation.json")
+    target.parent.mkdir(parents=True, exist_ok=True)
     if target.is_file():
         return target
     chosen_keys = set(manifest["selected_inchikeys"]["validation"])
@@ -199,17 +218,25 @@ def prepare(output: Path, fraction: float, seed: int, train_spectra: int = 4) ->
     signature = {"protocol_version": 2, "fraction": fraction, "seed": seed, "train_spectra": train_spectra,
                  "inputs": {str(path): file_state(path) for path in (*inputs.values(), *references.values(), *annotations.values())}}
     manifest_path = output / "manifest.json"
+    structured_layout = True
     if manifest_path.is_file():
         previous = json.loads(manifest_path.read_text(encoding="utf-8"))
         if previous.get("signature") != signature:
             raise ValueError(f"已有子集的源文件或参数不同，请使用新的 --run-dir：{output.parent}")
-        expected = [output / f"{split}.json" for split in inputs]
-        expected += [output / f"{split}_references.json.gz" for split in inputs]
-        expected += [output / f"{split}_annotation.jsonl.gz" for split in annotations]
+        structured_layout = previous.get("data_layout") == "raw_data+annotation_data"
+        names = [f"{split}.json" for split in inputs]
+        names += [f"{split}_inputs.jsonl.gz" for split in inputs]
+        names += [f"{split}_references.json.gz" for split in inputs]
+        names += [f"{split}_annotation.jsonl.gz" for split in annotations]
+        expected = [prepared_file(output, name) for name in names]
         if all(path.is_file() for path in expected):
             print(f"复用固定实验子集: {output}", flush=True)
             ensure_encoder_validation_view(output, previous, seed)
             return previous
+
+    if structured_layout:
+        (output / RAW_DATA_DIRNAME).mkdir(parents=True, exist_ok=True)
+        (output / ANNOTATION_DATA_DIRNAME).mkdir(parents=True, exist_ok=True)
 
     source_references = {split: read_references(path) for split, path in references.items()}
     groups_by_split: dict[str, list[tuple[str, str]]] = {}
@@ -239,7 +266,7 @@ def prepare(output: Path, fraction: float, seed: int, train_spectra: int = 4) ->
     for split, path in inputs.items():
         selected_spectra[split] = {}
         limit = train_spectra if split == "train" else 1
-        inference_file = output / f"{split}_inputs.jsonl.gz"
+        inference_file = prepared_file(output, f"{split}_inputs.jsonl.gz")
         with gzip.open(inference_file, "wt", encoding="utf-8") as inference:
             def chosen_rows():
                 for key, molecule in tqdm(iter_groups(path), desc=f"写入 {split} 固定子集", unit="molecule"):
@@ -255,7 +282,7 @@ def prepare(output: Path, fraction: float, seed: int, train_spectra: int = 4) ->
                         inference.write(json.dumps({**row, "inchikey": key,
                             "formula": molecule["formula"]}, ensure_ascii=False) + "\n")
                     yield key, {**molecule, "spectra": chosen}
-            written = write_grouped(output / f"{split}.json", chosen_rows())
+            written = write_grouped(prepared_file(output, f"{split}.json"), chosen_rows())
         if written != len(selected_keys[split]):
             raise ValueError(f"{split} 原始文件二次扫描的分子数发生变化")
         counts[split]["selected_spectra"] = sum(map(len, selected_spectra[split].values()))
@@ -263,14 +290,14 @@ def prepare(output: Path, fraction: float, seed: int, train_spectra: int = 4) ->
         missing_refs = selected_keys[split] - set(source_refs)
         if missing_refs:
             raise ValueError(f"{split} 缺少 {len(missing_refs)} 个参考结构，例如 {next(iter(missing_refs))}")
-        with gzip.open(output / f"{split}_references.json.gz", "wt", encoding="utf-8") as stream:
+        with gzip.open(prepared_file(output, f"{split}_references.json.gz"), "wt", encoding="utf-8") as stream:
             json.dump({"structures": {key: source_refs[key] for key in sorted(selected_keys[split])}}, stream, ensure_ascii=False)
 
     from src.datasets.fegdif_dataset import _iter_expanded_annotation_rows
     for split, path in annotations.items():
         seen: dict[str, set[str]] = defaultdict(set)
         count = 0
-        with gzip.open(output / f"{split}_annotation.jsonl.gz", "wt", encoding="utf-8") as stream:
+        with gzip.open(prepared_file(output, f"{split}_annotation.jsonl.gz"), "wt", encoding="utf-8") as stream:
             for row in tqdm(_iter_expanded_annotation_rows(path, retain_unannotated=True),
                             desc=f"对齐 {split} 注释", unit="spectrum"):
                 record = row.get("original_record") or {}
@@ -290,7 +317,8 @@ def prepare(output: Path, fraction: float, seed: int, train_spectra: int = 4) ->
             examples = [(key, sorted(ids - seen[key])[:2]) for key, ids in selected_spectra[split].items() if ids - seen[key]]
             raise ValueError(f"{split} 注释/原始谱图标识不匹配: {count}/{expected}；样例 {examples[:3]}")
         counts[split]["annotation_spectra"] = count
-    manifest = {"protocol": "fixed_molecule_stratified_subset_v2", "signature": signature,
+    manifest = {"protocol": "fixed_molecule_stratified_subset_v3", "data_layout": "raw_data+annotation_data",
+                "signature": signature,
                 "counts": counts, "selected_inchikeys": {split: sorted(keys) for split, keys in selected_keys.items()},
                 "excluded_cross_split_inchikeys": excluded_overlap,
                 "test_policy": "prepared_only_until_explicit_final_evaluation"}

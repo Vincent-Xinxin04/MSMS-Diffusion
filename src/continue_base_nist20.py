@@ -19,7 +19,7 @@ import torch
 from tqdm.auto import tqdm
 
 from src.experiment_nist20 import _stop_stage, check_gpus, gpu_ids, module_command, run
-from src.experiment_subset_nist20 import NIST20_FULL_DATASET_DIR, ROOT, file_state
+from src.experiment_subset_nist20 import NIST20_FULL_DATASET_DIR, ROOT, file_state, prepared_file
 from src.utils import get_sampling_defaults
 
 
@@ -196,14 +196,14 @@ def main() -> None:
     for name in ("train_annotation.jsonl.gz", "validation_annotation.jsonl.gz",
                  "train_references.json.gz", "validation_inputs.jsonl.gz",
                  "validation_references.json.gz"):
-        if not (data / name).is_file():
-            parser.error(f"缺少固定数据文件: {data / name}")
+        if not prepared_file(data, name).is_file():
+            parser.error(f"缺少固定数据文件: {prepared_file(data, name)}")
 
     settings = {
         "source": file_state(source), "source_config": file_state(source.parent / "run_config.yaml"),
         "source_best": file_state(source.parent / "best.pt")
         if (source.parent / "best.pt").is_file() else None,
-        "data": {name: file_state(data / name) for name in (
+        "data": {name: file_state(prepared_file(data, name)) for name in (
             "train_annotation.jsonl.gz", "validation_annotation.jsonl.gz",
             "train_references.json.gz", "validation_inputs.jsonl.gz",
             "validation_references.json.gz")},
@@ -263,9 +263,9 @@ def main() -> None:
             if current < epoch:
                 command = module_command("src.train", gpus) + [
                     "--config", str(source.parent / "run_config.yaml"),
-                    "--train-annotations", str(data / "train_annotation.jsonl.gz"),
-                    "--val-annotations", str(data / "validation_annotation.jsonl.gz"),
-                    "--train-references", str(data / "train_references.json.gz"),
+                    "--train-annotations", str(prepared_file(data, "train_annotation.jsonl.gz")),
+                    "--val-annotations", str(prepared_file(data, "validation_annotation.jsonl.gz")),
+                    "--train-references", str(prepared_file(data, "train_references.json.gz")),
                     "--resume", str(resume), "--epochs", str(epoch),
                     "--seed", str(args.seed),
                 ]
@@ -281,8 +281,8 @@ def main() -> None:
         if not sample_path.is_file():
             common = ["--config", str(source.parent / "run_config.yaml"),
                       "--checkpoint", str(snapshot),
-                      "--samples", str(data / "validation_inputs.jsonl.gz"),
-                      "--reference-file", str(data / "validation_references.json.gz"),
+                      "--samples", str(prepared_file(data, "validation_inputs.jsonl.gz")),
+                      "--reference-file", str(prepared_file(data, "validation_references.json.gz")),
                       "--device", "cuda", "--seed", str(args.seed),
                       "--samples-per-input", str(args.samples_per_input),
                       "--final-step-attempts", str(args.final_step_attempts)]

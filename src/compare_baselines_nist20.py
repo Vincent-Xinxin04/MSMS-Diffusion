@@ -16,11 +16,13 @@ import subprocess
 import sys
 from pathlib import Path
 
+from src.experiment_subset_nist20 import prepared_file
+
 
 ROOT = Path(__file__).resolve().parents[1]
 BASELINE_ROOT = ROOT / "baseline"
 NIST_SDF = ROOT / "data" / "Raw data" / "NIST20 Data" / "hr_msms_nist.SDF"
-DEFAULT_DATA = ROOT / "data" / "Processed data" / "NIST20_full_dataset"
+DEFAULT_DATA = ROOT / "data" / "Processed data" / "full_dataset"
 DEFAULT_COMPARISON = ROOT / "checkpoints" / "runs" / "baseline_comparison"
 INPUT_FIELDS = (
     "formula", "precursor_mz", "precursor_type", "collision_energy",
@@ -92,8 +94,8 @@ def _model_peaks(peaks: object, sample_id: str) -> list[list[float]]:
 
 
 def prepare_inputs(data_dir: Path, comparison_dir: Path) -> list[dict]:
-    samples_path = data_dir / "test_inputs.jsonl.gz"
-    references_path = data_dir / "test_references.json.gz"
+    samples_path = prepared_file(data_dir, "test_inputs.jsonl.gz")
+    references_path = prepared_file(data_dir, "test_references.json.gz")
     for path in (samples_path, references_path):
         if not path.is_file():
             raise FileNotFoundError(f"缺少固定测试子集文件: {path}")
@@ -255,8 +257,8 @@ def train_mist(method: str, data_dir: Path, comparison_dir: Path,
         raise FileNotFoundError(f"缺少根目录 NIST20 SDF: {NIST_SDF}")
     training_state = {
         "seed": seed,
-        "train": _signature(data_dir / "train.json"),
-        "validation": _signature(data_dir / "validation.json"),
+        "train": _signature(prepared_file(data_dir, "train.json")),
+        "validation": _signature(prepared_file(data_dir, "validation.json")),
     }
     state_path = comparison_dir / "training_subset.json"
     if state_path.is_file():
@@ -291,8 +293,8 @@ def verify_mist_training_subset(data_dir: Path, comparison_dir: Path, seed: int)
         raise ValueError("缺少基线训练子集记录，请先运行 --phase train")
     expected = {
         "seed": seed,
-        "train": _signature(data_dir / "train.json"),
-        "validation": _signature(data_dir / "validation.json"),
+        "train": _signature(prepared_file(data_dir, "train.json")),
+        "validation": _signature(prepared_file(data_dir, "validation.json")),
     }
     if json.loads(state_path.read_text(encoding="utf-8")) != expected:
         raise ValueError("基线权重与当前 train/validation 子集不匹配")
@@ -340,8 +342,8 @@ def train_msanchor(data_dir: Path, comparison_dir: Path,
         raise FileNotFoundError(f"缺少根目录 NIST20 SDF: {NIST_SDF}")
     state = {
         "seed": seed,
-        "train": _signature(data_dir / "train.json"),
-        "validation": _signature(data_dir / "validation.json"),
+        "train": _signature(prepared_file(data_dir, "train.json")),
+        "validation": _signature(prepared_file(data_dir, "validation.json")),
     }
     state_path = comparison_dir / "msanchor_training_subset.json"
     if state_path.is_file():
@@ -476,7 +478,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data-dir", type=Path, default=DEFAULT_DATA)
     parser.add_argument("--test-input", type=Path,
-                        help="已有的标准 JSONL 测试输入；省略时从 --data-dir/test_inputs.jsonl.gz 生成")
+                        help="已有的标准 JSONL 测试输入；省略时从 --data-dir 中的测试输入文件生成")
     parser.add_argument("--ground-truth", type=Path,
                         help="与 --test-input 对齐的标准 JSONL 真值")
     parser.add_argument("--comparison-dir", type=Path, default=DEFAULT_COMPARISON)

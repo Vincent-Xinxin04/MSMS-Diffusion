@@ -160,7 +160,7 @@ def test_prepare_matches_raw_and_annotation_spectra(monkeypatch, tmp_path):
             for split in ("train", "validation", "test")] == [1, 2, 1]
     assert manifest["counts"]["train"]["annotation_spectra"] == 1
     assert manifest["counts"]["validation"]["annotation_spectra"] == 2
-    paired = json.loads((output / "encoder_validation.json").read_text(encoding="utf-8"))
+    paired = json.loads(subset.prepared_file(output, "encoder_validation.json").read_text(encoding="utf-8"))
     assert len(next(iter(paired.values()))["spectra"]) == 2
     assert subset.prepare(output, 1 / 3, 42, 4) == manifest
 

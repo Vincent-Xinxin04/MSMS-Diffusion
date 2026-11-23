@@ -6,7 +6,7 @@
 
 configs/config.yaml 组合数据、模型、训练和采样设置。默认训练与验证数据为全量数据；Base36 的已测训练方案使用固定三分之一训练子集。当前默认模型采用 Base36 架构：可微价态投影、零门控逐峰交叉注意力，以及后段联合微调谱图编码器。推理默认每张谱图生成 100 个候选，每个候选末步最多尝试 32 次，并要求候选为单连通分子；额外的末步成键偏置默认关闭。
 
-原始数据、处理后数据、编码器权重和训练产物分别放在 data/Raw data/、data/Processed data/、checkpoints/encoders/ 和 checkpoints/runs/。配置不硬编码检查点路径。默认联合微调阶段从第 32 轮模型初始化；完整训练过程和实测结果见[实验记录](experiment_records/experiment_history.md)。
+原始数据、处理后数据、编码器权重和训练产物分别放在 data/Raw data/、data/Processed data/、checkpoints/encoders/ 和 checkpoints/runs/。最终全量数据集位于 data/Processed data/full_dataset/，其中 raw_data/ 保存谱图和模型输入，annotation_data/ 保存训练/验证碎片注释及评测参考结构，根目录 manifest.json 记录数据来源、筛选参数与数量。配置不硬编码检查点路径。默认联合微调阶段从第 32 轮模型初始化；完整训练过程和实测结果见[实验记录](experiment_records/experiment_history.md)。
 
 主流程包括谱图编码器预训练、图生成训练、扩散采样和统一评测。数据与方法的详细定义见下方各节；逐阶段训练及服务器运行说明单独保存在实验记录中。
 ## 1. 任务输入、输出与符号

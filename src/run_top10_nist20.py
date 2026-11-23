@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 from src.continue_base_nist20 import _merge_shards, _run_parallel
-from src.experiment_subset_nist20 import NIST20_FULL_DATASET_DIR, ROOT
+from src.experiment_subset_nist20 import NIST20_FULL_DATASET_DIR, ROOT, prepared_file
 from src.utils import get_sampling_defaults, load_config
 
 
@@ -38,8 +38,8 @@ def main() -> None:
     stage, checkpoint, data, output = (p.resolve() for p in
                                         (args.stage, args.checkpoint, args.data_dir, args.output_dir))
     config = args.config.resolve() if args.config else stage / "run_config.yaml"
-    samples = data / f"{args.split}_inputs.jsonl.gz"
-    references = data / f"{args.split}_references.json.gz"
+    samples = prepared_file(data, f"{args.split}_inputs.jsonl.gz")
+    references = prepared_file(data, f"{args.split}_references.json.gz")
     for path in (config, checkpoint, samples, references):
         if not path.is_file():
             parser.error(f"缺少文件: {path}")

@@ -14,7 +14,7 @@ import sys
 import threading
 from pathlib import Path
 
-from src.experiment_subset_nist20 import NIST20_FULL_DATASET_DIR, ROOT, file_state, prepare
+from src.experiment_subset_nist20 import NIST20_FULL_DATASET_DIR, ROOT, file_state, prepare, prepared_file
 from src.utils import get_sampling_defaults
 
 ABLATIONS = (
@@ -140,8 +140,8 @@ def snapshot_external_base(checkpoint: Path, target: Path, data: Path,
             and settings.get("checkpoint") == file_state(checkpoint)
             and settings.get("samples_per_input") == samples_per_input
             and settings.get("final_step_attempts") == final_step_attempts
-            and settings.get("inputs") == file_state(data / "validation_inputs.jsonl.gz")
-            and settings.get("references") == file_state(data / "validation_references.json.gz")
+            and settings.get("inputs") == file_state(prepared_file(data, "validation_inputs.jsonl.gz"))
+            and settings.get("references") == file_state(prepared_file(data, "validation_references.json.gz"))
         )
         completed = ((source / "validation_samples.json").is_file()
                      and (source / "validation_samples.json.progress.jsonl").is_file())
@@ -332,9 +332,9 @@ def main() -> None:
                     )
                 command = module_command("src.train", gpus) + [
                     "--config", str(ROOT / "configs" / "config.yaml"),
-                    "--train-annotations", str(data / "train_annotation.jsonl.gz"),
-                    "--val-annotations", str(data / "validation_annotation.jsonl.gz"),
-                    "--train-references", str(data / "train_references.json.gz"),
+                    "--train-annotations", str(prepared_file(data, "train_annotation.jsonl.gz")),
+                    "--val-annotations", str(prepared_file(data, "validation_annotation.jsonl.gz")),
+                    "--train-references", str(prepared_file(data, "train_references.json.gz")),
                     "--global-spectrum-encoder-checkpoint", str(checkpoint),
                     "--seed", str(seed), "--epochs", str(args.epochs * (2 if ablation == "global_only_extended" else 1)),
                     "--batch-size", str(args.batch_size),
@@ -384,8 +384,8 @@ def main() -> None:
                 output = stage / f"{split}_samples.json"
                 sampling_settings = {
                     "checkpoint": file_state(checkpoint),
-                    "inputs": file_state(data / f"{split}_inputs.jsonl.gz"),
-                    "references": file_state(data / f"{split}_references.json.gz"),
+                    "inputs": file_state(prepared_file(data, f"{split}_inputs.jsonl.gz")),
+                    "references": file_state(prepared_file(data, f"{split}_references.json.gz")),
                     "samples_per_input": args.samples_per_input,
                     "final_step_attempts": args.final_step_attempts,
                     "seed": seed,
@@ -403,8 +403,8 @@ def main() -> None:
                 command = [sys.executable, "-m", "src.sample",
                     "--config", str(stage / "run_config.yaml"),
                     "--checkpoint", str(checkpoint),
-                    "--samples", str(data / f"{split}_inputs.jsonl.gz"),
-                    "--reference-file", str(data / f"{split}_references.json.gz"),
+                    "--samples", str(prepared_file(data, f"{split}_inputs.jsonl.gz")),
+                    "--reference-file", str(prepared_file(data, f"{split}_references.json.gz")),
                     "--output", str(output), "--device", "cuda",
                     "--seed", str(seed),
                     "--samples-per-input", str(args.samples_per_input),
