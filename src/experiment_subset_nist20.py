@@ -18,7 +18,7 @@ from pathlib import Path
 from tqdm.auto import tqdm
 
 ROOT = Path(__file__).resolve().parents[1]
-NIST20_FULL_DATASET_DIR = ROOT / "data" / "Processed data" / "full_dataset"
+NIST20_FULL_DATASET_DIR = ROOT / "data" / "Processed data" / "NIST20_full_dataset"
 RAW_DATA_DIRNAME = "raw_data"
 ANNOTATION_DATA_DIRNAME = "annotation_data"
 SPLIT_DIR = ROOT / "data" / "Processed data" / "NIST20_json_split_seed42"

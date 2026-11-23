@@ -22,7 +22,7 @@ from src.experiment_subset_nist20 import prepared_file
 ROOT = Path(__file__).resolve().parents[1]
 BASELINE_ROOT = ROOT / "baseline"
 NIST_SDF = ROOT / "data" / "Raw data" / "NIST20 Data" / "hr_msms_nist.SDF"
-DEFAULT_DATA = ROOT / "data" / "Processed data" / "full_dataset"
+DEFAULT_DATA = ROOT / "data" / "Processed data" / "NIST20_full_dataset"
 DEFAULT_COMPARISON = ROOT / "checkpoints" / "runs" / "baseline_comparison"
 INPUT_FIELDS = (
     "formula", "precursor_mz", "precursor_type", "collision_energy",
