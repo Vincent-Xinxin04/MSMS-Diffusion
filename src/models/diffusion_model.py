@@ -116,13 +116,13 @@ class FEGDiffModel(nn.Module):
             atom_dim=atom_dim,
             bond_dim=bond_dim,
             slots=int(self.cfg.get("fragment_slots", 4)),
-            local_nodes=int(self.cfg.get("fragment_local_nodes", 16)),
+            local_nodes=int(self.cfg.get("fragment_local_nodes", 32)),
             relation_neighbors=int(self.cfg.get("relation_neighbors", 8)),
             mapping_topk=int(self.cfg.get("mapping_topk", 4)),
-            max_local_edges=int(self.cfg.get("fragment_local_edges", 24)),
+            max_local_edges=int(self.cfg.get("fragment_local_edges", 64)),
             projection_peak_chunk=int(self.cfg.get("projection_peak_chunk", 8)),
-            local_bond_peak_chunk=int(self.cfg.get("fragment_local_bond_chunk", 4)),
-            checkpoint_local_bond=bool(self.cfg.get("fragment_local_bond_checkpoint", True)),
+            local_bond_peak_chunk=int(self.cfg.get("fragment_local_bond_chunk", 16)),
+            checkpoint_local_bond=bool(self.cfg.get("fragment_local_bond_checkpoint", False)),
             factorized_local_bond_decoder=bool(
                 self.cfg.get("fragment_local_bond_factorized", True)
             ),

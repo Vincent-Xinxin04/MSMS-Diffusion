@@ -15,12 +15,12 @@ global_spectrum_encoder_checkpoint: null
 # 从同一基础检查点出发的级联对照：global_only、cascade_masked、
 # cascade_unsupervised、cascade_supervised。
 ablation: global_only
-base_valence_projection: false  # 对 Base 去噪分布做可微全图价态投影，训练和推理共用
+base_valence_projection: true  # Base36 默认：对 Base 去噪分布做可微全图价态投影
 base_valence_projection_weight: 0.1
 base_valence_projection_iterations: 3
 # 兼容旧实验配置；新实验请使用 base_valence_projection。
 global_valence_projection: false
-freeze_spectrum_encoder: true
+freeze_spectrum_encoder: false  # Base36 默认末段：联合微调谱图编码器
 bond_positive_weight: 1.0  # 真实键的扩散 CE 权重；1.0 保持原训练目标
 high_noise_bond_positive_weight: null  # 留空则沿用 bond_positive_weight；可单独覆盖高噪声权重
 high_noise_bond_threshold: 0.5  # 归一化时间 t 达到该阈值后使用高噪声真实键权重
@@ -42,7 +42,7 @@ fragment_valence_weight: 0.1
 # 峰间关系与局部碎片图压缩
 backbone: hybrid  # transformer | mpnn | hybrid
 stable_film: true  # 归一化谱图条件及 FiLM 后节点，防止多层条件调制放大激活
-spectrum_peak_cross_attention: false  # 逐峰交叉注意力以零门控残差接入；从 global_only 初始化时起始行为不变
+spectrum_peak_cross_attention: true  # Base36 默认：零门控逐峰交叉注意力
 edge_input_residual: false  # 消融开关：在键 logits 上加回输入的加噪键 one-hot；新模型需重新训练
 fragment_slots: 4
 fragment_local_nodes: 32
