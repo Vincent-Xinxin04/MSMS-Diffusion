@@ -57,6 +57,25 @@
     "auxiliary_projection_no_gate_hits": [23, 51, 66],
     "conclusion": "Projected-pair supervision yields the best Base36 Top-1 so far (24 hits) without changing Top-5/Top-10, but it does not exceed the previous best unsupported cascade (25/52/67) or the support cascade's Top-5/Top-10 (22/55/70)."
   },
+  "support_gate_inference": {
+    "selective_fragment_guidance": "support",
+    "spectra": 885,
+    "samples_per_spectrum": 100,
+    "final_step_attempts_per_candidate": 32,
+    "Accuracy@1_hits": 24,
+    "Accuracy@5_hits": 52,
+    "Accuracy@10_hits": 67,
+    "validity": 0.6336610169491526,
+    "uniqueness": 0.8926871021237897,
+    "Tanimoto@10": 0.4561665716925976,
+    "Morgan_Tanimoto@10": 0.3200351886507215,
+    "Formula Consistency": 0.9256497175141244,
+    "FGSim": 0.64141348335576238,
+    "MRR@10": 0.04120930858218995,
+    "output": "checkpoints/runs/base36_fragment_projection_projected_pairs_v4_bs8_workers4_seed42/seed42/cascade_supervised/test_eval_support_100cand_32attempts/test_top100.json",
+    "output_sha256": "fa60d0f4880461c4fe798b577627f060c10c8e1dbf41354a51deaabe18b4255d",
+    "conclusion": "The support hard gate ties the no-gate result at 24/52/67, with only negligible metric changes; it is not a useful direction for this checkpoint."
+  },
   "notes": [
     "The NIST20 test split has already been used for iterative project comparisons and is not an untouched holdout.",
     "Base36 backbone and encoder weights were frozen; only the fragment-evidence and explicit edge-correction branch was trained."

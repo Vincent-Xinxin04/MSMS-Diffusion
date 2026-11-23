@@ -1,0 +1,67 @@
+{
+  "protocol": "projected_edge_ranking_screen_v1",
+  "status": "running",
+  "date": "2026-11-24",
+  "purpose": "Test whether listwise multi-positive ranking on annotation-covered parent pairs sharpens projected fragment support without sacrificing bond coverage.",
+  "diagnosis": {
+    "current_support_pair_coverage": 0.9348,
+    "top_expected_bond_count_precision": {
+      "mapping_topk_4_local_edges_64": 0.305,
+      "mapping_topk_2_local_edges_64": 0.324,
+      "mapping_topk_1_local_edges_64": 0.283,
+      "mapping_topk_1_local_edges_32": 0.300
+    },
+    "top_expected_bond_count_recall": {
+      "mapping_topk_4_local_edges_64": 0.305,
+      "mapping_topk_2_local_edges_64": 0.324,
+      "mapping_topk_1_local_edges_64": 0.283,
+      "mapping_topk_1_local_edges_32": 0.300
+    },
+    "diagnostic_scope": "4 validation batches at normalized times 0.2 and 0.5; ranking diagnostic only",
+    "conclusion": "Projected support is diffuse and its top-ranked bonds remain weak, motivating explicit listwise ranking rather than stronger one-to-one mapping supervision."
+  },
+  "source": {
+    "checkpoint": "checkpoints/runs/base36_fragment_projection_projected_pairs_v4_bs8_workers4_seed42/seed42/cascade_supervised/checkpoint_epoch12.pt",
+    "checkpoint_sha256": "b12b67bfe79ffba4bc223cc72ca6d951b345f4994edc08654e0d57c640f717d2",
+    "base_model_read_only": true
+  },
+  "matched_training": {
+    "source_epoch": 12,
+    "target_epoch": 13,
+    "max_train_batches": 300,
+    "max_validation_batches": 32,
+    "seed": 42,
+    "batch_size_per_gpu": 16,
+    "gpus_per_arm": 4,
+    "global_batch_size": 64,
+    "loader_workers_per_gpu": 4,
+    "optimizer": "reset",
+    "projected_edge_presence_loss_scope": "annotation_pairs",
+    "projected_edge_presence_loss_weight": 0.5,
+    "projected_edge_type_loss_weight": 0.5,
+    "fragment_mapping_loss_weight": 0.0
+  },
+  "arms": {
+    "control": {
+      "run_dir": "checkpoints/runs/screen_ranking_v1_control_seed42/seed42/cascade_supervised",
+      "projected_edge_ranking_loss_weight": 0.0,
+      "gpus": [0, 1, 2, 3]
+    },
+    "treatment": {
+      "run_dir": "checkpoints/runs/screen_ranking_v1_treatment_seed42/seed42/cascade_supervised",
+      "projected_edge_ranking_loss_weight": 0.5,
+      "gpus": [4, 5, 6, 7]
+    }
+  },
+  "success_criteria": [
+    "Validation projection-presence precision improves materially over the matched control.",
+    "Validation projection-presence recall does not show a material decline.",
+    "Validation projection-presence Brier score improves.",
+    "Diffusion and total validation losses do not materially regress after accounting for the explicit ranking term.",
+    "Only a passing screen proceeds to full 8-GPU training and 885-spectrum generation."
+  ],
+  "notes": [
+    "Ranking uses only training annotations. Validation mappings are used to measure the screen; inference does not receive them.",
+    "The Base36 checkpoint and spectrum encoder remain frozen."
+  ]
+}

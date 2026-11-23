@@ -1,6 +1,6 @@
 {
   "protocol": "mapping_ce_paired_screen_v1",
-  "status": "running",
+  "status": "complete_rejected",
   "date": "2026-11-24",
   "purpose": "Test whether direct correspondence supervision for local-fragment-to-parent-atom mapping improves fragment-edge projection precision enough to justify a full training run.",
   "source": {
@@ -42,6 +42,25 @@
     "Diffusion loss does not materially regress.",
     "Only a passing screen proceeds to long training and 885-spectrum generation."
   ],
+  "result": {
+    "control_validation": {
+      "L_mapping": 2.2486,
+      "projection_presence_precision": 0.1536,
+      "projection_presence_recall": 0.5881,
+      "projection_presence_brier": 0.2166,
+      "L_diff": 0.1989,
+      "L_total": 0.4474
+    },
+    "treatment_validation": {
+      "L_mapping": 1.6715,
+      "projection_presence_precision": 0.1471,
+      "projection_presence_recall": 0.5226,
+      "projection_presence_brier": 0.2157,
+      "L_diff": 0.1989,
+      "L_total": 0.5420
+    },
+    "decision": "Rejected. Mapping cross-entropy falls by 25.7%, but projection precision also falls by 0.65 percentage points and recall falls by 6.55 percentage points. Directly sharpening one local-to-parent assignment sacrifices fragment coverage and should not be scaled to long training."
+  },
   "notes": [
     "Candidate mappings are training labels only. Validation mappings are used only to measure the screen; inference does not receive mappings or references.",
     "The screen reuses the same Base36 checkpoint and does not alter it."
