@@ -1,0 +1,37 @@
+{
+  "dataset": "NIST20_full_dataset",
+  "status": "complete",
+  "completed_at": "2026-11-24T02:55:33+08:00",
+  "server_path": "/hpc2hdd/home/qxiao183/LDX/MSMS-Diffusion/data/Processed data/NIST20_full_dataset",
+  "protocol": "fixed_molecule_stratified_subset_v3",
+  "fraction": 1.0,
+  "seed": 42,
+  "train_spectra_per_molecule": 4,
+  "counts": {
+    "train": {
+      "selected_molecules": 21796,
+      "selected_spectra": 86516,
+      "annotation_spectra": 86516
+    },
+    "validation": {
+      "selected_molecules": 2629,
+      "selected_spectra": 2629,
+      "annotation_spectra": 2629
+    },
+    "test": {
+      "selected_molecules": 2655,
+      "selected_spectra": 2655
+    }
+  },
+  "artifacts": {
+    "manifest": "data/Processed data/NIST20_full_dataset/manifest.json",
+    "manifest_size_bytes": 1016562,
+    "train_annotation": "data/Processed data/NIST20_full_dataset/annotation_data/train_annotation.jsonl.gz",
+    "train_annotation_size_bytes": 2033288990,
+    "validation_annotation": "data/Processed data/NIST20_full_dataset/annotation_data/validation_annotation.jsonl.gz",
+    "validation_annotation_size_bytes": 60119263,
+    "encoder_validation": "data/Processed data/NIST20_full_dataset/raw_data/encoder_validation.json",
+    "encoder_validation_size_bytes": 14118060
+  },
+  "verification": "The preparation process exited normally after writing the manifest and encoder validation view. The manifest records train and validation annotation counts equal to their selected-spectrum counts."
+}
