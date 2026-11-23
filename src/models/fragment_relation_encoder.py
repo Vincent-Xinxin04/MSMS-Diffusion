@@ -691,9 +691,11 @@ def _candidate_local_bond_loss(
         target_parent = parent_ids.detach()
         row_logits = mapping_logits[slot_id].index_select(0, local_rows)
         row_loss = F.cross_entropy(row_logits, target_parent, reduction="none")
+        row_weight_cpu = activity_cpu[
+            b, k, slot_id, local_rows.detach().cpu().numpy()
+        ]
         row_weight = torch.as_tensor(
-            activity_cpu[b, k, slot_id, local_rows],
-            dtype=row_loss.dtype, device=row_loss.device,
+            row_weight_cpu, dtype=row_loss.dtype, device=row_loss.device,
         )
         mapping_losses.append(
             (row_loss * row_weight).sum() / row_weight.sum().clamp_min(1e-6)
