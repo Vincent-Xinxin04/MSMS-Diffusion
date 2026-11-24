@@ -26,6 +26,9 @@ dependencies = [
 [project.optional-dependencies]
 dev = ["pytest", "black", "isort"]
 
+[tool.pytest.ini_options]
+addopts = "-p no:cacheprovider"
+
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["src*", "configs*"]
