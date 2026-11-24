@@ -1,0 +1,27 @@
+{
+  "status": "ready_to_launch",
+  "hypothesis": "Precursor graph candidates contribute full-parent mappings to a fragment-local annotation_pairs loss and may dilute local fragment evidence. Excluding their labels during branch training may improve generation and ranking.",
+  "audit": "experiment_records/fragment_candidate_role_audit_20261125.json",
+  "data": "data/Processed data/NIST20_third_subset/train_annotation.jsonl.gz",
+  "source_checkpoint": "checkpoints/runs/base36_local_nodes_control_20261124/seed42/cascade_supervised/checkpoint_epoch13.pt",
+  "source_sha256": "da1b25c1d1949af57b65f0914ae2b24a9a9d3de496a0dc3046d0a4676e774894",
+  "immutable_base36_sha256": "0b3cc8dfbd85a7c38bb8b3594cb85abedb64fc40ce2b6d13e0e2c0afe537d3d5",
+  "arms": {
+    "control": {"physical_gpus": [1, 2], "fragment_supervision_exclude_precursor": false},
+    "treatment": {"physical_gpus": [3, 4], "fragment_supervision_exclude_precursor": true}
+  },
+  "common_training": {
+    "code_commit": "a079d63",
+    "source_config": "checkpoints/runs/base36_local_nodes_control_20261124/seed42/cascade_supervised/run_config.yaml",
+    "resume_reset_optimizer": true,
+    "updates_per_arm": 300,
+    "max_validation_batches_per_arm": 32,
+    "batch_size_per_gpu": 8,
+    "seed": 42,
+    "spectrum_encoder_frozen": true,
+    "base36_backbone_frozen": true,
+    "projection_presence_scope": "annotation_pairs"
+  },
+  "screen": "Use the same 200 validation spectra, 100 sampled candidates per spectrum and 32 final-step attempts. Compare candidate pool hits, Top1/5/10 and every metric from the unified evaluator. Do not extend to the 885 test unless validation shows a meaningful gain.",
+  "launch_script": "experiment_records/launch_precursor_role_ablation_20261125.sh"
+}
