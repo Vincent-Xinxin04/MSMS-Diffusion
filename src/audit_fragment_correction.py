@@ -113,6 +113,20 @@ def main() -> None:
                 row["changed"] += int((base_class != guided_class).sum())
                 row["fixed"] += int((base_wrong & ~guided_wrong).sum())
                 row["harmed"] += int((~base_wrong & guided_wrong).sum())
+                # Class transitions expose whether correction learns the right
+                # bond type or merely flips the bond/no-bond decision.
+                changed = base_class != guided_class
+                for target in range(base.shape[-1]):
+                    target_mask = truth == target
+                    row[f"truth_class_{target}"] += int(target_mask.sum())
+                    row[f"fixed_target_{target}"] += int((base_wrong & ~guided_wrong & target_mask).sum())
+                    row[f"harmed_target_{target}"] += int((~base_wrong & guided_wrong & target_mask).sum())
+                    for predicted in range(base.shape[-1]):
+                        row[f"changed_target_{target}_guided_{predicted}"] += int(
+                            (changed & target_mask & (guided_class == predicted)).sum()
+                        )
+                row["changed_on_supported_pair"] += int((changed & (support > 1e-6)).sum())
+                row["changed_on_unsupported_pair"] += int((changed & (support <= 1e-6)).sum())
                 row["base_false_negative"] += int(false_negative.sum())
                 row["supported_false_negative"] += int((false_negative & (support > 1e-6)).sum())
                 row["base_nll_sum"] += float(-base.gather(1, truth[:, None]).clamp_min(1e-8).log().sum())
