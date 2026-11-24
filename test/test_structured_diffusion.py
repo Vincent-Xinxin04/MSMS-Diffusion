@@ -265,6 +265,7 @@ class StructuredDiffusionTests(unittest.TestCase):
 
     def test_local_message_passes_reuse_parameters(self):
         self.cfg.model.fragment_message_passes = 3
+        self.cfg.model.ablation = 'cascade_supervised'
         model = FEGDiffModel(
             self.cfg, torch.ones(5) / 5, torch.device('cpu')
         ).eval()
