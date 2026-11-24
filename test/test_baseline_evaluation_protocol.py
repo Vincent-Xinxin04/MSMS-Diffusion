@@ -84,6 +84,43 @@ class Bits(set):
 
 
 class SharedEvaluationProtocolTests(unittest.TestCase):
+    def test_skipping_mces_keeps_other_metrics_and_full_denominator(self):
+        chemistry = (Chemistry, Morgan, Similarity, Formula, [], Bits,
+                     lambda *args, **kwargs: (None, 2), object())
+        without_mces = chemistry[:6] + (None, None)
+        truth = {'sample_id': 's1', 'target_inchikey': 'TARGET',
+                 'target_smiles': 'CC', 'target_formula': 'C2H6'}
+        prediction = {'sample_id': 's1', 'candidates': [{'smiles': 'C'}, {'smiles': 'CC'}],
+                      'inference_seconds': 2.0}
+        scored = evaluator.evaluate_sample(truth, prediction, chemistry, 11)
+        skipped = evaluator.evaluate_sample(truth, prediction, without_mces, 11)
+        for key in scored:
+            if key.startswith('mces@'):
+                self.assertIsNone(skipped[key])
+            else:
+                self.assertEqual(scored[key], skipped[key], key)
+        missing = {'sample_id': 's2', 'candidates': [], 'inference_seconds': 1.0}
+        truth2 = {**truth, 'sample_id': 's2'}
+        empty = evaluator.evaluate_sample(truth2, missing, without_mces, 11)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            truth_path, pred_path = root/'truth.jsonl', root/'prediction.jsonl'
+            truth_path.write_text('\n'.join(json.dumps(r) for r in (truth, truth2))+'\n')
+            pred_path.write_text('\n'.join(json.dumps(r) for r in (prediction, missing))+'\n')
+            cache = evaluator._evaluation_cache_path('Example', truth_path, pred_path, 11, True)
+            self.assertNotEqual(cache, evaluator._evaluation_cache_path('Example', truth_path, pred_path, 11))
+            cache.parent.mkdir()
+            cache.write_text('\n'.join(json.dumps({'index': i, 'sample_id': f's{i+1}',
+                                                  'metrics': row}) for i, row in enumerate((skipped, empty)))+'\n')
+            report = evaluator.evaluate_file('Example', truth_path, pred_path, 11, 1, root/'report',
+                                             candidate_budget=10, skip_mces=True)
+            self.assertEqual(report['samples'], 2)
+            self.assertEqual(report['accuracy@5'], 0.5)
+            self.assertEqual(report['mrr@10'], 0.25)
+            self.assertEqual(report['coverage'], 0.5)
+            self.assertEqual(report['mces_evaluation'], 'skipped')
+            self.assertIsNone(report['mces@10'])
+
     def test_report_columns_follow_metric_groups(self):
         columns = evaluator.result_columns()
         self.assertEqual(columns[1:4], ["accuracy@1", "accuracy@5", "accuracy@10"])

@@ -64,26 +64,28 @@ def parse_prediction_arg(value: str) -> tuple[str, Path]:
     return model.strip(), Path(path.strip())
 
 
-def load_chemistry():
+def load_chemistry(skip_mces: bool = False):
     try:
         from rdkit import Chem, RDLogger
         from rdkit.Chem import AllChem, DataStructs, Descriptors, rdMolDescriptors
         from rdkit.DataStructs.cDataStructs import ExplicitBitVect
     except ImportError as exc:
         raise RuntimeError("统一分子结构评估需要 RDKit。") from exc
-    try:
-        import pulp
-        from myopic_mces import MCES
-    except ImportError as exc:
-        raise RuntimeError(
-            "计算 MCES 需要 pulp、可用的 pulp 求解器和 myopic_mces；"
-            "请在 FRIGID 评测环境中安装相应依赖。"
-        ) from exc
-
     RDLogger.DisableLog("rdApp.*")
-    solvers = pulp.listSolvers(onlyAvailable=True)
-    if not solvers:
-        raise RuntimeError("没有检测到可用的 pulp 求解器，无法计算 MCES。")
+    MCES, solver = None, None
+    if not skip_mces:
+        try:
+            import pulp
+            from myopic_mces import MCES
+        except ImportError as exc:
+            raise RuntimeError(
+                "计算 MCES 需要 pulp、可用的 pulp 求解器和 myopic_mces；"
+                "请安装依赖，或用 --skip-mces 明确跳过此指标。"
+            ) from exc
+        solvers = pulp.listSolvers(onlyAvailable=True)
+        if not solvers:
+            raise RuntimeError("没有检测到可用的 pulp 求解器，无法计算 MCES。")
+        solver = solvers[0]
     functional_group_descriptors = [
         fn for name, fn in Descriptors.descList if name.startswith("fr_")
     ]
@@ -97,7 +99,7 @@ def load_chemistry():
         functional_group_descriptors,
         ExplicitBitVect,
         MCES,
-        solvers[0],
+        solver,
     )
 
 
@@ -188,7 +190,9 @@ def evaluate_sample(
             candidate_mces_mol = Chem.Mol(mol)
             Chem.RemoveStereochemistry(candidate_mces_mol)
             candidate_mces_smiles = Chem.MolToSmiles(candidate_mces_mol, canonical=True)
-            if candidate_mces_smiles == target_mces_smiles:
+            if MCES is None:
+                mces = None
+            elif candidate_mces_smiles == target_mces_smiles:
                 mces = 0.0
             else:
                 try:
@@ -226,7 +230,10 @@ def evaluate_sample(
     for k in TOP_K:
         top = [item for item in candidates[:k] if item is not None]
         result[f"accuracy@{k}"] = float(any(item["inchikey"] == target_key for item in top))
-        result[f"mces@{k}"] = min((item["mces"] for item in top), default=float(2 * target_bonds))
+        result[f"mces@{k}"] = (
+            None if MCES is None else
+            min((item["mces"] for item in top), default=float(2 * target_bonds))
+        )
         result[f"tanimoto@{k}"] = max((item["tanimoto"] for item in top), default=0.0)
         result[f"morgan_tanimoto@{k}"] = max(
             (item["morgan_tanimoto"] for item in top), default=0.0
@@ -263,6 +270,7 @@ def evaluate_file(
     workers: int,
     output_dir: Path,
     candidate_budget: int | None = None,
+    skip_mces: bool = False,
 ) -> dict[str, Any]:
     truth_count = _count_jsonl_rows(truth_path)
     prediction_count = _count_jsonl_rows(prediction_path)
@@ -280,7 +288,7 @@ def evaluate_file(
     available_budget = candidate_budget if candidate_budget is not None else max_slots
 
     cache_path = _evaluation_cache_path(
-        model_name, truth_path, prediction_path, mces_time_limit
+        model_name, truth_path, prediction_path, mces_time_limit, skip_mces
     )
     cached = _load_evaluation_cache(cache_path, count)
     if available_budget >= 10:
@@ -398,7 +406,7 @@ def evaluate_file(
                     executor = ProcessPoolExecutor(
                         max_workers=workers,
                         initializer=_initialize_evaluation_worker,
-                        initargs=(mces_time_limit,),
+                        initargs=(mces_time_limit, skip_mces),
                     )
                 future = executor.submit(
                     _evaluate_sample_task, index, truth, prediction
@@ -442,7 +450,8 @@ def evaluate_file(
         if row.get("status"):
             status_counts[str(row["status"])] += 1
         for key, value in row["metrics"].items():
-            totals[key] += float(value)
+            if value is not None:
+                totals[key] += float(value)
         # Older caches used the same Top-1 value without the @1 suffix.
         if "formula_consistency@1" not in row["metrics"]:
             totals["formula_consistency@1"] += float(row["metrics"]["formula_consistency"])
@@ -451,8 +460,11 @@ def evaluate_file(
         "model": model_name,
         "samples": count,
         "status_counts": dict(status_counts),
+        "mces_evaluation": "skipped" if skip_mces else "computed",
         **{k: v / count for k, v in totals.items()},
     }
+    if skip_mces:
+        result.update({f"mces@{k}": None for k in TOP_K})
     # The caller's planned budget, when supplied, distinguishes missing
     # candidates from an experiment that never generated that rank.
     for k in TOP_K:
@@ -490,9 +502,12 @@ def _evaluation_cache_path(
     truth_path: Path,
     prediction_path: Path,
     mces_time_limit: int,
+    skip_mces: bool = False,
 ) -> Path:
     digest = hashlib.sha256()
     digest.update(f"cache-v{EVALUATION_CACHE_VERSION}\0{model_name}\0{mces_time_limit}".encode())
+    if skip_mces:
+        digest.update(b"\0skip-mces")
     for path in (truth_path, prediction_path):
         stat = path.stat()
         digest.update(f"\0{path.resolve()}\0{stat.st_size}\0{stat.st_mtime_ns}".encode())
@@ -527,9 +542,9 @@ def _write_evaluation_progress(path: Path, value: dict[str, Any]) -> None:
     temporary.replace(path)
 
 
-def _initialize_evaluation_worker(mces_time_limit: int) -> None:
+def _initialize_evaluation_worker(mces_time_limit: int, skip_mces: bool = False) -> None:
     global _WORKER_CHEMISTRY, _WORKER_MCES_TIME_LIMIT
-    _WORKER_CHEMISTRY = load_chemistry()
+    _WORKER_CHEMISTRY = load_chemistry(skip_mces=skip_mces)
     _WORKER_MCES_TIME_LIMIT = mces_time_limit
 
 
@@ -609,6 +624,8 @@ def main() -> int:
     )
     parser.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT)
     parser.add_argument("--mces-time-limit", type=int, default=600)
+    parser.add_argument("--skip-mces", action="store_true",
+                        help="明确跳过 MCES（报告 N/A）；其余指标仍用完整测试集分母")
     parser.add_argument("--candidate-budget", type=int,
                         help="计划生成的每谱图候选数；不足预算的单条结果计为未命中")
     parser.add_argument(
@@ -651,6 +668,7 @@ def main() -> int:
                 workers,
                 args.output_dir,
                 args.candidate_budget,
+                args.skip_mces,
             )
         )
     write_results(rows, args.output_dir)

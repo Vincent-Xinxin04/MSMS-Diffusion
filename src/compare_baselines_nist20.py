@@ -499,6 +499,8 @@ def main() -> None:
     parser.add_argument("--baseline-prediction", type=_prediction_arg, action="append", default=[],
                         help="已有的相同子集预测，格式 名称=JSONL路径，可重复")
     parser.add_argument("--mces-time-limit", type=int, default=11)
+    parser.add_argument("--skip-mces", action="store_true",
+                        help="统一评测时明确跳过 MCES，其余指标不变")
     parser.add_argument("--workers", type=int, default=8)
     args = parser.parse_args()
     if args.top_k < 1 or any(gpu < 0 for gpu in args.gpus) or args.mces_time_limit < 1 or args.workers < 1:
@@ -579,6 +581,8 @@ def main() -> None:
     ]
     for name, path in predictions:
         command.extend(("--predictions", f"{name}={path}"))
+    if args.skip_mces:
+        command.append("--skip-mces")
     print(f"统一评测 {len(input_rows)} 条谱图: {', '.join(names)}", flush=True)
     subprocess.run(command, cwd=BASELINE_ROOT, check=True)
     print(f"结果表: {report_dir / 'summary.csv'}", flush=True)
