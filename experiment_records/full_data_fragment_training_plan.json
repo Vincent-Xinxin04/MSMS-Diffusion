@@ -36,7 +36,10 @@
     "projected_edge_ranking_loss_weight": 0.0,
     "correction_fusion": "logit",
     "fragment_hypothesis_topk": 0,
-    "run_dir": "checkpoints/runs/base36_fragment_annotation_pairs_fulldata_4ep_seed42/seed42/cascade_supervised"
+    "allow_base_prior_mismatch": true,
+    "base_prior_preserved": true,
+    "run_dir": "checkpoints/runs/base36_fragment_annotation_pairs_fulldata_4ep_v2_seed42/seed42/cascade_supervised",
+    "first_attempt": "The v1 run stopped before optimization because the full training split has a different edge marginal than the frozen Base36 checkpoint. The v2 run explicitly preserves the Base36 marginals and has completed shard preparation."
   },
   "gates": [
     "Use validation only to select the checkpoint and verify that full-data training does not collapse fragment support.",
