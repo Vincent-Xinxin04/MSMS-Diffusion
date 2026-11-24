@@ -1,5 +1,16 @@
 {
-  "status": "implemented_not_trained",
+  "status": "implemented_and_smoke_tested_not_screened",
+  "validation": {
+    "server_container": "8afb67d28867",
+    "structured_regression_tests_passed": 40,
+    "checks": ["Old nonzero cascade output preserved exactly at warm-start", "New graph residual receives gradients", "Atom permutation equivariance and padded-atom masking", "Partial optional module checkpoint rejected", "CPU FP32 actual-checkpoint one-update train/validation and save completed"],
+    "smoke_checkpoint": "checkpoints/runs/smoke_fragment_graph_adapter_20261124/seed42/cascade_supervised/checkpoint_epoch15.pt",
+    "smoke_source": "checkpoints/runs/base36_graph_trust_control_20261124/seed42/cascade_supervised/checkpoint_epoch14.pt",
+    "smoke_steps_before_after": [6024, 6025],
+    "frozen_backbone_encoder_tensors_unchanged": "281/281",
+    "new_head_max_abs_after_one_update": 0.00019999942742288113,
+    "interpretation": "Interface and training path work. One-sample smoke result is not evidence of improved generation or accuracy."
+  },
   "purpose": "Allow fragment evidence on adjacent parent edges to influence one another through a small learned graph message adapter, while retaining the frozen Base36 and existing cascade correction.",
   "hypothesis": "Earlier timestep checks found very few edge-class changes from the existing independent edge correction. A shared node message may help coordinate competing bonds and generate correct structures more often. This is an experiment, not a proven improvement.",
   "architecture": {
