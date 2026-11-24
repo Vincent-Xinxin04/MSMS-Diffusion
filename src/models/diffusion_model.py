@@ -24,6 +24,50 @@ CASCADE_MODES = frozenset({
 })
 
 
+class FragmentGraphAdapter(nn.Module):
+    """Exchange fragment-aware messages across the current parent graph."""
+
+    def __init__(self, hidden: int, bond_dim: int):
+        super().__init__()
+        self.node_input = nn.Sequential(
+            nn.Linear(2 * hidden + 2, hidden), nn.GELU(), nn.LayerNorm(hidden)
+        )
+        self.node_update = nn.Sequential(
+            nn.Linear(2 * hidden, hidden), nn.GELU(), nn.LayerNorm(hidden)
+        )
+        self.edge_head = nn.Sequential(
+            nn.Linear(2 * hidden + 2 * bond_dim + 2, hidden),
+            nn.GELU(), nn.LayerNorm(hidden), nn.Linear(hidden, bond_dim),
+        )
+        nn.init.zeros_(self.edge_head[-1].weight)
+        nn.init.zeros_(self.edge_head[-1].bias)
+
+    def forward(self, parent_nodes, node_mask, base_probs, fragment, t):
+        batch, n, hidden = parent_nodes.shape
+        valid = node_mask[:, :, None] & node_mask[:, None, :]
+        valid = valid & ~torch.eye(n, device=node_mask.device, dtype=torch.bool)
+        support = torch.log1p(fragment["edge_support"].float().clamp_min(0))
+        state = self.node_input(torch.cat([
+            parent_nodes.float(), fragment["node_evidence"].float(),
+            fragment["parent_membership"].float().unsqueeze(-1),
+            fragment["parent_boundary"].float().unsqueeze(-1),
+        ], -1))
+        # Both the current model's bond belief and projected fragment evidence
+        # participate. Normalization makes message scale stable across graph size.
+        weight = ((1 - base_probs[..., 0]) + support.squeeze(-1)) * valid
+        message = torch.bmm(weight, state) / weight.sum(-1, keepdim=True).clamp_min(1e-6)
+        state = self.node_update(torch.cat([state, message], -1))
+        state = state * node_mask.unsqueeze(-1)
+        time = t.float().reshape(batch, 1, 1, 1).expand(-1, n, n, -1)
+        pair = torch.cat([
+            state[:, :, None, :] + state[:, None, :, :],
+            state[:, :, None, :] * state[:, None, :, :],
+            base_probs.float(), fragment["edge_evidence"].float(), support, time,
+        ], -1)
+        correction = self.edge_head(pair)
+        return correction * valid.unsqueeze(-1)
+
+
 class FEGDiffModel(nn.Module):
     """Encode fixed spectrum evidence, then correct every reverse-step edge matrix."""
 
@@ -160,6 +204,12 @@ class FEGDiffModel(nn.Module):
             # The first corrected prediction must equal the loaded base head.
             nn.init.zeros_(self.edge_corrector[-1].weight)
             nn.init.zeros_(self.edge_corrector[-1].bias)
+        self.fragment_graph_adapter = None
+        if self.ablation in CASCADE_MODES and bool(self.cfg.get("fragment_graph_correction", False)):
+            # Keep the paired experiment's shared initialization and training
+            # random stream identical when adding the neutral residual branch.
+            with torch.random.fork_rng(devices=[]):
+                self.fragment_graph_adapter = FragmentGraphAdapter(hidden, bond_dim)
         self.correction_row_chunk = max(1, int(self.cfg.get("correction_row_chunk", 16)))
         valence = {
             "C": 4.0, "N": 4.0, "O": 2.0, "S": 6.0, "P": 5.0,
@@ -328,6 +378,10 @@ class FEGDiffModel(nn.Module):
                 ], -1)
                 delta[:, start:stop] = self.edge_corrector(features)
         delta = (delta + delta.transpose(1, 2)) / 2
+        if self.fragment_graph_adapter is not None:
+            delta = delta + self.fragment_graph_adapter(
+                parent_nodes, node_mask, base_probs, fragment, t
+            )
         selective = "none" if global_only else str(
             self.cfg.get("selective_fragment_guidance", "none")
         )

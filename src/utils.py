@@ -189,6 +189,8 @@ def experiment_signature(cfg):
         signature["fragment_local_node_losses"] = local_node_losses
     if bool(cfg.model.get("fragment_graph_conditioned_trust", False)):
         signature["fragment_graph_conditioned_trust"] = True
+    if bool(cfg.model.get("fragment_graph_correction", False)):
+        signature["fragment_graph_correction"] = True
     projection_losses = {
         key: float(cfg.model.get(key, 0.0))
         for key in (

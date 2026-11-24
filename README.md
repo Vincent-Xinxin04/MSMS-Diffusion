@@ -307,6 +307,16 @@ $$
 \Delta_{ij:}^{(t)}=\tfrac12(\widetilde\Delta_{ij:}^{(t)}+\widetilde\Delta_{ji:}^{(t)}).
 $$
 
+可选的图消息修正器把局部投影放到整个当前母体图中判断。令 $v_{ij}$ 为当前基础分布的成键概率加上局部投影支持度的对数，并只保留有效的非对角原子对。先从母体节点状态、投影节点证据、成员概率与边界概率得到 $u_i$，再聚合邻居：
+
+$$
+v_{ij}=\mathbf1_{i\ne j}\mathbf1_{i,j\text{有效}}\bigl(1-P_{\rm base,ij0}^{(t)}+\log(1+C_{ij}^{(t)})\bigr),\qquad
+\bar u_i=\frac{\sum_jv_{ij}u_j}{\max(\sum_jv_{ij},10^{-6})},\qquad
+\widehat u_i=f_{\rm node}([u_i,\bar u_i]).
+$$
+
+对每个原子对，该修正器读取 $\widehat u_i+\widehat u_j$、$\widehat u_i\odot\widehat u_j$、基础键分布、局部键证据、支持度与时间，输出一个额外的五类键残差。节点聚合让同一原子相邻的候选键共享信息，整个模块仍是可训练的图模型；末层零初始化，载入旧级联权重时初始预测保持不变。该选项默认关闭，是否改善生成由独立实验决定。
+
 修正强度为
 
 $$

@@ -37,6 +37,7 @@ lambda0: 1.0
 gamma: 2.0
 correction_iterations: 3
 correction_row_chunk: 16
+fragment_graph_correction: false  # opt-in learned graph message adapter for the cascade edge correction
 fragment_valence_weight: 0.1
 
 # 峰间关系与局部碎片图压缩

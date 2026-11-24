@@ -834,4 +834,63 @@ class StructuredDiffusionTests(unittest.TestCase):
         self.assertEqual(float(out['edge_support'][:, :, 3].sum()), 0)
         self.assertTrue(torch.isfinite(out['hypothesis_trust']).all())
 
+    def test_graph_correction_warm_start_is_neutral_and_learns(self):
+        from src.train import _load_initial_model_state
+        self.cfg.model.ablation = 'cascade_supervised'
+        torch.manual_seed(81)
+        original = FEGDiffModel(self.cfg, torch.ones(5)/5, torch.device('cpu')).eval()
+        rng = torch.get_rng_state().clone()
+        torch.nn.init.normal_(original.edge_corrector[-1].weight, std=0.02)
+        state = original.state_dict()
+        self.cfg.model.fragment_graph_correction = True
+        torch.manual_seed(81)
+        adapted = FEGDiffModel(self.cfg, torch.ones(5)/5, torch.device('cpu')).eval()
+        self.assertTrue(torch.equal(rng, torch.get_rng_state()))
+        _load_initial_model_state(adapted, state)
+        batch = collate_fegdif_batch([self.sample])
+        args = (batch['X'], batch['A'], batch['S'], batch['peak_mask'],
+                batch['node_mask'], torch.tensor([0.5]))
+        with torch.no_grad():
+            before = original(*args, conditions=batch['conditions'])
+            after = adapted(*args, conditions=batch['conditions'])
+        torch.testing.assert_close(before['guided_probs'], after['guided_probs'], rtol=0, atol=0)
+        loss, _ = compute_losses(adapted(*args, conditions=batch['conditions'], supervision=batch),
+                                 batch, self.cfg, training=True)
+        loss.backward()
+        self.assertGreater(float(adapted.fragment_graph_adapter.edge_head[-1].weight.grad.abs().sum()), 0)
+        partial = dict(adapted.state_dict())
+        del partial['fragment_graph_adapter.node_input.0.weight']
+        with self.assertRaises(ValueError):
+            _load_initial_model_state(adapted, partial)
+
+    def test_graph_correction_respects_atom_permutation_and_padding(self):
+        from src.models.diffusion_model import FragmentGraphAdapter
+        torch.manual_seed(13)
+        adapter = FragmentGraphAdapter(8, 5)
+        torch.nn.init.normal_(adapter.edge_head[-1].weight, std=0.02)
+        nodes = torch.randn(1, 4, 8)
+        mask = torch.tensor([[True, True, True, False]])
+        logits = torch.randn(1, 4, 4, 5)
+        probs = logits.softmax(-1)
+        fragment = {
+            'edge_support': torch.rand(1, 4, 4, 1),
+            'edge_evidence': torch.rand(1, 4, 4, 5),
+            'node_evidence': torch.randn(1, 4, 8),
+            'parent_membership': torch.rand(1, 4),
+            'parent_boundary': torch.rand(1, 4),
+        }
+        fragment['edge_support'] = (fragment['edge_support'] + fragment['edge_support'].transpose(1, 2))/2
+        fragment['edge_evidence'] = (fragment['edge_evidence'] + fragment['edge_evidence'].transpose(1, 2))/2
+        probs = (probs + probs.transpose(1, 2))/2
+        result = adapter(nodes, mask, probs, fragment, torch.tensor([0.4]))
+        self.assertEqual(float(result[:, 3].abs().sum()), 0)
+        self.assertEqual(float(result[:, :, 3].abs().sum()), 0)
+        torch.testing.assert_close(result, result.transpose(1, 2))
+        perm = torch.tensor([2, 0, 1, 3])
+        moved = {k: (v[:, perm][:, :, perm] if v.ndim == 4 else v[:, perm])
+                 for k, v in fragment.items()}
+        reordered = adapter(nodes[:, perm], mask[:, perm], probs[:, perm][:, :, perm], moved,
+                            torch.tensor([0.4]))
+        torch.testing.assert_close(reordered, result[:, perm][:, :, perm])
+
 if __name__=='__main__': unittest.main()

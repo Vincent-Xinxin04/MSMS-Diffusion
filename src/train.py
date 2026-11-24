@@ -57,6 +57,11 @@ def _load_initial_model_state(model, state) -> None:
         if missing & trust_keys and not trust_keys.issubset(missing):
             raise ValueError("初始化检查点的 hypothesis_trust 模块不完整")
         allowed.update(trust_keys)
+    if model.ablation in CASCADE_MODES and bool(model.cfg.get("fragment_graph_correction", False)):
+        graph_keys = {name for name in target if name.startswith("fragment_graph_adapter.")}
+        if missing & graph_keys and not graph_keys.issubset(missing):
+            raise ValueError("初始化检查点的 fragment_graph_adapter 模块不完整")
+        allowed.update(graph_keys)
     if unexpected or not missing.issubset(allowed):
         raise ValueError(
             "初始化权重差异超出已启用的可选模块: "

@@ -1,0 +1,22 @@
+{
+  "status": "implemented_not_trained",
+  "purpose": "Allow fragment evidence on adjacent parent edges to influence one another through a small learned graph message adapter, while retaining the frozen Base36 and existing cascade correction.",
+  "hypothesis": "Earlier timestep checks found very few edge-class changes from the existing independent edge correction. A shared node message may help coordinate competing bonds and generate correct structures more often. This is an experiment, not a proven improvement.",
+  "architecture": {
+    "flag": "model.fragment_graph_correction",
+    "default": false,
+    "inputs": ["current denoiser parent node states", "projected fragment node evidence", "projected membership and boundary", "Base36 bond probabilities", "projected edge evidence and support", "normalized diffusion time"],
+    "message_weights": "current Base36 bond presence probability plus log1p(projected fragment support), masked to valid off-diagonal pairs",
+    "node_update": "one weighted neighbor aggregation followed by a trainable node MLP",
+    "edge_output": "symmetric pair features produce a five-class residual added to the existing corrector",
+    "neutral_start": "final edge layer initialized to zero; old cascade output preserved on warm-start",
+    "training_signal": "existing diffusion edge loss and any enabled projection supervision; no test references or new post-generation rule",
+    "constraints": "disabled for global_only; only current graph and spectrum-derived evidence at inference; Base36 and encoder stay frozen during cascade training"
+  },
+  "planned_screen": {
+    "source_selection": "After paired graph-conditioned-trust validation generation; use the better non-regressing checkpoint, or the saved control if trust fails. Do not use test split to choose this source.",
+    "comparison": "Matched 300-update control versus adapter-enabled treatment from one exact source with identical random seed, data, optimizer reset and 100-candidate/32-attempt validation generation.",
+    "allowed_physical_gpus": [1, 2, 3, 4],
+    "goal": "Increase exact candidate-pool and Top1/5/10 hits without materially reducing similarity, validity or formula consistency. Auxiliary loss alone is insufficient."
+  }
+}
