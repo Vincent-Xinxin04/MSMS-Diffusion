@@ -87,6 +87,7 @@ class FragmentRelationEncoder(nn.Module):
         local_bond_peak_chunk: int = 16,
         checkpoint_local_bond: bool = False,
         factorized_local_bond_decoder: bool = True,
+        hypothesis_topk: int = 0,
     ):
         super().__init__()
         if confidence_temperature <= 0 or not math.isfinite(confidence_temperature):
@@ -100,6 +101,7 @@ class FragmentRelationEncoder(nn.Module):
         self.local_bond_peak_chunk = max(1, int(local_bond_peak_chunk))
         self.checkpoint_local_bond = bool(checkpoint_local_bond)
         self.factorized_local_bond_decoder = bool(factorized_local_bond_decoder)
+        self.hypothesis_topk = max(0, int(hypothesis_topk))
         self.temperature = float(confidence_temperature)
         self.atom_types = tuple(atom_types or FORMULA_ATOM_TYPES)
         if self.atom_types != FORMULA_ATOM_TYPES:
@@ -454,6 +456,12 @@ class FragmentRelationEncoder(nn.Module):
             peak_mask = torch.ones(batch, peaks, dtype=torch.bool, device=parent_nodes.device)
         slot_weight = (fragment["choice"].exp() * fragment["confidence"]
                        * peak_mask.unsqueeze(-1))
+        if 0 < self.hypothesis_topk < slot_weight.shape[1] * slot_weight.shape[2]:
+            flat_weight = slot_weight.reshape(batch, -1)
+            keep = torch.zeros_like(flat_weight)
+            indices = flat_weight.topk(self.hypothesis_topk, dim=-1).indices
+            keep.scatter_(1, indices, 1.0)
+            slot_weight = slot_weight * keep.reshape_as(slot_weight)
         # 多个局部节点可映射到同一母体槽位；按概率并集聚合，避免求和超过 1
         # 后在 BCE 中被截断而失去梯度。
         membership_contrib = (

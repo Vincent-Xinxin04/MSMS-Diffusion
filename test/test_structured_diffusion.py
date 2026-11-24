@@ -147,6 +147,34 @@ class StructuredDiffusionTests(unittest.TestCase):
         self.assertEqual(int(torch.count_nonzero(expanded['membership'][:,-1])),0)
         self.assertEqual(int(torch.count_nonzero(expanded['boundary'][:,-1])),0)
 
+    def test_fragment_hypothesis_topk_sparsifies_parent_projection(self):
+        batch = collate_fegdif_batch([self.sample])
+        self.cfg.model.ablation = 'cascade_supervised'
+        self.model = FEGDiffModel(
+            self.cfg, torch.ones(5) / 5, torch.device('cpu')
+        )
+        self.model.eval()
+        with torch.no_grad():
+            encoded = self.model.encode_condition(
+                batch['X'], batch['S'], batch['peak_mask'],
+                batch['node_mask'], batch['conditions'],
+            )
+            parent, _, _ = self.model.backbone(
+                batch['X'], batch['A'], batch['node_mask'], torch.tensor([.5]),
+                global_cond=encoded['g_S'],
+            )
+            full = self.model.fragment_relation_encoder.map_to_parent(
+                encoded['fragment_local'], parent, batch['X'], batch['node_mask']
+            )
+            self.model.fragment_relation_encoder.hypothesis_topk = 1
+            sparse = self.model.fragment_relation_encoder.map_to_parent(
+                encoded['fragment_local'], parent, batch['X'], batch['node_mask']
+            )
+        self.assertLessEqual(
+            float(sparse['edge_support'].sum()),
+            float(full['edge_support'].sum()) + 1e-6,
+        )
+
     def test_supervised_bond_labels_follow_atom_permutation(self):
         sample=copy.deepcopy(self.sample)
         sample['candidate_mappings']=[[[[0,1,2]]],[]]
