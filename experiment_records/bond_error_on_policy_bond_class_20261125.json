@@ -1,0 +1,12 @@
+{
+  "status": "rejected_after_independent_validation",
+  "protocol": "Frozen source model, generated t300 states on one-third split, type-constrained reference alignment for labels only; first 800 train spectra fit positive-bond class classifier, next 200 train spectra calibrate, independent 200 validation spectra evaluate. Presence gate fixed at classifier score>=0.5 and at most five pairs per spectrum.",
+  "alignment_caveat": "Reference-assisted atom alignment makes these pair-level numbers diagnostic and potentially optimistic; no reference enters inference.",
+  "class_model": "HistGradientBoostingClassifier, 150 iterations, 15 leaves, max depth 5, min leaf 30, L2 5, learning rate 0.05, seed 42; trained on positive bonds only.",
+  "fit_positive_class_counts": {"single": 7512, "double": 858, "triple": 13, "aromatic": 3955},
+  "calibration": {"accepted": 551, "true_bonds": 336, "class_model_exact": 307, "base_exact": 302, "fragment_exact": 287, "agreement_accepted": 482, "agreement_exact": 271},
+  "validation": {"accepted": 497, "true_bonds": 282, "class_model_exact": 238, "base_exact": 237, "fragment_exact": 239, "agreement_accepted": 425, "agreement_exact": 219},
+  "raw_result": "checkpoints/runs/bond_error_on_policy_aligned_class_training_20261125/bond_class_summary.json",
+  "model_artifact": "checkpoints/runs/bond_error_on_policy_aligned_class_training_20261125/bond_class_model.joblib",
+  "decision": "Reject. Exact bond-class correction precision on independent validation is 238/497=47.9%, which would add more incorrect than correct pair labels even under reference-assisted alignment. Predictor agreement is 219/425=51.5%, a small and uncertain diagnostic surplus. Do not spend full candidate-generation budget on this intervention. Reassess candidate pool coverage and ranking before more pairwise correction experiments."
+}
