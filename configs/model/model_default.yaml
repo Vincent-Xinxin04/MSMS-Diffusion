@@ -21,6 +21,8 @@ base_valence_projection_iterations: 3
 # 兼容旧实验配置；新实验请使用 base_valence_projection。
 global_valence_projection: false
 freeze_spectrum_encoder: false  # Base36 默认末段：联合微调谱图编码器
+cascade_train_backbone: false  # 可选：碎片级联阶段低学习率联合微调 Base36 图去噪器
+cascade_base_anchor_weight: 0.0  # 联合微调时保留基础干净图去噪目标
 bond_positive_weight: 1.0  # 真实键的扩散 CE 权重；1.0 保持原训练目标
 high_noise_bond_positive_weight: null  # 留空则沿用 bond_positive_weight；可单独覆盖高噪声权重
 high_noise_bond_threshold: 0.5  # 归一化时间 t 达到该阈值后使用高噪声真实键权重

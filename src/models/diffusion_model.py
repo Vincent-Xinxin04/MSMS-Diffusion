@@ -178,7 +178,7 @@ class FEGDiffModel(nn.Module):
         super().train(mode)
         if self.cfg.get("freeze_spectrum_encoder", False):
             self.global_spectrum_encoder.eval()
-        if self.ablation in CASCADE_MODES:
+        if self.ablation in CASCADE_MODES and not self.cfg.get("cascade_train_backbone", False):
             self.backbone.eval()
         if self.ablation == "cascade_masked":
             self.fragment_relation_encoder.eval()

@@ -209,9 +209,13 @@ def compute_losses(
     )
     if ablation == "cascade_supervised":
         loss_relation = loss_relation * float(cfg.model.get("cascade_fragment_weight", 0.1))
-    total = loss_diffusion + loss_relation
     base_nll = -(clean_edges * torch.log(out.get("base_probs", out["guided_probs"]).float() + EPS)).sum(-1)
     base_loss = (base_nll * node_pair_mask).sum() / node_pair_mask.sum().clamp(min=1)
+    base_anchor_weight = float(cfg.model.get("cascade_base_anchor_weight", 0.0))
+    if base_anchor_weight < 0 or (base_anchor_weight and ablation not in CASCADE_MODES):
+        raise ValueError("cascade_base_anchor_weight must be nonnegative and requires a cascade")
+    base_anchor = base_anchor_weight * base_loss
+    total = loss_diffusion + loss_relation + base_anchor
     fragment = out.get("fragment_graph", {})
     fragment_confidence = loss_diffusion.new_zeros(())
     fragment_bond_probability = loss_diffusion.new_zeros(())
@@ -230,6 +234,7 @@ def compute_losses(
                             / node_pair_mask.sum().clamp_min(1))
     return total, {
         "L_base": base_loss.detach(),
+        "L_base_anchor": base_anchor.detach(),
         "L_diff": loss_diffusion.detach(),
         "L_diff_bond": bond_loss.detach(),
         "L_diff_none": no_bond_loss.detach(),
@@ -637,7 +642,7 @@ def run_epoch(
         precision_state["bf16_failure_count"] = int(failure_count.item())
         precision_state["force_fp32"] = precision_state["bf16_failure_count"] >= 2
 
-    keys = ["L_base", "L_diff", "L_diff_bond", "L_diff_none",
+    keys = ["L_base", "L_base_anchor", "L_diff", "L_diff_bond", "L_diff_none",
             "bond_presence_precision", "bond_presence_recall", "bond_type_accuracy",
             "true_bonds_per_molecule", "pred_bonds_per_molecule",
             "expected_bonds_per_molecule", "L_relation",
@@ -1084,26 +1089,48 @@ def main():
     if str(cfg.model.ablation) == "global_only" and bool(cfg.model.get("freeze_unused_baseline", False)):
         model.fragment_relation_encoder.requires_grad_(False)
         model.edge_corrector.requires_grad_(False)
+    train_cascade_backbone = cascade and bool(cfg.model.get("cascade_train_backbone", False))
+    if bool(cfg.model.get("cascade_train_backbone", False)) and not cascade:
+        raise ValueError("model.cascade_train_backbone requires a cascade ablation")
     if cascade:
-        model.backbone.requires_grad_(False)
+        model.backbone.requires_grad_(train_cascade_backbone)
         if str(cfg.model.ablation) == "cascade_masked":
             model.fragment_relation_encoder.requires_grad_(False)
+    base_lr = float(cfg.train.lr)
     encoder_lr = cfg.train.get("encoder_lr")
-    if encoder_lr is not None and not bool(cfg.model.get("freeze_spectrum_encoder", False)):
+    train_encoder = encoder_lr is not None and not bool(cfg.model.get("freeze_spectrum_encoder", False))
+    if train_encoder:
         encoder_lr = float(encoder_lr)
-        base_lr = float(cfg.train.lr)
         if (str(cfg.model.ablation) != "global_only" and not cascade) or not 0 < encoder_lr <= base_lr:
             raise ValueError(
                 "train.encoder_lr 仅支持 global_only 或级联模式的未冻结编码器，"
                 "且须在 (0, train.lr] 内"
             )
-        encoder_ids = {id(p) for p in model.global_spectrum_encoder.parameters()}
-        base_params = [p for p in model.parameters() if p.requires_grad and id(p) not in encoder_ids]
-        encoder_params = [p for p in model.global_spectrum_encoder.parameters() if p.requires_grad]
-        optimizer_params = [
-            {"params": base_params},
-            {"params": encoder_params, "lr": encoder_lr, "lr_scale": encoder_lr / base_lr},
-        ]
+    backbone_lr = cfg.train.get("cascade_backbone_lr")
+    if train_cascade_backbone:
+        if backbone_lr is None or not 0 < float(backbone_lr) <= base_lr:
+            raise ValueError("train.cascade_backbone_lr must be in (0, train.lr] when backbone is trainable")
+        backbone_lr = float(backbone_lr)
+    elif backbone_lr is not None:
+        raise ValueError("train.cascade_backbone_lr requires model.cascade_train_backbone=true")
+    if train_encoder or train_cascade_backbone:
+        encoder_ids = ({id(p) for p in model.global_spectrum_encoder.parameters()}
+                       if train_encoder else set())
+        backbone_ids = ({id(p) for p in model.backbone.parameters()}
+                        if train_cascade_backbone else set())
+        main_params = [p for p in model.parameters()
+                       if p.requires_grad and id(p) not in encoder_ids | backbone_ids]
+        optimizer_params = [{"params": main_params}]
+        if train_cascade_backbone:
+            optimizer_params.append({
+                "params": [p for p in model.backbone.parameters() if p.requires_grad],
+                "lr": backbone_lr, "lr_scale": backbone_lr / base_lr,
+            })
+        if train_encoder:
+            optimizer_params.append({
+                "params": [p for p in model.global_spectrum_encoder.parameters() if p.requires_grad],
+                "lr": encoder_lr, "lr_scale": encoder_lr / base_lr,
+            })
     else:
         optimizer_params = (p for p in model.parameters() if p.requires_grad)
     optimizer = torch.optim.AdamW(
