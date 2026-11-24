@@ -62,7 +62,9 @@ fragment_local_bond_loss_weight: 0.5
 fragment_positive_bond_weight: 0.5  # 匹配槽位中真实键与无键两类损失的平衡系数
 fragment_boundary_loss_weight: 0.5
 fragment_relation_loss_weight: 0.2
-fragment_mapping_loss_weight: 0.5  # direct CE from local slots to annotated parent atoms
+# The mapping-CE screen was rejected for reducing projection coverage; keep it
+# opt-in so routine cascade training does not silently enable it.
+fragment_mapping_loss_weight: 0.0  # direct CE from local slots to annotated parent atoms
 # Directly supervise projected parent-edge presence and conditional bond type
 # during cascade training; keep disabled until an experiment enables them.
 projected_edge_presence_loss_weight: 0.0
