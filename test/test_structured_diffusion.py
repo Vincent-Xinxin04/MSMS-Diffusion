@@ -725,4 +725,75 @@ class StructuredDiffusionTests(unittest.TestCase):
             o=self.forward(b); loss,_=compute_losses(o,b,self.cfg,True); loss.backward()
             self.assertTrue(torch.isfinite(loss))
 
+    def test_hypothesis_trust_warm_start_is_neutral_and_base_is_required(self):
+        from src.train import _load_initial_model_state
+        self.cfg.model.ablation = 'cascade_supervised'
+        original = FEGDiffModel(self.cfg, torch.ones(5)/5, torch.device('cpu')).eval()
+        # Use a nonzero pretrained correction head, rather than a trivial zero
+        # head that would hide changed projected evidence.
+        torch.nn.init.normal_(original.edge_corrector[-1].weight, std=0.02)
+        self.cfg.model.fragment_graph_conditioned_trust = True
+        adapted = FEGDiffModel(self.cfg, torch.ones(5)/5, torch.device('cpu')).eval()
+        _load_initial_model_state(adapted, original.state_dict())
+        batch = collate_fegdif_batch([self.sample])
+        args = (batch['X'], batch['A'], batch['S'], batch['peak_mask'],
+                batch['node_mask'], torch.tensor([0.5]))
+        with torch.no_grad():
+            before = original(*args, conditions=batch['conditions'])
+            after = adapted(*args, conditions=batch['conditions'])
+        for key in ('base_logits', 'guided_probs'):
+            self.assertTrue(torch.equal(before[key], after[key]), key)
+        for key in ('node_evidence', 'edge_support', 'edge_evidence', 'parent_membership'):
+            self.assertTrue(torch.equal(before['fragment_graph'][key], after['fragment_graph'][key]), key)
+        state = dict(original.state_dict())
+        del state[next(name for name in state if name.startswith('backbone.'))]
+        with self.assertRaises(ValueError):
+            _load_initial_model_state(adapted, state)
+
+    def test_hypothesis_trust_gradients_and_parent_permutation(self):
+        self.cfg.model.ablation = 'cascade_supervised'
+        self.cfg.model.fragment_graph_conditioned_trust = True
+        self.model = FEGDiffModel(self.cfg, torch.ones(5)/5, torch.device('cpu')).eval()
+        encoder = self.model.fragment_relation_encoder
+        batch = collate_fegdif_batch([self.sample])
+        encoded = self.model.encode_condition(batch['X'], batch['S'], batch['peak_mask'],
+                                              batch['node_mask'], batch['conditions'])
+        parent = torch.randn(1, 3, 32, requires_grad=True)
+        time = torch.tensor([0.4], requires_grad=True)
+        out = encoder.map_to_parent(encoded['fragment_local'], parent, batch['X'], batch['node_mask'], t=time)
+        out['edge_support'].sum().backward(retain_graph=True)
+        self.assertGreater(float(encoder.hypothesis_trust[-1].weight.grad.abs().sum()), 0)
+        # After the neutral head moves, both current graph states and time must
+        # influence the gate. Source annotations are never passed here.
+        torch.nn.init.normal_(encoder.hypothesis_trust[-1].weight, std=0.1)
+        parent.grad = None
+        time.grad = None
+        out = encoder.map_to_parent(encoded['fragment_local'], parent, batch['X'], batch['node_mask'], t=time)
+        out['hypothesis_trust'].sum().backward()
+        self.assertGreater(float(parent.grad.abs().sum()), 0)
+        self.assertGreater(float(time.grad.abs().sum()), 0)
+        perm = torch.tensor([2, 0, 1])
+        with torch.no_grad():
+            moved = encoder.map_to_parent(encoded['fragment_local'], parent[:, perm],
+                                         batch['X'][:, perm], batch['node_mask'][:, perm], t=time)
+        torch.testing.assert_close(moved['hypothesis_trust'], out['hypothesis_trust'])
+        torch.testing.assert_close(moved['edge_support'], out['edge_support'][:, perm][:, :, perm])
+
+    def test_hypothesis_trust_padding_cannot_create_evidence(self):
+        self.cfg.model.fragment_graph_conditioned_trust = True
+        self.model = FEGDiffModel(self.cfg, torch.ones(5)/5, torch.device('cpu'))
+        encoder = self.model.fragment_relation_encoder
+        peaks = torch.randn(1, 2, 32)
+        atom = torch.zeros(1, 4, len(self.cfg.dataset.atom_types))
+        atom[..., 0] = 1
+        mask = torch.tensor([[True, True, True, False]])
+        peak_mask = torch.tensor([[True, False]])
+        local = encoder(peaks, atom, mask, peak_mask=peak_mask)
+        parent = torch.randn(1, 4, 32)
+        out = encoder.map_to_parent(local, parent, atom, mask, t=torch.tensor([0.4]))
+        self.assertEqual(float(out['projection_slot_weight'][:, 1].sum()), 0)
+        self.assertEqual(float(out['edge_support'][:, 3].sum()), 0)
+        self.assertEqual(float(out['edge_support'][:, :, 3].sum()), 0)
+        self.assertTrue(torch.isfinite(out['hypothesis_trust']).all())
+
 if __name__=='__main__': unittest.main()

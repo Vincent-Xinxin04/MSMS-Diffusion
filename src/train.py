@@ -40,6 +40,30 @@ from src.utils import training_run_name, experiment_signature, get_device, load_
 EPS = 1e-8
 
 
+def _load_initial_model_state(model, state) -> None:
+    """Allow only explicitly enabled, neutral-initialized architecture additions."""
+    target = model.state_dict()
+    missing = set(target) - set(state)
+    unexpected = set(state) - set(target)
+    allowed = set()
+    if model.ablation == "global_only" and bool(model.cfg.get("spectrum_peak_cross_attention", False)):
+        allowed.update(name for name in target if (
+            ".spectrum_cross_attention." in name or ".spectrum_peak_attention_gate" in name
+        ))
+    if model.ablation in CASCADE_MODES and bool(model.cfg.get("fragment_graph_conditioned_trust", False)):
+        allowed.update(name for name in target if name.startswith(
+            "fragment_relation_encoder.hypothesis_trust."
+        ))
+    if unexpected or not missing.issubset(allowed):
+        raise ValueError(
+            "初始化权重差异超出已启用的可选模块: "
+            f"missing={sorted(missing)}, unexpected={sorted(unexpected)}"
+        )
+    # Shape mismatches still raise. Every existing backbone/encoder tensor is
+    # required in cascade mode; no partially initialized base can slip through.
+    model.load_state_dict(state, strict=False)
+
+
 def _atomic_save(payload: dict, path: str) -> None:
     temporary = f"{path}.{os.getpid()}.tmp"
     with open(temporary, "wb") as stream:
@@ -833,9 +857,9 @@ def main():
     if args.ablation is not None:
         cfg.model.ablation = args.ablation
     cascade = str(cfg.model.ablation) in CASCADE_MODES
-    if args.initialize_from_checkpoint and cascade:
-        parser.error("--initialize-from-checkpoint 当前只支持 global_only")
-    if cascade != bool(args.initialize_from_base) and not (cascade and args.resume):
+    if cascade != bool(args.initialize_from_base) and not (
+        cascade and (args.resume or args.initialize_from_checkpoint)
+    ):
         parser.error("级联新训练必须提供 --initialize-from-base；该参数仅用于级联模式")
     if cascade:
         cfg.model.cascade_valence_projection = False
@@ -1045,7 +1069,7 @@ def main():
             saved = base_state["model"].get(f"global_spectrum_encoder.{name}")
             if saved is None or not torch.equal(saved.cpu(), value.cpu()):
                 raise ValueError("基础检查点使用的谱图编码器与本次指定的检查点不同")
-        model.load_state_dict(base_state["model"], strict=True)
+        _load_initial_model_state(model, base_state["model"])
         torch.nn.init.zeros_(model.edge_corrector[-1].weight)
         torch.nn.init.zeros_(model.edge_corrector[-1].bias)
     if warm_start_payload is not None:
@@ -1060,24 +1084,7 @@ def main():
         ):
             raise ValueError("初始化检查点的键类别先验与当前训练不一致")
         warm_state = dict(warm_start_payload["model"])
-        incompatible = model.load_state_dict(warm_state, strict=False)
-        allowed_missing = {
-            name for name in model.state_dict()
-            if (".spectrum_cross_attention." in name
-                or ".spectrum_peak_attention_gate" in name)
-        }
-        missing_keys = set(incompatible.missing_keys)
-        if incompatible.unexpected_keys or not missing_keys.issubset(allowed_missing):
-            raise ValueError(
-                "初始化检查点与当前模型的权重差异超出新增逐峰注意力模块："
-                f"missing={incompatible.missing_keys}, "
-                f"unexpected={incompatible.unexpected_keys}"
-            )
-        if (
-            missing_keys
-            and not bool(cfg.model.get("spectrum_peak_cross_attention", False))
-        ):
-            raise ValueError("源检查点要求启用 spectrum_peak_cross_attention")
+        _load_initial_model_state(model, warm_state)
     if bool(cfg.model.get("freeze_spectrum_encoder", False)):
         model.global_spectrum_encoder.requires_grad_(False)
     if str(cfg.model.ablation) == "global_only" and bool(cfg.model.get("freeze_unused_baseline", False)):

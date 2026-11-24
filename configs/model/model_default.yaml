@@ -53,6 +53,7 @@ fragment_mapping_temperature: 1.0  # <1 sharpens competition among top-k parent 
 fragment_mapping_assignment: independent  # independent | sinkhorn
 fragment_mapping_sinkhorn_iterations: 8
 fragment_message_passes: 1  # reuse the local message layer; no new parameters
+fragment_graph_conditioned_trust: false  # opt-in per-hypothesis graph/time gate before projection
 projection_peak_chunk: 8
 fragment_local_bond_chunk: 16  # A800 80G 起始值；仅改变局部键解码分块
 fragment_local_bond_checkpoint: false  # 80G 显存保留激活，减少反向重算；显存不足时改为 true

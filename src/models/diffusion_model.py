@@ -144,6 +144,7 @@ class FEGDiffModel(nn.Module):
                 self.cfg.get("fragment_mapping_sinkhorn_iterations", 8)
             ),
             message_passes=int(self.cfg.get("fragment_message_passes", 1)),
+            graph_conditioned_trust=bool(self.cfg.get("fragment_graph_conditioned_trust", False)),
             confidence_temperature=float(self.cfg.get("confidence_temperature", 1.0)),
             atom_types=self.atom_types,
         )
@@ -504,9 +505,12 @@ class FEGDiffModel(nn.Module):
             fragment = self.fragment_relation_encoder.map_to_parent(
                 local, parent_nodes, X, node_mask,
                 project_edges=str(self.cfg.get("guidance", "structured")) != "none",
+                t=t,
             )
-            slot_weight = (fragment["choice"].exp() * fragment["confidence"]
-                           * fragment["peak_mask"].unsqueeze(-1))
+            slot_weight = fragment.get("projection_slot_weight")
+            if slot_weight is None:
+                slot_weight = (fragment["choice"].exp() * fragment["confidence"]
+                               * fragment["peak_mask"].unsqueeze(-1))
             fragment["parent_membership"] = (
                 fragment["membership"] * slot_weight.unsqueeze(-1)
             ).sum((1, 2)).clamp(0, 1)

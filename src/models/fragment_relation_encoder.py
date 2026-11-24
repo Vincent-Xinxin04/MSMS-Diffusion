@@ -92,6 +92,7 @@ class FragmentRelationEncoder(nn.Module):
         mapping_assignment: str = "independent",
         mapping_sinkhorn_iterations: int = 8,
         message_passes: int = 1,
+        graph_conditioned_trust: bool = False,
     ):
         super().__init__()
         if confidence_temperature <= 0 or not math.isfinite(confidence_temperature):
@@ -154,6 +155,17 @@ class FragmentRelationEncoder(nn.Module):
         self.parent_key = nn.Linear(hidden_dim, hidden_dim, bias=False)
         self.local_query = nn.Linear(hidden_dim, hidden_dim, bias=False)
         self.mapping_norm = math.sqrt(hidden_dim)
+
+        # Keep hypothesis identity until graph/time-dependent weighting. This
+        # relative multiplier is separate from spectrum-only annotation confidence.
+        self.hypothesis_trust = None
+        if graph_conditioned_trust:
+            self.hypothesis_trust = nn.Sequential(
+                nn.Linear(2 * hidden_dim + 3, hidden_dim), nn.GELU(),
+                nn.LayerNorm(hidden_dim), nn.Linear(hidden_dim, 1),
+            )
+            nn.init.zeros_(self.hypothesis_trust[-1].weight)
+            nn.init.zeros_(self.hypothesis_trust[-1].bias)
 
         self.register_buffer("upper_local_i", torch.triu_indices(self.local_nodes, self.local_nodes, offset=1)[0])
         self.register_buffer("upper_local_j", torch.triu_indices(self.local_nodes, self.local_nodes, offset=1)[1])
@@ -458,6 +470,7 @@ class FragmentRelationEncoder(nn.Module):
         parent_atom_types: torch.Tensor,
         node_mask: torch.Tensor,
         project_edges: bool = True,
+        t: torch.Tensor | None = None,
     ) -> dict[str, torch.Tensor]:
         """Infer sparse soft mappings and aggregate local edges into one parent matrix."""
         batch, peaks, slots, local_count, _ = fragment["local_nodes"].shape
@@ -524,6 +537,28 @@ class FragmentRelationEncoder(nn.Module):
         boundary = -torch.expm1(boundary_log_complement)
         membership = membership * peak_mask[:, :, None, None]
         boundary = boundary * peak_mask[:, :, None, None]
+
+        trust = torch.ones_like(slot_weight)
+        if self.hypothesis_trust is not None and project_edges:
+            if t is None:
+                raise ValueError("graph-conditioned fragment trust requires diffusion time")
+            # membership is unweighted by choice/confidence/trust; masked parent
+            # slots never contribute. Pool each explanation independently.
+            member_weight = membership.float() * node_mask[:, None, None, :]
+            member_mass = member_weight.sum(-1, keepdim=True)
+            parent_context = torch.einsum(
+                "bksn,bnh->bksh", member_weight, parent_nodes.float()
+            ) / member_mass.clamp_min(1e-6)
+            fraction = member_mass / node_mask.sum(-1).clamp_min(1).view(batch, 1, 1, 1)
+            time = t.reshape(batch, 1, 1, 1).expand(-1, peaks, slots, -1)
+            trust_features = torch.cat([
+                fragment["slot_embedding"], parent_context,
+                fragment["confidence"].unsqueeze(-1), fraction, time,
+            ], -1)
+            # Neutral at initialization, bounded, and capable of ignoring an
+            # explanation. It is a multiplier, not a calibrated probability.
+            trust = 2 * self.hypothesis_trust(trust_features).squeeze(-1).float().sigmoid()
+            slot_weight = slot_weight * trust
 
         if not project_edges:
             # Mapping supervision uses the tensors above; edge projection is
@@ -624,6 +659,8 @@ class FragmentRelationEncoder(nn.Module):
             "node_evidence": node_evidence,
             "edge_evidence": edge_evidence,
             "edge_support": edge_support,
+            "projection_slot_weight": slot_weight,
+            "hypothesis_trust": trust,
         }
 
 
