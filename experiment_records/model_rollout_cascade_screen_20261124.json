@@ -1,5 +1,5 @@
 {
-  "status": "rejected_after_paired_validation; exact_MCES_recalculation_running",
+  "status": "rejected_after_paired_validation; archived_with_all_available_metrics",
   "purpose": "Train fragment correction against graphs produced by a model-guided reverse jump, while preserving the frozen Base36 and spectrum encoder.",
   "hypothesis": "The current cascade sees only direct q(E_t|E_0) corruptions during training, whereas inference conditions on graphs produced by its previous reverse steps. A partial mixture of model-produced inputs may teach coherent corrections on its own structural errors.",
   "method": {
@@ -87,7 +87,7 @@
     "treatment": {"physical_gpus": [1, 2], "launcher_pid": 1849609, "launch_record": "checkpoints/runs/base36_model_rollout_jump100_20261124/seed42/cascade_supervised/validation200_100cand32/launch.json"},
     "control": {"physical_gpus": [3, 4], "launcher_pid": 1851871, "launch_record": "checkpoints/runs/base36_model_rollout_control_20261124/seed42/cascade_supervised/validation200_100cand32/launch.json"},
     "validation_inputs_sha256": "ea0bd4ae874df304edc19e1d7e1ff95f197b1fb7bf341bbe16dbe9e6c880961d",
-    "mces": "deferred until generation screen completes; absent values must be reported as not evaluated"
+    "mces": "recomputed after generation from saved candidates; aggregate MCES@1/5/10 are unknown because of exact-search timeouts"
   },
   "validation_result": {
     "paired_report": "checkpoints/runs/base36_model_rollout_comparison_20261125/validation200_paired.json",
@@ -114,7 +114,11 @@
       "raw_connected_formula_at5": -0.06
     },
     "decision": "Do not advance this checkpoint to 885-test evaluation: Top1/Top5 and several similarity/quality metrics regress against the matched control, and Top1/Top5 are below the source. Preserve treatment/control checkpoints and 200-spectrum candidate outputs. Remove the optional rollout training path from main while retaining this experiment in Git history.",
-    "mces_status": "Full ranked_metrics MCES recalculation launched from the saved 200-spectrum candidate progress, with original skip-MCES summaries backed up. No candidates are resampled."
+    "mces_status": "Full ranked_metrics MCES recalculation completed from the saved 200-spectrum candidate progress; no candidates were resampled. The exact solver timed out on some pairs, so aggregate MCES@1/5/10 are unknown under the project's metric definition.",
+    "mces_paired_report": "checkpoints/runs/base36_model_rollout_comparison_20261125/validation200_paired_mces.json",
+    "mces_timeouts_control_treatment": [88, 80],
+    "mces_at1_at5_at10_control_treatment": "all null because at least one exact search per aggregate timed out",
+    "original_skip_mces_output_backup_relative_to_each_arm": "validation200_100cand32/validation_top100_skip_mces_original.json"
   },
   "predeclared_validation_decision": {
     "historical_source_checkpoint_hits_1_5_10_pool100": [4, 11, 12, 14],
