@@ -1,0 +1,137 @@
+"""Measure whether fragment support predicts true bonds and changes denoising decisions."""
+from __future__ import annotations
+
+import argparse
+import json
+from collections import defaultdict
+from pathlib import Path
+
+import numpy as np
+import torch
+
+from src.datasets.fegdif_dataset import FEGDiffAnnotationDataset, collate_fegdif_batch
+from src.diffusion.diffusion_utils import apply_noise
+from src.diffusion.noise_schedule import build_edge_transition
+from src.models.diffusion_model import FEGDiffModel
+from src.utils import load_checkpoint, load_config
+
+
+def _auc(scores: np.ndarray, labels: np.ndarray) -> float | None:
+    positives = int(labels.sum())
+    negatives = len(labels) - positives
+    if not positives or not negatives:
+        return None
+    order = np.argsort(scores, kind="mergesort")
+    sorted_scores = scores[order]
+    sorted_labels = labels[order]
+    positive_rank_sum = 0.0
+    start = 0
+    while start < len(order):
+        stop = start + 1
+        while stop < len(order) and sorted_scores[stop] == sorted_scores[start]:
+            stop += 1
+        positive_rank_sum += float(sorted_labels[start:stop].sum()) * (start + stop + 1) / 2
+        start = stop
+    return (positive_rank_sum - positives * (positives + 1) / 2) / (positives * negatives)
+
+
+def _to_device(value, device: torch.device):
+    if isinstance(value, torch.Tensor):
+        return value.to(device)
+    if isinstance(value, dict):
+        return {key: _to_device(item, device) for key, item in value.items()}
+    return value
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", type=Path, required=True)
+    parser.add_argument("--checkpoint", type=Path, required=True)
+    parser.add_argument("--annotations", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--shard-index", type=int, required=True)
+    parser.add_argument("--num-shards", type=int, required=True)
+    parser.add_argument("--max-samples", type=int, default=200)
+    parser.add_argument("--timesteps", type=int, nargs="+", default=[300, 100, 20])
+    args = parser.parse_args()
+    if not 0 <= args.shard_index < args.num_shards or args.max_samples < 1:
+        parser.error("invalid shard or sample count")
+    cfg = load_config(str(args.config.parent), args.config.name)
+    total_steps = int(cfg.model.timesteps)
+    if any(not 1 <= step <= total_steps for step in args.timesteps):
+        parser.error("timesteps must lie in [1, model.timesteps]")
+    device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
+    payload = torch.load(args.checkpoint, map_location="cpu", weights_only=False)
+    marginals = payload["model"]["marginals"]
+    model = FEGDiffModel(cfg, marginals, device).to(device)
+    load_checkpoint(model, str(args.checkpoint))
+    model.eval()
+    schedule, transition = build_edge_transition(str(cfg.model.noise_schedule), total_steps, model.marginals)
+    dataset = FEGDiffAnnotationDataset(
+        str(args.annotations), list(cfg.dataset.atom_types),
+        num_bond_types=int(cfg.dataset.num_bond_types), max_peaks=int(cfg.dataset.max_peaks),
+        max_candidates_per_peak=int(cfg.dataset.get("max_candidates_per_peak", 16)),
+        max_mappings_per_candidate=int(cfg.dataset.get("max_mappings_per_candidate", 16)),
+        shuffle=False, retain_unannotated=True,
+        kekulize_aromatic_bonds=bool(cfg.dataset.get("kekulize_aromatic_bonds", False)),
+    )
+    totals = {step: defaultdict(float) for step in args.timesteps}
+    with torch.inference_mode():
+        for index, sample in enumerate(dataset.iter_all()):
+            if index >= args.max_samples:
+                break
+            if index % args.num_shards != args.shard_index:
+                continue
+            batch = _to_device(collate_fegdif_batch([sample]), device)
+            n = int(batch["num_atoms"][0])
+            valid = torch.triu(torch.ones(n, n, dtype=torch.bool, device=device), diagonal=1)
+            truth = batch["A"][0, :n, :n].argmax(-1)[valid]
+            labels = (truth != 0).cpu().numpy().astype(np.int8)
+            for step in args.timesteps:
+                torch.manual_seed(42 + index * 503 + step)
+                t_int = torch.tensor([step], device=device)
+                noisy = apply_noise(batch["A"], schedule.get_alpha_bar_int(t_int), transition, batch["node_mask"])
+                result = model(
+                    batch["X"], noisy, batch["S"], batch["peak_mask"],
+                    batch["node_mask"], t_int.float() / total_steps,
+                    conditions=batch["conditions"], supervision=None,
+                )
+                base = result["base_probs"][0, :n, :n][valid].float()
+                guided = result["guided_probs"][0, :n, :n][valid].float()
+                support = result["fragment_graph"]["edge_support"][0, :n, :n, 0][valid].float()
+                base_class = base.argmax(-1)
+                guided_class = guided.argmax(-1)
+                base_wrong = base_class != truth
+                guided_wrong = guided_class != truth
+                false_negative = (truth != 0) & (base_class == 0)
+                row = totals[step]
+                row["samples"] += 1
+                row["pairs"] += len(truth)
+                row["true_bonds"] += int((truth != 0).sum())
+                row["base_wrong"] += int(base_wrong.sum())
+                row["guided_wrong"] += int(guided_wrong.sum())
+                row["changed"] += int((base_class != guided_class).sum())
+                row["fixed"] += int((base_wrong & ~guided_wrong).sum())
+                row["harmed"] += int((~base_wrong & guided_wrong).sum())
+                row["base_false_negative"] += int(false_negative.sum())
+                row["supported_false_negative"] += int((false_negative & (support > 1e-6)).sum())
+                row["base_nll_sum"] += float(-base.gather(1, truth[:, None]).clamp_min(1e-8).log().sum())
+                row["guided_nll_sum"] += float(-guided.gather(1, truth[:, None]).clamp_min(1e-8).log().sum())
+                row["tv_sum"] += float((base - guided).abs().sum(-1).mul(0.5).sum())
+                auc = _auc(support.cpu().numpy(), labels)
+                if auc is not None:
+                    row["support_auc_sum"] += auc
+                    row["support_auc_count"] += 1
+    output = {
+        "protocol": "Teacher-forced noisy parent graphs; validation labels used only for post-forward audit; no annotation mappings passed to model inference.",
+        "checkpoint": str(args.checkpoint), "max_samples": args.max_samples,
+        "shard_index": args.shard_index, "num_shards": args.num_shards,
+        "timesteps": {str(step): dict(totals[step]) for step in args.timesteps},
+    }
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    args.output.write_text(json.dumps(output, indent=2) + "\n", encoding="utf-8")
+    print(json.dumps({step: {key: totals[step][key] for key in ("samples", "changed", "fixed", "harmed")} for step in args.timesteps}))
+
+
+if __name__ == "__main__":
+    main()
