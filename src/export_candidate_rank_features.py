@@ -94,6 +94,7 @@ def main() -> None:
                 out.write(json.dumps({
                     "input_index": record["input_index"], "original_rank": rank,
                     "inchikey": key, "smiles": candidate["smiles"],
+                    "reference_key": reference_key,
                     "label": hit, "features": features,
                 }) + "\n")
                 examples += 1
