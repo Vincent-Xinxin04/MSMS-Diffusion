@@ -1,0 +1,47 @@
+{
+  "protocol": "base36_full_train_fragment_annotation_pairs_v1",
+  "status": "running",
+  "date": "2026-11-24",
+  "purpose": "Increase unique fragment-supervision coverage by training the frozen-Base36 evidence and correction branch on the completed full NIST20 training split.",
+  "source": {
+    "checkpoint": "checkpoints/runs/base24_attention_freeze8_unfreeze4_seed42/joint36/seed42/global_only/checkpoint_epoch36.pt",
+    "checkpoint_sha256": "0b3cc8dfbd85a7c38bb8b3594cb85abedb64fc40ce2b6d13e0e2c0afe537d3d5",
+    "spectrum_encoder_checkpoint": "checkpoints/runs/base36_fragment_evidence_cascade_supervised_seed42/encoder/base36_encoder_snapshot.pt",
+    "spectrum_encoder_checkpoint_sha256": "4f798a75089f54af74104053cd138deb0dd0085104a4fd3b6cff249182ca58d3",
+    "base_model_read_only": true
+  },
+  "data": {
+    "dataset": "data/Processed data/NIST20_full_dataset",
+    "train_annotation": "data/Processed data/NIST20_full_dataset/annotation_data/train_annotation.jsonl.gz",
+    "train_spectra": 86516,
+    "validation_annotation": "data/Processed data/NIST20_full_dataset/annotation_data/validation_annotation.jsonl.gz",
+    "validation_spectra": 2629,
+    "comparison_training_spectra": 28842,
+    "unique_training_spectra_multiplier": 3.0
+  },
+  "training": {
+    "epochs": 4,
+    "equivalent_step_budget_to_third_subset_12_epochs": true,
+    "seed": 42,
+    "batch_size_per_gpu": 8,
+    "world_size": 8,
+    "global_batch_size": 64,
+    "loader_workers_per_gpu": 4,
+    "max_validation_batches": 64,
+    "checkpoint_every_steps": 100,
+    "projected_edge_presence_loss_scope": "annotation_pairs",
+    "projected_edge_presence_loss_weight": 0.5,
+    "projected_edge_type_loss_weight": 0.5,
+    "fragment_mapping_loss_weight": 0.0,
+    "projected_edge_ranking_loss_weight": 0.0,
+    "correction_fusion": "logit",
+    "fragment_hypothesis_topk": 0,
+    "run_dir": "checkpoints/runs/base36_fragment_annotation_pairs_fulldata_4ep_seed42/seed42/cascade_supervised"
+  },
+  "gates": [
+    "Use validation only to select the checkpoint and verify that full-data training does not collapse fragment support.",
+    "Compare projection precision/recall/Brier and diffusion loss against the third-subset counterpart.",
+    "Only a clear validation improvement proceeds to the fixed 885-spectrum connected test protocol.",
+    "Base36 checkpoint and spectrum encoder remain unchanged."
+  ]
+}

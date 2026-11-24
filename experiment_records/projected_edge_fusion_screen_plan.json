@@ -1,6 +1,6 @@
 {
   "protocol": "projected_edge_fusion_screen_v1",
-  "status": "running",
+  "status": "complete_rejected",
   "date": "2026-11-24",
   "purpose": "Test whether bounded probability-space fragment-evidence fusion produces a meaningful explicit edge correction from the Base36 checkpoint, unlike the weak additive logit correction.",
   "diagnosis": {
@@ -63,6 +63,32 @@
     "Projection precision and recall do not materially regress.",
     "Only a passing screen proceeds to full training and 885-spectrum test evaluation."
   ],
+  "result": {
+    "control_validation": {
+      "L_diff": 0.2016,
+      "L_total": 0.5247,
+      "projection_presence_precision": 0.1385,
+      "projection_presence_recall": 0.4291,
+      "projection_presence_brier": 0.2060
+    },
+    "treatment_validation": {
+      "L_diff": 0.2004,
+      "L_total": 0.6566,
+      "projection_presence_precision": 0.1552,
+      "projection_presence_recall": 0.3944,
+      "projection_presence_brier": 0.1931
+    },
+    "treatment_correction_diagnostic": {
+      "mean_absolute_probability_delta_at_t_0p5": 0.0013,
+      "edge_argmax_change_rate_at_t_0p5": 0.0
+    },
+    "validation100_generation": {
+      "control_hits_at_1_5_10": [2, 6, 6],
+      "fusion_only_hits_at_1_5_10": [0, 0, 0],
+      "fusion_plus_topk8_ranked_hits_at_1_5_10": [0, 0, 0],
+      "decision": "Rejected. The fusion path improves validation NLL and Brier slightly but does not change edge argmax and materially degrades generated candidate quality. Do not continue this branch."
+    }
+  },
   "notes": [
     "The evidence fusion gate is zero initialized, so the first corrected prediction is exactly the frozen Base36 prediction.",
     "The test split is not used by this screen."
