@@ -11,5 +11,6 @@
   "common_training": {"updates": 300, "batch_size_per_gpu": 8, "world_size_per_arm": 2, "seed": 42, "backbone_frozen": true, "spectrum_encoder_frozen": true, "source_config": "checkpoints/runs/base36_local_nodes_control_20261124/seed42/cascade_supervised/run_config.yaml"},
   "gpus": {"control": [1, 2], "treatment": [3, 4]},
   "gates": ["40+ structured/scorer tests and one real update with finite gradients; original weights unchanged", "Compare correction changes, fixes, harms, NLL and support AUC at t300/t100/t20 on 200 matched validation spectra", "If correction meaningfully changes errors without more harm, generate 100 candidates per spectrum and score all unified metrics on the same 200 validation spectra", "Only a real Top1/5/10 or candidate-pool gain justifies full validation/test extension"],
-  "launch_script": "experiment_records/launch_correction_error_focus_20261125.sh"
+  "launch_script": "experiment_records/launch_correction_error_focus_20261125.sh",
+  "correction_audit_script": "experiment_records/launch_focus_correction_audit_20261125.sh"
 }
