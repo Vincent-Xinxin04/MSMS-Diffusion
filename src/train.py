@@ -690,6 +690,7 @@ def run_epoch(
             "bond_presence_precision", "bond_presence_recall", "bond_type_accuracy",
             "true_bonds_per_molecule", "pred_bonds_per_molecule",
             "expected_bonds_per_molecule", "L_relation",
+            "L_correction_focus", "correction_focus_pairs",
             "L_fragment_peak_presence",
             "L_projection_presence", "L_projection_type", "L_projection_ranking",
             "L_mapping",
