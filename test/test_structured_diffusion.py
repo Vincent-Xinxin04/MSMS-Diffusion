@@ -330,6 +330,32 @@ class StructuredDiffusionTests(unittest.TestCase):
             atol=1e-6,
         ))
 
+    def test_evidence_fusion_gate_has_nonzero_initial_gradient(self):
+        self.cfg.model.correction_fusion = 'evidence'
+        self.cfg.model.ablation = 'cascade_supervised'
+        cascade = FEGDiffModel(
+            self.cfg, torch.ones(5) / 5, torch.device('cpu')
+        )
+        cascade.load_state_dict(self.model.state_dict())
+        output_layer = cascade.edge_corrector[-1]
+        torch.nn.init.zeros_(output_layer.weight)
+        torch.nn.init.zeros_(output_layer.bias)
+        batch = collate_fegdif_batch([self.sample])
+        output = cascade(
+            batch['X'], batch['A'], batch['S'], batch['peak_mask'],
+            batch['node_mask'], torch.tensor([.5]), conditions=batch['conditions'],
+        )
+        with torch.no_grad():
+            output_layer.weight[0, 0] = 0.01
+        changed = cascade(
+            batch['X'], batch['A'], batch['S'], batch['peak_mask'],
+            batch['node_mask'], torch.tensor([.5]), conditions=batch['conditions'],
+        )
+        self.assertGreater(
+            float((changed['guided_probs'] - output['guided_probs']).abs().max()),
+            0.0,
+        )
+
     def test_cascade_starts_at_base_and_keeps_base_frozen(self):
         self.cfg.model.ablation = 'cascade_unsupervised'
         cascade = FEGDiffModel(self.cfg, torch.ones(5) / 5, torch.device('cpu'))

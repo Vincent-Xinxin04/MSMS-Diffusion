@@ -302,7 +302,9 @@ class FEGDiffModel(nn.Module):
             fragment_probs = torch.cat(
                 [(1 - presence), presence * bond_types], dim=-1
             )
-            gate = torch.tanh(delta.abs().mean(-1, keepdim=True))
+            gate = (
+                F.softplus(delta[..., :1]) - math.log(2.0)
+            ).clamp_min(0)
             correction_alpha = (
                 strength[:, None, None, None] * gate * presence
             ).clamp(0, 1)
