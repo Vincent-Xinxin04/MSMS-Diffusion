@@ -1,5 +1,5 @@
 {
-  "status": "planned_code_pending_server_validation",
+  "status": "training_running",
   "purpose": "Train fragment correction against graphs produced by a model-guided reverse jump, while preserving the frozen Base36 and spectrum encoder.",
   "hypothesis": "The current cascade sees only direct q(E_t|E_0) corruptions during training, whereas inference conditions on graphs produced by its previous reverse steps. A partial mixture of model-produced inputs may teach coherent corrections on its own structural errors.",
   "method": {
@@ -35,6 +35,25 @@
     "projected_presence_type_weights": [0.5, 0.5],
     "projection_scope": "annotation_pairs",
     "run_directory": "checkpoints/runs/base36_model_rollout_jump100_20261124/seed42/cascade_supervised"
+  },
+  "smoke_verification": {
+    "server_directory": "checkpoints/runs/smoke_model_rollout_jump100_v2_20261124/seed42/cascade_supervised",
+    "structured_regression_tests_passed": 35,
+    "real_checkpoint_updates": 1,
+    "rollout_batch_fraction": 1.0,
+    "rollout_pair_change_fraction": 0.15,
+    "base_backbone_and_encoder_tensors_unchanged": "281/281",
+    "edge_corrector_tensors_changed": 8,
+    "note": "One-sample smoke establishes execution and immutability, not accuracy. A first smoke launch set total epochs below the source epoch and made no update; it is preserved separately."
+  },
+  "launch": {
+    "code_commit": "1e7b6581dc71589d9fec00032cc6b5da6f9fc0c1",
+    "server_launcher_pid": 1838594,
+    "server_record": "checkpoints/runs/base36_model_rollout_jump100_20261124/seed42/cascade_supervised/launch.json",
+    "physical_gpus": [1, 2],
+    "train_annotation_sha256": "3160753b0de2c28beca4006498af8bb3eda57dbe42eedf860ba141bec8597ea4",
+    "validation_annotation_sha256": "088b8a90405c4f7f6e7505dc9fee66f614e80d0a484252f8052c6b817e947bb7",
+    "control_config_difference": "Historical paired control has optional fragment_graph_conditioned_trust=false, removed from current code. Besides that unused key, the treatment only adds model_rollout_every=2 and model_rollout_jump_steps=100."
   },
   "gates": [
     "Run structured regression tests and one actual-checkpoint update before long training.",
