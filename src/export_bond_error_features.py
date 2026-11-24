@@ -19,6 +19,9 @@ FEATURE_NAMES = [
     "fragment_e0", "fragment_e1", "fragment_e2", "fragment_e3", "fragment_e4",
     "log1p_support", "parent_membership_i", "parent_membership_j",
     "parent_boundary_i", "parent_boundary_j",
+    "atom_type_min", "atom_type_max", "base_expected_valence_i",
+    "base_expected_valence_j", "base_remaining_valence_i",
+    "base_remaining_valence_j", "noisy_edge_class",
 ]
 
 
@@ -89,12 +92,24 @@ def main() -> None:
                 rows, cols = rows[keep], cols[keep]
                 membership = fragment["parent_membership"][0, :n].float()
                 boundary = fragment["parent_boundary"][0, :n].float()
+                atom_type_probs = fragment["parent_atom_types"][0, :n].float()
+                atom_type = atom_type_probs.argmax(-1).float()
+                atom_limit = (atom_type_probs * model.max_valence).sum(-1)
+                all_base = out["base_probs"][0, :n, :n].float()
+                expected_valence = (all_base * model.bond_order).sum(-1).sum(-1)
+                remaining_valence = atom_limit - expected_valence
+                noisy_class = noisy[0, :n, :n].argmax(-1)[valid][keep].float()
                 count = int(keep.sum())
                 columns = [
                     torch.full((count, 1), step / total_steps, device=device), base[keep], evidence,
                     support.clamp_min(0).log1p().unsqueeze(-1),
                     membership[rows, None], membership[cols, None],
                     boundary[rows, None], boundary[cols, None],
+                    torch.minimum(atom_type[rows], atom_type[cols]).unsqueeze(-1),
+                    torch.maximum(atom_type[rows], atom_type[cols]).unsqueeze(-1),
+                    expected_valence[rows, None], expected_valence[cols, None],
+                    remaining_valence[rows, None], remaining_valence[cols, None],
+                    noisy_class.unsqueeze(-1),
                 ]
                 feature = torch.cat(columns, -1)
                 if feature.shape[-1] != len(FEATURE_NAMES):
