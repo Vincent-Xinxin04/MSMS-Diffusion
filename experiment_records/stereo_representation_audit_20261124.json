@@ -1,0 +1,21 @@
+{
+  "date": "2026-11-24",
+  "dataset": "data/Processed data/NIST20_third_subset/test_references.json.gz",
+  "protocol": "885 test spectra; full InChIKey exact match; saved candidate lists from unified_fragment_comparison_20261124",
+  "reference_stereo": {
+    "total": 885,
+    "full_inchikey_changes_after_removing_stereo": 239,
+    "reference_smiles_with_stereo_marks": 249,
+    "rdkit_parse_failures": 0,
+    "reference_smiles_inchikey_mismatches": 0
+  },
+  "saved_candidate_hits": {
+    "Base36": {"full_inchikey_top1_top5_top10": [21, 52, 67], "connectivity_prefix_top1_top5_top10": [25, 61, 79], "stereo_target_connectivity_hits_top1_top5_top10": [4, 9, 12], "stereo_target_exact_hits_top1_top5_top10": [0, 0, 0]},
+    "Cascade": {"full_inchikey_top1_top5_top10": [25, 52, 67], "connectivity_prefix_top1_top5_top10": [29, 61, 79], "stereo_target_connectivity_hits_top1_top5_top10": [4, 9, 12], "stereo_target_exact_hits_top1_top5_top10": [0, 0, 0]},
+    "Support": {"full_inchikey_top1_top5_top10": [22, 55, 70], "connectivity_prefix_top1_top5_top10": [25, 64, 80], "stereo_target_connectivity_hits_top1_top5_top10": [3, 9, 10], "stereo_target_exact_hits_top1_top5_top10": [0, 0, 0]},
+    "ProjectionV4": {"full_inchikey_top1_top5_top10": [24, 52, 67], "connectivity_prefix_top1_top5_top10": [28, 60, 78], "stereo_target_connectivity_hits_top1_top5_top10": [4, 8, 11], "stereo_target_exact_hits_top1_top5_top10": [0, 0, 0]},
+    "MIST+Neuraldecipher": {"full_inchikey_top1_top5_top10": [29, 42, 49], "connectivity_prefix_top1_top5_top10": [30, 44, 51], "stereo_target_exact_hits_top1_top5_top10": [0, 0, 0]},
+    "MIST+MSNovelist": {"full_inchikey_top1_top5_top10": [25, 50, 53], "connectivity_prefix_top1_top5_top10": [26, 51, 54], "stereo_target_exact_hits_top1_top5_top10": [3, 4, 4]}
+  },
+  "interpretation": "The current graph decoder has atom element and five bond classes but no explicit stereochemical outputs. The 239 stereospecific references represent a potential exact-match ceiling, while the observed Base36 Top10 loss among already generated connectivity matches is 12 spectra. Keep full InChIKey as the accuracy definition; do not collapse stereoisomers. This audit does not establish the likely benefit of adding stereo prediction, which would need a separate model experiment."
+}
