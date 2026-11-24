@@ -1,0 +1,17 @@
+{
+  "status": "complete_teacher_forced_validation_diagnostic",
+  "code_commit": "e4f50cf",
+  "checkpoint": "checkpoints/runs/base36_local_nodes_control_20261124/seed42/cascade_supervised/checkpoint_epoch13.pt",
+  "checkpoint_sha256": "da1b25c1d1949af57b65f0914ae2b24a9a9d3de496a0dc3046d0a4676e774894",
+  "server_report": "checkpoints/runs/base36_fragment_correction_diagnostic_20261125/summary.json",
+  "protocol": "First 200 spectra of the one-third NIST20 validation split; q(E_t|E_0) noisy graph at each fixed t; four GPU shards on physical GPUs 1-4. The model receives spectrum peaks, formula-derived conditions and noisy graph, but no candidate annotations or true graph labels in the forward pass. True edges are used only after prediction for the diagnostic.",
+  "total_steps": 500,
+  "pairs_per_timestep": 51597,
+  "true_bonds_per_timestep": 4385,
+  "results": {
+    "t300": {"support_auc_mean_by_spectrum": 0.6475958645436752, "base_wrong": 3848, "guided_wrong": 3845, "changed": 17, "fixed": 10, "harmed": 7, "base_false_negative": 3338, "base_false_negative_supported_fraction": 0.9733373277411623, "base_nll_mean": 0.2606687359836029, "guided_nll_mean": 0.2606805943009382, "total_variation_mean": 0.0005769036282442703},
+    "t100": {"support_auc_mean_by_spectrum": 0.7869519506844083, "base_wrong": 550, "guided_wrong": 547, "changed": 9, "fixed": 6, "harmed": 3, "base_false_negative": 374, "base_false_negative_supported_fraction": 0.9625668449197861, "base_nll_mean": 0.04021114234209672, "guided_nll_mean": 0.04015718425481135, "total_variation_mean": 0.00029254339912674466},
+    "t20": {"support_auc_mean_by_spectrum": 0.7983568378492584, "base_wrong": 26, "guided_wrong": 26, "changed": 0, "fixed": 0, "harmed": 0, "base_false_negative": 16, "base_false_negative_supported_fraction": 1.0, "base_nll_mean": 0.002946192869008069, "guided_nll_mean": 0.002945633929593866, "total_variation_mean": 0.0000338358649773968}
+  },
+  "interpretation": "Projected fragment support carries bond-ranking signal on teacher-forced validation graphs, but the learned correction changes only 17, 9 and 0 of 51597 pairwise argmax decisions at t300, t100 and t20. An explicit correction objective focused on base errors is a better next test than further tuning mapping coverage alone. This diagnostic does not establish on-policy trajectory quality; NLL against a single atom ordering on fully generated trajectories may also reflect permutation ambiguity."
+}
