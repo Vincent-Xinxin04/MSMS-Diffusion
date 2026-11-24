@@ -14,13 +14,8 @@
     "base36_cascade_joint_backbone_comparison_20261125: source and joint",
     "base36_model_rollout_comparison_20261125: frozen control and reverse jump"
   ],
-  "validation_200_pending_full_score": [
-    "base36_local_nodes_control_20261124",
-    "base36_local_nodes_supervised_20261124",
-    "base36_graph_trust_control_20261124",
-    "base36_graph_trust_treatment_20261124",
-    "base36_precursor_role_ablation_20261125: control and treatment, still training"
-  ],
+  "validation_200_completed_full_score": "experiment_records/unified_historical_validation_20261125.json: local-node control/treatment and graph-trust control/treatment",
+  "validation_200_pending_full_score": ["base36_precursor_role_ablation_20261125: control and treatment candidate sampling in progress"],
   "historical_validation_script": "experiment_records/evaluate_historical_validation_20261125.sh",
   "scope_note": "Other older Base24 and exploratory candidate files exist, but they use different checkpoints, incomplete outputs, or distinct sampling protocols and are not rows in the current paper comparison. Preserve them as historical artifacts; add a unified report if one becomes a selected comparator."
 }

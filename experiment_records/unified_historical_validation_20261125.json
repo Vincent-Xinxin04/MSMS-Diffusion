@@ -1,0 +1,44 @@
+{
+  "status": "complete",
+  "scorer": "baseline/src/reproduction/evaluate_predictions.py",
+  "protocol": "Same first 200 spectra from NIST20_third_subset validation, original final top-10 candidate ranks, full InChIKey, all 200 in denominator, MCES solver time limit 11 seconds, eight CPU workers. Values are copied from each server report/summary.csv; full per-sample reports remain in those directories.",
+  "results": {
+    "local_nodes_control": {
+      "report": "checkpoints/runs/base36_local_nodes_control_20261124/seed42/cascade_supervised/unified_validation200_mces/report/summary.csv",
+      "accuracy@1": 0.02, "accuracy@5": 0.055, "accuracy@10": 0.06,
+      "mces@1": 12.65, "mces@5": 10.475, "mces@10": 9.79,
+      "tanimoto@1": 0.31145132469459946, "tanimoto@5": 0.4153007308394885, "tanimoto@10": 0.4543638870125065,
+      "morgan_tanimoto@1": 0.19865152408846634, "morgan_tanimoto@5": 0.28578478058261575, "morgan_tanimoto@10": 0.3174128410924773,
+      "fgsim": 0.44419622770590267, "inference_seconds": 33.80501925033168, "mrr@10": 0.03325,
+      "formula_consistency@1": 0.99, "formula_consistency@10": 0.99, "coverage": 0.99, "samples": 200
+    },
+    "local_nodes_supervised": {
+      "report": "checkpoints/runs/base36_local_nodes_supervised_20261124/seed42/cascade_supervised/unified_validation200_mces/report/summary.csv",
+      "accuracy@1": 0.02, "accuracy@5": 0.055, "accuracy@10": 0.06,
+      "mces@1": 12.215, "mces@5": 10.4325, "mces@10": 9.8125,
+      "tanimoto@1": 0.30794165498580806, "tanimoto@5": 0.4138346530172628, "tanimoto@10": 0.45314422307159774,
+      "morgan_tanimoto@1": 0.20068940822141304, "morgan_tanimoto@5": 0.28618914821581226, "morgan_tanimoto@10": 0.3149371325453435,
+      "fgsim": 0.43542157247207547, "inference_seconds": 33.775624012650226, "mrr@10": 0.03283333333333333,
+      "formula_consistency@1": 0.99, "formula_consistency@10": 0.99, "coverage": 0.99, "samples": 200
+    },
+    "graph_trust_control": {
+      "report": "checkpoints/runs/base36_graph_trust_control_20261124/seed42/cascade_supervised/unified_validation200_mces/report/summary.csv",
+      "accuracy@1": 0.015, "accuracy@5": 0.05, "accuracy@10": 0.055,
+      "mces@1": 12.25, "mces@5": 10.3925, "mces@10": 9.7975,
+      "tanimoto@1": 0.3109026641513426, "tanimoto@5": 0.4125279135006582, "tanimoto@10": 0.45002931218083114,
+      "morgan_tanimoto@1": 0.1982762432131337, "morgan_tanimoto@5": 0.28731367362539406, "morgan_tanimoto@10": 0.31697274150936416,
+      "fgsim": 0.42695916059344846, "inference_seconds": 33.74037095595966, "mrr@10": 0.02825,
+      "formula_consistency@1": 0.995, "formula_consistency@10": 0.995, "coverage": 0.995, "samples": 200
+    },
+    "graph_trust_treatment": {
+      "report": "checkpoints/runs/base36_graph_trust_treatment_20261124/seed42/cascade_supervised/unified_validation200_mces/report/summary.csv",
+      "accuracy@1": 0.015, "accuracy@5": 0.05, "accuracy@10": 0.055,
+      "mces@1": 12.4575, "mces@5": 10.68, "mces@10": 10.015,
+      "tanimoto@1": 0.3085496317300219, "tanimoto@5": 0.4089395799526791, "tanimoto@10": 0.4485789029459976,
+      "morgan_tanimoto@1": 0.19852124340283392, "morgan_tanimoto@5": 0.2858861463453083, "morgan_tanimoto@10": 0.3160157782778086,
+      "fgsim": 0.4324239355845393, "inference_seconds": 34.03506343415705, "mrr@10": 0.02825,
+      "formula_consistency@1": 0.99, "formula_consistency@10": 0.99, "coverage": 0.99, "samples": 200
+    }
+  },
+  "interpretation": "Neither treatment improved accuracy@1/5/10. The local-node treatment has mixed MCES and similarity changes; graph-conditioned trust worsened MCES@1/5/10 and Tanimoto@10 despite a small FGSim rise. These experiments remain rejected."
+}
