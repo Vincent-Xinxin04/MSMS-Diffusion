@@ -892,5 +892,12 @@ class StructuredDiffusionTests(unittest.TestCase):
         reordered = adapter(nodes[:, perm], mask[:, perm], probs[:, perm][:, :, perm], moved,
                             torch.tensor([0.4]))
         torch.testing.assert_close(reordered, result[:, perm][:, :, perm])
+        # The direct features for (0,1) stay fixed. Changing a neighboring
+        # edge (1,2) must still change its correction through node messages.
+        changed = probs.clone()
+        changed[:, 1, 2] = torch.tensor([0.01, 0.96, 0.01, 0.01, 0.01])
+        changed[:, 2, 1] = changed[:, 1, 2]
+        neighbor_result = adapter(nodes, mask, changed, fragment, torch.tensor([0.4]))
+        self.assertGreater(float((result[:, 0, 1] - neighbor_result[:, 0, 1]).abs().max()), 1e-7)
 
 if __name__=='__main__': unittest.main()
