@@ -30,5 +30,6 @@
   },
   "screen": "Use the same 200 validation spectra, 100 sampled candidates per spectrum and 32 final-step attempts. Compare candidate pool hits, Top1/5/10 and every metric from the unified evaluator. Do not extend to the 885 test unless validation shows a meaningful gain.",
   "launch_script": "experiment_records/launch_precursor_role_ablation_20261125.sh",
-  "validation_script": "experiment_records/launch_precursor_role_validation_20261125.sh"
+  "validation_script": "experiment_records/launch_precursor_role_validation_20261125.sh",
+  "unified_evaluation_script": "experiment_records/evaluate_precursor_role_validation_20261125.sh"
 }
