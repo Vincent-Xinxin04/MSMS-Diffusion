@@ -101,6 +101,26 @@ class StructuredDiffusionTests(unittest.TestCase):
         self.assertTrue(torch.isfinite(values['L_projection_type']))
         self.assertTrue(torch.isfinite(values['L_projection_ranking']))
 
+    def test_precursor_supervision_gate_only_removes_precursor_labels(self):
+        sample = copy.deepcopy(self.sample)
+        sample['candidate_mappings'] = [[[[0, 1, 2]], [[0, 1]]], []]
+        sample['fragment_candidates'] = [[
+            {'candidate_role': 'precursor'}, {'candidate_role': 'fragment'},
+        ], []]
+        self.cfg.model.projected_edge_presence_loss_weight = 0.5
+        self.cfg.model.projected_edge_presence_loss_scope = 'annotation_pairs'
+        self.model = FEGDiffModel(self.cfg, torch.ones(5) / 5, torch.device('cpu'))
+        self.model.ablation = 'cascade_supervised'
+        batch = collate_fegdif_batch([sample])
+        torch.manual_seed(42)
+        control = self.forward(batch)
+        self.cfg.model.fragment_supervision_exclude_precursor = True
+        torch.manual_seed(42)
+        treatment = self.forward(batch)
+        self.assertAlmostEqual(float(control['projection_annotation_coverage']), 1.0)
+        self.assertAlmostEqual(float(treatment['projection_annotation_coverage']), 1 / 3)
+        self.assertTrue(torch.equal(control['base_logits'], treatment['base_logits']))
+
     def test_annotation_scope_supports_mixed_graph_sizes(self):
         first = copy.deepcopy(self.sample)
         first['candidate_mappings'] = [[[[0, 1, 2]]], []]

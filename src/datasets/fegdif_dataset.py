@@ -824,6 +824,8 @@ class FEGDiffAnnotationDataset(IterableDataset):
                 chosen = peak["_retained_candidates"][candidate_index]
                 metadata.append({"formula": chosen.get("base_formula"),
                     "ion_formula": chosen.get("ion_formula"),
+                    "candidate_role": chosen.get("candidate_role"),
+                    "fragment_is_precursor_graph": chosen.get("fragment_is_precursor_graph"),
                     "mass_error_ppm": chosen.get("mass_error_ppm"),
                     "complete": chosen.get("candidate_occurrences_complete", False),
                     "topology_compatible": chosen.get("is_topology_compatible")})

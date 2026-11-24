@@ -808,6 +808,7 @@ def fragment_relation_loss(module, prediction, batch, cfg):
     if not 0 < peak_presence_positive_weight < 1:
         raise ValueError("fragment_peak_presence_positive_weight 必须在 0 与 1 之间")
     loss_mapping_limit = int(cfg.get("loss_max_mappings_per_candidate", 4))
+    exclude_precursor = bool(cfg.get("fragment_supervision_exclude_precursor", False))
     if loss_mapping_limit < 1:
         raise ValueError("loss_max_mappings_per_candidate 必须至少为 1")
     bond_dim = prediction["local_bond"].shape[-1]
@@ -862,6 +863,8 @@ def fragment_relation_loss(module, prediction, batch, cfg):
             map_losses, map_priors, map_qualities = [], [], []
             for c, mappings in enumerate(candidate_groups):
                 meta = metadata[k][c] if k < len(metadata) and c < len(metadata[k]) else {}
+                if exclude_precursor and meta.get("candidate_role") == "precursor":
+                    continue
                 quality = _candidate_quality(meta, mappings, cfg)
                 formula_target = parse_fragment_formula(meta.get("formula"))
                 formula_target = x.new_tensor(formula_target) if formula_target is not None else None
@@ -951,6 +954,8 @@ def fragment_relation_loss(module, prediction, batch, cfg):
             relation_choices = []
             for candidate_index, mappings in enumerate(candidate_groups):
                 meta = metadata[k][candidate_index] if k < len(metadata) and candidate_index < len(metadata[k]) else {}
+                if exclude_precursor and meta.get("candidate_role") == "precursor":
+                    continue
                 ion_formula = parse_fragment_formula(meta.get("ion_formula"))
                 relation_choices.extend(
                     (set(mappings[mapping_index]), ion_formula)
@@ -966,7 +971,12 @@ def fragment_relation_loss(module, prediction, batch, cfg):
         if peak_presence_weight > 0:
             peak_mask = prediction["peak_mask"][b].bool()
             has_evidence = torch.tensor(
-                [bool(candidate_groups) for candidate_groups in peaks],
+                [any(
+                    not (exclude_precursor and k < len(metadata)
+                         and c < len(metadata[k])
+                         and metadata[k][c].get("candidate_role") == "precursor")
+                    for c, _ in enumerate(candidate_groups)
+                ) for k, candidate_groups in enumerate(peaks)],
                 dtype=torch.bool,
                 device=prediction["confidence"].device,
             )
