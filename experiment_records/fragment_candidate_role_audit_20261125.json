@@ -25,6 +25,16 @@
     "full_coverage_spectra": {"all": 16956, "fragment": 6829, "precursor": 14958},
     "unique_pair_count_sum": {"all": 5396033, "fragment": 4705117, "precursor": 3321802}
   },
-  "interpretation": "Precursor candidates are about 1.75% of retained candidates but 94.0% of full-parent mapping occurrences. They can inflate annotation-pair coverage in experiments using annotation_pairs, although this audit does not establish that removing them improves generation accuracy. The dataset currently discards candidate_role and fragment_is_precursor_graph when assembling fragment_candidates metadata.",
+  "exact_training_mapping_selector_audit": {
+    "method": "Use sample.candidate_mappings and the aligned sample.fragment_candidates metadata from FEGDiffAnnotationDataset.iter_all, then _loss_mapping_indices(count, 4), excluding mappings longer than the 32 local nodes used in the source experiment. This matches the training loss mapping selector and candidate role alignment.",
+    "usable_samples": 28842,
+    "retained_candidates": {"fragment": 841801, "precursor": 15036},
+    "loss_selected_mappings": {"fragment": 897346, "precursor": 13960},
+    "full_parent_mapping_occurrences": {"fragment": 764, "precursor": 13960},
+    "mean_unique_pair_coverage": {"all": 0.7545596296524177, "fragment": 0.6321450663731185, "precursor": 0.4817627071631648},
+    "median_unique_pair_coverage": {"all": 1.0, "fragment": 0.7583333333333333, "precursor": 0.0},
+    "full_coverage_spectra": {"all": 15972, "fragment": 6368, "precursor": 13895}
+  },
+  "interpretation": "Under the exact training mapping selector, precursor candidates are about 1.75% of retained candidates but 94.8% of full-parent mapping occurrences (13960/14724). Precursor mappings alone give full pair coverage in 13895 of 28842 spectra; fragment-only mappings do so in 6368. This changes the annotation_pairs training mask substantially, but does not establish that excluding precursor supervision improves generation accuracy. Commit a079d63 now preserves candidate_role and fragment_is_precursor_graph in training metadata and adds an opt-in role gate; inference still does not consume annotation roles.",
   "next_gate": "Compare matched training/evaluation arms before changing the default supervision; the role-specific pair sets overlap and their counts must not be added as disjoint contributions."
 }
