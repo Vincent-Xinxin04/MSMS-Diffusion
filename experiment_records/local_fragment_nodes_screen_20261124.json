@@ -1,5 +1,18 @@
 {
-  "status": "node_supervision_tests_passed_projection_fix_pending_server_tests",
+  "status": "launched_preparing_cached_data",
+  "launch": {
+    "date": "2026-11-24",
+    "container": "8afb67d28867",
+    "code_commit": "39bc774",
+    "control_launcher_pid": 1740111,
+    "treatment_launcher_pid": 1740112,
+    "structured_regression_tests_passed": 33,
+    "source_backbone_encoder_tensors_compared": 281,
+    "source_backbone_encoder_mismatches": 0,
+    "source_checkpoint_sha256": "b12b67bfe79ffba4bc223cc72ca6d951b345f4994edc08654e0d57c640f717d2",
+    "source_global_step": 5424,
+    "inherited_warmup_steps": 271
+  },
   "purpose": "Test explicit source-subgraph element and occupied-slot supervision inside the existing candidate/mapping/hypothesis marginalization, with frozen Base36.",
   "source_checkpoint": "checkpoints/runs/base36_fragment_projection_projected_pairs_v4_bs8_workers4_seed42/seed42/cascade_supervised/checkpoint_epoch12.pt",
   "source_epoch": 12,

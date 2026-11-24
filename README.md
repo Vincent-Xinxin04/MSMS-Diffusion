@@ -257,11 +257,17 @@ $$
 
 这里 $m_k\in\{0,1\}$ 是有效峰掩码；填充峰的 $m_k=0$，对边支持、节点证据、成员关系与边界投影均无贡献。$\pi_{ks}c_{ks}$ 控制整个解释的贡献，$p^{\rm on}_{ksu}p^{\rm on}_{ksv}$ 要求局部边两端确实存在，$P_{ksui}^{(t)}P_{ksvj}^{(t)}$ 衡量两端同时落在母体位置 $(i,j)$ 的程度，指示函数排除母体自环。这个权重不是键类别概率；具体键类别仍由 $A_{ksuvr}$ 决定。
 
-令 $\mathcal E_{ks}$ 为选中的局部边集合。投影器只累计正键类别 $r=1,\ldots,4$，并向反向边同时投票：
+令 $\mathcal E_{ks}$ 为选中的无向局部边集合，每条边只记录一次。投影器只累计正键类别 $r=1,\ldots,4$；同一局部边两端映射到 $(i,j)$ 或 $(j,i)$ 都支持该母体无向边，因此定义
 
 $$
-C_{ij}^{(t)}=\sum_{k,s,(u,v)\in\mathcal E_{ks}}w_{ksuvij}^{(t)}\sum_{r=1}^{4}A_{ksuvr},\qquad
-D_{ijr}^{(t)}=\frac{\sum_{k,s,(u,v)\in\mathcal E_{ks}}w_{ksuvij}^{(t)}A_{ksuvr}}{\max(C_{ij}^{(t)},10^{-6})}\quad(r>0),
+\widetilde w_{ksuvij}^{(t)}=w_{ksuvij}^{(t)}+w_{ksuvji}^{(t)}.
+$$
+
+正反方向使用相同的证据质量，交换的是母体端点，不能仅交换 top-k 候选列表的排列。于是
+
+$$
+C_{ij}^{(t)}=\sum_{k,s,(u,v)\in\mathcal E_{ks}}\widetilde w_{ksuvij}^{(t)}\sum_{r=1}^{4}A_{ksuvr},\qquad
+D_{ijr}^{(t)}=\frac{\sum_{k,s,(u,v)\in\mathcal E_{ks}}\widetilde w_{ksuvij}^{(t)}A_{ksuvr}}{\max(C_{ij}^{(t)},10^{-6})}\quad(r>0),
 $$
 
 且 $D_{ij0}^{(t)}=0$。$C$ 是可大于 1 的支持量；$D$ 是正键支持内部的类别比例，不能单独解释为“这条母体边一定存在”的概率。分母的 $10^{-6}$ 是当前实现的数值下界：若支持度低于该值，$D$ 的幅度也会随之降低，因此新实验必须同时报告支持度的数值尺度。实际实现对正反方向累加并对称化。注意 $e_k$ 经局部节点证据进入边修正器，并非单独的键标签。
