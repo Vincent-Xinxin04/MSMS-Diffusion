@@ -20,6 +20,8 @@ FEATURE_NAMES = [
     "num_bonds", "num_aromatic_bonds", "num_rings", "num_hetero_atoms",
     "num_rotatable_bonds", "original_rank_fraction",
 ]
+PORTABLE_FEATURE_NAMES = [name for name in FEATURE_NAMES
+                          if name not in ("raw_fit_score", "relative_raw_fit_score")]
 
 
 def candidate_features(candidate: dict, frequency: int, highest_fit: float,
@@ -28,7 +30,7 @@ def candidate_features(candidate: dict, frequency: int, highest_fit: float,
     if mol is None:
         raise ValueError("accepted candidate cannot be parsed")
     bonds = list(mol.GetBonds())
-    raw_fit = float(candidate["raw_fit_score"])
+    raw_fit = float(candidate.get("raw_fit_score", 0.0))
     return [
         math.log1p(frequency), raw_fit, raw_fit - highest_fit,
         float(candidate["ranking_score"]),
@@ -54,6 +56,8 @@ def main() -> None:
     parser.add_argument("--candidate-budget", type=int, default=100)
     parser.add_argument("--no-labels", action="store_true",
                         help="Export inference features without reading reference identity")
+    parser.add_argument("--portable", action="store_true",
+                        help="Exclude raw fit scores absent from archived Base36 candidates")
     args = parser.parse_args()
     started = time.perf_counter()
     records = [json.loads(line) for line in args.progress.open(encoding="utf-8")]
@@ -80,7 +84,8 @@ def main() -> None:
                     if key:
                         frequencies[key] += 1
             accepted = [candidate for candidate in ranked if candidate.get("smiles")]
-            raw_scores = [float(candidate["raw_fit_score"]) for candidate in accepted]
+            raw_scores = ([float(candidate["raw_fit_score"]) for candidate in accepted]
+                          if not args.portable else [0.0])
             if not all(math.isfinite(value) for value in raw_scores):
                 raise ValueError("nonfinite raw fit score")
             highest_fit = max(raw_scores, default=0.0)
@@ -94,7 +99,11 @@ def main() -> None:
                     hits.append((rank, hit))
                 features = candidate_features(candidate, frequencies[key], highest_fit,
                                               rank, args.candidate_budget)
-                if len(features) != len(FEATURE_NAMES) or not all(math.isfinite(v) for v in features):
+                if args.portable:
+                    features = [value for name, value in zip(FEATURE_NAMES, features)
+                                if name in PORTABLE_FEATURE_NAMES]
+                expected_names = PORTABLE_FEATURE_NAMES if args.portable else FEATURE_NAMES
+                if len(features) != len(expected_names) or not all(math.isfinite(v) for v in features):
                     raise ValueError("invalid feature vector")
                 row = {
                     "input_index": record["input_index"], "original_rank": rank,
@@ -113,7 +122,7 @@ def main() -> None:
     summary = {
         "source_progress": str(args.progress), "spectra": len(records),
         "candidate_budget": args.candidate_budget, "valid_unique_examples": examples,
-        "feature_names": FEATURE_NAMES,
+        "feature_names": PORTABLE_FEATURE_NAMES if args.portable else FEATURE_NAMES,
         "hits_top1_top5_top10_pool": None if args.no_labels else [top1_hits, top5_hits, top10_hits, pool_hits],
         "reference_identity": "excluded" if args.no_labels else "full InChIKey, post-generation only",
         "feature_extraction_seconds": time.perf_counter() - started,

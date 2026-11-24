@@ -13,10 +13,10 @@ test -s "$validation"
 mkdir -p "$root/ranker"
 "$python_bin/python" -m src.export_candidate_rank_features \
   --progress "$train.progress.jsonl" --output "$root/ranker/train_examples.jsonl" \
-  --expected-spectra 1000 --candidate-budget 100
+  --expected-spectra 1000 --candidate-budget 100 --portable
 "$python_bin/python" -m src.export_candidate_rank_features \
   --progress "$validation.progress.jsonl" --output "$root/ranker/validation_examples.jsonl" \
-  --expected-spectra 876 --candidate-budget 100
+  --expected-spectra 876 --candidate-budget 100 --portable
 OMP_NUM_THREADS=4 OPENBLAS_NUM_THREADS=4 "$python_bin/python" -m src.fit_candidate_ranker \
   --train "$root/ranker/train_examples.jsonl" \
   --validation "$root/ranker/validation_examples.jsonl" \

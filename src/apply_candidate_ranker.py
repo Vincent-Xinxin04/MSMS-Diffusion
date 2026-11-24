@@ -28,15 +28,20 @@ def main() -> None:
     x = np.asarray([row["features"] for row in feature_rows], dtype=np.float32)
     spectrum = np.asarray([row["input_index"] for row in feature_rows], dtype=np.int32)
     rank = np.asarray([row["original_rank"] for row in feature_rows], dtype=np.int32)
-    selected_alpha = float(json.loads((args.ranker_dir / "summary.json").read_text())["selected_alpha"])
+    ranker_summary = json.loads((args.ranker_dir / "summary.json").read_text())
+    feature_summary = json.loads(args.features.with_suffix(".summary.json").read_text())
+    feature_names = feature_summary["feature_names"]
+    if feature_names != ranker_summary["feature_names"] or x.shape[1] != len(feature_names):
+        raise ValueError("ranker and candidate feature names differ")
+    selected_alpha = float(ranker_summary["selected_alpha"])
     if not 0 <= selected_alpha <= 1:
         raise ValueError("ranker blend is outside [0, 1]")
     model = joblib.load(args.ranker_dir / "ranker.joblib")
     started = time.perf_counter()
     prediction = model.predict_proba(x)[:, 1]
     score = (selected_alpha * z_by_spectrum(prediction, spectrum)
-             + (1 - selected_alpha) * z_by_spectrum(x[:, 3], spectrum))
-    feature_summary = json.loads(args.features.with_suffix(".summary.json").read_text())
+             + (1 - selected_alpha) * z_by_spectrum(
+                 x[:, feature_names.index("standardized_fit_score")], spectrum))
     extraction_seconds = float(feature_summary["feature_extraction_seconds"])
     if int(feature_summary["spectra"]) != spectrum_count:
         raise ValueError("feature and source spectrum counts differ")

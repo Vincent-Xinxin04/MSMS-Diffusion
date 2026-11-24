@@ -18,7 +18,11 @@ def read_examples(path: Path) -> dict:
     width = len(rows[0]["features"])
     if any(len(row["features"]) != width for row in rows):
         raise ValueError("feature width differs")
+    feature_names = json.loads(path.with_suffix(".summary.json").read_text())["feature_names"]
+    if len(feature_names) != width or "standardized_fit_score" not in feature_names:
+        raise ValueError("feature metadata differs")
     return {
+        "feature_names": feature_names,
         "x": np.asarray([row["features"] for row in rows], dtype=np.float32),
         "y": np.asarray([row["label"] for row in rows], dtype=np.uint8),
         "spectrum": np.asarray([row["input_index"] for row in rows], dtype=np.int32),
@@ -57,7 +61,7 @@ def make_model() -> HistGradientBoostingClassifier:
 
 
 def evaluate_alphas(data: dict, predictions: np.ndarray) -> dict[str, dict]:
-    fit_score = z_by_spectrum(data["x"][:, 3], data["spectrum"])
+    fit_score = z_by_spectrum(data["x"][:, data["feature_names"].index("standardized_fit_score")], data["spectrum"])
     ranker_score = z_by_spectrum(predictions, data["spectrum"])
     return {str(alpha): rank_hits(data["y"], data["spectrum"], data["rank"],
                               alpha * ranker_score + (1 - alpha) * fit_score)
@@ -91,11 +95,12 @@ def main() -> None:
         "train_examples": int(len(train["y"])), "train_positive_candidates": int(train["y"].sum()),
         "train_spectra": int(len(np.unique(train["spectrum"]))),
         "oof": oof_metrics, "selected_alpha": float(selected),
+        "feature_names": train["feature_names"],
     }
     if args.validation:
         validation = read_examples(args.validation)
-        if validation["x"].shape[1] != train["x"].shape[1]:
-            raise ValueError("train/validation feature dimensions differ")
+        if validation["feature_names"] != train["feature_names"]:
+            raise ValueError("train/validation feature names differ")
         predicted = model.predict_proba(validation["x"])[:, 1]
         result["validation"] = evaluate_alphas(validation, predicted)
         result["validation_selected"] = result["validation"][selected]
