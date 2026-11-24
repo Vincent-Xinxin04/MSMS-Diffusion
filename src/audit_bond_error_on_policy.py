@@ -20,7 +20,8 @@ from src.export_bond_error_features import FEATURE_NAMES, to_device
 
 
 def audit_batch(batch: dict, model: FEGDiffModel, schedule, transition, classifier,
-                target_step: int, threshold: float, remaining_cutoff: float) -> list[dict]:
+                target_step: int, threshold: float, remaining_cutoff: float,
+                export_features: bool = False) -> tuple[list[dict], list[tuple[np.ndarray, np.ndarray]]]:
     x, spec, peak_mask, node_mask = (batch[key] for key in ("X", "S", "peak_mask", "node_mask"))
     encoded = model.encode_condition(x, spec, peak_mask, node_mask, batch["conditions"])
     total_steps = int(model.cfg.timesteps)
@@ -39,7 +40,7 @@ def audit_batch(batch: dict, model: FEGDiffModel, schedule, transition, classifi
         edges = sample_edges_from_distribution(posterior, node_mask)
     t = torch.full((x.shape[0],), target_step / total_steps, device=x.device)
     out = model.denoise(x, edges, node_mask, t, encoded)
-    results = []
+    results, exported = [], []
     for row, n in enumerate(batch["num_atoms"]):
         valid = torch.triu(torch.ones(n, n, dtype=torch.bool, device=x.device), diagonal=1)
         truth = batch["A"][row, :n, :n].argmax(-1)[valid]
@@ -48,6 +49,8 @@ def audit_batch(batch: dict, model: FEGDiffModel, schedule, transition, classifi
         fragment = out["fragment_graph"]
         if not bool(keep.any()):
             results.append({"base_absent": 0, "base_missed": 0, "accepted": 0, "correct": 0})
+            exported.append((np.empty((0, len(FEATURE_NAMES)), dtype=np.float32),
+                             np.empty(0, dtype=np.uint8)))
             continue
         evidence = fragment["edge_evidence"][row, :n, :n][valid][keep].float()
         support = fragment["edge_support"][row, :n, :n, 0][valid][keep].float()
@@ -75,24 +78,31 @@ def audit_batch(batch: dict, model: FEGDiffModel, schedule, transition, classifi
         ], -1)
         if feature.shape[-1] != len(FEATURE_NAMES):
             raise RuntimeError("on-policy feature width mismatch")
+        labels = (truth[keep] != 0)
+        if export_features:
+            exported.append((feature.cpu().numpy().astype(np.float32),
+                             labels.cpu().numpy().astype(np.uint8)))
+            results.append({"base_absent": count, "base_missed": int(labels.sum()),
+                            "accepted": 0, "correct": 0})
+            continue
         score = classifier.predict_proba(feature.cpu().numpy().astype(np.float32))[:, 1]
         top = int(np.argmax(score))
         selected = (score[top] >= threshold and float(remaining[rows[top]]) >= remaining_cutoff
                     and float(remaining[cols[top]]) >= remaining_cutoff)
-        labels = truth[keep] != 0
         results.append({
             "base_absent": count, "base_missed": int(labels.sum()),
             "accepted": int(selected), "correct": int(labels[top]) if selected else 0,
             "top_score": float(score[top]),
         })
-    return results
+    return results, exported
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--checkpoint", type=Path, required=True)
-    parser.add_argument("--classifier", type=Path, required=True)
+    parser.add_argument("--classifier", type=Path)
+    parser.add_argument("--export-features", action="store_true")
     parser.add_argument("--annotations", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--shard-index", type=int, required=True)
@@ -109,7 +119,9 @@ def main() -> None:
     model = FEGDiffModel(cfg, payload["model"]["marginals"], device).to(device)
     load_checkpoint(model, str(args.checkpoint))
     model.eval()
-    classifier = joblib.load(args.classifier)
+    if not args.export_features and args.classifier is None:
+        parser.error("--classifier is required without --export-features")
+    classifier = None if args.export_features else joblib.load(args.classifier)
     schedule, transition = build_edge_transition(str(cfg.model.noise_schedule), int(cfg.model.timesteps), model.marginals)
     dataset = FEGDiffAnnotationDataset(
         str(args.annotations), list(cfg.dataset.atom_types),
@@ -119,7 +131,7 @@ def main() -> None:
         shuffle=False, retain_unannotated=True,
         kekulize_aromatic_bonds=bool(cfg.dataset.get("kekulize_aromatic_bonds", False)),
     )
-    rows, pending = [], []
+    rows, pending, exported_features, exported_labels, exported_indices = [], [], [], [], []
     with torch.inference_mode():
         for index, sample in enumerate(dataset.iter_all()):
             if index >= args.max_samples:
@@ -131,23 +143,42 @@ def main() -> None:
                 continue
             torch.manual_seed(42 + index * 503 + args.target_step)
             batch = to_device(collate_fegdif_batch([item for _, item in pending]), device)
-            measured = audit_batch(batch, model, schedule, transition, classifier,
-                                   args.target_step, args.score_threshold, args.remaining_cutoff)
+            measured, exported = audit_batch(batch, model, schedule, transition, classifier,
+                args.target_step, args.score_threshold, args.remaining_cutoff, args.export_features)
             rows.extend({"spectrum_index": sample_index, **result}
                         for (sample_index, _), result in zip(pending, measured))
+            if args.export_features:
+                for (sample_index, _), (feature, label) in zip(pending, exported):
+                    exported_features.append(feature)
+                    exported_labels.append(label)
+                    exported_indices.append(np.full(len(label), sample_index, dtype=np.int32))
             pending = []
         if pending:
             torch.manual_seed(42 + pending[-1][0] * 503 + args.target_step)
             batch = to_device(collate_fegdif_batch([item for _, item in pending]), device)
-            measured = audit_batch(batch, model, schedule, transition, classifier,
-                                   args.target_step, args.score_threshold, args.remaining_cutoff)
+            measured, exported = audit_batch(batch, model, schedule, transition, classifier,
+                args.target_step, args.score_threshold, args.remaining_cutoff, args.export_features)
             rows.extend({"spectrum_index": sample_index, **result}
                         for (sample_index, _), result in zip(pending, measured))
+            if args.export_features:
+                for (sample_index, _), (feature, label) in zip(pending, exported):
+                    exported_features.append(feature)
+                    exported_labels.append(label)
+                    exported_indices.append(np.full(len(label), sample_index, dtype=np.int32))
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    if args.export_features:
+        labels = np.concatenate(exported_labels)
+        np.savez_compressed(args.output,
+            features=np.concatenate(exported_features), labels=labels,
+            spectrum_indices=np.concatenate(exported_indices),
+            steps=np.full(len(labels), args.target_step, dtype=np.int16),
+            feature_names=np.asarray(FEATURE_NAMES))
+        print(json.dumps({"samples": len(rows), "pairs": len(labels), "missed_bonds": int(labels.sum())}))
+        return
     summary = {"samples": len(rows), "base_missed": sum(row["base_missed"] for row in rows),
                "accepted": sum(row["accepted"] for row in rows),
                "correct": sum(row["correct"] for row in rows)}
     summary["false_bonds"] = summary["accepted"] - summary["correct"]
-    args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps({"protocol": "Generated reverse chain from t500 to t300, one chain per validation spectrum; ground truth used only after model prediction", "summary": summary, "rows": rows}, indent=2) + "\n")
     print(json.dumps(summary))
 

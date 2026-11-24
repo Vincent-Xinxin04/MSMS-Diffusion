@@ -27,7 +27,7 @@ def load_split(root: Path, split: str) -> dict[str, np.ndarray]:
 
 def evaluate(y: np.ndarray, p: np.ndarray, steps: np.ndarray, threshold: float) -> dict:
     result = {}
-    for step in (300, 100, 20):
+    for step in sorted(np.unique(steps), reverse=True):
         selected = steps == step
         truth = y[selected].astype(bool)
         scores = p[selected]
@@ -86,7 +86,7 @@ def main() -> None:
     )
     validation_prob = model.predict_proba(validation["features"])[:, 1]
     summary = {
-        "protocol": "Source model frozen; fit on first 800 of 1000 one-third train spectra, choose threshold on remaining 200, evaluate once on separate 200 validation spectra; teacher-forced graphs.",
+        "protocol": "Source model frozen; fit on first 800 of 1000 one-third train spectra, choose threshold on remaining 200, evaluate once on separate validation spectra. State distribution is determined by the input feature exporter.",
         "feature_names": train["feature_names"],
         "fit_pairs": int(fit.sum()), "fit_missed_bonds": int(train["labels"][fit].sum()),
         "calibration_pairs": int(calibrate.sum()),
