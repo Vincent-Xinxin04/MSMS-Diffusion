@@ -1,7 +1,7 @@
 {
   "status": "read_only_training_subset_audit",
   "source": "data/Processed data/NIST20_third_subset/train_annotation.jsonl.gz",
-  "method": "FEGDiffAnnotationDataset._iter_records(shard=False) and _to_sample with configs/dataset/fegdif.yaml; count only candidates retained by actual peak selection and max-candidate limits. For mapping occurrence counts use the first four raw occurrences per retained candidate, matching the training loss limit. Pair counts are occurrence sums, not a unique-pair coverage fraction.",
+  "method": "FEGDiffAnnotationDataset._iter_records(shard=False) and _to_sample with configs/dataset/fegdif.yaml; count only candidates retained by actual peak selection and max-candidate limits. Mapping occurrence counts use the first four raw occurrences per retained candidate. This is an audit approximation: training selects up to four evenly spaced retained mappings after normalization and deduplication. Pair counts are occurrence sums, not a unique-pair coverage fraction.",
   "usable_samples": 28842,
   "retained_candidates": {
     "fragment_precursor_false": 841801,
@@ -18,6 +18,13 @@
     "precursor_precursor_true": 14849,
     "precursor_precursor_false": 187
   },
+  "unique_pair_coverage_by_spectrum": {
+    "denominator": "All unordered parent heavy-atom pairs within each usable spectrum; first four raw occurrence mappings per retained candidate; role pair sets deduplicated per spectrum. The exact training-loss mapping selector differs as noted in method.",
+    "mean": {"all": 0.7732111797806978, "fragment": 0.6442035355580175, "precursor": 0.5186186810900769},
+    "median": {"all": 1.0, "fragment": 0.7874316939890711, "precursor": 1.0},
+    "full_coverage_spectra": {"all": 16956, "fragment": 6829, "precursor": 14958},
+    "unique_pair_count_sum": {"all": 5396033, "fragment": 4705117, "precursor": 3321802}
+  },
   "interpretation": "Precursor candidates are about 1.75% of retained candidates but 94.0% of full-parent mapping occurrences. They can inflate annotation-pair coverage in experiments using annotation_pairs, although this audit does not establish that removing them improves generation accuracy. The dataset currently discards candidate_role and fragment_is_precursor_graph when assembling fragment_candidates metadata.",
-  "next_gate": "Measure unique per-spectrum pair coverage by role and compare matched training/evaluation arms before changing the default supervision."
+  "next_gate": "Compare matched training/evaluation arms before changing the default supervision; the role-specific pair sets overlap and their counts must not be added as disjoint contributions."
 }
