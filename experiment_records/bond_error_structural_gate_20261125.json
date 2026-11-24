@@ -1,10 +1,12 @@
 {
-  "status": "teacher_forced_gate_mixed_on_policy_pending",
+  "status": "rejected_after_on_policy_gate",
   "protocol": "V2 frozen-feature classifier; enumerate score, remaining-valence, and per-spectrum budget rules on train spectra 800-999 only; require at least 20 true missed bonds and >=60% correction precision; apply each selected time-specific rule once to separate 200 validation spectra.",
   "source_code": "src/audit_bond_error_structural_gate.py",
   "raw_result": "checkpoints/runs/bond_error_calibration_v2_20261125/structural_gate_summary.json",
   "t300": {"rule": {"classifier_probability_at_least": 0.5, "minimum_remaining_valence_each_endpoint": 0.25, "maximum_new_bonds_per_spectrum": 1}, "calibration": {"correct": 27, "false_bonds": 14, "precision": 0.6585}, "independent_validation": {"correct": 24, "false_bonds": 14, "precision": 0.6316, "net_pair_error_reduction": 10}},
   "t100": {"rule": {"classifier_probability_at_least": 0.35, "minimum_remaining_valence_each_endpoint": 0.0, "maximum_new_bonds_per_spectrum": 1}, "calibration": {"correct": 39, "false_bonds": 21, "precision": 0.65}, "independent_validation": {"correct": 31, "false_bonds": 35, "precision": 0.4697, "net_pair_error_reduction": -4}},
   "t20": {"rule": null, "reason": "No rule met calibration criterion"},
-  "decision": "Only t300 has a positive independent teacher-forced pairwise signal. Before altering the 500-step generator, audit the selected t300 rule on model-generated E_t states because teacher-forced q(E_t|E_0) may not match the generated trajectory. Do not claim molecule-level Top1 improvement."
+  "on_policy_t300": {"protocol": "One generated reverse chain per first 80 independent validation spectra, t500 down to t300, original source checkpoint and frozen t300 gate, four physical GPUs 1-4", "accepted": 10, "correct": 0, "false_bonds": 10, "base_missed_bonds": 1555, "raw_result": "checkpoints/runs/bond_error_calibration_v2_20261125/on_policy80/summary.json"},
+  "same_first80_teacher_forced_t300": {"accepted": 12, "correct": 7, "false_bonds": 5, "base_missed_bonds": 1241},
+  "decision": "Reject the teacher-forced structural gate: 0/10 selected bonds are correct on generated states, despite 7/12 on the matched teacher-forced states. Do not alter generation or claim Top1 gain. The next classifier must train and calibrate on generated E_t states, with a separate generated validation trajectory."
 }
