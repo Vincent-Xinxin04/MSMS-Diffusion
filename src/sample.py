@@ -1034,8 +1034,8 @@ def main():
             chosen = torch.stack(selected_edges)
             fit = (chosen.float() * (final_probs + 1e-8).log()).sum(-1)
             fit = (fit * pairs).sum((1, 2)) / pairs.sum((1, 2)).clamp_min(1)
-            fit_values = fit.float().cpu()
-            fit_values = (fit_values - fit_values.mean()) / fit_values.std(unbiased=False).clamp_min(1e-6)
+            raw_fit_values = fit.float().cpu()
+            fit_values = (raw_fit_values - raw_fit_values.mean()) / raw_fit_values.std(unbiased=False).clamp_min(1e-6)
 
             # Save model-internal fragment evidence for each sampled graph. This
             # lets a later validation-only diagnostic test evidence-aware ranking
@@ -1104,6 +1104,7 @@ def main():
                     rows.append({
                         **candidate,
                         "ranking_score": float(fit_values[index]),
+                        "raw_fit_score": float(raw_fit_values[index]),
                         "fragment_support_mean": float(support_mean_values[index]),
                         "fragment_support_coverage": float(support_coverage_values[index]),
                         "fragment_bond_type_logp": float(bond_type_logp_values[index]),
@@ -1126,6 +1127,7 @@ def main():
                     "target_formula": formulas[0],
                     "formula_match": candidate["formula_match"],
                     "ranking_score": float(fit_values[candidate_index]),
+                    "raw_fit_score": float(raw_fit_values[candidate_index]),
                     "fragment_support_mean": float(support_mean_values[candidate_index]),
                     "fragment_support_coverage": float(support_coverage_values[candidate_index]),
                     "fragment_bond_type_logp": float(bond_type_logp_values[candidate_index]),

@@ -22,7 +22,7 @@ def main() -> None:
     parser.add_argument("--data-dir", type=Path, default=NIST20_FULL_DATASET_DIR)
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--gpus", nargs="+", type=int, required=True)
-    parser.add_argument("--split", choices=("validation", "test"), default="test")
+    parser.add_argument("--split", choices=("train", "validation", "test"), default="test")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--samples-per-input", type=int, default=None)
     parser.add_argument("--final-step-attempts", type=int, default=None)
