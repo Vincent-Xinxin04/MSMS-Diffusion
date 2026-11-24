@@ -1,5 +1,5 @@
 {
-  "status": "paired_training_running",
+  "status": "paired_training_complete_validation_sampling_running",
   "hypothesis": "Precursor graph candidates contribute full-parent mappings to a fragment-local annotation_pairs loss and may dilute local fragment evidence. Excluding their labels during branch training may improve generation and ranking.",
   "audit": "experiment_records/fragment_candidate_role_audit_20261125.json",
   "data": "data/Processed data/NIST20_third_subset/train_annotation.jsonl.gz",
@@ -28,6 +28,15 @@
     "treatment_launcher_pid": 1940569,
     "preflight": "40 structured and scorer regression tests passed in server Conda environment; source and immutable Base36 SHA256 verified; physical GPUs 1-4 free before launch; both arms reached training step 6/300 with approximately 21 GiB allocated per GPU. Initial script launch failed before any update because --train-references was missing; commit 95a4396 fixed it."
   },
+  "training_result": {
+    "updates_per_arm": 300,
+    "control_checkpoint_sha256": "b417acbfb8aeb040ebf330278a78d4405a75711b99535284e8633bb388672f84",
+    "treatment_checkpoint_sha256": "a3402c5e93ae87e13353aaebd627484ebdd23dd8843e49314ec415d4681099a9",
+    "control_validation": {"L_diff": 0.1987, "L_projection_presence": 0.7992, "L_projection_type": 0.3694, "projection_presence_precision": 0.1588, "projection_presence_recall": 0.5796, "projection_presence_brier": 0.2110, "projection_annotation_coverage": 0.6880, "projection_type_accuracy": 0.8560},
+    "treatment_validation": {"L_diff": 0.1987, "L_projection_presence": 0.7975, "L_projection_type": 0.3721, "projection_presence_precision": 0.1585, "projection_presence_recall": 0.5648, "projection_presence_brier": 0.2086, "projection_annotation_coverage": 0.6093, "projection_type_accuracy": 0.8549},
+    "decision": "The role gate changed annotation coverage but precision and recall did not improve together. Accuracy and full metrics from matched generation remain the acceptance gate."
+  },
+  "validation_launch": {"control_pid": 1953678, "treatment_pid": 1953679, "physical_gpus": [1, 2, 3, 4]},
   "screen": "Use the same 200 validation spectra, 100 sampled candidates per spectrum and 32 final-step attempts. Compare candidate pool hits, Top1/5/10 and every metric from the unified evaluator. Do not extend to the 885 test unless validation shows a meaningful gain.",
   "launch_script": "experiment_records/launch_precursor_role_ablation_20261125.sh",
   "validation_script": "experiment_records/launch_precursor_role_validation_20261125.sh",
