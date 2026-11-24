@@ -2,6 +2,22 @@
 
 This directory is the lightweight, version-controlled index for reusable experiment artifacts. Large checkpoints and full per-spectrum outputs stay on the HPC server; the records here preserve their paths, hashes, configs, protocols, and headline results so completed work is not repeated.
 
+## Current Base36 comparison, unified 885-spectrum test scorer
+
+The preserved final top-10 predictions were scored by `baseline/src/reproduction/evaluate_predictions.py`. MCES uses an 11-second solver limit; lower is better. Other metric columns are in `unified_main_comparison_mces_20261125.json` and the full server `summary.csv`. Our methods generated 100 candidates with up to 32 final-step attempts before final ranking; MIST baselines supplied stored top-10 predictions. This budget difference is part of each method's protocol.
+
+| Model | Top-1/5/10 hits | MCES@1 | MCES@5 | MCES@10 |
+| --- | ---: | ---: | ---: | ---: |
+| Base36 | 21/52/67 | 12.5757 | 10.7819 | 10.1446 |
+| Cascade | 25/52/67 | 12.1367 | 10.5073 | 9.9000 |
+| Support | 22/55/70 | 12.3113 | 10.4802 | 9.8520 |
+| ProjectionV4 | 24/52/67 | 12.3045 | 10.6667 | 10.0017 |
+| MIST+Neuraldecipher | 29/42/49 | 29.8452 | 29.2062 | 29.0169 |
+| MIST+MSNovelist | 25/50/53 | 38.7944 | 38.6017 | 38.5791 |
+| MIST+MolForge | 6/23/27 | 33.9085 | 33.1644 | 33.0345 |
+
+The previously scored non-MCES columns matched exactly after MCES was added. None of the current project variants beats Neuraldecipher on Top-1. The test split has already been used for iteration, so these numbers are internal comparisons rather than an untouched holdout result.
+
 ## Existing completed records
 
 - `graph_conditioned_trust_20261124.json`: paired 200-spectrum validation screen; no exact-hit gain, lower similarity and validity, so the optional gate was removed from main.

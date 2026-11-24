@@ -1,5 +1,5 @@
 {
-  "status": "rescoring_in_progress",
+  "status": "main_test_and_historical_validation_complete_current_ablation_scoring_in_progress",
   "scorer": "baseline/src/reproduction/evaluate_predictions.py",
   "metric_protocol": "Full InChIKey; original final top-10 ranks; every spectrum in the denominator; MCES time limit 11 seconds per solve; 8 CPU workers. Each method retains its original generation budget as a method difference.",
   "main_test_table": {
@@ -8,7 +8,9 @@
     "existing_non_mces_report": "checkpoints/experiment_nist20_third/unified_fragment_comparison_20261124/report/summary.csv",
     "reason_to_rescore": "The earlier common-scorer report explicitly skipped MCES. All seven standardized prediction JSONL files are preserved; no generation is needed.",
     "new_report": "checkpoints/experiment_nist20_third/unified_fragment_comparison_20261125_mces/report/summary.csv",
-    "evaluation_pid": 1946389
+    "evaluation_pid": 1946389,
+    "status": "complete_verified",
+    "tracked_results": "experiment_records/unified_main_comparison_mces_20261125.json"
   },
   "validation_200_already_fully_scored": [
     "base36_cascade_joint_backbone_comparison_20261125: source and joint",

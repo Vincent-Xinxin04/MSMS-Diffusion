@@ -1,0 +1,18 @@
+{
+  "status": "complete_verified",
+  "scorer": "baseline/src/reproduction/evaluate_predictions.py",
+  "report": "checkpoints/experiment_nist20_third/unified_fragment_comparison_20261125_mces/report/summary.csv",
+  "previous_without_mces": "checkpoints/experiment_nist20_third/unified_fragment_comparison_20261124/report/summary.csv",
+  "protocol": "Same ordered 885 third-subset NIST20 test spectra and saved final top-10 predictions; full InChIKey; invalid and empty predictions remain failures; candidate budget 10 at scoring; myopic MCES with 11-second solver time limit and common failure penalty. The generation methods retain their different original budgets (ours 100 candidates with up to 32 final-step retries, MIST stored top 10). No new inference was run.",
+  "verification": "All seven models have 885 samples and finite MCES@1/5/10. Every non-MCES numeric column in the new summary.csv matches the prior common-scorer report to 1e-12 absolute/relative tolerance.",
+  "results": [
+    {"model": "Base36", "hits_top1_top5_top10": [21, 52, 67], "mces@1": 12.575706214689266, "mces@5": 10.781920903954802, "mces@10": 10.144632768361582},
+    {"model": "Cascade", "hits_top1_top5_top10": [25, 52, 67], "mces@1": 12.136723163841808, "mces@5": 10.507344632768362, "mces@10": 9.9},
+    {"model": "Support", "hits_top1_top5_top10": [22, 55, 70], "mces@1": 12.311299435028248, "mces@5": 10.480225988700566, "mces@10": 9.851977401129943},
+    {"model": "ProjectionV4", "hits_top1_top5_top10": [24, 52, 67], "mces@1": 12.3045197740113, "mces@5": 10.666666666666666, "mces@10": 10.001694915254237},
+    {"model": "MIST+Neuraldecipher", "hits_top1_top5_top10": [29, 42, 49], "mces@1": 29.845197740112994, "mces@5": 29.206214689265536, "mces@10": 29.016949152542374},
+    {"model": "MIST+MSNovelist", "hits_top1_top5_top10": [25, 50, 53], "mces@1": 38.79435028248587, "mces@5": 38.601694915254235, "mces@10": 38.57909604519774},
+    {"model": "MIST+MolForge", "hits_top1_top5_top10": [6, 23, 27], "mces@1": 33.90847457627119, "mces@5": 33.164406779661014, "mces@10": 33.034463276836156}
+  ],
+  "conclusion": "All four project models have lower (better) MCES@1/5/10 than all three MIST combinations under this scorer, but none reaches Neuraldecipher's 29 Top-1 hits. Support is strongest among project variants on Top-5/10 (55/70), while Cascade reaches 25 Top-1. The objective of clear accuracy improvement is not met."
+}
