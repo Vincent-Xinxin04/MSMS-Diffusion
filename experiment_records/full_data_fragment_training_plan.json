@@ -1,6 +1,6 @@
 {
   "protocol": "base36_full_train_fragment_annotation_pairs_v1",
-  "status": "running",
+  "status": "stopped_pending_user_direction",
   "date": "2026-11-24",
   "purpose": "Increase unique fragment-supervision coverage by training the frozen-Base36 evidence and correction branch on the completed full NIST20 training split.",
   "source": {
@@ -39,7 +39,11 @@
     "allow_base_prior_mismatch": true,
     "base_prior_preserved": true,
     "run_dir": "checkpoints/runs/base36_fragment_annotation_pairs_fulldata_4ep_v2_seed42/seed42/cascade_supervised",
-    "first_attempt": "The v1 run stopped before optimization because the full training split has a different edge marginal than the frozen Base36 checkpoint. The v2 run explicitly preserves the Base36 marginals and has completed shard preparation."
+    "first_attempt": "The v1 run stopped before optimization because the full training split has a different edge marginal than the frozen Base36 checkpoint. The v2 run explicitly preserves the Base36 marginals and has completed shard preparation.",
+    "v2_stopped_at": "2026-11-24T11:02:25+08:00",
+    "v2_last_checkpoint": "checkpoints/runs/base36_fragment_annotation_pairs_fulldata_4ep_v2_seed42/seed42/cascade_supervised/checkpoint_step_00001100.pt",
+    "v2_completed_epochs": 0,
+    "stop_reason": "Stopped after user clarification that the full-dataset replacement had not been explicitly authorized."
   },
   "gates": [
     "Use validation only to select the checkpoint and verify that full-data training does not collapse fragment support.",
