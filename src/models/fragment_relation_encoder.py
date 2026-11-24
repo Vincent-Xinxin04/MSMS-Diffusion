@@ -88,10 +88,13 @@ class FragmentRelationEncoder(nn.Module):
         checkpoint_local_bond: bool = False,
         factorized_local_bond_decoder: bool = True,
         hypothesis_topk: int = 0,
+        mapping_temperature: float = 1.0,
     ):
         super().__init__()
         if confidence_temperature <= 0 or not math.isfinite(confidence_temperature):
             raise ValueError("confidence_temperature 必须是有限正数")
+        if mapping_temperature <= 0 or not math.isfinite(mapping_temperature):
+            raise ValueError("mapping_temperature 必须是有限正数")
         self.slots = max(1, int(slots))
         self.local_nodes = max(2, int(local_nodes))
         self.relation_neighbors = max(1, int(relation_neighbors))
@@ -102,6 +105,7 @@ class FragmentRelationEncoder(nn.Module):
         self.checkpoint_local_bond = bool(checkpoint_local_bond)
         self.factorized_local_bond_decoder = bool(factorized_local_bond_decoder)
         self.hypothesis_topk = max(0, int(hypothesis_topk))
+        self.mapping_temperature = float(mapping_temperature)
         self.temperature = float(confidence_temperature)
         self.atom_types = tuple(atom_types or FORMULA_ATOM_TYPES)
         if self.atom_types != FORMULA_ATOM_TYPES:
@@ -444,7 +448,9 @@ class FragmentRelationEncoder(nn.Module):
         # unordered local slots during training. Matching is non-differentiable.
         mapping_scores = scores.detach()
         mapping_logits, mapping_indices = scores.topk(topk, dim=-1)
-        mapping_weights = mapping_logits.softmax(-1)
+        mapping_weights = (
+            mapping_logits / self.mapping_temperature
+        ).softmax(-1)
         mapping_weights = mapping_weights * node_mask.gather(
             1, mapping_indices.reshape(batch, -1)
         ).reshape_as(mapping_indices).to(mapping_weights.dtype)

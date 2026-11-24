@@ -49,6 +49,7 @@ fragment_local_nodes: 32
 fragment_local_edges: 64
 relation_neighbors: 8
 mapping_topk: 4
+fragment_mapping_temperature: 1.0  # <1 sharpens competition among top-k parent mappings
 projection_peak_chunk: 8
 fragment_local_bond_chunk: 16  # A800 80G 起始值；仅改变局部键解码分块
 fragment_local_bond_checkpoint: false  # 80G 显存保留激活，减少反向重算；显存不足时改为 true

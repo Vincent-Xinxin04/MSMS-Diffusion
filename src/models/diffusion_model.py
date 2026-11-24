@@ -134,6 +134,9 @@ class FEGDiffModel(nn.Module):
                 self.cfg.get("fragment_local_bond_factorized", True)
             ),
             hypothesis_topk=int(self.cfg.get("fragment_hypothesis_topk", 0)),
+            mapping_temperature=float(
+                self.cfg.get("fragment_mapping_temperature", 1.0)
+            ),
             confidence_temperature=float(self.cfg.get("confidence_temperature", 1.0)),
             atom_types=self.atom_types,
         )

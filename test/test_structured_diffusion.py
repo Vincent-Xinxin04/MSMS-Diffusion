@@ -189,6 +189,53 @@ class StructuredDiffusionTests(unittest.TestCase):
             float(full['edge_support'].sum()) + 1e-6,
         )
 
+    def test_lower_mapping_temperature_sharpens_parent_assignment(self):
+        batch = collate_fegdif_batch([self.sample])
+        self.cfg.model.ablation = 'cascade_supervised'
+        self.cfg.model.fragment_mapping_temperature = 0.5
+        sharp = FEGDiffModel(
+            self.cfg, torch.ones(5) / 5, torch.device('cpu')
+        ).eval()
+        self.cfg.model.fragment_mapping_temperature = 1.0
+        flat = FEGDiffModel(
+            self.cfg, torch.ones(5) / 5, torch.device('cpu')
+        ).eval()
+        sharp.load_state_dict(flat.state_dict())
+        with torch.no_grad():
+            sharp_encoded = sharp.encode_condition(
+                batch['X'], batch['S'], batch['peak_mask'],
+                batch['node_mask'], batch['conditions'],
+            )
+            flat_encoded = flat.encode_condition(
+                batch['X'], batch['S'], batch['peak_mask'],
+                batch['node_mask'], batch['conditions'],
+            )
+            sharp_parent, _, _ = sharp.backbone(
+                batch['X'], batch['A'], batch['node_mask'],
+                torch.tensor([.5]), global_cond=sharp_encoded['g_S'],
+            )
+            flat_parent, _, _ = flat.backbone(
+                batch['X'], batch['A'], batch['node_mask'],
+                torch.tensor([.5]), global_cond=flat_encoded['g_S'],
+            )
+            sharp_map = sharp.fragment_relation_encoder.map_to_parent(
+                sharp_encoded['fragment_local'], sharp_parent,
+                batch['X'], batch['node_mask'],
+            )
+            flat_map = flat.fragment_relation_encoder.map_to_parent(
+                flat_encoded['fragment_local'], flat_parent,
+                batch['X'], batch['node_mask'],
+            )
+        sharp_entropy = -(
+            sharp_map['mapping_weights']
+            * sharp_map['mapping_weights'].clamp_min(1e-8).log()
+        ).sum(-1)
+        flat_entropy = -(
+            flat_map['mapping_weights']
+            * flat_map['mapping_weights'].clamp_min(1e-8).log()
+        ).sum(-1)
+        self.assertLessEqual(float(sharp_entropy.mean()), float(flat_entropy.mean()) + 1e-6)
+
     def test_supervised_bond_labels_follow_atom_permutation(self):
         sample=copy.deepcopy(self.sample)
         sample['candidate_mappings']=[[[[0,1,2]]],[]]
