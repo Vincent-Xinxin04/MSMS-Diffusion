@@ -1,0 +1,18 @@
+{
+  "scope": "Correctness fix for optional fragment_mapping_assignment=sinkhorn; active local-node screens and the planned graph-trust screen use independent mapping and are unaffected.",
+  "cause": "Column log-normalization removed the -1e4 invalid-parent offset. Padded columns could re-enter top-k and displace real parent atoms. Zeroing invalid weights after top-k did not restore the missing real assignments.",
+  "reproduction_before_fix": {
+    "seed": 17,
+    "hidden_dim": 32,
+    "local_slots": 8,
+    "valid_parent_atoms": 3,
+    "added_padding_atoms": 7,
+    "mapping_topk": 4,
+    "membership_max_absolute_change": 0.2893776595592499,
+    "local_rows_with_zero_remaining_mapping_weight": 16,
+    "scope": "Synthetic CPU FP32 example. Not a measured incidence rate on real checkpoints or proof of why historical Sinkhorn generation underperformed."
+  },
+  "fix": "Reapply the parent mask after each Sinkhorn row/column normalization iteration.",
+  "regression": "Adding invalid parent atoms must leave valid membership and projected edge support unchanged; invalid members remain zero and each active local mapping sums to one.",
+  "historical_results": "Retain previous Sinkhorn results as outputs from the old implementation. Any future Sinkhorn evaluation must record this correction and must not silently replace those historical numbers."
+}

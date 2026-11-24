@@ -386,6 +386,28 @@ class StructuredDiffusionTests(unittest.TestCase):
             )
         self.assertTrue(torch.isfinite(encoded['fragment_local']['local_bond']).all())
 
+    def test_sinkhorn_mapping_is_invariant_to_parent_padding(self):
+        torch.manual_seed(17)
+        self.cfg.model.fragment_mapping_assignment = 'sinkhorn'
+        self.cfg.model.fragment_local_nodes = 8
+        model = FEGDiffModel(self.cfg, torch.ones(5)/5, torch.device('cpu')).eval()
+        encoder = model.fragment_relation_encoder
+        atoms = torch.zeros(1, 3, len(self.cfg.dataset.atom_types))
+        atoms[..., 0] = 1
+        mask = torch.ones(1, 3, dtype=torch.bool)
+        with torch.no_grad():
+            local = encoder(torch.randn(1, 2, 32), atoms, mask)
+            parent = torch.randn(1, 3, 32) * 10
+            original = encoder.map_to_parent(local, parent, atoms, mask)
+            padded_atoms = torch.cat([atoms, torch.zeros(1, 7, atoms.shape[-1])], 1)
+            padded_mask = torch.cat([mask, torch.zeros(1, 7, dtype=torch.bool)], 1)
+            padded_parent = torch.cat([parent, torch.randn(1, 7, 32)], 1)
+            padded = encoder.map_to_parent(local, padded_parent, padded_atoms, padded_mask)
+        torch.testing.assert_close(padded['membership'][..., :3], original['membership'])
+        torch.testing.assert_close(padded['edge_support'][:, :3, :3], original['edge_support'])
+        self.assertEqual(float(padded['membership'][..., 3:].sum()), 0.0)
+        torch.testing.assert_close(padded['mapping_weights'].sum(-1), torch.ones_like(padded['mapping_weights'][..., 0]))
+
     def test_supervised_bond_labels_follow_atom_permutation(self):
         sample=copy.deepcopy(self.sample)
         sample['candidate_mappings']=[[[[0,1,2]]],[]]

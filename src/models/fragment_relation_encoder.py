@@ -491,6 +491,10 @@ class FragmentRelationEncoder(nn.Module):
             for _ in range(self.mapping_sinkhorn_iterations):
                 scores = scores - torch.logsumexp(scores, dim=-1, keepdim=True)
                 scores = scores - torch.logsumexp(scores, dim=3, keepdim=True)
+                # Column normalization otherwise cancels the mask's large
+                # negative offset. Padded atoms would re-enter top-k and steal
+                # valid assignments before their weights are zeroed later.
+                scores = scores.masked_fill(~node_mask[:, None, None, None, :], -1e4)
         # The full scores are used only to align annotated candidate atoms to
         # unordered local slots during training. Matching is non-differentiable.
         mapping_scores = scores.detach()
