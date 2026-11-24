@@ -40,5 +40,14 @@
     "sampling": {"split": "validation", "same_first_spectra": 200, "candidates": 100, "final_step_attempts": 32, "seed": 42},
     "decisions": "Check gate mean/within-batch standard deviation, finite training, immutable Base36 tensors, then exact candidate-pool coverage and Top1/5/10. Do not extend training or claim improvement from auxiliary loss alone. Test-set evaluation follows only a promising generation screen."
   },
+  "timestep_diagnostic": {
+    "server_artifact": "checkpoints/runs/base36_local_nodes_control_20261124/seed42/cascade_supervised/timestep_diagnostic_first8.json",
+    "scope": "First 8 validation annotation records, CPU FP32; 1318 unordered atom pairs, 153 true bonds. Descriptive only, not a representative accuracy estimate.",
+    "times": [0.02, 0.1, 0.3, 0.6, 0.9],
+    "base_nll_per_pair": [0.0003386948, 0.0085703725, 0.1284754610, 0.3672048962, 0.4777637071],
+    "cascade_nll_per_pair": [0.0003200672, 0.0084712827, 0.1284256450, 0.3673743290, 0.4777837834],
+    "changed_argmax_edges": [0, 0, 1, 0, 0],
+    "interpretation": "On these examples the existing correction mostly adjusts confidence rather than changing edge classes. At low noise the clean-target corruption is already easy for Base36. This does not prove a generation failure cause. Later work may examine training on model-produced structure errors; do not repeat previously unsuccessful blanket positive-bond/high-noise reweighting."
+  },
   "documentation": "Root README section 5.2 includes optional gate formulas and explanations. Also corrected the stale claim that the Base36 valence prior is absent from current cascade training/sampling. Experimental history remains outside the method README."
 }
