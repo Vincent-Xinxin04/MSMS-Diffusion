@@ -1,5 +1,49 @@
 {
-  "status": "launched_preparing_cached_data",
+  "status": "training_complete_validation_generation_running",
+  "short_training_result": {
+    "source": "Each arm's epoch13 train.log; rounded to four decimal places. Do not substitute inherited best validation metrics from eval_metrics.json.",
+    "updates_per_arm": 300,
+    "training_spectra_per_arm": 4800,
+    "validation_spectra_per_arm": 512,
+    "final_global_step": 5724,
+    "frozen_backbone_encoder_tensors_unchanged_per_arm": 281,
+    "control": {
+      "L_diff": 0.1987,
+      "L_projection_presence": 0.7978,
+      "L_projection_type": 0.3693,
+      "projection_presence_precision": 0.1566,
+      "projection_presence_recall": 0.5913,
+      "projection_presence_brier": 0.2175,
+      "projection_pair_coverage": 0.9288,
+      "projection_type_accuracy": 0.8585
+    },
+    "treatment": {
+      "L_diff": 0.1987,
+      "L_projection_presence": 0.8389,
+      "L_projection_type": 0.3786,
+      "L_local_atom": 0.1220,
+      "L_local_activity": 0.7309,
+      "projection_presence_precision": 0.1534,
+      "projection_presence_recall": 0.5876,
+      "projection_presence_brier": 0.2238,
+      "projection_pair_coverage": 0.9161,
+      "projection_type_accuracy": 0.8543
+    },
+    "decision": "No evidence to extend training from validation losses. Complete a matched 200-spectrum generation screen before judging exact structure recovery.",
+    "generation": {
+      "split": "validation",
+      "max_samples_before_sharding": 200,
+      "shards_per_arm": 2,
+      "seed": 42,
+      "samples_per_input": 100,
+      "final_step_attempts": 32,
+      "checkpoint": "checkpoint_epoch13.pt",
+      "relative_output_directory": "validation200_100cand32",
+      "control_pids": [1750494, 1750495],
+      "treatment_pids": [1752878, 1752879],
+      "test_split_used": false
+    }
+  },
   "launch": {
     "date": "2026-11-24",
     "container": "8afb67d28867",
