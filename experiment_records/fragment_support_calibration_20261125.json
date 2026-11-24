@@ -1,0 +1,24 @@
+{
+  "status": "completed",
+  "purpose": "Measure whether raw projected fragment support can safely trigger positive bond corrections after conditioning on Base36 predicting no bond.",
+  "protocol": "Frozen cascade checkpoint, teacher-forced q(E_t|E_0), no reference graph or annotation mapping passed to inference; first 1000 spectra from the one-third train split and separate first 200 spectra from its validation split; timesteps 300, 100, 20; four physical GPUs 1-4 as four shards.",
+  "checkpoint": "checkpoints/runs/base36_local_nodes_control_20261124/seed42/cascade_supervised/checkpoint_epoch13.pt",
+  "checkpoint_sha256": "da1b25c1d1949af57b65f0914ae2b24a9a9d3de496a0dc3046d0a4676e774894",
+  "raw_results": {
+    "train": "checkpoints/runs/fragment_support_calibration_20261125/train/summary.json",
+    "validation": "checkpoints/runs/fragment_support_calibration_20261125/validation/summary.json"
+  },
+  "metrics_definition": "Conditional positive precision = true bonds among atom pairs where Base36 predicts no bond and projected support exceeds threshold, divided by all such pairs. This is a potential add-bond gate diagnostic, not an accuracy metric.",
+  "train": {
+    "t300": {"support_auc": 0.6646, "support_positive": [15608, 237651], "support_ge_1": [4534, 49683], "support_ge_2": [855, 9445]},
+    "t100": {"support_auc": 0.7945, "support_positive": [1506, 225990], "support_ge_1": [445, 44296], "support_ge_2": [99, 9910]},
+    "t20": {"support_auc": 0.8073, "support_positive": [58, 220420], "support_ge_1": [10, 44415], "support_ge_2": [1, 10509]}
+  },
+  "validation": {
+    "t300": {"support_auc": 0.6476, "support_positive": [3249, 46362], "support_ge_1": [992, 10784], "support_ge_2": [221, 2324]},
+    "t100": {"support_auc": 0.7869, "support_positive": [360, 43554], "support_ge_1": [118, 9435], "support_ge_2": [34, 2418]},
+    "t20": {"support_auc": 0.7984, "support_positive": [16, 43271], "support_ge_1": [5, 9378], "support_ge_2": [0, 2346]}
+  },
+  "interpretation": "Although marginal support AUC rises as noise falls, its precision on Base36 no-bond decisions collapses: validation support>=1 gives 9.20% at t300, 1.25% at t100, and 0.053% at t20. Increasing the raw support threshold to >=2 does not solve this. Positive corrections need a calibrated conditional model and a time-aware precision gate; late positive corrections have very little recoverable error.",
+  "next_experiment": "Train a small conditional bond-error classifier using frozen Base36 probabilities, projected fragment evidence, support, atom context, and timestep, with hard negatives from Base36 no-bond pairs. Fit only on the one-third training split, calibrate on a held-out training partition, freeze a high-precision add-bond gate, then assess on the independent validation split with teacher-forced error counts before generation. Keep the original checkpoints immutable."
+}
