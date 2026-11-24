@@ -22,7 +22,8 @@ from src.graph_alignment import align_reference_to_prediction
 
 def audit_batch(batch: dict, model: FEGDiffModel, schedule, transition, classifier,
                 target_step: int, threshold: float, remaining_cutoff: float,
-                export_features: bool = False, align_reference: bool = False
+                export_features: bool = False, align_reference: bool = False,
+                per_spectrum_limit: int = 1,
                 ) -> tuple[list[dict], list[tuple[np.ndarray, np.ndarray]]]:
     x, spec, peak_mask, node_mask = (batch[key] for key in ("X", "S", "peak_mask", "node_mask"))
     encoded = model.encode_condition(x, spec, peak_mask, node_mask, batch["conditions"])
@@ -96,14 +97,17 @@ def audit_batch(batch: dict, model: FEGDiffModel, schedule, transition, classifi
                             "accepted": 0, "correct": 0})
             continue
         score = classifier.predict_proba(feature.cpu().numpy().astype(np.float32))[:, 1]
-        top = int(np.argmax(score))
-        selected = (score[top] >= threshold and float(remaining[rows[top]]) >= remaining_cutoff
-                    and float(remaining[cols[top]]) >= remaining_cutoff)
+        top_indices = np.argsort(-score, kind="mergesort")[:per_spectrum_limit]
+        selected = [int(candidate) for candidate in top_indices
+                    if score[candidate] >= threshold
+                    and float(remaining[rows[candidate]]) >= remaining_cutoff
+                    and float(remaining[cols[candidate]]) >= remaining_cutoff]
+        top = int(top_indices[0])
         results.append({
             "base_absent": count, "base_missed": int(labels.sum()),
-            "accepted": int(selected), "correct": int(labels[top]) if selected else 0,
-            "exact_base_class": int(truth[keep][top] == 1 + base[keep][top, 1:].argmax()) if selected else 0,
-            "exact_fragment_class": int(truth[keep][top] == 1 + evidence[top, 1:].argmax()) if selected else 0,
+            "accepted": len(selected), "correct": int(labels[selected].sum()),
+            "exact_base_class": sum(int(truth[keep][candidate] == 1 + base[keep][candidate, 1:].argmax()) for candidate in selected),
+            "exact_fragment_class": sum(int(truth[keep][candidate] == 1 + evidence[candidate, 1:].argmax()) for candidate in selected),
             "top_score": float(score[top]),
         })
     return results, exported
@@ -125,7 +129,10 @@ def main() -> None:
     parser.add_argument("--target-step", type=int, default=300)
     parser.add_argument("--score-threshold", type=float, default=0.5)
     parser.add_argument("--remaining-cutoff", type=float, default=0.25)
+    parser.add_argument("--per-spectrum-limit", type=int, default=1)
     args = parser.parse_args()
+    if args.per_spectrum_limit < 1:
+        parser.error("--per-spectrum-limit must be positive")
     cfg = load_config(str(args.config.parent), args.config.name)
     device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
     payload = torch.load(args.checkpoint, map_location="cpu", weights_only=False)
@@ -158,7 +165,7 @@ def main() -> None:
             batch = to_device(collate_fegdif_batch([item for _, item in pending]), device)
             measured, exported = audit_batch(batch, model, schedule, transition, classifier,
                 args.target_step, args.score_threshold, args.remaining_cutoff,
-                args.export_features, args.align_reference)
+                args.export_features, args.align_reference, args.per_spectrum_limit)
             rows.extend({"spectrum_index": sample_index, **result}
                         for (sample_index, _), result in zip(pending, measured))
             if args.export_features:
@@ -172,7 +179,7 @@ def main() -> None:
             batch = to_device(collate_fegdif_batch([item for _, item in pending]), device)
             measured, exported = audit_batch(batch, model, schedule, transition, classifier,
                 args.target_step, args.score_threshold, args.remaining_cutoff,
-                args.export_features, args.align_reference)
+                args.export_features, args.align_reference, args.per_spectrum_limit)
             rows.extend({"spectrum_index": sample_index, **result}
                         for (sample_index, _), result in zip(pending, measured))
             if args.export_features:
@@ -194,6 +201,8 @@ def main() -> None:
                "accepted": sum(row["accepted"] for row in rows),
                "correct": sum(row["correct"] for row in rows)}
     summary["false_bonds"] = summary["accepted"] - summary["correct"]
+    summary["exact_base_class"] = sum(row.get("exact_base_class", 0) for row in rows)
+    summary["exact_fragment_class"] = sum(row.get("exact_fragment_class", 0) for row in rows)
     args.output.write_text(json.dumps({"protocol": "Generated reverse chain from t500 to t300, one chain per validation spectrum; reference graph used only for post-forward audit alignment when requested", "reference_aligned": args.align_reference, "summary": summary, "rows": rows}, indent=2) + "\n")
     print(json.dumps(summary))
 
