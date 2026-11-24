@@ -1,5 +1,5 @@
 {
-  "status": "paired_validation_generation_running",
+  "status": "rejected_after_paired_validation; exact_MCES_recalculation_running",
   "purpose": "Train fragment correction against graphs produced by a model-guided reverse jump, while preserving the frozen Base36 and spectrum encoder.",
   "hypothesis": "The current cascade sees only direct q(E_t|E_0) corruptions during training, whereas inference conditions on graphs produced by its previous reverse steps. A partial mixture of model-produced inputs may teach coherent corrections on its own structural errors.",
   "method": {
@@ -78,7 +78,7 @@
     "interpretation": "Rollout training inputs are harder and direct-noise validation NLL is slightly worse. These values do not determine generation efficacy. The new control checkpoint differs from the historical one, so historical candidates cannot serve as the paired comparison."
   },
   "validation_generation": {
-    "status": "running",
+    "status": "completed",
     "split": "validation",
     "spectra": 200,
     "candidate_budget": 100,
@@ -88,6 +88,33 @@
     "control": {"physical_gpus": [3, 4], "launcher_pid": 1851871, "launch_record": "checkpoints/runs/base36_model_rollout_control_20261124/seed42/cascade_supervised/validation200_100cand32/launch.json"},
     "validation_inputs_sha256": "ea0bd4ae874df304edc19e1d7e1ff95f197b1fb7bf341bbe16dbe9e6c880961d",
     "mces": "deferred until generation screen completes; absent values must be reported as not evaluated"
+  },
+  "validation_result": {
+    "paired_report": "checkpoints/runs/base36_model_rollout_comparison_20261125/validation200_paired.json",
+    "spectra": 200,
+    "control_hits_top1_top5_top10_pool100": [3, 10, 11, 13],
+    "treatment_hits_top1_top5_top10_pool100": [2, 9, 14, 16],
+    "source_hits_top1_top5_top10_pool100": [4, 11, 12, 14],
+    "top10_gained_indices": [36, 38, 105],
+    "top10_lost_indices": [],
+    "top100_gained_indices": [36, 38, 93, 97, 105],
+    "top100_lost_indices": [39, 122],
+    "treatment_minus_control": {
+      "FGSim": -0.01710,
+      "Tanimoto@1": -0.00824,
+      "Tanimoto@5": -0.00638,
+      "Tanimoto@10": 0.00136,
+      "Morgan Tanimoto@1": -0.00279,
+      "Morgan Tanimoto@5": -0.00754,
+      "Morgan Tanimoto@10": 0.00081,
+      "MRR@10": -0.00073,
+      "Formula Consistency": 0.0005,
+      "validity": 0.01930,
+      "uniqueness": -0.00705,
+      "raw_connected_formula_at5": -0.06
+    },
+    "decision": "Do not advance this checkpoint to 885-test evaluation: Top1/Top5 and several similarity/quality metrics regress against the matched control, and Top1/Top5 are below the source. Preserve treatment/control checkpoints and 200-spectrum candidate outputs. Remove the optional rollout training path from main while retaining this experiment in Git history.",
+    "mces_status": "Full ranked_metrics MCES recalculation launched from the saved 200-spectrum candidate progress, with original skip-MCES summaries backed up. No candidates are resampled."
   },
   "predeclared_validation_decision": {
     "historical_source_checkpoint_hits_1_5_10_pool100": [4, 11, 12, 14],

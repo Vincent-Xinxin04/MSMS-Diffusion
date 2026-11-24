@@ -7,9 +7,7 @@ from src.utils import load_config
 from src.datasets.fegdif_dataset import collate_fegdif_batch
 from src.analysis.rdkit_functions import smiles_to_mol, mol_to_graph
 from src.models.diffusion_model import FEGDiffModel
-from src.train import compute_losses, apply_permutation, random_atom_permutation, pair_mask, _load_initial_model_state, model_rollout_training_edges
-from src.diffusion.diffusion_utils import apply_noise
-from src.diffusion.noise_schedule import build_edge_transition
+from src.train import compute_losses, apply_permutation, random_atom_permutation, pair_mask, _load_initial_model_state
 from src.metrics.molecular_metrics import ranked_metrics
 
 class StructuredDiffusionTests(unittest.TestCase):
@@ -23,37 +21,6 @@ class StructuredDiffusionTests(unittest.TestCase):
         x,a=mol_to_graph(smiles_to_mol('CCO'),list(self.cfg.dataset.atom_types),5)
         self.sample={'X':x.numpy(),'A':a.numpy(),'S':np.array([[31.,1.],[45.,.3]],dtype=np.float32),'candidate_mappings':[[[[0],[1]],[[2]]],[]],'formula':'C2H6O'}
         self.model=FEGDiffModel(self.cfg,torch.ones(5)/5,torch.device('cpu'))
-
-    def test_model_rollout_training_input_is_symmetric_and_detached(self):
-        self.cfg.model.ablation = 'cascade_supervised'
-        model = FEGDiffModel(self.cfg, torch.ones(5)/5, torch.device('cpu'))
-        model.eval()
-        batch = collate_fegdif_batch([self.sample])
-        schedule, transition = build_edge_transition('cosine', 3, torch.ones(5)/5)
-        step = torch.tensor([1])
-        direct = apply_noise(batch['A'], schedule.get_alpha_bar_int(step), transition, batch['node_mask'])
-        torch.manual_seed(7)
-        rolled = model_rollout_training_edges(model, batch, direct, step, schedule, transition, 1)
-        self.assertEqual(tuple(rolled.shape), tuple(direct.shape))
-        self.assertTrue(torch.equal(rolled, rolled.transpose(1, 2)))
-        indices = torch.arange(rolled.shape[1])
-        self.assertTrue(torch.all(rolled[:, indices, indices, 0] == 1))
-        self.assertFalse(rolled.requires_grad)
-        self.assertTrue(all(parameter.grad is None for parameter in model.parameters()))
-        # A jump cannot affect the terminal time, where no later source exists.
-        terminal = torch.tensor([3])
-        self.assertTrue(torch.equal(model_rollout_training_edges(
-            model, batch, direct, terminal, schedule, transition, 1), direct))
-
-    def test_reverse_jump_transition_composes_to_source_noise(self):
-        schedule, transition = build_edge_transition('cosine', 20, torch.tensor([.7, .2, .05, .03, .02]))
-        target = torch.tensor([4, 10])
-        source = torch.tensor([12, 19])
-        a_target = schedule.get_alpha_bar_int(target)
-        a_source = schedule.get_alpha_bar_int(source)
-        jump = transition.get_Qt(1 - a_source / a_target)
-        composed = transition.get_Qt_bar(a_target) @ jump
-        self.assertTrue(torch.allclose(composed, transition.get_Qt_bar(a_source), atol=1e-6))
 
     def test_cascade_warm_start_requires_complete_checkpoint(self):
         self.cfg.model.ablation = 'cascade_supervised'
