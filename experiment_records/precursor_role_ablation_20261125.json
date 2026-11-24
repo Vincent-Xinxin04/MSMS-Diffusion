@@ -1,5 +1,5 @@
 {
-  "status": "paired_training_complete_validation_sampling_running",
+  "status": "complete_rejected_no_accuracy_gain_and_worse_mces",
   "hypothesis": "Precursor graph candidates contribute full-parent mappings to a fragment-local annotation_pairs loss and may dilute local fragment evidence. Excluding their labels during branch training may improve generation and ranking.",
   "audit": "experiment_records/fragment_candidate_role_audit_20261125.json",
   "data": "data/Processed data/NIST20_third_subset/train_annotation.jsonl.gz",
@@ -37,6 +37,19 @@
     "decision": "The role gate changed annotation coverage but precision and recall did not improve together. Accuracy and full metrics from matched generation remain the acceptance gate."
   },
   "validation_launch": {"control_pid": 1953678, "treatment_pid": 1953679, "physical_gpus": [1, 2, 3, 4]},
+  "validation_result": {
+    "paired_audit": "checkpoints/runs/base36_precursor_role_ablation_20261125/validation200_paired.json",
+    "control_candidate_sha256": "01565fd53a56724607236df8341f863d2303c8a47ca6f8e80e44a18d6fd1e4a4",
+    "treatment_candidate_sha256": "07d8ca72be7c41631ad6a1c32610e38262ab454e46707db9641314497bf2163b",
+    "spectra": 200,
+    "candidate_budget": 100,
+    "final_step_attempts": 32,
+    "control_and_treatment_hits_top1_top5_top10_pool100": [3, 10, 11, 13],
+    "gained_or_lost_exact_hit_indices_at_any_rank": [],
+    "control_unified": {"report": "checkpoints/runs/base36_precursor_role_ablation_20261125/control/unified_validation200/report/summary.csv", "accuracy@1": 0.015, "accuracy@5": 0.05, "accuracy@10": 0.055, "mces@1": 12.25, "mces@5": 10.4025, "mces@10": 9.7975, "tanimoto@1": 0.31079651292697524, "tanimoto@5": 0.412212967924206, "tanimoto@10": 0.4503139230696938, "morgan_tanimoto@1": 0.1985747761773267, "morgan_tanimoto@5": 0.28753482957331, "morgan_tanimoto@10": 0.3164518326429132, "fgsim": 0.42976976665405453, "inference_seconds": 33.89038785267854, "mrr@10": 0.02825, "formula_consistency@1": 0.995, "formula_consistency@10": 0.995, "coverage": 0.995, "samples": 200},
+    "treatment_unified": {"report": "checkpoints/runs/base36_precursor_role_ablation_20261125/treatment/unified_validation200/report/summary.csv", "accuracy@1": 0.015, "accuracy@5": 0.05, "accuracy@10": 0.055, "mces@1": 12.5, "mces@5": 10.6775, "mces@10": 10.035, "tanimoto@1": 0.3098144679304914, "tanimoto@5": 0.4101372461721668, "tanimoto@10": 0.4475348623317099, "morgan_tanimoto@1": 0.19927005919913687, "morgan_tanimoto@5": 0.2866472812051676, "morgan_tanimoto@10": 0.3158022218907572, "fgsim": 0.4298987210330089, "inference_seconds": 33.95926280891639, "mrr@10": 0.02825, "formula_consistency@1": 0.99, "formula_consistency@10": 0.99, "coverage": 0.99, "samples": 200},
+    "decision": "Reject precursor-label exclusion. It changed annotation coverage but did not change any exact-hit spectrum at Top1, Top5, Top10 or Top100; MCES worsened at all three ranks, Tanimoto@10 and coverage fell. Keep the opt-in switch disabled; preserve both checkpoints and all outputs as negative evidence."
+  },
   "screen": "Use the same 200 validation spectra, 100 sampled candidates per spectrum and 32 final-step attempts. Compare candidate pool hits, Top1/5/10 and every metric from the unified evaluator. Do not extend to the 885 test unless validation shows a meaningful gain.",
   "launch_script": "experiment_records/launch_precursor_role_ablation_20261125.sh",
   "validation_script": "experiment_records/launch_precursor_role_validation_20261125.sh",

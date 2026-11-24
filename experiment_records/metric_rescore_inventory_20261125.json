@@ -1,5 +1,5 @@
 {
-  "status": "main_test_and_historical_validation_complete_current_ablation_scoring_in_progress",
+  "status": "all_selected_rescoring_complete",
   "scorer": "baseline/src/reproduction/evaluate_predictions.py",
   "metric_protocol": "Full InChIKey; original final top-10 ranks; every spectrum in the denominator; MCES time limit 11 seconds per solve; 8 CPU workers. Each method retains its original generation budget as a method difference.",
   "main_test_table": {
@@ -17,7 +17,8 @@
     "base36_model_rollout_comparison_20261125: frozen control and reverse jump"
   ],
   "validation_200_completed_full_score": "experiment_records/unified_historical_validation_20261125.json: local-node control/treatment and graph-trust control/treatment",
-  "validation_200_pending_full_score": ["base36_precursor_role_ablation_20261125: control and treatment candidate sampling in progress"],
+  "validation_200_completed_current_ablation": "experiment_records/precursor_role_ablation_20261125.json: control and treatment, full unified metrics and paired exact-hit audit",
+  "validation_200_pending_full_score": [],
   "historical_validation_script": "experiment_records/evaluate_historical_validation_20261125.sh",
   "scope_note": "Other older Base24 and exploratory candidate files exist, but they use different checkpoints, incomplete outputs, or distinct sampling protocols and are not rows in the current paper comparison. Preserve them as historical artifacts; add a unified report if one becomes a selected comparator."
 }
