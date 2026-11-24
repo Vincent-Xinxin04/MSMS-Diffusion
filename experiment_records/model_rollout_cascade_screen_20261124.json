@@ -15,6 +15,9 @@
     "inference_change": "none"
   },
   "source": {
+    "immutable_base36_checkpoint": "checkpoints/runs/base24_attention_freeze8_unfreeze4_seed42/joint36/seed42/global_only/checkpoint_epoch36.pt",
+    "immutable_base36_sha256_verified": "0b3cc8dfbd85a7c38bb8b3594cb85abedb64fc40ce2b6d13e0e2c0afe537d3d5",
+    "base36_backbone_and_encoder_equal_to_cascade_source": "281/281",
     "checkpoint": "checkpoints/runs/base36_local_nodes_control_20261124/seed42/cascade_supervised/checkpoint_epoch13.pt",
     "sha256": "da1b25c1d1949af57b65f0914ae2b24a9a9d3de496a0dc3046d0a4676e774894",
     "source_global_step": 5724,
