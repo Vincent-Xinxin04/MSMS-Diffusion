@@ -783,6 +783,13 @@ def main():
         help="级联实验从同一 global_only 检查点初始化并冻结基础模型",
     )
     parser.add_argument(
+        "--allow-base-prior-mismatch", action="store_true",
+        help=(
+            "允许冻结基础模型在不同组成的训练集上训练碎片分支；"
+            "噪声调度仍使用基础检查点自身的键类别先验"
+        ),
+    )
+    parser.add_argument(
         "--initialize-from-checkpoint", type=str, default=None,
         help="从同模式检查点仅初始化模型权重；优化器重置，可用于兼容新增可选模块的续训",
     )
@@ -801,6 +808,8 @@ def main():
         parser.error("--resume 与 --initialize-from-checkpoint 不能同时使用")
     if args.initialize_from_base and args.initialize_from_checkpoint:
         parser.error("--initialize-from-base 与 --initialize-from-checkpoint 不能同时使用")
+    if args.allow_base_prior_mismatch and not args.initialize_from_base:
+        parser.error("--allow-base-prior-mismatch 必须与 --initialize-from-base 一起使用")
     if args.prior_workers is not None and args.prior_workers < 1:
         parser.error("--prior-workers 必须至少为 1")
     if args.loader_workers is not None and args.loader_workers < 0:
@@ -954,6 +963,10 @@ def main():
     val_loader = make_loader(val_ds, val_sampler) if val_ds is not None else None
     test_loader = make_loader(test_ds, test_sampler) if test_ds is not None else None
 
+    base_payload = (
+        torch.load(args.initialize_from_base, map_location="cpu")
+        if args.initialize_from_base else None
+    )
     resume_payload = (
         torch.load(args.resume, map_location="cpu") if args.resume else None
     )
@@ -975,7 +988,9 @@ def main():
             "以重算键类别先验并重置优化器状态。"
         )
     if is_main:
-        if resume_payload is not None and not resume_encoding_changed:
+        if base_payload is not None and args.allow_base_prior_mismatch:
+            e_marginals = base_payload["model"]["marginals"]
+        elif resume_payload is not None and not resume_encoding_changed:
             e_marginals = resume_payload["model"]["marginals"]
         elif warm_start_payload is not None:
             warm_kekule_mode = bool(
@@ -1011,10 +1026,14 @@ def main():
     if encoder_checkpoint:
         model.load_global_spectrum_encoder_checkpoint(str(encoder_checkpoint))
     if args.initialize_from_base:
-        base_state = torch.load(args.initialize_from_base, map_location="cpu")
+        base_state = base_payload
         if base_state.get("ablation_mode") != "global_only":
             raise ValueError("级联初始化必须来自 global_only 检查点")
-        if not torch.allclose(base_state["model"]["marginals"].cpu(), e_marginals.cpu(), atol=1e-7, rtol=0):
+        if (not args.allow_base_prior_mismatch
+                and not torch.allclose(
+                    base_state["model"]["marginals"].cpu(),
+                    e_marginals.cpu(), atol=1e-7, rtol=0,
+                )):
             raise ValueError("基础检查点的键先验与当前训练数据不一致")
         for name, value in model.global_spectrum_encoder.state_dict().items():
             saved = base_state["model"].get(f"global_spectrum_encoder.{name}")
