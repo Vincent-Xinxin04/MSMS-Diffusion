@@ -1,5 +1,5 @@
 {
-  "status": "launch_preflight_reference_path_fixed",
+  "status": "paired_training_running",
   "hypothesis": "Precursor graph candidates contribute full-parent mappings to a fragment-local annotation_pairs loss and may dilute local fragment evidence. Excluding their labels during branch training may improve generation and ranking.",
   "audit": "experiment_records/fragment_candidate_role_audit_20261125.json",
   "data": "data/Processed data/NIST20_third_subset/train_annotation.jsonl.gz",
@@ -22,6 +22,13 @@
     "base36_backbone_frozen": true,
     "projection_presence_scope": "annotation_pairs"
   },
+  "launch": {
+    "server_code_commit": "95a4396",
+    "control_launcher_pid": 1940568,
+    "treatment_launcher_pid": 1940569,
+    "preflight": "40 structured and scorer regression tests passed in server Conda environment; source and immutable Base36 SHA256 verified; physical GPUs 1-4 free before launch; both arms reached training step 6/300 with approximately 21 GiB allocated per GPU. Initial script launch failed before any update because --train-references was missing; commit 95a4396 fixed it."
+  },
   "screen": "Use the same 200 validation spectra, 100 sampled candidates per spectrum and 32 final-step attempts. Compare candidate pool hits, Top1/5/10 and every metric from the unified evaluator. Do not extend to the 885 test unless validation shows a meaningful gain.",
-  "launch_script": "experiment_records/launch_precursor_role_ablation_20261125.sh"
+  "launch_script": "experiment_records/launch_precursor_role_ablation_20261125.sh",
+  "validation_script": "experiment_records/launch_precursor_role_validation_20261125.sh"
 }
