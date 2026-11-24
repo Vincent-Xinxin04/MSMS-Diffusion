@@ -130,12 +130,73 @@ class StructuredDiffusionTests(unittest.TestCase):
             'local_bond_logits':logits,
             'mapping_logits':torch.zeros(1,1,1,3,2),
         }
-        loss,_=_candidate_local_bond_loss(prediction,parent,torch.tensor([0,1]),0,0,
+        loss,_,_,_=_candidate_local_bond_loss(prediction,parent,torch.tensor([0,1]),0,0,
                                           0.5,scores,activity,[0,1])
         loss=loss.mean()
         self.assertGreater(float(loss),20.0)
         loss.backward()
         self.assertLess(float(logits.grad[0,0,0,0,1,1]),-0.5)
+
+    def test_single_atom_fragment_node_targets_and_slot_permutation(self):
+        from src.models.fragment_relation_encoder import _candidate_local_bond_loss
+        atom_logits = torch.tensor([[[[[4., 0.], [4., 0.], [4., 0.]]]]], requires_grad=True)
+        active_logits = torch.tensor([[[[2., -2., 2.]]]], requires_grad=True)
+        scores = np.array([[[[[0.], [10.], [0.]]]]], dtype=np.float32)
+        pred = {
+            'local_bond_logits': torch.zeros(1, 1, 1, 3, 3, 5, requires_grad=True),
+            'mapping_logits': torch.tensor(scores),
+            'local_atom_logits': atom_logits,
+            'local_active': active_logits.sigmoid(),
+        }
+        parent = torch.tensor([[[1., 0., 0., 0., 0.]]])
+        args = (parent, torch.tensor([0]), 0, 0, .5)
+        def losses(prediction, matching):
+            return _candidate_local_bond_loss(
+                prediction, *args, matching,
+                prediction['local_active'].detach().numpy(), [0],
+                parent_atom_types=torch.tensor([[0., 1.]]),
+            )
+        bond, mapping, atom, activity = losses(pred, scores)
+        self.assertEqual(float(bond), 0.)
+        self.assertTrue(torch.isfinite(mapping).all())
+        permutation = torch.tensor([2, 0, 1])
+        permuted = {
+            'local_bond_logits': pred['local_bond_logits'].index_select(3, permutation).index_select(4, permutation),
+            'mapping_logits': pred['mapping_logits'].index_select(3, permutation),
+            'local_atom_logits': atom_logits.index_select(3, permutation),
+            'local_active': pred['local_active'].index_select(3, permutation),
+        }
+        reordered = losses(permuted, scores[:, :, :, permutation.numpy()])
+        for original, other in zip((bond, mapping, atom, activity), reordered):
+            self.assertTrue(torch.allclose(original, other))
+        (atom + activity).sum().backward()
+        self.assertLess(float(atom_logits.grad[0, 0, 0, 1, 1]), 0.)
+        self.assertEqual(float(atom_logits.grad[0, 0, 0, 0].abs().sum()), 0.)
+        self.assertLess(float(active_logits.grad[0, 0, 0, 1]), 0.)
+        self.assertGreater(float(active_logits.grad[0, 0, 0, 0]), 0.)
+        self.assertGreater(float(active_logits.grad[0, 0, 0, 2]), 0.)
+
+    def test_local_node_supervision_stays_inside_training_boundary(self):
+        self.cfg.model.ablation = 'cascade_supervised'
+        self.cfg.model.fragment_local_atom_loss_weight = .25
+        self.cfg.model.fragment_local_activity_loss_weight = .25
+        self.model = FEGDiffModel(self.cfg, torch.ones(5) / 5, torch.device('cpu')).eval()
+        batch = collate_fegdif_batch([self.sample])
+        annotated = self.forward(batch)
+        unlabeled = copy.deepcopy(batch)
+        unlabeled['candidate_mappings'] = [[[], []]]
+        absent = self.forward(unlabeled)
+        for key in ('guided_probs', 'base_probs'):
+            self.assertTrue(torch.equal(annotated[key], absent[key]))
+        self.assertEqual(float(absent['fragment_local_atom_loss']), 0.)
+        self.assertEqual(float(absent['fragment_local_activity_loss']), 0.)
+        self.assertGreater(float(annotated['fragment_local_atom_loss']), 0.)
+        self.assertGreater(float(annotated['fragment_local_activity_loss']), 0.)
+        annotated['fragment_relation_loss'].backward()
+        for name in ('local_atom_head', 'local_active_head'):
+            head = getattr(self.model.fragment_relation_encoder, name)
+            self.assertGreater(float(head.weight.grad.abs().sum()), 0.)
+            self.assertTrue(torch.isfinite(head.weight.grad).all())
 
     def test_padded_peak_has_no_parent_projection(self):
         b=collate_fegdif_batch([self.sample]); self.model.eval()

@@ -1,0 +1,49 @@
+{
+  "date": "2026-11-24",
+  "status": "analysis_only_not_implemented",
+  "scope": "Improve fragment supervision and correction with Base36 and its spectrum encoder frozen, using NIST20_third_subset.",
+  "annotation_audit": {
+    "server_container": "8afb67d28867",
+    "path": "data/Processed data/NIST20_third_subset/train_annotation.jsonl.gz",
+    "sampling": "First 32 records; descriptive audit, not a representative dataset-wide estimate.",
+    "records": 32,
+    "candidates": 682,
+    "is_verified_fragment_structure_false": 682,
+    "candidate_rank_is_probability_false": 682,
+    "posterior_probability_not_estimated": 682,
+    "occurrence_search_complete": 682,
+    "fragment_role": 662,
+    "precursor_role": 20,
+    "topology_subgraph_only": 658,
+    "rdkit_sanitized_product": 24,
+    "direct_topology_fragment": 658,
+    "local_hydrogen_transfer": 24
+  },
+  "verified_code_findings": [
+    "candidate_occurrences_complete is derived from occurrence_search_status == complete, not experimental fragment correctness.",
+    "The annotator marks candidate structures as unverified and does not estimate posterior probabilities. Unverified does not mean incorrect.",
+    "The loader retains candidate atom sets and selected formula/quality metadata. Product structure, evidence tier and event metadata are not passed into the current fragment loss.",
+    "Local bond targets are induced from the parent graph at candidate atom indices. They describe source-subgraph bonds, not independently verified product-ion bonds.",
+    "Local slot-to-candidate assignment uses detached predicted parent-mapping scores and slot activity before computing local bond loss.",
+    "Candidate and mapping alternatives are already marginalized. New work must preserve that behavior rather than claim to introduce it.",
+    "Confidence targets are constructed from heuristic candidate quality and detached assignment posteriors; they are not calibrated labels of correction usefulness.",
+    "Fragment hypothesis contributions are aggregated before the edge correction MLP. The new design should test whether retaining hypothesis identity improves graph-level consistency."
+  ],
+  "proposal_refinement": {
+    "target_semantics": "Treat local graph outputs as plausible source subgraphs unless product-ion labels are explicitly supported. Do not mix source-subgraph bonds with altered product-ion chemistry as if they were identical ground truth.",
+    "local_supervision": "Use ambiguity-aware local element/activity/bond supervision. Do not assign every candidate a unique true structure or restore hard parent-index CE as the primary objective.",
+    "reliability": "Separate annotation quality priors from learned graph-conditioned evidence usefulness. Allow an unexplained/no-reliable-evidence option; prevent it from trivially absorbing all supervision.",
+    "correction": "Evaluate a small graph correction adapter that retains hypothesis provenance and learns graph/time-conditioned trust, with a zero-initialized residual preserving Base36 at initialization.",
+    "priority": "Implement and assess a minimal supervision/reliability update before adding several architectural changes at once. Treat graph-level contrastive scoring as a later generation-and-ranking objective, not a hand-written reranking rule."
+  },
+  "invariants": {
+    "base36_frozen": true,
+    "spectrum_encoder_frozen": true,
+    "dataset": "NIST20_third_subset",
+    "allowed_physical_gpus": [1, 2, 3, 4],
+    "samples_per_spectrum": 100,
+    "final_step_attempts": 32,
+    "new_training_started": false,
+    "model_code_changed": false
+  }
+}

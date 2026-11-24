@@ -1,0 +1,57 @@
+{
+  "status": "ready_for_server_tests",
+  "purpose": "Test explicit source-subgraph element and occupied-slot supervision inside the existing candidate/mapping/hypothesis marginalization, with frozen Base36.",
+  "source_checkpoint": "checkpoints/runs/base36_fragment_projection_projected_pairs_v4_bs8_workers4_seed42/seed42/cascade_supervised/checkpoint_epoch12.pt",
+  "source_epoch": 12,
+  "training": {
+    "dataset": "data/Processed data/NIST20_third_subset",
+    "target_epoch": 13,
+    "max_train_batches": 300,
+    "max_val_batches": 32,
+    "batch_size_per_gpu": 8,
+    "world_size_per_arm": 2,
+    "global_batch_size_per_arm": 16,
+    "loader_workers_per_gpu": 4,
+    "seed": 42,
+    "precision": "bfloat16",
+    "learning_rate": 0.0002,
+    "optimizer": "reset",
+    "warmup_steps": 0,
+    "freeze_spectrum_encoder": true,
+    "freeze_backbone": true,
+    "cascade_fragment_weight": 0.1,
+    "projected_edge_presence_loss_weight": 0.5,
+    "projected_edge_type_loss_weight": 0.5,
+    "projected_edge_presence_loss_scope": "annotation_pairs",
+    "fragment_mapping_loss_weight": 0.0,
+    "fragment_mapping_assignment": "independent",
+    "fragment_message_passes": 1
+  },
+  "arms": {
+    "control": {
+      "physical_gpus": [1, 2],
+      "run_dir": "checkpoints/runs/base36_local_nodes_control_20261124/seed42/cascade_supervised",
+      "fragment_local_atom_loss_weight": 0.0,
+      "fragment_local_activity_loss_weight": 0.0
+    },
+    "treatment": {
+      "physical_gpus": [3, 4],
+      "run_dir": "checkpoints/runs/base36_local_nodes_supervised_20261124/seed42/cascade_supervised",
+      "fragment_local_atom_loss_weight": 0.25,
+      "fragment_local_activity_loss_weight": 0.25
+    }
+  },
+  "evaluation": {
+    "first_gate": "Finite training; bitwise unchanged Base36 backbone and encoder; no substantial validation diffusion/projection degradation.",
+    "generation_gate": "Use validation generation at fixed 100 candidates and 32 final-step attempts. Check candidate-pool exact coverage and Top1/5/10; loss reduction alone is insufficient.",
+    "test": "Evaluate a promising trained configuration on the existing 885-spectrum test split for internal comparison; this split has already been used for iteration.",
+    "no_new_post_generation_rules": true,
+    "baseline_scope": ["MIST+Neuraldecipher", "MIST+MSNovelist", "MIST+MolForge"]
+  },
+  "limitations": [
+    "This first increment retains the existing detached parent-guided slot assignment. It does not yet implement graph-conditioned reliability or graph-level message passing.",
+    "Annotation candidates are hypotheses, not verified product-ion structures. The node losses supervise candidate source subgraphs conditionally inside the marginalization.",
+    "The two new weights are multiplied by cascade_fragment_weight, so each has an effective coefficient of 0.025 within the per-candidate energy in this screen.",
+    "A 300-update screen is not a full epoch, despite inheriting the source checkpoint epoch counter."
+  ]
+}

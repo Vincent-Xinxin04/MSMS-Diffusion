@@ -65,6 +65,8 @@ fragment_peak_presence_loss_weight: 0.0  # calibrate whether any slot on a peak 
 fragment_peak_presence_positive_weight: 0.5  # balance annotated and unannotated peaks
 fragment_formula_loss_weight: 0.25
 fragment_local_bond_loss_weight: 0.5
+fragment_local_atom_loss_weight: 0.0  # opt-in source-subgraph element supervision inside candidate marginalization
+fragment_local_activity_loss_weight: 0.0  # opt-in balanced occupied/unused local-slot supervision
 fragment_positive_bond_weight: 0.5  # 匹配槽位中真实键与无键两类损失的平衡系数
 fragment_boundary_loss_weight: 0.5
 fragment_relation_loss_weight: 0.2

@@ -583,6 +583,8 @@ class FEGDiffModel(nn.Module):
                 )
                 relation_loss = relation_losses["total"]
                 out["fragment_mapping_loss"] = relation_losses["mapping"]
+                out["fragment_local_atom_loss"] = relation_losses["local_atom"]
+                out["fragment_local_activity_loss"] = relation_losses["local_activity"]
                 out["fragment_peak_presence_loss"] = relation_losses[
                     "peak_presence"
                 ]
