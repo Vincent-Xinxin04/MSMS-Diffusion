@@ -1,5 +1,5 @@
 {
-  "status": "paired_training_running",
+  "status": "rejected_after_teacher_forced_gate",
   "hypothesis": "Fragment support ranks true bonds on teacher-forced validation graphs (mean AUC 0.648 at t300, 0.787 at t100), but the trained correction changes only 17 and 9 of 51597 pairwise argmax decisions. A balanced auxiliary correction loss on supported base mistakes and hard no-bond pairs may make the evidence affect the diffusion trajectory without degrading bond precision.",
   "source_diagnostic": "experiment_records/fragment_correction_time_audit_20261125.json",
   "dataset": "data/Processed data/NIST20_third_subset",
@@ -12,7 +12,27 @@
   "gpus": {"control": [1, 2], "treatment": [3, 4]},
   "implementation_commit": "cf3b040; distributed epoch focus logging fix 097ea53",
   "smoke": {"server_run": "checkpoints/runs/smoke_correction_error_focus_v2_20261125", "regression_tests_passed": 41, "real_updates": 1, "train_L_diff": 0.2141, "train_L_relation": 0.2376, "train_L_correction_focus": 1.3333, "train_correction_focus_pairs": 93, "train_L_total": 0.7184, "fp32_retries": 0, "checkpoint_saved": true},
-  "launch": {"control_pid": 2033395, "treatment_pid": 2033396, "both_arms_reached_training_18_percent": true, "physical_gpus_1_to_4_busy": true},
+  "launch": {"control_pid": 2033395, "treatment_pid": 2033396, "both_arms_completed_300_updates": true, "physical_gpus": [1, 2, 3, 4]},
+  "result": {
+    "sample_count": 200,
+    "checkpoint_control_sha256": "9b3aa0c3a6da6b8756667e73862688a973e020349ff5dfb2fbf4e6f9f87d30bd",
+    "checkpoint_treatment_sha256": "08f0ad46eef4a0b072e604f06a55c37c4a506b5c2fc92793ade3ec27bb0603cf",
+    "immutable_base36_sha256_reverified": "0b3cc8dfbd85a7c38bb8b3594cb85abedb64fc40ce2b6d13e0e2c0afe537d3d5",
+    "source_sha256_reverified": "da1b25c1d1949af57b65f0914ae2b24a9a9d3de496a0dc3046d0a4676e774894",
+    "teacher_forced_control": {
+      "t300": {"changed": 24, "fixed": 14, "harmed": 10, "guided_wrong": 3844, "guided_nll_mean": 0.26070771260873976, "total_variation_mean": 0.0008704515965087775},
+      "t100": {"changed": 6, "fixed": 4, "harmed": 2, "guided_wrong": 548, "guided_nll_mean": 0.04013935647582718, "total_variation_mean": 0.00040008087758389507},
+      "t20": {"changed": 0, "fixed": 0, "harmed": 0, "guided_wrong": 26, "guided_nll_mean": 0.002949891978208661, "total_variation_mean": 4.871717410963761e-05}
+    },
+    "teacher_forced_treatment": {
+      "t300": {"changed": 578, "fixed": 226, "harmed": 324, "guided_wrong": 3946, "guided_nll_mean": 0.27079313807813993, "total_variation_mean": 0.03844023758647428},
+      "t100": {"changed": 455, "fixed": 110, "harmed": 336, "guided_wrong": 776, "guided_nll_mean": 0.05354543068917737, "total_variation_mean": 0.019035496637706},
+      "t20": {"changed": 54, "fixed": 5, "harmed": 49, "guided_wrong": 70, "guided_nll_mean": 0.005476052035486497, "total_variation_mean": 0.0026916978459593374}
+    },
+    "decision": "Reject weight 0.2. It activates correction but introduces more wrong bonds than it fixes at every audited time. Do not spend generation budget on this arm. Archive both checkpoints and audits; leave the default weight at 0. Teacher-forced outcomes are a gate, not final Top1/5/10 evidence.",
+    "control_audit": "checkpoints/runs/base36_correction_error_focus_20261125/control/correction_audit200/summary.json",
+    "treatment_audit": "checkpoints/runs/base36_correction_error_focus_20261125/treatment/correction_audit200/summary.json"
+  },
   "gates": ["40+ structured/scorer tests and one real update with finite gradients; original weights unchanged", "Compare correction changes, fixes, harms, NLL and support AUC at t300/t100/t20 on 200 matched validation spectra", "If correction meaningfully changes errors without more harm, generate 100 candidates per spectrum and score all unified metrics on the same 200 validation spectra", "Only a real Top1/5/10 or candidate-pool gain justifies full validation/test extension"],
   "launch_script": "experiment_records/launch_correction_error_focus_20261125.sh",
   "correction_audit_script": "experiment_records/launch_focus_correction_audit_20261125.sh"
