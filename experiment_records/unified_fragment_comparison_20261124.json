@@ -1,0 +1,32 @@
+{
+  "status": "complete_saved_candidate_rescoring_only",
+  "code_commit": "bb8094d",
+  "server_container": "8afb67d28867",
+  "report_directory": "checkpoints/experiment_nist20_third/unified_fragment_comparison_20261124/report",
+  "protocol_file": "checkpoints/experiment_nist20_third/unified_fragment_comparison_20261124/protocol.json",
+  "scorer": "baseline/src/reproduction/evaluate_predictions.py",
+  "spectra_per_method": 885,
+  "denominator": "All test spectra, including empty and invalid predictions. Input IDs and order checked; converted outputs additionally checked against reference SMILES and formula.",
+  "candidate_protocol": "Each method's existing final ranked top10; invalid/duplicate slots do not shift later ranks. Original generation budgets differ: ours 100 candidates/32 final attempts, MIST stored top10. No new inference was run.",
+  "metrics": {
+    "exact": "full InChIKey",
+    "tanimoto": "max RDKit fingerprint similarity in top k",
+    "morgan": "max radius-2 2048-bit Morgan similarity in top k",
+    "FGSim": "Top1 binary functional-group fingerprint similarity; distinct from src.sample's best-of-top10 functional-group count Tanimoto",
+    "MRR": "MRR@10, empty/unmatched predictions zero",
+    "MCES": "explicitly skipped; reported null/N/A, not zero",
+    "rounding": "Similarities/MRR below rounded to 6 decimal places; exact hits are integers. Full precision and all ranks are in the server report."
+  },
+  "results": [
+    {"model": "Base36", "hits_1_5_10": [21, 52, 67], "Tanimoto@10": 0.456147, "Morgan@10": 0.318817, "FGSim": 0.442574, "MRR@10": 0.038838},
+    {"model": "Cascade", "hits_1_5_10": [25, 52, 67], "Tanimoto@10": 0.459135, "Morgan@10": 0.320902, "FGSim": 0.438056, "MRR@10": 0.041076},
+    {"model": "Support", "hits_1_5_10": [22, 55, 70], "Tanimoto@10": 0.457466, "Morgan@10": 0.321634, "FGSim": 0.439744, "MRR@10": 0.040682},
+    {"model": "ProjectionV4", "hits_1_5_10": [24, 52, 67], "Tanimoto@10": 0.455998, "Morgan@10": 0.319999, "FGSim": 0.448065, "MRR@10": 0.041209},
+    {"model": "MIST+Neuraldecipher", "hits_1_5_10": [29, 42, 49], "Tanimoto@10": 0.241822, "Morgan@10": 0.204279, "FGSim": 0.279176, "MRR@10": 0.039640},
+    {"model": "MIST+MSNovelist", "hits_1_5_10": [25, 50, 53], "Tanimoto@10": 0.112676, "Morgan@10": 0.102788, "FGSim": 0.125122, "MRR@10": 0.040152},
+    {"model": "MIST+MolForge", "hits_1_5_10": [6, 23, 27], "Tanimoto@10": 0.159218, "Morgan@10": 0.152726, "FGSim": 0.199911, "MRR@10": 0.013583}
+  ],
+  "conclusion": "Accuracy counts are unchanged under the common scorer. No current fragment variant beats Neuraldecipher Top1. Cascade/support improve some metrics but their unified FGSim is slightly below Base36. ProjectionV4 improves FGSim/MRR but has slightly lower RDKit Tanimoto@10 than Base36. The optimization goal is not achieved.",
+  "validation": {"shared_scorer_tests": 3, "prediction_conversion_tests": 5, "all_passed_on_server": true},
+  "limitations": ["Historical candidates were generated before the projection endpoint bug fix; these are preserved historical results, not regenerated outputs from current code.", "NIST20 test has already been used for internal iteration and is not an untouched final holdout.", "Inference durations in full reports are historical hardware/run-specific timings, not a normalized speed benchmark."]
+}
