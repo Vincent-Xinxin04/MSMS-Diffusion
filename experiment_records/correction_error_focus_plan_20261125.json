@@ -30,6 +30,12 @@
       "t20": {"changed": 54, "fixed": 5, "harmed": 49, "guided_wrong": 70, "guided_nll_mean": 0.005476052035486497, "total_variation_mean": 0.0026916978459593374}
     },
     "decision": "Reject weight 0.2. It activates correction but introduces more wrong bonds than it fixes at every audited time. Do not spend generation budget on this arm. Archive both checkpoints and audits; leave the default weight at 0. Teacher-forced outcomes are a gate, not final Top1/5/10 evidence.",
+    "class_breakdown": {
+      "t300_treatment": {"changed_supported": 561, "changed_unsupported": 17, "true_no_bond_harmed": 324, "true_single_fixed": 171, "true_double_fixed": 8, "true_aromatic_fixed": 47},
+      "t100_treatment": {"changed_supported": 449, "changed_unsupported": 6, "true_no_bond_harmed": 314, "true_single_harmed": 22, "true_single_fixed": 56, "true_double_fixed": 1, "true_aromatic_fixed": 44},
+      "t20_treatment": {"changed_supported": 54, "changed_unsupported": 0, "true_no_bond_harmed": 49, "true_single_fixed": 3, "true_aromatic_fixed": 2},
+      "interpretation": "The extra loss primarily converts true no-bond pairs into bonds. Presence of projected fragment support is an insufficient positive-bond gate; calibrate support precision and class-specific evidence before another training run."
+    },
     "control_audit": "checkpoints/runs/base36_correction_error_focus_20261125/control/correction_audit200/summary.json",
     "treatment_audit": "checkpoints/runs/base36_correction_error_focus_20261125/treatment/correction_audit200/summary.json"
   },
