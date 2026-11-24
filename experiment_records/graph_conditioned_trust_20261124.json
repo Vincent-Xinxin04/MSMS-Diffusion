@@ -1,5 +1,16 @@
 {
-  "status": "paired_training_complete_validation_generation_running",
+  "status": "complete_rejected_removed_from_main",
+  "final_validation_generation": {
+    "split": "validation",
+    "spectra": 200,
+    "sampling": "100 candidates per spectrum, 32 final-step attempts, seed 42, connected molecules required",
+    "paired_checks": "All three runs have identical 200 reference/formula/index records and exactly 100 ranked plus 100 sampled candidates per spectrum. Two shard signatures per arm matched before merging.",
+    "source_epoch13": {"hits_top1_top5_top10_pool100": [4, 11, 12, 14], "Tanimoto_at_10": 0.45436388701250663, "Morgan_at_10": 0.3174128410924774, "validity": 0.61615, "FGSim": 0.6570256822409348, "MRR_at_10": 0.03325},
+    "control_epoch14_300_updates": {"hits_top1_top5_top10_pool100": [3, 10, 11, 13], "Tanimoto_at_10": 0.45002931218083114, "Morgan_at_10": 0.3169727415093644, "validity": 0.6152, "FGSim": 0.6503913665089098, "MRR_at_10": 0.02825},
+    "trust_epoch14_300_updates": {"hits_top1_top5_top10_pool100": [3, 10, 11, 13], "Tanimoto_at_10": 0.44857890294599756, "Morgan_at_10": 0.3160157782778088, "validity": 0.61295, "FGSim": 0.6496312641592995, "MRR_at_10": 0.02825},
+    "hit_migration": "Control and trust hit exactly the same samples at Top1, Top5, Top10 and pool100. Each loses one source checkpoint hit at all four thresholds and gains none.",
+    "decision": "Reject graph-conditioned trust: no exact-match gain over paired control or source and modest declines in similarity and validity. Do not run the 885-spectrum test for this rejected option. Remove its optional code and README formula; preserve checkpoints and this record."
+  },
   "paired_training_result": {
     "source": "Each arm's epoch14 train.log; all values rounded to four decimals. Each arm received 300 updates from the same source checkpoint with a reset optimizer.",
     "source_base_encoder_tensors_unchanged_per_arm": "281/281",
@@ -47,7 +58,7 @@
     "interpretation": "Verifies real checkpoint warm-start, optimizer update, logging and saving through src.train. Not an accuracy or throughput experiment; do not use this smoke checkpoint for the paired screen."
   },
   "next_screen": {
-    "status": "both_training_arms_complete_generation_running",
+    "status": "completed_rejected",
     "generation": {
       "split": "validation",
       "spectra": 200,

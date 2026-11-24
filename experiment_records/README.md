@@ -4,6 +4,11 @@ This directory is the lightweight, version-controlled index for reusable experim
 
 ## Existing completed records
 
+- `graph_conditioned_trust_20261124.json`: paired 200-spectrum validation screen; no exact-hit gain, lower similarity and validity, so the optional gate was removed from main.
+- `local_fragment_nodes_screen_20261124.json`: paired validation screen; no hit gain, so the optional node/activity losses were removed from main.
+- `fragment_graph_adapter_20261124.json`: architecture smoke test only; the unproven optional adapter was removed from main. No accuracy claim.
+- `stereo_representation_audit_20261124.json`: full-InChIKey stereo limitation in saved NIST20 third-subset candidates.
+
 - `base24_validation_registry.md` / `.json`: Base24, Kekulé representation, differentiable valence projection, encoder reuse, and paired validation results.
 - `candidate_budget_100_run_manifest.json`: exact spectrum/chunk assignment and input hash for the 100-draw validation run.
 - `candidate_ranking_offline_audit.md`: cached 100-draw pool ranking results, OOF fragment-evidence reranking, and the score-calibration caveat for multi-chunk sampling.

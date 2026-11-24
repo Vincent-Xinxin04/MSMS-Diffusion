@@ -41,7 +41,7 @@ EPS = 1e-8
 
 
 def _load_initial_model_state(model, state) -> None:
-    """Allow only explicitly enabled, neutral-initialized architecture additions."""
+    """Require complete checkpoint weights, except new zero-gated peak attention."""
     target = model.state_dict()
     missing = set(target) - set(state)
     unexpected = set(state) - set(target)
@@ -50,18 +50,6 @@ def _load_initial_model_state(model, state) -> None:
         allowed.update(name for name in target if (
             ".spectrum_cross_attention." in name or ".spectrum_peak_attention_gate" in name
         ))
-    if model.ablation in CASCADE_MODES and bool(model.cfg.get("fragment_graph_conditioned_trust", False)):
-        trust_keys = {name for name in target if name.startswith(
-            "fragment_relation_encoder.hypothesis_trust."
-        )}
-        if missing & trust_keys and not trust_keys.issubset(missing):
-            raise ValueError("初始化检查点的 hypothesis_trust 模块不完整")
-        allowed.update(trust_keys)
-    if model.ablation in CASCADE_MODES and bool(model.cfg.get("fragment_graph_correction", False)):
-        graph_keys = {name for name in target if name.startswith("fragment_graph_adapter.")}
-        if missing & graph_keys and not graph_keys.issubset(missing):
-            raise ValueError("初始化检查点的 fragment_graph_adapter 模块不完整")
-        allowed.update(graph_keys)
     if unexpected or not missing.issubset(allowed):
         raise ValueError(
             "初始化权重差异超出已启用的可选模块: "
@@ -228,8 +216,6 @@ def compute_losses(
     fragment_confidence = loss_diffusion.new_zeros(())
     fragment_bond_probability = loss_diffusion.new_zeros(())
     fragment_support = loss_diffusion.new_zeros(())
-    fragment_trust_mean = loss_diffusion.new_zeros(())
-    fragment_trust_std = loss_diffusion.new_zeros(())
     if "local_edge_prob" in fragment:
         valid_peaks = batch["peak_mask"].float()
         confidence = fragment["confidence"].detach().float()
@@ -242,15 +228,6 @@ def compute_losses(
         )
         fragment_support = ((fragment["edge_support"].detach().squeeze(-1) * node_pair_mask).sum()
                             / node_pair_mask.sum().clamp_min(1))
-        trust = fragment.get("hypothesis_trust")
-        if trust is not None:
-            trust = trust.detach().float()
-            valid_hypotheses = valid_peaks.unsqueeze(-1).expand_as(trust)
-            count = valid_hypotheses.sum().clamp_min(1)
-            fragment_trust_mean = (trust * valid_hypotheses).sum() / count
-            fragment_trust_std = (
-                ((trust - fragment_trust_mean).square() * valid_hypotheses).sum() / count
-            ).sqrt()
     return total, {
         "L_base": base_loss.detach(),
         "L_diff": loss_diffusion.detach(),
@@ -264,8 +241,6 @@ def compute_losses(
         "expected_bonds_per_molecule": expected_bonds.detach(),
         "L_relation": loss_relation.detach(),
         "L_mapping": out.get("fragment_mapping_loss", loss_diffusion * 0).detach(),
-        "L_local_atom": out.get("fragment_local_atom_loss", loss_diffusion * 0).detach(),
-        "L_local_activity": out.get("fragment_local_activity_loss", loss_diffusion * 0).detach(),
         "L_fragment_peak_presence": out.get(
             "fragment_peak_presence_loss", loss_diffusion * 0
         ).detach(),
@@ -285,8 +260,6 @@ def compute_losses(
         "fragment_valid_confidence": fragment_confidence,
         "fragment_local_bond_probability": fragment_bond_probability,
         "fragment_support_per_pair": fragment_support,
-        "fragment_trust_mean": fragment_trust_mean,
-        "fragment_trust_std": fragment_trust_std,
         "L_total": total.detach(),
     }
 
@@ -670,13 +643,13 @@ def run_epoch(
             "expected_bonds_per_molecule", "L_relation",
             "L_fragment_peak_presence",
             "L_projection_presence", "L_projection_type", "L_projection_ranking",
-            "L_mapping", "L_local_atom", "L_local_activity",
+            "L_mapping",
             "projection_presence_precision", "projection_presence_recall",
             "projection_presence_brier", "projection_pair_coverage",
             "projection_annotation_coverage",
             "projection_type_accuracy",
             "fragment_valid_confidence", "fragment_local_bond_probability",
-            "fragment_support_per_pair", "fragment_trust_mean", "fragment_trust_std", "L_total"]
+            "fragment_support_per_pair", "L_total"]
     loss_summary = torch.stack([
         sums[key] if key in sums else torch.zeros((), device=device)
         for key in keys

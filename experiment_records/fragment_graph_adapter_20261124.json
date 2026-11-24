@@ -1,5 +1,6 @@
 {
-  "status": "implemented_and_smoke_tested_not_screened",
+  "status": "smoke_tested_then_removed_from_main_without_efficacy_screen",
+  "cleanup_decision": "User requested rollback of experimental additions that do not establish improvement and a leaner common code path. This adapter passed interface smoke tests but never demonstrated accuracy gain; it was removed from main before an efficacy screen. Historical commit and smoke checkpoint remain for reproducibility, but this record makes no claim that the adapter helps or hurts accuracy.",
   "validation": {
     "server_container": "8afb67d28867",
     "structured_regression_tests_passed": 40,
@@ -26,6 +27,7 @@
     "constraints": "disabled for global_only; only current graph and spectrum-derived evidence at inference; Base36 and encoder stay frozen during cascade training"
   },
   "planned_screen": {
+    "status": "cancelled_by_cleanup_before_efficacy_screen",
     "source_selection": "After paired graph-conditioned-trust validation generation; use the better non-regressing checkpoint, or the saved control if trust fails. Do not use test split to choose this source.",
     "comparison": "Matched 300-update control versus adapter-enabled treatment from one exact source with identical random seed, data, optimizer reset and 100-candidate/32-attempt validation generation.",
     "allowed_physical_gpus": [1, 2, 3, 4],

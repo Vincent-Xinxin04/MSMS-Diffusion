@@ -1,5 +1,5 @@
 {
-  "status": "complete_rejected_no_generation_gain",
+  "status": "complete_rejected_no_generation_gain_removed_from_main",
   "generation_result": {
     "split": "validation",
     "spectra_per_arm": 200,

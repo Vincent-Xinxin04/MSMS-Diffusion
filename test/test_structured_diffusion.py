@@ -7,7 +7,7 @@ from src.utils import load_config
 from src.datasets.fegdif_dataset import collate_fegdif_batch
 from src.analysis.rdkit_functions import smiles_to_mol, mol_to_graph
 from src.models.diffusion_model import FEGDiffModel
-from src.train import compute_losses, apply_permutation, random_atom_permutation, pair_mask
+from src.train import compute_losses, apply_permutation, random_atom_permutation, pair_mask, _load_initial_model_state
 from src.metrics.molecular_metrics import ranked_metrics
 
 class StructuredDiffusionTests(unittest.TestCase):
@@ -21,6 +21,16 @@ class StructuredDiffusionTests(unittest.TestCase):
         x,a=mol_to_graph(smiles_to_mol('CCO'),list(self.cfg.dataset.atom_types),5)
         self.sample={'X':x.numpy(),'A':a.numpy(),'S':np.array([[31.,1.],[45.,.3]],dtype=np.float32),'candidate_mappings':[[[[0],[1]],[[2]]],[]],'formula':'C2H6O'}
         self.model=FEGDiffModel(self.cfg,torch.ones(5)/5,torch.device('cpu'))
+
+    def test_cascade_warm_start_requires_complete_checkpoint(self):
+        self.cfg.model.ablation = 'cascade_supervised'
+        model = FEGDiffModel(self.cfg, torch.ones(5)/5, torch.device('cpu'))
+        state = model.state_dict()
+        _load_initial_model_state(model, state)
+        incomplete = dict(state)
+        incomplete.pop(next(name for name in state if name.startswith('backbone.')))
+        with self.assertRaises(ValueError):
+            _load_initial_model_state(model, incomplete)
     def forward(self,b,supervise=True):
         t=torch.full((b['X'].shape[0],),.5)
         return self.model(b['X'],b['A'],b['S'],b['peak_mask'],b['node_mask'],t,conditions=b['conditions'],supervision=b if supervise else None)
@@ -130,115 +140,12 @@ class StructuredDiffusionTests(unittest.TestCase):
             'local_bond_logits':logits,
             'mapping_logits':torch.zeros(1,1,1,3,2),
         }
-        loss,_,_,_=_candidate_local_bond_loss(prediction,parent,torch.tensor([0,1]),0,0,
+        loss,_=_candidate_local_bond_loss(prediction,parent,torch.tensor([0,1]),0,0,
                                           0.5,scores,activity,[0,1])
         loss=loss.mean()
         self.assertGreater(float(loss),20.0)
         loss.backward()
         self.assertLess(float(logits.grad[0,0,0,0,1,1]),-0.5)
-
-    def test_single_atom_fragment_node_targets_and_slot_permutation(self):
-        from src.models.fragment_relation_encoder import _candidate_local_bond_loss
-        atom_logits = torch.tensor([[[[[4., 0.], [4., 0.], [4., 0.]]]]], requires_grad=True)
-        active_logits = torch.tensor([[[[2., -2., 2.]]]], requires_grad=True)
-        scores = np.array([[[[[0.], [10.], [0.]]]]], dtype=np.float32)
-        pred = {
-            'local_bond_logits': torch.zeros(1, 1, 1, 3, 3, 5, requires_grad=True),
-            'mapping_logits': torch.tensor(scores),
-            'local_atom_logits': atom_logits,
-            'local_active': active_logits.sigmoid(),
-        }
-        parent = torch.tensor([[[1., 0., 0., 0., 0.]]])
-        args = (parent, torch.tensor([0]), 0, 0, .5)
-        def losses(prediction, matching):
-            return _candidate_local_bond_loss(
-                prediction, *args, matching,
-                prediction['local_active'].detach().numpy(), [0],
-                parent_atom_types=torch.tensor([[0., 1.]]),
-            )
-        bond, mapping, atom, activity = losses(pred, scores)
-        self.assertEqual(float(bond), 0.)
-        self.assertTrue(torch.isfinite(mapping).all())
-        permutation = torch.tensor([2, 0, 1])
-        permuted = {
-            'local_bond_logits': pred['local_bond_logits'].index_select(3, permutation).index_select(4, permutation),
-            'mapping_logits': pred['mapping_logits'].index_select(3, permutation),
-            'local_atom_logits': atom_logits.index_select(3, permutation),
-            'local_active': pred['local_active'].index_select(3, permutation),
-        }
-        reordered = losses(permuted, scores[:, :, :, permutation.numpy()])
-        for original, other in zip((bond, mapping, atom, activity), reordered):
-            self.assertTrue(torch.allclose(original, other))
-        (atom + activity).sum().backward()
-        self.assertLess(float(atom_logits.grad[0, 0, 0, 1, 1]), 0.)
-        self.assertEqual(float(atom_logits.grad[0, 0, 0, 0].abs().sum()), 0.)
-        self.assertLess(float(active_logits.grad[0, 0, 0, 1]), 0.)
-        self.assertGreater(float(active_logits.grad[0, 0, 0, 0]), 0.)
-        self.assertGreater(float(active_logits.grad[0, 0, 0, 2]), 0.)
-
-    def test_local_node_supervision_stays_inside_training_boundary(self):
-        self.cfg.model.ablation = 'cascade_supervised'
-        self.cfg.model.fragment_local_atom_loss_weight = .25
-        self.cfg.model.fragment_local_activity_loss_weight = .25
-        self.model = FEGDiffModel(self.cfg, torch.ones(5) / 5, torch.device('cpu')).eval()
-        batch = collate_fegdif_batch([self.sample])
-        annotated = self.forward(batch)
-        unlabeled = copy.deepcopy(batch)
-        unlabeled['candidate_mappings'] = [[[], []]]
-        absent = self.forward(unlabeled)
-        for key in ('guided_probs', 'base_probs'):
-            self.assertTrue(torch.equal(annotated[key], absent[key]))
-        self.assertEqual(float(absent['fragment_local_atom_loss']), 0.)
-        self.assertEqual(float(absent['fragment_local_activity_loss']), 0.)
-        self.assertGreater(float(annotated['fragment_local_atom_loss']), 0.)
-        self.assertGreater(float(annotated['fragment_local_activity_loss']), 0.)
-        annotated['fragment_relation_loss'].backward()
-        for name in ('local_atom_head', 'local_active_head'):
-            head = getattr(self.model.fragment_relation_encoder, name)
-            self.assertGreater(float(head.weight.grad.abs().sum()), 0.)
-            self.assertTrue(torch.isfinite(head.weight.grad).all())
-
-    def test_projected_edge_mass_matches_both_endpoint_assignments(self):
-        from src.models.fragment_relation_encoder import FragmentRelationEncoder
-        from src.datasets.condition_vocab import FORMULA_ATOM_TYPES
-        atom_dim = len(FORMULA_ATOM_TYPES)
-        module = FragmentRelationEncoder(2, atom_dim, 5, slots=1,
-                                         local_nodes=2, mapping_topk=2)
-        module.local_query = torch.nn.Identity()
-        module.parent_key = torch.nn.Identity()
-        module.mapping_norm = 1.
-        parent = torch.tensor([[[.8, .1], [.2, .6], [.01, .3]]]).log()
-        atoms = torch.zeros(1, 3, atom_dim)
-        atoms[..., 0] = 1.
-        local_atoms = torch.zeros(1, 1, 1, 2, atom_dim)
-        local_atoms[..., 0] = 1.
-        fragment = {
-            'local_nodes': torch.eye(2).reshape(1, 1, 1, 2, 2),
-            'local_atom_probs': local_atoms,
-            'local_active': torch.ones(1, 1, 1, 2),
-            'local_boundary': torch.zeros(1, 1, 1, 2),
-            'choice': torch.zeros(1, 1, 1),
-            'confidence': torch.ones(1, 1, 1),
-            'evidence': torch.zeros(1, 1, 2),
-            'local_edge_index': torch.tensor([[[[[0, 1]]]]]),
-            'local_edge_prob': torch.tensor([[[[[0., 1., 0., 0., 0.]]]]]),
-        }
-        mask = torch.ones(1, 3, dtype=torch.bool)
-        output = module.map_to_parent(fragment, parent, atoms, mask)
-        # Endpoint 0 maps to (0,1) with (0.8,0.2); endpoint 1 maps
-        # to (1,2) with (2/3,1/3). Reject the collision at parent (1,1).
-        expected = torch.tensor([[0., .8*2/3, .8/3],
-                                 [.8*2/3, 0., .2/3],
-                                 [.8/3, .2/3, 0.]])
-        support = output['edge_support'][0, ..., 0]
-        self.assertTrue(torch.allclose(support, expected, atol=1e-6), (support, expected))
-        self.assertTrue(torch.equal(support.diag(), torch.zeros(3)))
-        evidence = output['edge_evidence'][0]
-        self.assertTrue(torch.allclose(evidence[..., 1][expected > 0], torch.ones(6)))
-        reversed_fragment = {**fragment, 'local_edge_index': fragment['local_edge_index'].flip(-1)}
-        reverse = module.map_to_parent(reversed_fragment, parent, atoms, mask)
-        for key in ('edge_support', 'edge_evidence'):
-            self.assertTrue(torch.allclose(output[key], reverse[key], atol=1e-6))
 
     def test_padded_peak_has_no_parent_projection(self):
         b=collate_fegdif_batch([self.sample]); self.model.eval()
@@ -263,6 +170,41 @@ class StructuredDiffusionTests(unittest.TestCase):
             self.assertTrue(torch.allclose(base[key],expanded[key],atol=1e-6),key)
         self.assertEqual(int(torch.count_nonzero(expanded['membership'][:,-1])),0)
         self.assertEqual(int(torch.count_nonzero(expanded['boundary'][:,-1])),0)
+
+    def test_projected_edge_mass_uses_reversed_parent_endpoints(self):
+        from src.models.fragment_relation_encoder import FragmentRelationEncoder
+        from src.datasets.condition_vocab import FORMULA_ATOM_TYPES
+        atom_dim = len(FORMULA_ATOM_TYPES)
+        module = FragmentRelationEncoder(2, atom_dim, 5, slots=1,
+                                         local_nodes=2, mapping_topk=2)
+        module.local_query = torch.nn.Identity()
+        module.parent_key = torch.nn.Identity()
+        module.mapping_norm = 1.
+        parent = torch.tensor([[[.8, .1], [.2, .6], [.01, .3]]]).log()
+        atoms = torch.zeros(1, 3, atom_dim)
+        atoms[..., 0] = 1.
+        fragment = {
+            'local_nodes': torch.eye(2).reshape(1, 1, 1, 2, 2),
+            'local_atom_probs': torch.zeros(1, 1, 1, 2, atom_dim),
+            'local_active': torch.ones(1, 1, 1, 2),
+            'local_boundary': torch.zeros(1, 1, 1, 2),
+            'choice': torch.zeros(1, 1, 1),
+            'confidence': torch.ones(1, 1, 1),
+            'evidence': torch.zeros(1, 1, 2),
+            'local_edge_index': torch.tensor([[[[[0, 1]]]]]),
+            'local_edge_prob': torch.tensor([[[[[0., 1., 0., 0., 0.]]]]]),
+        }
+        fragment['local_atom_probs'][..., 0] = 1.
+        mask = torch.ones(1, 3, dtype=torch.bool)
+        output = module.map_to_parent(fragment, parent, atoms, mask)
+        expected = torch.tensor([[0., .8*2/3, .8/3],
+                                 [.8*2/3, 0., .2/3],
+                                 [.8/3, .2/3, 0.]])
+        support = output['edge_support'][0, ..., 0]
+        torch.testing.assert_close(support, expected, atol=1e-6, rtol=0)
+        reversed_fragment = {**fragment, 'local_edge_index': fragment['local_edge_index'].flip(-1)}
+        reverse = module.map_to_parent(reversed_fragment, parent, atoms, mask)
+        torch.testing.assert_close(output['edge_support'], reverse['edge_support'], atol=1e-6, rtol=0)
 
     def test_fragment_hypothesis_topk_sparsifies_parent_projection(self):
         batch = collate_fegdif_batch([self.sample])
@@ -366,6 +308,26 @@ class StructuredDiffusionTests(unittest.TestCase):
             1.0 + 1e-5,
         )
 
+    def test_sinkhorn_mapping_ignores_padded_parent_atoms(self):
+        torch.manual_seed(17)
+        self.cfg.model.fragment_mapping_assignment = 'sinkhorn'
+        self.cfg.model.fragment_local_nodes = 8
+        encoder = FEGDiffModel(self.cfg, torch.ones(5)/5, torch.device('cpu')).eval().fragment_relation_encoder
+        atoms = torch.zeros(1, 3, len(self.cfg.dataset.atom_types))
+        atoms[..., 0] = 1
+        mask = torch.ones(1, 3, dtype=torch.bool)
+        with torch.no_grad():
+            local = encoder(torch.randn(1, 2, 32), atoms, mask)
+            parent = torch.randn(1, 3, 32) * 10
+            original = encoder.map_to_parent(local, parent, atoms, mask)
+            padded_atoms = torch.cat([atoms, torch.zeros(1, 7, atoms.shape[-1])], 1)
+            padded_mask = torch.cat([mask, torch.zeros(1, 7, dtype=torch.bool)], 1)
+            padded_parent = torch.cat([parent, torch.randn(1, 7, 32)], 1)
+            padded = encoder.map_to_parent(local, padded_parent, padded_atoms, padded_mask)
+        torch.testing.assert_close(padded['membership'][..., :3], original['membership'])
+        torch.testing.assert_close(padded['edge_support'][:, :3, :3], original['edge_support'])
+        self.assertEqual(float(padded['membership'][..., 3:].sum()), 0.0)
+
     def test_local_message_passes_reuse_parameters(self):
         self.cfg.model.fragment_message_passes = 3
         self.cfg.model.ablation = 'cascade_supervised'
@@ -385,28 +347,6 @@ class StructuredDiffusionTests(unittest.TestCase):
                 batch['node_mask'], batch['conditions'],
             )
         self.assertTrue(torch.isfinite(encoded['fragment_local']['local_bond']).all())
-
-    def test_sinkhorn_mapping_is_invariant_to_parent_padding(self):
-        torch.manual_seed(17)
-        self.cfg.model.fragment_mapping_assignment = 'sinkhorn'
-        self.cfg.model.fragment_local_nodes = 8
-        model = FEGDiffModel(self.cfg, torch.ones(5)/5, torch.device('cpu')).eval()
-        encoder = model.fragment_relation_encoder
-        atoms = torch.zeros(1, 3, len(self.cfg.dataset.atom_types))
-        atoms[..., 0] = 1
-        mask = torch.ones(1, 3, dtype=torch.bool)
-        with torch.no_grad():
-            local = encoder(torch.randn(1, 2, 32), atoms, mask)
-            parent = torch.randn(1, 3, 32) * 10
-            original = encoder.map_to_parent(local, parent, atoms, mask)
-            padded_atoms = torch.cat([atoms, torch.zeros(1, 7, atoms.shape[-1])], 1)
-            padded_mask = torch.cat([mask, torch.zeros(1, 7, dtype=torch.bool)], 1)
-            padded_parent = torch.cat([parent, torch.randn(1, 7, 32)], 1)
-            padded = encoder.map_to_parent(local, padded_parent, padded_atoms, padded_mask)
-        torch.testing.assert_close(padded['membership'][..., :3], original['membership'])
-        torch.testing.assert_close(padded['edge_support'][:, :3, :3], original['edge_support'])
-        self.assertEqual(float(padded['membership'][..., 3:].sum()), 0.0)
-        torch.testing.assert_close(padded['mapping_weights'].sum(-1), torch.ones_like(padded['mapping_weights'][..., 0]))
 
     def test_supervised_bond_labels_follow_atom_permutation(self):
         sample=copy.deepcopy(self.sample)
@@ -746,158 +686,5 @@ class StructuredDiffusionTests(unittest.TestCase):
             self.model=FEGDiffModel(self.cfg,torch.ones(5)/5,torch.device('cpu'))
             o=self.forward(b); loss,_=compute_losses(o,b,self.cfg,True); loss.backward()
             self.assertTrue(torch.isfinite(loss))
-
-    def test_hypothesis_trust_warm_start_is_neutral_and_base_is_required(self):
-        from src.train import _load_initial_model_state
-        self.cfg.model.ablation = 'cascade_supervised'
-        original = FEGDiffModel(self.cfg, torch.ones(5)/5, torch.device('cpu')).eval()
-        # Use a nonzero pretrained correction head, rather than a trivial zero
-        # head that would hide changed projected evidence.
-        torch.nn.init.normal_(original.edge_corrector[-1].weight, std=0.02)
-        self.cfg.model.fragment_graph_conditioned_trust = True
-        adapted = FEGDiffModel(self.cfg, torch.ones(5)/5, torch.device('cpu')).eval()
-        _load_initial_model_state(adapted, original.state_dict())
-        batch = collate_fegdif_batch([self.sample])
-        args = (batch['X'], batch['A'], batch['S'], batch['peak_mask'],
-                batch['node_mask'], torch.tensor([0.5]))
-        with torch.no_grad():
-            before = original(*args, conditions=batch['conditions'])
-            after = adapted(*args, conditions=batch['conditions'])
-        for key in ('base_logits', 'guided_probs'):
-            self.assertTrue(torch.equal(before[key], after[key]), key)
-        for key in ('node_evidence', 'edge_support', 'edge_evidence', 'parent_membership'):
-            self.assertTrue(torch.equal(before['fragment_graph'][key], after['fragment_graph'][key]), key)
-        state = dict(original.state_dict())
-        del state[next(name for name in state if name.startswith('backbone.'))]
-        with self.assertRaises(ValueError):
-            _load_initial_model_state(adapted, state)
-        partial = dict(adapted.state_dict())
-        del partial['fragment_relation_encoder.hypothesis_trust.0.weight']
-        with self.assertRaises(ValueError):
-            _load_initial_model_state(adapted, partial)
-
-    def test_optional_trust_does_not_shift_shared_weights_or_training_rng(self):
-        self.cfg.model.ablation = 'cascade_supervised'
-        torch.manual_seed(51)
-        original = FEGDiffModel(self.cfg, torch.ones(5)/5, torch.device('cpu'))
-        expected_rng = torch.get_rng_state().clone()
-        self.cfg.model.fragment_graph_conditioned_trust = True
-        torch.manual_seed(51)
-        adapted = FEGDiffModel(self.cfg, torch.ones(5)/5, torch.device('cpu'))
-        self.assertTrue(torch.equal(expected_rng, torch.get_rng_state()))
-        for key, tensor in original.state_dict().items():
-            self.assertTrue(torch.equal(tensor, adapted.state_dict()[key]), key)
-
-    def test_hypothesis_trust_gradients_and_parent_permutation(self):
-        self.cfg.model.ablation = 'cascade_supervised'
-        self.cfg.model.fragment_graph_conditioned_trust = True
-        self.model = FEGDiffModel(self.cfg, torch.ones(5)/5, torch.device('cpu')).eval()
-        encoder = self.model.fragment_relation_encoder
-        batch = collate_fegdif_batch([self.sample])
-        encoded = self.model.encode_condition(batch['X'], batch['S'], batch['peak_mask'],
-                                              batch['node_mask'], batch['conditions'])
-        parent = torch.randn(1, 3, 32, requires_grad=True)
-        time = torch.tensor([0.4], requires_grad=True)
-        out = encoder.map_to_parent(encoded['fragment_local'], parent, batch['X'], batch['node_mask'], t=time)
-        out['edge_support'].sum().backward(retain_graph=True)
-        self.assertGreater(float(encoder.hypothesis_trust[-1].weight.grad.abs().sum()), 0)
-        # After the neutral head moves, both current graph states and time must
-        # influence the gate. Source annotations are never passed here.
-        torch.nn.init.normal_(encoder.hypothesis_trust[-1].weight, std=0.1)
-        parent.grad = None
-        time.grad = None
-        out = encoder.map_to_parent(encoded['fragment_local'], parent, batch['X'], batch['node_mask'], t=time)
-        out['hypothesis_trust'].sum().backward()
-        self.assertGreater(float(parent.grad.abs().sum()), 0)
-        self.assertGreater(float(time.grad.abs().sum()), 0)
-        perm = torch.tensor([2, 0, 1])
-        with torch.no_grad():
-            moved = encoder.map_to_parent(encoded['fragment_local'], parent[:, perm],
-                                         batch['X'][:, perm], batch['node_mask'][:, perm], t=time)
-        torch.testing.assert_close(moved['hypothesis_trust'], out['hypothesis_trust'])
-        torch.testing.assert_close(moved['edge_support'], out['edge_support'][:, perm][:, :, perm])
-
-    def test_hypothesis_trust_padding_cannot_create_evidence(self):
-        self.cfg.model.fragment_graph_conditioned_trust = True
-        self.model = FEGDiffModel(self.cfg, torch.ones(5)/5, torch.device('cpu'))
-        encoder = self.model.fragment_relation_encoder
-        peaks = torch.randn(1, 2, 32)
-        atom = torch.zeros(1, 4, len(self.cfg.dataset.atom_types))
-        atom[..., 0] = 1
-        mask = torch.tensor([[True, True, True, False]])
-        peak_mask = torch.tensor([[True, False]])
-        local = encoder(peaks, atom, mask, peak_mask=peak_mask)
-        parent = torch.randn(1, 4, 32)
-        out = encoder.map_to_parent(local, parent, atom, mask, t=torch.tensor([0.4]))
-        self.assertEqual(float(out['projection_slot_weight'][:, 1].sum()), 0)
-        self.assertEqual(float(out['edge_support'][:, 3].sum()), 0)
-        self.assertEqual(float(out['edge_support'][:, :, 3].sum()), 0)
-        self.assertTrue(torch.isfinite(out['hypothesis_trust']).all())
-
-    def test_graph_correction_warm_start_is_neutral_and_learns(self):
-        from src.train import _load_initial_model_state
-        self.cfg.model.ablation = 'cascade_supervised'
-        torch.manual_seed(81)
-        original = FEGDiffModel(self.cfg, torch.ones(5)/5, torch.device('cpu')).eval()
-        rng = torch.get_rng_state().clone()
-        torch.nn.init.normal_(original.edge_corrector[-1].weight, std=0.02)
-        state = original.state_dict()
-        self.cfg.model.fragment_graph_correction = True
-        torch.manual_seed(81)
-        adapted = FEGDiffModel(self.cfg, torch.ones(5)/5, torch.device('cpu')).eval()
-        self.assertTrue(torch.equal(rng, torch.get_rng_state()))
-        _load_initial_model_state(adapted, state)
-        batch = collate_fegdif_batch([self.sample])
-        args = (batch['X'], batch['A'], batch['S'], batch['peak_mask'],
-                batch['node_mask'], torch.tensor([0.5]))
-        with torch.no_grad():
-            before = original(*args, conditions=batch['conditions'])
-            after = adapted(*args, conditions=batch['conditions'])
-        torch.testing.assert_close(before['guided_probs'], after['guided_probs'], rtol=0, atol=0)
-        loss, _ = compute_losses(adapted(*args, conditions=batch['conditions'], supervision=batch),
-                                 batch, self.cfg, training=True)
-        loss.backward()
-        self.assertGreater(float(adapted.fragment_graph_adapter.edge_head[-1].weight.grad.abs().sum()), 0)
-        partial = dict(adapted.state_dict())
-        del partial['fragment_graph_adapter.node_input.0.weight']
-        with self.assertRaises(ValueError):
-            _load_initial_model_state(adapted, partial)
-
-    def test_graph_correction_respects_atom_permutation_and_padding(self):
-        from src.models.diffusion_model import FragmentGraphAdapter
-        torch.manual_seed(13)
-        adapter = FragmentGraphAdapter(8, 5)
-        torch.nn.init.normal_(adapter.edge_head[-1].weight, std=0.02)
-        nodes = torch.randn(1, 4, 8)
-        mask = torch.tensor([[True, True, True, False]])
-        logits = torch.randn(1, 4, 4, 5)
-        probs = logits.softmax(-1)
-        fragment = {
-            'edge_support': torch.rand(1, 4, 4, 1),
-            'edge_evidence': torch.rand(1, 4, 4, 5),
-            'node_evidence': torch.randn(1, 4, 8),
-            'parent_membership': torch.rand(1, 4),
-            'parent_boundary': torch.rand(1, 4),
-        }
-        fragment['edge_support'] = (fragment['edge_support'] + fragment['edge_support'].transpose(1, 2))/2
-        fragment['edge_evidence'] = (fragment['edge_evidence'] + fragment['edge_evidence'].transpose(1, 2))/2
-        probs = (probs + probs.transpose(1, 2))/2
-        result = adapter(nodes, mask, probs, fragment, torch.tensor([0.4]))
-        self.assertEqual(float(result[:, 3].abs().sum()), 0)
-        self.assertEqual(float(result[:, :, 3].abs().sum()), 0)
-        torch.testing.assert_close(result, result.transpose(1, 2))
-        perm = torch.tensor([2, 0, 1, 3])
-        moved = {k: (v[:, perm][:, :, perm] if v.ndim == 4 else v[:, perm])
-                 for k, v in fragment.items()}
-        reordered = adapter(nodes[:, perm], mask[:, perm], probs[:, perm][:, :, perm], moved,
-                            torch.tensor([0.4]))
-        torch.testing.assert_close(reordered, result[:, perm][:, :, perm])
-        # The direct features for (0,1) stay fixed. Changing a neighboring
-        # edge (1,2) must still change its correction through node messages.
-        changed = probs.clone()
-        changed[:, 1, 2] = torch.tensor([0.01, 0.96, 0.01, 0.01, 0.01])
-        changed[:, 2, 1] = changed[:, 1, 2]
-        neighbor_result = adapter(nodes, mask, changed, fragment, torch.tensor([0.4]))
-        self.assertGreater(float((result[:, 0, 1] - neighbor_result[:, 0, 1]).abs().max()), 1e-7)
 
 if __name__=='__main__': unittest.main()

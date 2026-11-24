@@ -180,17 +180,6 @@ def experiment_signature(cfg):
     selective = str(cfg.model.get("selective_fragment_guidance", "none"))
     if selective != "none":
         signature["selective_fragment_guidance"] = selective
-    local_node_losses = {
-        key: float(cfg.model.get(key, 0.0))
-        for key in ("fragment_local_atom_loss_weight", "fragment_local_activity_loss_weight")
-        if float(cfg.model.get(key, 0.0)) != 0.0
-    }
-    if local_node_losses:
-        signature["fragment_local_node_losses"] = local_node_losses
-    if bool(cfg.model.get("fragment_graph_conditioned_trust", False)):
-        signature["fragment_graph_conditioned_trust"] = True
-    if bool(cfg.model.get("fragment_graph_correction", False)):
-        signature["fragment_graph_correction"] = True
     projection_losses = {
         key: float(cfg.model.get(key, 0.0))
         for key in (
