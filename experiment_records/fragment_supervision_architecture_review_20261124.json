@@ -19,6 +19,19 @@
     "direct_topology_fragment": 658,
     "local_hydrogen_transfer": 24
   },
+  "annotation_full_train_audit": {
+    "server_artifact": "checkpoints/runs/base36_graph_trust_control_20261124/seed42/cascade_supervised/annotation_coverage_audit.json",
+    "scope": "Complete NIST20_third_subset train_annotation.jsonl.gz stream; descriptive label availability, not verified chemical truth or model accuracy.",
+    "records": 28842,
+    "peaks": 1028894,
+    "peaks_with_candidates": 329749,
+    "peak_candidate_coverage": 0.3204887967079213,
+    "intensity_fraction_on_candidate_peaks": 0.47129704002062023,
+    "peaks_with_multiple_candidates": 212784,
+    "multi_candidate_fraction_among_annotated": 0.6452908121025386,
+    "candidate_hypotheses": 1893510,
+    "interpretation": "Only about one-third of peaks carry candidate-fragment labels and almost two-thirds of these have multiple candidate interpretations. This limits direct local label coverage and makes hard one-to-one fragment supervision risky. It does not prove that unannotated peaks are uninformative or that labels are incorrect; the diffusion correction loss still trains on all retained samples."
+  },
   "verified_code_findings": [
     "candidate_occurrences_complete is derived from occurrence_search_status == complete, not experimental fragment correctness.",
     "The annotator marks candidate structures as unverified and does not estimate posterior probabilities. Unverified does not mean incorrect.",
