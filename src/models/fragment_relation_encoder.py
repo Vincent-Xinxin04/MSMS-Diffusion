@@ -597,12 +597,16 @@ class FragmentRelationEncoder(nn.Module):
             ids = pair_ids.unsqueeze(-1) * self.bond_dim + class_ids
             flat = edge_evidence.reshape(batch, -1)
             flat.scatter_add_(1, ids.reshape(batch, -1), values.reshape(batch, -1))
-            reverse_ids = pair_ids.transpose(-1, -2).unsqueeze(-1) * self.bond_dim + class_ids
-            flat.scatter_add_(1, reverse_ids.reshape(batch, -1), values.transpose(-3, -2).reshape(batch, -1))
+            # Reverse parent endpoints, not the top-k assignment axes. A transpose
+            # merely reorders the same flattened parent IDs and can attach a
+            # different assignment's weight to a collision (diagonal) entry.
+            reverse_pair_ids = dst_i[..., None, :] * n + src_i[..., :, None]
+            reverse_ids = reverse_pair_ids.unsqueeze(-1) * self.bond_dim + class_ids
+            flat.scatter_add_(1, reverse_ids.reshape(batch, -1), values.reshape(batch, -1))
             support_values = pair_weight * bond_prob.sum(-1)[..., None, None]
             support_flat = edge_support.reshape(batch, -1)
             support_flat.scatter_add_(1, pair_ids.reshape(batch, -1), support_values.reshape(batch, -1))
-            support_flat.scatter_add_(1, pair_ids.transpose(-1, -2).reshape(batch, -1), support_values.reshape(batch, -1))
+            support_flat.scatter_add_(1, reverse_pair_ids.reshape(batch, -1), support_values.reshape(batch, -1))
 
         edge_evidence = edge_evidence.reshape(batch, n, n, self.bond_dim)
         edge_support = edge_support.reshape(batch, n, n, 1)

@@ -198,6 +198,48 @@ class StructuredDiffusionTests(unittest.TestCase):
             self.assertGreater(float(head.weight.grad.abs().sum()), 0.)
             self.assertTrue(torch.isfinite(head.weight.grad).all())
 
+    def test_projected_edge_mass_matches_both_endpoint_assignments(self):
+        from src.models.fragment_relation_encoder import FragmentRelationEncoder
+        from src.datasets.condition_vocab import FORMULA_ATOM_TYPES
+        atom_dim = len(FORMULA_ATOM_TYPES)
+        module = FragmentRelationEncoder(2, atom_dim, 5, slots=1,
+                                         local_nodes=2, mapping_topk=2)
+        module.local_query = torch.nn.Identity()
+        module.parent_key = torch.nn.Identity()
+        module.mapping_norm = 1.
+        parent = torch.tensor([[[.8, .1], [.2, .6], [.01, .3]]]).log()
+        atoms = torch.zeros(1, 3, atom_dim)
+        atoms[..., 0] = 1.
+        local_atoms = torch.zeros(1, 1, 1, 2, atom_dim)
+        local_atoms[..., 0] = 1.
+        fragment = {
+            'local_nodes': torch.eye(2).reshape(1, 1, 1, 2, 2),
+            'local_atom_probs': local_atoms,
+            'local_active': torch.ones(1, 1, 1, 2),
+            'local_boundary': torch.zeros(1, 1, 1, 2),
+            'choice': torch.zeros(1, 1, 1),
+            'confidence': torch.ones(1, 1, 1),
+            'evidence': torch.zeros(1, 1, 2),
+            'local_edge_index': torch.tensor([[[[[0, 1]]]]]),
+            'local_edge_prob': torch.tensor([[[[[0., 1., 0., 0., 0.]]]]]),
+        }
+        mask = torch.ones(1, 3, dtype=torch.bool)
+        output = module.map_to_parent(fragment, parent, atoms, mask)
+        # Endpoint 0 maps to (0,1) with (0.8,0.2); endpoint 1 maps
+        # to (1,2) with (2/3,1/3). Reject the collision at parent (1,1).
+        expected = torch.tensor([[0., .8*2/3, .8/3],
+                                 [.8*2/3, 0., .2/3],
+                                 [.8/3, .2/3, 0.]])
+        support = output['edge_support'][0, ..., 0]
+        self.assertTrue(torch.allclose(support, expected, atol=1e-6), (support, expected))
+        self.assertTrue(torch.equal(support.diag(), torch.zeros(3)))
+        evidence = output['edge_evidence'][0]
+        self.assertTrue(torch.allclose(evidence[..., 1][expected > 0], torch.ones(6)))
+        reversed_fragment = {**fragment, 'local_edge_index': fragment['local_edge_index'].flip(-1)}
+        reverse = module.map_to_parent(reversed_fragment, parent, atoms, mask)
+        for key in ('edge_support', 'edge_evidence'):
+            self.assertTrue(torch.allclose(output[key], reverse[key], atol=1e-6))
+
     def test_padded_peak_has_no_parent_projection(self):
         b=collate_fegdif_batch([self.sample]); self.model.eval()
         self.model.ablation='cascade_supervised'
