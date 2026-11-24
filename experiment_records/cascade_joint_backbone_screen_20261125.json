@@ -1,5 +1,5 @@
 {
-  "status": "training_running",
+  "status": "validation_generation_running",
   "purpose": "Let explicit fragment correction adapt the Base36 graph features while preserving the immutable source and limiting backbone drift.",
   "hypothesis": "A frozen Base36 backbone may supply parent-node states that are poor for matching predicted local fragment atoms. A low-rate joint update can align those states with the supervised fragment branch without erasing the base denoiser.",
   "source_checkpoint": "checkpoints/runs/base36_local_nodes_control_20261124/seed42/cascade_supervised/checkpoint_epoch13.pt",
@@ -41,6 +41,27 @@
     "launcher_pid": 1883604,
     "server_launch_record": "checkpoints/runs/base36_cascade_joint_backbone_20261125/seed42/cascade_supervised/launch.json",
     "source_checkpoint": "checkpoints/runs/base36_local_nodes_control_20261124/seed42/cascade_supervised/checkpoint_epoch13.pt"
+  },
+  "training_result": {
+    "checkpoint": "checkpoints/runs/base36_cascade_joint_backbone_20261125/seed42/cascade_supervised/checkpoint_epoch14.pt",
+    "checkpoint_sha256": "1de907dd129053d1fe18230bf117a73082f81cd30c7e9f74fa6a3e853884299f4",
+    "final_global_step": 6024,
+    "changed_backbone_tensors": "182/198",
+    "changed_spectrum_encoder_tensors": "0/83",
+    "changed_fragment_encoder_tensors": "40/42",
+    "changed_edge_corrector_tensors": "8/8",
+    "validation_L_diff": 0.21143527701497078,
+    "validation_L_base": 0.21146004274487495,
+    "validation_L_base_anchor": 0.04229201190173626,
+    "immutable_base36_sha256_reverified": "0b3cc8dfbd85a7c38bb8b3594cb85abedb64fc40ce2b6d13e0e2c0afe537d3d5",
+    "interpretation": "Direct-noise validation loss is higher than the frozen-control value near 0.1987; generation accuracy remains the selection criterion."
+  },
+  "validation_generation": {
+    "status": "running",
+    "launcher_pid": 1890857,
+    "physical_gpus": [1, 2, 3, 4],
+    "launch_record": "checkpoints/runs/base36_cascade_joint_backbone_20261125/seed42/cascade_supervised/validation200_100cand32/launch.json",
+    "output": "checkpoints/runs/base36_cascade_joint_backbone_20261125/seed42/cascade_supervised/validation200_100cand32/validation_top100.json"
   },
   "checks": [
     "All original source checkpoint files remain byte-for-byte unchanged",
