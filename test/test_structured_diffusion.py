@@ -51,13 +51,24 @@ class StructuredDiffusionTests(unittest.TestCase):
             self.assertTrue(torch.equal(full[key],skipped[key]),key)
 
     def test_annotation_pair_coverage_excludes_cross_fragment_pairs(self):
-        from src.models.fragment_relation_encoder import _mapping_pair_coverage
+        from src.models.fragment_relation_encoder import (
+            _mapping_pair_coverage,
+            _stack_pair_coverage,
+        )
         coverage = _mapping_pair_coverage([[0, 2], [1, 3, 4]], 5, torch.device('cpu'))
         expected = torch.zeros(5, 5, dtype=torch.bool)
         expected[0, 2] = expected[2, 0] = True
         for left, right in ((1, 3), (1, 4), (3, 4)):
             expected[left, right] = expected[right, left] = True
         self.assertTrue(torch.equal(coverage, expected))
+        smaller = torch.zeros(2, 2, dtype=torch.bool)
+        smaller[0, 1] = smaller[1, 0] = True
+        stacked = _stack_pair_coverage([smaller, expected])
+        self.assertEqual(tuple(stacked.shape), (2, 5, 5))
+        self.assertTrue(torch.equal(stacked[0, :2, :2], smaller))
+        self.assertTrue(torch.equal(stacked[1], expected))
+        self.assertFalse(stacked[0, 2:, :].any())
+        self.assertFalse(stacked[0, :, 2:].any())
 
     def test_annotation_scope_supervises_mapped_fragment_pairs(self):
         sample = copy.deepcopy(self.sample)

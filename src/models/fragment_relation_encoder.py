@@ -644,6 +644,24 @@ def _mapping_pair_coverage(
     return coverage
 
 
+def _stack_pair_coverage(
+    coverages: list[torch.Tensor],
+) -> torch.Tensor:
+    """Pad per-molecule square coverage masks to the largest graph in a batch."""
+    if not coverages:
+        return torch.zeros(0, 0, 0, dtype=torch.bool)
+    width = max(int(coverage.shape[0]) for coverage in coverages)
+    padded = coverages[0].new_zeros(
+        len(coverages), width, width, dtype=torch.bool
+    )
+    for sample_index, coverage in enumerate(coverages):
+        size = int(coverage.shape[0])
+        if tuple(coverage.shape) != (size, size):
+            raise ValueError("碎片原子对覆盖率必须是方阵")
+        padded[sample_index, :size, :size] = coverage
+    return padded
+
+
 def _source_graph_descriptor(x: torch.Tensor, edges: torch.Tensor, ids: torch.Tensor,
                              bond_dim: int, local_nodes: int) -> torch.Tensor:
     sub_x = x[ids].float()
@@ -975,7 +993,7 @@ def fragment_relation_loss(module, prediction, batch, cfg):
         projected_pairs = valid_pairs & (projected_support.detach() > 1e-6)
         projection_presence_projected_pair_count = projected_pairs.sum().detach().float()
         annotation_pairs = (
-            torch.stack(projection_coverage_by_sample).to(valid_pairs.device)
+            _stack_pair_coverage(projection_coverage_by_sample).to(valid_pairs.device)
             & valid_pairs
         )
         projection_annotation_pair_count = annotation_pairs.sum().detach().float()
