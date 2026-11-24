@@ -1,5 +1,12 @@
 {
-  "status": "paired_training_running",
+  "status": "paired_training_complete_validation_generation_running",
+  "paired_training_result": {
+    "source": "Each arm's epoch14 train.log; all values rounded to four decimals. Each arm received 300 updates from the same source checkpoint with a reset optimizer.",
+    "source_base_encoder_tensors_unchanged_per_arm": "281/281",
+    "control": {"L_diff": 0.1987, "L_projection_presence": 0.7943, "L_projection_type": 0.3688, "projection_presence_precision": 0.1580, "projection_presence_recall": 0.5770, "projection_presence_brier": 0.2109, "projection_pair_coverage": 0.9298, "fragment_trust_mean": 1.0, "fragment_trust_std": 0.0},
+    "treatment": {"L_diff": 0.1987, "L_projection_presence": 0.7760, "L_projection_type": 0.3680, "projection_presence_precision": 0.1583, "projection_presence_recall": 0.5686, "projection_presence_brier": 0.2062, "projection_pair_coverage": 0.9337, "fragment_trust_mean": 0.5518, "fragment_trust_std": 0.3555},
+    "interpretation": "The graph-conditioned gate learned nonneutral weights and improved projection presence calibration but lost some threshold recall. Equal diffusion NLL does not establish better exact generation. Both arms proceeded to a matched 200-spectrum validation generation screen."
+  },
   "implementation_commit": "845035a",
   "purpose": "Learn which individual fragment explanations suit the current noisy parent graph before projecting their evidence. Preserve Base36 and the method's fragment-supervision/correction structure.",
   "motivation": "Spectrum-only choice/confidence cannot adapt explanation contributions to the current graph. Existing mapping is graph-conditioned, but the explanation weight was fixed for an entire sampling chain.",
@@ -40,7 +47,19 @@
     "interpretation": "Verifies real checkpoint warm-start, optimizer update, logging and saving through src.train. Not an accuracy or throughput experiment; do not use this smoke checkpoint for the paired screen."
   },
   "next_screen": {
-    "status": "both_training_arms_started",
+    "status": "both_training_arms_complete_generation_running",
+    "generation": {
+      "split": "validation",
+      "spectra": 200,
+      "candidate_budget": 100,
+      "final_step_attempts": 32,
+      "seed": 42,
+      "control_shard_pids": [1788806, 1788807],
+      "treatment_shard_pids": [1792046, 1792047],
+      "per_arm_output_relative_to_run": "validation200_100cand32",
+      "MCES": "skipped",
+      "test_split_used": false
+    },
     "launch": {
       "code_commit": "9791ede",
       "source_sha256": "da1b25c1d1949af57b65f0914ae2b24a9a9d3de496a0dc3046d0a4676e774894",
