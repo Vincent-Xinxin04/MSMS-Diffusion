@@ -1,5 +1,5 @@
 {
-  "status": "ready_to_launch",
+  "status": "launch_preflight_reference_path_fixed",
   "hypothesis": "Precursor graph candidates contribute full-parent mappings to a fragment-local annotation_pairs loss and may dilute local fragment evidence. Excluding their labels during branch training may improve generation and ranking.",
   "audit": "experiment_records/fragment_candidate_role_audit_20261125.json",
   "data": "data/Processed data/NIST20_third_subset/train_annotation.jsonl.gz",
