@@ -108,6 +108,11 @@ def audit_batch(batch: dict, model: FEGDiffModel, schedule, transition, classifi
             "accepted": len(selected), "correct": int(labels[selected].sum()),
             "exact_base_class": sum(int(truth[keep][candidate] == 1 + base[keep][candidate, 1:].argmax()) for candidate in selected),
             "exact_fragment_class": sum(int(truth[keep][candidate] == 1 + evidence[candidate, 1:].argmax()) for candidate in selected),
+            "class_agreement": sum(int(base[keep][candidate, 1:].argmax() == evidence[candidate, 1:].argmax()) for candidate in selected),
+            "class_agreement_exact": sum(int(
+                base[keep][candidate, 1:].argmax() == evidence[candidate, 1:].argmax()
+                and truth[keep][candidate] == 1 + base[keep][candidate, 1:].argmax()
+            ) for candidate in selected),
             "top_score": float(score[top]),
         })
     return results, exported
@@ -125,6 +130,7 @@ def main() -> None:
     parser.add_argument("--shard-index", type=int, required=True)
     parser.add_argument("--num-shards", type=int, required=True)
     parser.add_argument("--max-samples", type=int, default=80)
+    parser.add_argument("--min-sample-index", type=int, default=0)
     parser.add_argument("--batch-size", type=int, default=4)
     parser.add_argument("--target-step", type=int, default=300)
     parser.add_argument("--score-threshold", type=float, default=0.5)
@@ -156,6 +162,8 @@ def main() -> None:
         for index, sample in enumerate(dataset.iter_all()):
             if index >= args.max_samples:
                 break
+            if index < args.min_sample_index:
+                continue
             if index % args.num_shards != args.shard_index:
                 continue
             pending.append((index, sample))
@@ -203,6 +211,8 @@ def main() -> None:
     summary["false_bonds"] = summary["accepted"] - summary["correct"]
     summary["exact_base_class"] = sum(row.get("exact_base_class", 0) for row in rows)
     summary["exact_fragment_class"] = sum(row.get("exact_fragment_class", 0) for row in rows)
+    summary["class_agreement"] = sum(row.get("class_agreement", 0) for row in rows)
+    summary["class_agreement_exact"] = sum(row.get("class_agreement_exact", 0) for row in rows)
     args.output.write_text(json.dumps({"protocol": "Generated reverse chain from t500 to t300, one chain per validation spectrum; reference graph used only for post-forward audit alignment when requested", "reference_aligned": args.align_reference, "summary": summary, "rows": rows}, indent=2) + "\n")
     print(json.dumps(summary))
 
