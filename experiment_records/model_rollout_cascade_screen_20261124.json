@@ -1,5 +1,5 @@
 {
-  "status": "training_running",
+  "status": "paired_validation_generation_running",
   "purpose": "Train fragment correction against graphs produced by a model-guided reverse jump, while preserving the frozen Base36 and spectrum encoder.",
   "hypothesis": "The current cascade sees only direct q(E_t|E_0) corruptions during training, whereas inference conditions on graphs produced by its previous reverse steps. A partial mixture of model-produced inputs may teach coherent corrections on its own structural errors.",
   "method": {
@@ -62,6 +62,29 @@
       "same_source_seed_training_batches_batch_size_and_code": true
     },
     "historical_control_config_difference": "The earlier graph-trust control had an optional disabled module field. The newly launched matched control uses the exact current code and settings, with model_rollout_every=0 as the only treatment switch."
+  },
+  "training_result": {
+    "updates_per_arm": 300,
+    "final_global_step_per_arm": 6024,
+    "source_backbone_and_encoder_tensors_unchanged_per_arm": "281/281",
+    "treatment_checkpoint_sha256": "9fb0527cb336c46864f545d9ffba0c0586514cd0fa43e1e0530f6e8e6b0b1db9",
+    "control_checkpoint_sha256": "e05ccf6e8436e36e44faed158ee64a74e45295a2f0143c13353fd5feee09640ae",
+    "treatment": {"train_L_diff": 0.2404, "val_L_diff": 0.1990, "train_rollout_batch_fraction": 0.5, "train_rollout_pair_change_fraction": 0.0597},
+    "control": {"train_L_diff": 0.1757, "val_L_diff": 0.1987, "train_rollout_batch_fraction": 0.0},
+    "historical_control_model_tensors_equal": "286/334",
+    "interpretation": "Rollout training inputs are harder and direct-noise validation NLL is slightly worse. These values do not determine generation efficacy. The new control checkpoint differs from the historical one, so historical candidates cannot serve as the paired comparison."
+  },
+  "validation_generation": {
+    "status": "running",
+    "split": "validation",
+    "spectra": 200,
+    "candidate_budget": 100,
+    "final_step_attempts": 32,
+    "seed": 42,
+    "treatment": {"physical_gpus": [1, 2], "launcher_pid": 1849609, "launch_record": "checkpoints/runs/base36_model_rollout_jump100_20261124/seed42/cascade_supervised/validation200_100cand32/launch.json"},
+    "control": {"physical_gpus": [3, 4], "launcher_pid": 1851871, "launch_record": "checkpoints/runs/base36_model_rollout_control_20261124/seed42/cascade_supervised/validation200_100cand32/launch.json"},
+    "validation_inputs_sha256": "ea0bd4ae874df304edc19e1d7e1ff95f197b1fb7bf341bbe16dbe9e6c880961d",
+    "mces": "deferred until generation screen completes; absent values must be reported as not evaluated"
   },
   "gates": [
     "Run structured regression tests and one actual-checkpoint update before long training.",
