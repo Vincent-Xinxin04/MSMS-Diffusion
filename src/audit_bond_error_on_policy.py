@@ -102,6 +102,8 @@ def audit_batch(batch: dict, model: FEGDiffModel, schedule, transition, classifi
         results.append({
             "base_absent": count, "base_missed": int(labels.sum()),
             "accepted": int(selected), "correct": int(labels[top]) if selected else 0,
+            "exact_base_class": int(truth[keep][top] == 1 + base[keep][top, 1:].argmax()) if selected else 0,
+            "exact_fragment_class": int(truth[keep][top] == 1 + evidence[top, 1:].argmax()) if selected else 0,
             "top_score": float(score[top]),
         })
     return results, exported
