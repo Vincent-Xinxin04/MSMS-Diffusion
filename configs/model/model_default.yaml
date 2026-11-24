@@ -69,6 +69,7 @@ fragment_positive_bond_weight: 0.5  # 匹配槽位中真实键与无键两类损
 fragment_boundary_loss_weight: 0.5
 fragment_relation_loss_weight: 0.2
 fragment_supervision_exclude_precursor: false  # training-only ablation; keep peak and spectrum inputs unchanged
+correction_error_focus_weight: 0.0  # opt-in balanced correction loss on supported Base errors and hard no-bond pairs
 # The mapping-CE screen was rejected for reducing projection coverage; keep it
 # opt-in so routine cascade training does not silently enable it.
 fragment_mapping_loss_weight: 0.0  # direct CE from local slots to annotated parent atoms

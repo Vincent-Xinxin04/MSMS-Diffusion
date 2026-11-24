@@ -7,7 +7,7 @@ from src.utils import load_config
 from src.datasets.fegdif_dataset import collate_fegdif_batch
 from src.analysis.rdkit_functions import smiles_to_mol, mol_to_graph
 from src.models.diffusion_model import FEGDiffModel
-from src.train import compute_losses, apply_permutation, random_atom_permutation, pair_mask, _load_initial_model_state
+from src.train import compute_losses, correction_error_focus_loss, apply_permutation, random_atom_permutation, pair_mask, _load_initial_model_state
 from src.metrics.molecular_metrics import ranked_metrics
 
 class StructuredDiffusionTests(unittest.TestCase):
@@ -120,6 +120,34 @@ class StructuredDiffusionTests(unittest.TestCase):
         self.assertAlmostEqual(float(control['projection_annotation_coverage']), 1.0)
         self.assertAlmostEqual(float(treatment['projection_annotation_coverage']), 1 / 3)
         self.assertTrue(torch.equal(control['base_logits'], treatment['base_logits']))
+
+    def test_error_focus_updates_supported_base_miss_and_hard_negative(self):
+        target = torch.zeros(1, 3, 3, dtype=torch.long)
+        target[0, 0, 1] = target[0, 1, 0] = 1
+        clean = torch.nn.functional.one_hot(target, 2).float()
+        base = torch.full((1, 3, 3, 2), 0.5)
+        base[0, 0, 1] = torch.tensor([0.9, 0.1])
+        base[0, 0, 2] = torch.tensor([0.3, 0.7])
+        base[0, 1, 2] = torch.tensor([0.8, 0.2])
+        logits = torch.zeros(1, 3, 3, 2, requires_grad=True)
+        guided = logits.softmax(-1)
+        edge_nll = -(clean * guided.log()).sum(-1)
+        mask = torch.triu(torch.ones(1, 3, 3, dtype=torch.bool), diagonal=1)
+        output = {
+            'base_probs': base,
+            'fragment_graph': {'edge_support': torch.ones(1, 3, 3, 1)},
+        }
+        loss, selected = correction_error_focus_loss(output, clean, mask, edge_nll)
+        self.assertEqual(float(selected), 3.0)
+        loss.backward()
+        self.assertLess(float(logits.grad[0, 0, 1, 1]), 0.0)
+        self.assertLess(float(logits.grad[0, 0, 2, 0]), 0.0)
+        output['fragment_graph']['edge_support'].zero_()
+        no_support_loss, no_support_pairs = correction_error_focus_loss(
+            output, clean, mask, edge_nll
+        )
+        self.assertEqual(float(no_support_loss), 0.0)
+        self.assertEqual(float(no_support_pairs), 0.0)
 
     def test_annotation_scope_supports_mixed_graph_sizes(self):
         first = copy.deepcopy(self.sample)

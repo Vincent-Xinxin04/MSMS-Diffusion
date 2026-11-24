@@ -149,6 +149,44 @@ def apply_permutation(
     return batch
 
 
+def correction_error_focus_loss(
+    out: dict, clean_edges: torch.Tensor, node_pair_mask: torch.Tensor,
+    edge_nll: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Train the correction on supported base errors and hard no-bond pairs."""
+    zero = edge_nll.sum() * 0.0
+    fragment = out.get("fragment_graph", {})
+    if "edge_support" not in fragment or "base_probs" not in out:
+        return zero, zero.detach()
+    target_class = clean_edges.argmax(-1)
+    base_probs = out["base_probs"].detach().float()
+    base_class = base_probs.argmax(-1)
+    support = fragment["edge_support"].detach().float().squeeze(-1)
+    eligible = node_pair_mask & (support > 1e-6)
+    missed_bonds = eligible & (target_class != 0) & (base_class != target_class)
+    no_bonds = eligible & (target_class == 0)
+    hardness = (1 - base_probs[..., 0]) + 0.25 * (support / (1 + support))
+    terms = []
+    selected_pairs = 0
+    for row in range(clean_edges.shape[0]):
+        positive = missed_bonds[row]
+        count = int(positive.sum())
+        if not count:
+            continue
+        negative_count = min(int(no_bonds[row].sum()), 2 * count)
+        if not negative_count:
+            continue
+        ranked = hardness[row].masked_fill(~no_bonds[row], float("-inf"))
+        hard_negative = ranked.flatten().topk(negative_count).indices
+        positive_nll = edge_nll[row][positive].mean()
+        negative_nll = edge_nll[row].flatten()[hard_negative].mean()
+        terms.append((positive_nll + negative_nll) * 0.5)
+        selected_pairs += count + negative_count
+    if not terms:
+        return zero, zero.detach()
+    return torch.stack(terms).mean(), edge_nll.new_tensor(float(selected_pairs))
+
+
 def compute_losses(
     out: dict, batch: dict, cfg, training: bool = False,
     t_normalized: torch.Tensor | None = None,
@@ -209,7 +247,16 @@ def compute_losses(
     )
     if ablation == "cascade_supervised":
         loss_relation = loss_relation * float(cfg.model.get("cascade_fragment_weight", 0.1))
-    total = loss_diffusion + loss_relation
+    focus_weight = float(cfg.model.get("correction_error_focus_weight", 0.0))
+    if focus_weight < 0:
+        raise ValueError("model.correction_error_focus_weight 必须为非负数")
+    focus_loss = loss_diffusion * 0.0
+    focus_pairs = focus_loss.detach()
+    if focus_weight > 0 and use_fragment_supervision:
+        focus_loss, focus_pairs = correction_error_focus_loss(
+            out, clean_edges, node_pair_mask, edge_nll
+        )
+    total = loss_diffusion + loss_relation + focus_weight * focus_loss
     base_nll = -(clean_edges * torch.log(out.get("base_probs", out["guided_probs"]).float() + EPS)).sum(-1)
     base_loss = (base_nll * node_pair_mask).sum() / node_pair_mask.sum().clamp(min=1)
     fragment = out.get("fragment_graph", {})
@@ -240,6 +287,8 @@ def compute_losses(
         "pred_bonds_per_molecule": (predicted_count / batch_size).float(),
         "expected_bonds_per_molecule": expected_bonds.detach(),
         "L_relation": loss_relation.detach(),
+        "L_correction_focus": focus_loss.detach(),
+        "correction_focus_pairs": focus_pairs.detach(),
         "L_mapping": out.get("fragment_mapping_loss", loss_diffusion * 0).detach(),
         "L_fragment_peak_presence": out.get(
             "fragment_peak_presence_loss", loss_diffusion * 0
