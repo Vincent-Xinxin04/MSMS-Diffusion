@@ -9,7 +9,7 @@
     "input": ["hypothesis slot embedding", "membership-weighted current parent node states", "spectrum-only confidence", "membership mass / valid parent atom count", "normalized diffusion time"],
     "network": "Linear(2*d+3,d), GELU, LayerNorm(d), Linear(d,1)",
     "multiplier": "2 * sigmoid(network_output)",
-    "initialization": "Last layer weights and bias zero: multiplier exactly 1, preserving loaded cascade output.",
+    "initialization": "Last layer weights and bias zero: multiplier exactly 1, preserving loaded cascade output. Optional gate construction preserves CPU RNG state so it does not shift shared initialization or subsequent training-noise draws in a paired screen.",
     "new_parameters_at_d256": 132865,
     "applied_to": ["local-edge projection mass", "parent-node evidence aggregation", "aggregated parent membership and boundary"],
     "unchanged": ["spectrum-only confidence targets", "candidate/mapping/hypothesis supervision marginalization", "Base36 parameters", "spectrum encoder parameters", "candidate ranking formula", "post-generation acceptance checks"],

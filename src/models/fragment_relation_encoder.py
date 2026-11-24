@@ -160,10 +160,14 @@ class FragmentRelationEncoder(nn.Module):
         # relative multiplier is separate from spectrum-only annotation confidence.
         self.hypothesis_trust = None
         if graph_conditioned_trust:
-            self.hypothesis_trust = nn.Sequential(
-                nn.Linear(2 * hidden_dim + 3, hidden_dim), nn.GELU(),
-                nn.LayerNorm(hidden_dim), nn.Linear(hidden_dim, 1),
-            )
+            # Optional initialization must not shift later shared-layer or
+            # training-noise RNG draws in a paired warm-start experiment.
+            # Modules are initialized on CPU before model.to(device).
+            with torch.random.fork_rng(devices=[]):
+                self.hypothesis_trust = nn.Sequential(
+                    nn.Linear(2 * hidden_dim + 3, hidden_dim), nn.GELU(),
+                    nn.LayerNorm(hidden_dim), nn.Linear(hidden_dim, 1),
+                )
             nn.init.zeros_(self.hypothesis_trust[-1].weight)
             nn.init.zeros_(self.hypothesis_trust[-1].bias)
 

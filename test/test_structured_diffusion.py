@@ -776,6 +776,18 @@ class StructuredDiffusionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             _load_initial_model_state(adapted, partial)
 
+    def test_optional_trust_does_not_shift_shared_weights_or_training_rng(self):
+        self.cfg.model.ablation = 'cascade_supervised'
+        torch.manual_seed(51)
+        original = FEGDiffModel(self.cfg, torch.ones(5)/5, torch.device('cpu'))
+        expected_rng = torch.get_rng_state().clone()
+        self.cfg.model.fragment_graph_conditioned_trust = True
+        torch.manual_seed(51)
+        adapted = FEGDiffModel(self.cfg, torch.ones(5)/5, torch.device('cpu'))
+        self.assertTrue(torch.equal(expected_rng, torch.get_rng_state()))
+        for key, tensor in original.state_dict().items():
+            self.assertTrue(torch.equal(tensor, adapted.state_dict()[key]), key)
+
     def test_hypothesis_trust_gradients_and_parent_permutation(self):
         self.cfg.model.ablation = 'cascade_supervised'
         self.cfg.model.fragment_graph_conditioned_trust = True
