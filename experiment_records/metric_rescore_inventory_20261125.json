@@ -1,0 +1,26 @@
+{
+  "status": "rescoring_in_progress",
+  "scorer": "baseline/src/reproduction/evaluate_predictions.py",
+  "metric_protocol": "Full InChIKey; original final top-10 ranks; every spectrum in the denominator; MCES time limit 11 seconds per solve; 8 CPU workers. Each method retains its original generation budget as a method difference.",
+  "main_test_table": {
+    "spectra": 885,
+    "models": ["Base36", "Cascade", "Support", "ProjectionV4", "MIST+Neuraldecipher", "MIST+MSNovelist", "MIST+MolForge"],
+    "existing_non_mces_report": "checkpoints/experiment_nist20_third/unified_fragment_comparison_20261124/report/summary.csv",
+    "reason_to_rescore": "The earlier common-scorer report explicitly skipped MCES. All seven standardized prediction JSONL files are preserved; no generation is needed.",
+    "new_report": "checkpoints/experiment_nist20_third/unified_fragment_comparison_20261125_mces/report/summary.csv",
+    "evaluation_pid": 1946389
+  },
+  "validation_200_already_fully_scored": [
+    "base36_cascade_joint_backbone_comparison_20261125: source and joint",
+    "base36_model_rollout_comparison_20261125: frozen control and reverse jump"
+  ],
+  "validation_200_pending_full_score": [
+    "base36_local_nodes_control_20261124",
+    "base36_local_nodes_supervised_20261124",
+    "base36_graph_trust_control_20261124",
+    "base36_graph_trust_treatment_20261124",
+    "base36_precursor_role_ablation_20261125: control and treatment, still training"
+  ],
+  "historical_validation_script": "experiment_records/evaluate_historical_validation_20261125.sh",
+  "scope_note": "Other older Base24 and exploratory candidate files exist, but they use different checkpoints, incomplete outputs, or distinct sampling protocols and are not rows in the current paper comparison. Preserve them as historical artifacts; add a unified report if one becomes a selected comparator."
+}
