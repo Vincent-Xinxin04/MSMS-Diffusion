@@ -213,7 +213,7 @@ class FEGDiffModel(nn.Module):
         node_mask: torch.Tensor,
         t: torch.Tensor,
         fragment: dict[str, torch.Tensor],
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         batch, n, _, de = base_logits.shape
         base_log_probs = F.log_softmax(base_logits.float(), dim=-1)
         global_only = self.ablation == "global_only"
@@ -226,7 +226,71 @@ class FEGDiffModel(nn.Module):
                 or str(self.cfg.get("guidance", "structured")) == "none"):
             probabilities = base_log_probs.exp()
             zero = parent_nodes.sum() * 0.0
-            return base_logits, probabilities, zero
+            return base_logits, probabilities, zero, probabilities
+
+        valid = node_mask[:, :, None] & node_mask[:, None, :]
+        valid = valid & ~torch.eye(n, device=node_mask.device, dtype=torch.bool)
+
+        def masked_probabilities(logits: torch.Tensor) -> torch.Tensor:
+            probabilities = F.softmax(logits.float(), dim=-1)
+            probabilities = probabilities * valid.unsqueeze(-1)
+            no_bond = probabilities[..., :1] + (
+                ~valid
+            ).to(probabilities.dtype).unsqueeze(-1)
+            probabilities = torch.cat(
+                [no_bond, probabilities[..., 1:]], dim=-1
+            )
+            return probabilities
+
+        def project_valence(
+            reference_log_probs: torch.Tensor,
+            atom_types: torch.Tensor,
+            weight: float,
+            iterations: int,
+            atom_logits: torch.Tensor,
+        ) -> tuple[torch.Tensor, torch.Tensor]:
+            max_valence = (
+                atom_types.float() * self.max_valence.view(1, 1, -1)
+            ).sum(-1)
+            orders = self.bond_order.view(1, 1, 1, de)
+            projected_logits = reference_log_probs
+            for _ in range(iterations):
+                probabilities = masked_probabilities(projected_logits)
+                expected_valence = (probabilities * orders).sum(-1).sum(-1)
+                excess = F.relu(expected_valence - max_valence)
+                pair_penalty = (
+                    excess.unsqueeze(-1) + excess.unsqueeze(-2)
+                ).unsqueeze(-1) * orders
+                projected_logits = atom_logits - weight * pair_penalty
+            probabilities = masked_probabilities(projected_logits)
+            probabilities = (probabilities + probabilities.transpose(1, 2)) / 2
+            probabilities = probabilities / probabilities.sum(
+                -1, keepdim=True
+            ).clamp_min(1e-8)
+            return probabilities.clamp_min(1e-8).log(), probabilities
+
+        # Base36 uses a differentiable valence prior at inference. The cascade
+        # must start from that same projected distribution; otherwise a
+        # zero-initialized corrector still changes the loaded Base model.
+        if base_valence_projection:
+            base_reference_log_probs, base_probs = project_valence(
+                base_log_probs,
+                fragment["parent_atom_types"],
+                float(self.cfg.get("base_valence_projection_weight", 0.1)),
+                max(1, int(self.cfg.get("base_valence_projection_iterations", 3))),
+                base_log_probs,
+            )
+        else:
+            base_probs = masked_probabilities(base_log_probs)
+            base_reference_log_probs = base_probs.clamp_min(1e-8).log()
+
+        if global_only:
+            return (
+                base_reference_log_probs,
+                base_probs,
+                parent_nodes.sum() * 0.0,
+                base_probs,
+            )
 
         evidence = fragment["edge_evidence"].float()
         support = torch.log1p(fragment["edge_support"].float())
@@ -316,7 +380,7 @@ class FEGDiffModel(nn.Module):
                     correction_alpha.dtype
                 )
             corrected_probabilities = (
-                (1 - correction_alpha) * base_log_probs.exp()
+                (1 - correction_alpha) * base_probs
                 + correction_alpha * fragment_probs
             ).clamp_min(0)
             corrected_probabilities = corrected_probabilities / (
@@ -324,14 +388,17 @@ class FEGDiffModel(nn.Module):
             )
             corrected_logits = corrected_probabilities.clamp_min(1e-8).log()
         else:
-            corrected_logits = base_log_probs + strength[:, None, None, None] * delta
+            corrected_logits = (
+                base_reference_log_probs
+                + strength[:, None, None, None] * delta
+            )
         if selective in ("support_valence", "ranked_valence"):
             # Penalize only the additional expected valence excess caused by
             # the correction. Existing excess in the frozen base is unchanged.
             orders = self.bond_order.view(1, 1, 1, de)
             atom_limits = (fragment["parent_atom_types"].float() *
                            self.max_valence.view(1, 1, -1)).sum(-1)
-            base_excess = (F.softmax(base_log_probs, -1) * orders).sum(-1).sum(-1)
+            base_excess = (base_probs * orders).sum(-1).sum(-1)
             base_excess = (base_excess - atom_limits).clamp_min(0)
             penalty_weight = (float(self.cfg.get("ranked_valence_weight", 1.0))
                               if selective == "ranked_valence" else 1.0)
@@ -341,59 +408,58 @@ class FEGDiffModel(nn.Module):
                 current = (F.softmax(corrected_logits, -1) * orders).sum(-1).sum(-1)
                 added_excess = ((current - atom_limits).clamp_min(0) - base_excess).clamp_min(0)
                 pair_penalty = (added_excess.unsqueeze(2) + added_excess.unsqueeze(1))
-                corrected_logits = (base_log_probs + strength[:, None, None, None] * delta
+                corrected_logits = (base_reference_log_probs
+                                    + strength[:, None, None, None] * delta
                                     - penalty_weight * pair_penalty.unsqueeze(-1) * orders * supported)
 
-        project_valence = (
-            (global_only and base_valence_projection)
-            or (self.ablation in CASCADE_MODES
-                and bool(self.cfg.get("cascade_valence_projection", False)))
+        project_corrected_valence = (
+            self.ablation in CASCADE_MODES
+            and bool(self.cfg.get("cascade_valence_projection", False))
         )
-        if not project_valence:
-            valid = node_mask[:, :, None] & node_mask[:, None, :]
-            valid = valid & ~torch.eye(n, device=node_mask.device, dtype=torch.bool)
-            probabilities = F.softmax(corrected_logits, dim=-1)
-            probabilities = probabilities * valid.unsqueeze(-1)
-            probabilities = torch.cat([
-                probabilities[..., :1] + (~valid).to(probabilities.dtype).unsqueeze(-1),
-                probabilities[..., 1:],
-            ], dim=-1)
+        if not project_corrected_valence:
+            probabilities = masked_probabilities(corrected_logits)
             probabilities = (probabilities + probabilities.transpose(1, 2)) / 2
-            return probabilities.clamp_min(1e-8).log(), probabilities, delta
+            probabilities = probabilities / probabilities.sum(
+                -1, keepdim=True
+            ).clamp_min(1e-8)
+            return (
+                probabilities.clamp_min(1e-8).log(),
+                probabilities,
+                delta,
+                base_probs,
+            )
 
         # Couple edge marginals through iterative soft valence projection.
-        max_valence = (fragment["parent_atom_types"].float() * self.max_valence.view(1, 1, -1)).sum(-1)
+        reference_log_probs = corrected_logits
         valence_weight = float(
-            self.cfg.get("base_valence_projection_weight", 0.1)
-            if global_only else self.cfg.get("fragment_valence_weight", 0.1)
+            self.cfg.get("fragment_valence_weight", 0.1)
         )
-        projection_iterations = max(1, int(
-            self.cfg.get("base_valence_projection_iterations", 3)
-            if global_only else self.cfg.get("correction_iterations", 3)
-        ))
+        projection_iterations = max(
+            1, int(self.cfg.get("correction_iterations", 3))
+        )
         orders = self.bond_order.view(1, 1, 1, de)
-        valid = node_mask[:, :, None] & node_mask[:, None, :]
-        off = ~torch.eye(n, device=base_logits.device, dtype=torch.bool)
-        valid = valid & off
-
-        def masked_probabilities(logits: torch.Tensor) -> torch.Tensor:
-            probabilities = F.softmax(logits, dim=-1)
-            probabilities = probabilities * valid.unsqueeze(-1)
-            no_bond = probabilities[..., :1] + (~valid).to(probabilities.dtype).unsqueeze(-1)
-            return torch.cat([no_bond, probabilities[..., 1:]], -1)
-
+        max_valence = (
+            fragment["parent_atom_types"].float()
+            * self.max_valence.view(1, 1, -1)
+        ).sum(-1)
         for _ in range(projection_iterations):
             probabilities = masked_probabilities(corrected_logits)
             expected_valence = (probabilities * orders).sum(-1).sum(-1)
             excess = F.relu(expected_valence - max_valence)
-            pair_penalty = (excess.unsqueeze(-1) + excess.unsqueeze(-2)).unsqueeze(-1) * orders
-            corrected_logits = base_log_probs + strength[:, None, None, None] * delta - valence_weight * pair_penalty
+            pair_penalty = (
+                excess.unsqueeze(-1) + excess.unsqueeze(-2)
+            ).unsqueeze(-1) * orders
+            corrected_logits = (
+                reference_log_probs - valence_weight * pair_penalty
+            )
 
         probabilities = masked_probabilities(corrected_logits)
         probabilities = (probabilities + probabilities.transpose(1, 2)) / 2
-        probabilities = probabilities / probabilities.sum(-1, keepdim=True).clamp_min(1e-8)
+        probabilities = probabilities / probabilities.sum(
+            -1, keepdim=True
+        ).clamp_min(1e-8)
         corrected_logits = probabilities.clamp_min(1e-8).log()
-        return corrected_logits, probabilities, delta
+        return corrected_logits, probabilities, delta, base_probs
 
     def denoise(
         self,
@@ -464,12 +530,17 @@ class FEGDiffModel(nn.Module):
                     shuffled[key] = fragment[key][square, shifted[:, :, None], shifted[:, None, :]]
                 fragment = {**fragment, **shuffled}
 
-        corrected_logits, guided_probs, correction = self._correct_edge_distribution(
+        (
+            corrected_logits,
+            guided_probs,
+            correction,
+            base_probs,
+        ) = self._correct_edge_distribution(
             base_logits, parent_nodes, node_mask, t, fragment
         )
         return {
             "base_logits": base_logits,
-            "base_probs": F.softmax(base_logits.float(), dim=-1),
+            "base_probs": base_probs,
             "guided_logits": corrected_logits,
             "guided_probs": guided_probs,
             "edge_correction": correction,

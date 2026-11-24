@@ -424,6 +424,48 @@ class StructuredDiffusionTests(unittest.TestCase):
         self.assertTrue(any(parameter.grad is not None and parameter.grad.abs().sum() > 0
                             for parameter in cascade.fragment_relation_encoder.parameters()))
 
+    def test_cascade_inherits_base_valence_prior(self):
+        self.cfg.model.base_valence_projection = True
+        self.cfg.model.cascade_valence_projection = False
+        self.cfg.model.ablation = 'global_only'
+        base = FEGDiffModel(
+            self.cfg, torch.ones(5) / 5, torch.device('cpu')
+        ).eval()
+        self.cfg.model.ablation = 'cascade_unsupervised'
+        cascade = FEGDiffModel(
+            self.cfg, torch.ones(5) / 5, torch.device('cpu')
+        ).eval()
+        cascade.load_state_dict(base.state_dict())
+        torch.nn.init.zeros_(cascade.edge_corrector[-1].weight)
+        torch.nn.init.zeros_(cascade.edge_corrector[-1].bias)
+        batch = collate_fegdif_batch([self.sample])
+        with torch.no_grad():
+            base_out = base(
+                batch['X'], batch['A'], batch['S'], batch['peak_mask'],
+                batch['node_mask'], torch.tensor([.5]),
+                conditions=batch['conditions'],
+            )
+            cascade_out = cascade(
+                batch['X'], batch['A'], batch['S'], batch['peak_mask'],
+                batch['node_mask'], torch.tensor([.5]),
+                conditions=batch['conditions'],
+            )
+        valid = torch.triu(
+            batch['node_mask'][:, :, None]
+            & batch['node_mask'][:, None, :],
+            diagonal=1,
+        )
+        self.assertTrue(torch.allclose(
+            base_out['guided_probs'][valid],
+            cascade_out['guided_probs'][valid],
+            atol=1e-6,
+        ))
+        self.assertTrue(torch.allclose(
+            cascade_out['base_probs'][valid],
+            cascade_out['guided_probs'][valid],
+            atol=1e-6,
+        ))
+
     def test_raw_generation_metrics_keep_invalid_and_formula_mismatch(self):
         from src.metrics.molecular_metrics import raw_generation_metrics
         groups = [
