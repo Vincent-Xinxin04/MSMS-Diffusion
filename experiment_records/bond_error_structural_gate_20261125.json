@@ -1,5 +1,5 @@
 {
-  "status": "on_policy_pair_audit_invalid_pending_atom_alignment",
+  "status": "rejected_after_aligned_on_policy_class_audit",
   "protocol": "V2 frozen-feature classifier; enumerate score, remaining-valence, and per-spectrum budget rules on train spectra 800-999 only; require at least 20 true missed bonds and >=60% correction precision; apply each selected time-specific rule once to separate 200 validation spectra.",
   "source_code": "src/audit_bond_error_structural_gate.py",
   "raw_result": "checkpoints/runs/bond_error_calibration_v2_20261125/structural_gate_summary.json",
@@ -8,5 +8,6 @@
   "t20": {"rule": null, "reason": "No rule met calibration criterion"},
   "on_policy_t300": {"protocol": "One generated reverse chain per first 80 independent validation spectra, t500 down to t300, original source checkpoint and frozen t300 gate, four physical GPUs 1-4. Raw label comparison uses unaligned atom indices and must not be interpreted as molecular correctness.", "accepted": 10, "raw_index_match_correct": 0, "raw_index_match_false": 10, "raw_index_match_base_missed": 1555, "raw_result": "checkpoints/runs/bond_error_calibration_v2_20261125/on_policy80/summary.json"},
   "same_first80_teacher_forced_t300": {"accepted": 12, "correct": 7, "false_bonds": 5, "base_missed_bonds": 1241},
-  "decision": "Do not use the raw on-policy index-match result for acceptance or rejection. Generated atom ordering is arbitrary among identical element types; direct comparison to reference atom indices is invalid. Re-audit with type-constrained graph alignment or a permutation-invariant metric before interpreting the gate. Do not alter generation or claim Top1 gain."
+  "aligned_on_policy_t300": {"protocol": "Same frozen t300 rule on first 200 one-third validation spectra, one generated chain per spectrum, type-constrained reference alignment by full Base36 edge log likelihood for diagnostic labels only. Alignment uses the reference graph and may be optimistic; never used during inference.", "accepted": 35, "true_bond_presence": 20, "false_bonds": 15, "exact_bond_class_from_base": 17, "exact_bond_class_from_fragment": 17, "net_exact_class_error_reduction_from_base": -1, "raw_result": "checkpoints/runs/bond_error_calibration_v2_20261125/on_policy200_aligned_class/summary.json"},
+  "decision": "Reject this fixed gate for generation. After correcting atom-index mismatch, 20/35 selected pairs are true bonds, but only 17/35 have the correct bond class from either available predictor; exact-class errors do not improve even under a reference-assisted alignment. The earlier unaligned 0/10 and unaligned classifier AP are invalid as evidence. Improve bond-type estimation and use permutation-aware evaluation before another generation intervention."
 }
