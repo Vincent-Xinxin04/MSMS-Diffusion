@@ -3,7 +3,8 @@
   "validation": {
     "server_container": "8afb67d28867",
     "structured_regression_tests_passed": 40,
-    "checks": ["Old nonzero cascade output preserved exactly at warm-start", "New graph residual receives gradients", "Atom permutation equivariance and padded-atom masking", "Partial optional module checkpoint rejected", "CPU FP32 actual-checkpoint one-update train/validation and save completed"],
+    "checks": ["Old nonzero cascade output preserved exactly at warm-start", "New graph residual receives gradients", "Changing a neighboring bond changes the target bond correction while its direct features stay fixed", "Atom permutation equivariance and padded-atom masking", "Partial optional module checkpoint rejected", "CPU FP32 actual-checkpoint one-update train/validation and save completed"],
+    "latest_tested_commit": "7a2df22",
     "smoke_checkpoint": "checkpoints/runs/smoke_fragment_graph_adapter_20261124/seed42/cascade_supervised/checkpoint_epoch15.pt",
     "smoke_source": "checkpoints/runs/base36_graph_trust_control_20261124/seed42/cascade_supervised/checkpoint_epoch14.pt",
     "smoke_steps_before_after": [6024, 6025],
