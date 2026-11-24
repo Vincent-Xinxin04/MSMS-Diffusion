@@ -1,5 +1,5 @@
 {
-  "status": "implementation_pending_server_smoke",
+  "status": "training_running",
   "purpose": "Let explicit fragment correction adapt the Base36 graph features while preserving the immutable source and limiting backbone drift.",
   "hypothesis": "A frozen Base36 backbone may supply parent-node states that are poor for matching predicted local fragment atoms. A low-rate joint update can align those states with the supervised fragment branch without erasing the base denoiser.",
   "source_checkpoint": "checkpoints/runs/base36_local_nodes_control_20261124/seed42/cascade_supervised/checkpoint_epoch13.pt",
@@ -21,6 +21,26 @@
     "correction_loss": "L_corr + 0.1 L_frag + 0.2 L_base",
     "projected_edge_presence_and_type_weights": [0.5, 0.5],
     "projection_scope": "annotation_pairs"
+  },
+  "implementation_commit": "b54bdd405730b4cb1cc22c1b0fb36b6a1c183858",
+  "smoke": {
+    "run_directory": "checkpoints/runs/smoke_cascade_joint_backbone_20261125/seed42/cascade_supervised",
+    "structured_regression_tests_passed": 34,
+    "actual_checkpoint_updates": 1,
+    "source_global_step": 5724,
+    "smoke_global_step": 5725,
+    "changed_backbone_tensors": "182/198",
+    "changed_spectrum_encoder_tensors": "0/83",
+    "changed_fragment_encoder_tensors": "40/42",
+    "changed_edge_corrector_tensors": "8/8",
+    "optimizer_group_learning_rates": [0.0002, 0.00002],
+    "source_sha256_reverified": "da1b25c1d1949af57b65f0914ae2b24a9a9d3de496a0dc3046d0a4676e774894"
+  },
+  "launch": {
+    "run_directory": "checkpoints/runs/base36_cascade_joint_backbone_20261125/seed42/cascade_supervised",
+    "launcher_pid": 1883604,
+    "server_launch_record": "checkpoints/runs/base36_cascade_joint_backbone_20261125/seed42/cascade_supervised/launch.json",
+    "source_checkpoint": "checkpoints/runs/base36_local_nodes_control_20261124/seed42/cascade_supervised/checkpoint_epoch13.pt"
   },
   "checks": [
     "All original source checkpoint files remain byte-for-byte unchanged",
