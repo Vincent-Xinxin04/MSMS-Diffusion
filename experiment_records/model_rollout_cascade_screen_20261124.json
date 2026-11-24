@@ -86,6 +86,13 @@
     "validation_inputs_sha256": "ea0bd4ae874df304edc19e1d7e1ff95f197b1fb7bf341bbe16dbe9e6c880961d",
     "mces": "deferred until generation screen completes; absent values must be reported as not evaluated"
   },
+  "predeclared_validation_decision": {
+    "historical_source_checkpoint_hits_1_5_10_pool100": [4, 11, 12, 14],
+    "comparison": "Paired newly trained control and treatment on the identical first 200 validation spectra; use full InChIKey exact match and original candidate ranks.",
+    "advance_to_test_if": "Treatment has a real exact-hit gain at Top1, Top5, Top10 or pool100 against the new control, with no material losses at the other thresholds, and is not worse than the source checkpoint on the major accuracy thresholds. Inspect paired migrations and similarity/validity before extension.",
+    "reject_if": "No exact-hit or pool gain over the new control, or gains are offset by clear accuracy/validity regression. Preserve all artifacts and remove the optional training path from main if rejected.",
+    "interpretation_limit": "Two hundred validation spectra give a noisy selection signal; only a fixed full-set comparison can support a broader performance claim."
+  },
   "gates": [
     "Run structured regression tests and one actual-checkpoint update before long training.",
     "Confirm the Base36 backbone and spectrum encoder tensors are identical to the source checkpoint after training.",
