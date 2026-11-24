@@ -1,0 +1,51 @@
+{
+  "status": "planned_code_pending_server_validation",
+  "purpose": "Train fragment correction against graphs produced by a model-guided reverse jump, while preserving the frozen Base36 and spectrum encoder.",
+  "hypothesis": "The current cascade sees only direct q(E_t|E_0) corruptions during training, whereas inference conditions on graphs produced by its previous reverse steps. A partial mixture of model-produced inputs may teach coherent corrections on its own structural errors.",
+  "method": {
+    "training_only": true,
+    "direct_input_fraction": 0.5,
+    "reverse_jump_input_fraction": 0.5,
+    "jump_steps": 100,
+    "source_graph": "E_(t+100) sampled from q(E_(t+100)|E_0), clipped at T=500",
+    "source_prediction": "Current cascade predicts clean-edge probabilities from the source graph without gradients or labels",
+    "target_graph": "Draw E_t from the closed-form reverse posterior marginalized over that prediction, using Q(source|target), Qbar(target), and Qbar(source)",
+    "target_label": "The original E_0 remains the only denoising target; fragment annotations remain training-only",
+    "control_rng": "Optional draws occur in a forked PyTorch RNG context, leaving following batch permutation/time/direct-noise draws unchanged",
+    "inference_change": "none"
+  },
+  "source": {
+    "checkpoint": "checkpoints/runs/base36_local_nodes_control_20261124/seed42/cascade_supervised/checkpoint_epoch13.pt",
+    "sha256": "da1b25c1d1949af57b65f0914ae2b24a9a9d3de496a0dc3046d0a4676e774894",
+    "source_global_step": 5724,
+    "comparison_control": "checkpoints/runs/base36_graph_trust_control_20261124/seed42/cascade_supervised/checkpoint_epoch14.pt",
+    "control_validation_output": "checkpoints/runs/base36_graph_trust_control_20261124/seed42/cascade_supervised/validation200_100cand32/validation_top100.json"
+  },
+  "training": {
+    "dataset": "data/Processed data/NIST20_third_subset",
+    "ablation": "cascade_supervised",
+    "backbone_and_encoder_frozen": true,
+    "optimizer": "reset",
+    "updates": 300,
+    "learning_rate": 0.0002,
+    "batch_size_per_gpu": 8,
+    "world_size": 2,
+    "allowed_physical_gpus": [1, 2],
+    "seed": 42,
+    "projected_presence_type_weights": [0.5, 0.5],
+    "projection_scope": "annotation_pairs",
+    "run_directory": "checkpoints/runs/base36_model_rollout_jump100_20261124/seed42/cascade_supervised"
+  },
+  "gates": [
+    "Run structured regression tests and one actual-checkpoint update before long training.",
+    "Confirm the Base36 backbone and spectrum encoder tensors are identical to the source checkpoint after training.",
+    "Confirm finite losses and nonzero changed-pair fraction on rollout batches.",
+    "Generate the same first 200 validation spectra at 100 candidates, 32 final-step attempts, require-connected and seed 42; preserve ordered candidates.",
+    "Compare all available ranked_metrics fields and exact pool coverage to the saved paired control, then extend only if the generation evidence supports it."
+  ],
+  "limitations": [
+    "A single reverse jump is a cheap approximation of an inference chain, not a complete model-generated trajectory.",
+    "The saved control was trained with an earlier commit. Its shared configuration, source checkpoint and random streams need verification before a causal claim.",
+    "The test split has already been used for internal iteration."
+  ]
+}

@@ -32,7 +32,9 @@ from src.datasets.fegdif_dataset import (
     collate_fegdif_batch,
     prepare_annotation_rank_shards,
 )
-from src.diffusion.diffusion_utils import apply_noise
+from src.diffusion.diffusion_utils import (
+    apply_noise, reverse_posterior_given_clean, sample_edges_from_distribution,
+)
 from src.diffusion.noise_schedule import build_edge_transition
 from src.models.diffusion_model import ABLATION_MODES, CASCADE_MODES, FEGDiffModel
 from src.utils import training_run_name, experiment_signature, get_device, load_config, load_checkpoint, set_seed
@@ -401,6 +403,48 @@ def learning_rate_for_step(base_lr: float, step: int, warmup_steps: int) -> floa
     return base_lr * min(1.0, max(1, step) / warmup_steps)
 
 
+@torch.no_grad()
+def model_rollout_training_edges(
+    model, batch: dict, reference_noisy: torch.Tensor, t_int: torch.Tensor,
+    schedule, transition, jump_steps: int,
+) -> torch.Tensor:
+    """Draw an input at t by one model-guided reverse jump from t + jump_steps.
+
+    The clean graph only initializes the forward corruption at the source time.
+    The reverse jump uses the model prediction, as sampling does, and never uses
+    the clean target in its posterior. This is an optional training input only.
+    """
+    if jump_steps < 1:
+        raise ValueError("train.model_rollout_jump_steps must be positive")
+    core = model.module if isinstance(model, DistributedDataParallel) else model
+    source_int = (t_int + jump_steps).clamp(max=schedule.timesteps)
+    eligible = source_int > t_int
+    if not bool(eligible.any()):
+        return reference_noisy
+    alpha_source = schedule.get_alpha_bar_int(source_int)
+    alpha_target = schedule.get_alpha_bar_int(t_int)
+    source_edges = apply_noise(batch["A"], alpha_source, transition, batch["node_mask"])
+    encoded = core.encode_condition(
+        batch["X"], batch["S"], batch["peak_mask"], batch["node_mask"],
+        batch.get("conditions"),
+    )
+    prediction = core.denoise(
+        batch["X"], source_edges, batch["node_mask"],
+        source_int.float() / schedule.timesteps, encoded,
+    )["guided_probs"]
+    # Q(source | target) has the same marginal-replacement form as one Q step.
+    alpha_ratio = (alpha_source / alpha_target.clamp_min(1e-12)).clamp(0, 1)
+    jump_transition = transition.get_Qt(1 - alpha_ratio)
+    target_transition = transition.get_Qt_bar(alpha_target)
+    source_transition = transition.get_Qt_bar(alpha_source)
+    target_prob = reverse_posterior_given_clean(
+        prediction, source_edges, jump_transition,
+        target_transition, source_transition,
+    )
+    sampled = sample_edges_from_distribution(target_prob, batch["node_mask"])
+    return torch.where(eligible[:, None, None, None], sampled, reference_noisy)
+
+
 def run_epoch(
     model,
     loader,
@@ -440,6 +484,12 @@ def run_epoch(
     amp_dtype_name = str(cfg.train.get("amp_dtype", "bfloat16")).lower()
     amp_dtype = torch.float16 if amp_dtype_name == "float16" else torch.bfloat16
     max_grad_norm = float(cfg.train.get("grad_clip", 1.0))
+    rollout_every = int(cfg.train.get("model_rollout_every", 0))
+    rollout_jump = int(cfg.train.get("model_rollout_jump_steps", 0))
+    if rollout_every < 0 or (rollout_every and rollout_jump < 1):
+        raise ValueError("model_rollout_every must be nonnegative and model_rollout_jump_steps positive when enabled")
+    if rollout_every and str(cfg.model.ablation) not in CASCADE_MODES:
+        raise ValueError("model-guided training inputs currently require a cascade")
 
     def process_batch(batch):
         nonlocal sample_count, batch_count, fp32_retries, fp32_batches
@@ -462,6 +512,23 @@ def run_epoch(
         t = t_int.float() / T  # 归一化时间，供模型 PE/λ 使用
         alpha_bar_t = schedule.get_alpha_bar_int(t_int)
         E_t = apply_noise(batch["A"], alpha_bar_t, transition, batch["node_mask"])
+        rollout_used = False
+        rollout_change = E_t.new_zeros(())
+        if training and rollout_every and (global_step_start + batch_count + 1) % rollout_every == 0:
+            direct_edges = E_t
+            cuda_devices = ([device.index if device.index is not None else torch.cuda.current_device()]
+                            if device.type == "cuda" else [])
+            # Keep later batches' time/noise/permutation draws paired with a
+            # control run. Only the intended input graph changes.
+            with torch.random.fork_rng(devices=cuda_devices):
+                E_t = model_rollout_training_edges(
+                    model, batch, direct_edges, t_int, schedule, transition,
+                    rollout_jump,
+                )
+            valid_pairs = pair_mask(batch["node_mask"])
+            rollout_change = (((E_t.argmax(-1) != direct_edges.argmax(-1))
+                               & valid_pairs).sum() / valid_pairs.sum().clamp_min(1)).float()
+            rollout_used = True
 
         def forward_loss(use_amp: bool):
             autocast = (
@@ -585,6 +652,8 @@ def run_epoch(
                         f"losses={loss_details}"
                     )
 
+        losses["rollout_batch_fraction"] = loss.detach().new_tensor(float(rollout_used))
+        losses["rollout_pair_change_fraction"] = rollout_change.detach()
         for k, v in losses.items():
             value = v * bs
             sums[k] = sums[k] + value if k in sums else value
@@ -638,6 +707,7 @@ def run_epoch(
         precision_state["force_fp32"] = precision_state["bf16_failure_count"] >= 2
 
     keys = ["L_base", "L_diff", "L_diff_bond", "L_diff_none",
+            "rollout_batch_fraction", "rollout_pair_change_fraction",
             "bond_presence_precision", "bond_presence_recall", "bond_type_accuracy",
             "true_bonds_per_molecule", "pred_bonds_per_molecule",
             "expected_bonds_per_molecule", "L_relation",

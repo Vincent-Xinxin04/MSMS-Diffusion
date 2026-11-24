@@ -13,3 +13,5 @@ weight_decay: 1e-4
 grad_clip: 1.0
 amp: true
 amp_dtype: bfloat16
+model_rollout_every: 0  # 0 disables model-guided reverse-jump training inputs
+model_rollout_jump_steps: 100  # source time t+100, clipped to diffusion horizon
