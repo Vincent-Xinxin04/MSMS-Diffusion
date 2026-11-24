@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import time
 from collections import Counter
 from pathlib import Path
 
@@ -51,7 +52,10 @@ def main() -> None:
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--expected-spectra", type=int, required=True)
     parser.add_argument("--candidate-budget", type=int, default=100)
+    parser.add_argument("--no-labels", action="store_true",
+                        help="Export inference features without reading reference identity")
     args = parser.parse_args()
+    started = time.perf_counter()
     records = [json.loads(line) for line in args.progress.open(encoding="utf-8")]
     records.sort(key=lambda row: row["input_index"])
     if len(records) != args.expected_spectra or [row["input_index"] for row in records] != list(range(len(records))):
@@ -65,8 +69,8 @@ def main() -> None:
             ranked = record["ranked_candidates"]
             if len(sampled) != args.candidate_budget or len(ranked) != args.candidate_budget:
                 raise ValueError("candidate budget differs from requested protocol")
-            reference_key = smiles_inchikey(record["reference"])
-            if reference_key is None:
+            reference_key = None if args.no_labels else smiles_inchikey(record["reference"])
+            if not args.no_labels and reference_key is None:
                 raise ValueError("reference has no full InChIKey")
             frequencies = Counter()
             for candidate in sampled:
@@ -85,29 +89,34 @@ def main() -> None:
                 key = smiles_inchikey(candidate["smiles"])
                 if key is None:
                     continue
-                hit = int(key == reference_key)
-                hits.append((rank, hit))
+                hit = int(key == reference_key) if reference_key is not None else None
+                if hit is not None:
+                    hits.append((rank, hit))
                 features = candidate_features(candidate, frequencies[key], highest_fit,
                                               rank, args.candidate_budget)
                 if len(features) != len(FEATURE_NAMES) or not all(math.isfinite(v) for v in features):
                     raise ValueError("invalid feature vector")
-                out.write(json.dumps({
+                row = {
                     "input_index": record["input_index"], "original_rank": rank,
                     "inchikey": key, "smiles": candidate["smiles"],
-                    "reference_key": reference_key,
-                    "label": hit, "features": features,
-                }) + "\n")
+                    "features": features,
+                }
+                if hit is not None:
+                    row.update(reference_key=reference_key, label=hit)
+                out.write(json.dumps(row) + "\n")
                 examples += 1
-            pool_hits += int(any(hit for _, hit in hits))
-            top1_hits += int(any(hit and rank < 1 for rank, hit in hits))
-            top5_hits += int(any(hit and rank < 5 for rank, hit in hits))
-            top10_hits += int(any(hit and rank < 10 for rank, hit in hits))
+            if not args.no_labels:
+                pool_hits += int(any(hit for _, hit in hits))
+                top1_hits += int(any(hit and rank < 1 for rank, hit in hits))
+                top5_hits += int(any(hit and rank < 5 for rank, hit in hits))
+                top10_hits += int(any(hit and rank < 10 for rank, hit in hits))
     summary = {
         "source_progress": str(args.progress), "spectra": len(records),
         "candidate_budget": args.candidate_budget, "valid_unique_examples": examples,
         "feature_names": FEATURE_NAMES,
-        "hits_top1_top5_top10_pool": [top1_hits, top5_hits, top10_hits, pool_hits],
-        "reference_identity": "full InChIKey, post-generation only",
+        "hits_top1_top5_top10_pool": None if args.no_labels else [top1_hits, top5_hits, top10_hits, pool_hits],
+        "reference_identity": "excluded" if args.no_labels else "full InChIKey, post-generation only",
+        "feature_extraction_seconds": time.perf_counter() - started,
     }
     args.output.with_suffix(".summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(summary))
