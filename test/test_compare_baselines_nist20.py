@@ -80,6 +80,23 @@ def test_reject_different_test_subset(tmp_path):
         prepare_inputs(data_dir, comparison)
 
 
+def test_validation_first_n_uses_its_own_references_and_manifest(tmp_path):
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    with gzip.open(data_dir / "validation_inputs.jsonl.gz", "wt", encoding="utf-8") as output:
+        for key in ("KEY-A", "KEY-B"):
+            output.write(json.dumps({"inchikey": key, "formula": "CH4", "peaks": [[15, 1]]}) + "\n")
+    _gzip_json(data_dir / "validation_references.json.gz",
+               {"structures": {"KEY-A": "C", "KEY-B": "C"}})
+    comparison = tmp_path / "validation_comparison"
+    rows = prepare_inputs(data_dir, comparison, split="validation", max_samples=1)
+    assert len(rows) == 1
+    truth = [json.loads(line) for line in (comparison / "ground_truth.jsonl").read_text().splitlines()]
+    assert len(truth) == 1 and truth[0]["target_inchikey"] == "KEY-A"
+    with pytest.raises(ValueError, match="另一组数据"):
+        prepare_inputs(data_dir, comparison, split="validation", max_samples=2)
+
+
 def test_baseline_training_uses_fixed_train_validation_subset(tmp_path, monkeypatch):
     import src.compare_baselines_nist20 as comparison_module
 

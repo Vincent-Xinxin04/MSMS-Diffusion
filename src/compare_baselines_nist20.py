@@ -93,9 +93,12 @@ def _model_peaks(peaks: object, sample_id: str) -> list[list[float]]:
     return normalized
 
 
-def prepare_inputs(data_dir: Path, comparison_dir: Path) -> list[dict]:
-    samples_path = prepared_file(data_dir, "test_inputs.jsonl.gz")
-    references_path = prepared_file(data_dir, "test_references.json.gz")
+def prepare_inputs(data_dir: Path, comparison_dir: Path,
+                   split: str = "test", max_samples: int | None = None) -> list[dict]:
+    if split not in ("validation", "test") or (max_samples is not None and max_samples < 1):
+        raise ValueError("split must be validation/test and max_samples positive")
+    samples_path = prepared_file(data_dir, f"{split}_inputs.jsonl.gz")
+    references_path = prepared_file(data_dir, f"{split}_references.json.gz")
     for path in (samples_path, references_path):
         if not path.is_file():
             raise FileNotFoundError(f"缺少固定测试子集文件: {path}")
@@ -104,6 +107,8 @@ def prepare_inputs(data_dir: Path, comparison_dir: Path) -> list[dict]:
         "samples": _signature(samples_path),
         "references": _signature(references_path),
     }
+    if split != "test" or max_samples is not None:
+        signature.update(split=split, max_samples=max_samples)
     manifest_path = comparison_dir / "manifest.json"
     input_path = comparison_dir / "model_input.jsonl"
     truth_path = comparison_dir / "ground_truth.jsonl"
@@ -124,6 +129,8 @@ def prepare_inputs(data_dir: Path, comparison_dir: Path) -> list[dict]:
     inputs, truth = [], []
     with gzip.open(samples_path, "rt", encoding="utf-8") as source:
         for index, line in enumerate(source):
+            if max_samples is not None and len(inputs) >= max_samples:
+                break
             if not line.strip():
                 continue
             sample = json.loads(line)
@@ -477,6 +484,9 @@ def ensure_neuraldecipher_runtime(comparison_dir: Path, gpus: list[int]) -> None
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data-dir", type=Path, default=DEFAULT_DATA)
+    parser.add_argument("--split", choices=("validation", "test"), default="test")
+    parser.add_argument("--max-samples", type=int, default=None,
+                        help="Evaluate the same first N spectra used by a capped sampler")
     parser.add_argument("--test-input", type=Path,
                         help="已有的标准 JSONL 测试输入；省略时从 --data-dir 中的测试输入文件生成")
     parser.add_argument("--ground-truth", type=Path,
@@ -505,6 +515,10 @@ def main() -> None:
     args = parser.parse_args()
     if args.top_k < 1 or any(gpu < 0 for gpu in args.gpus) or args.mces_time_limit < 1 or args.workers < 1:
         parser.error("top-k、mces-time-limit、workers 必须大于零；GPU 编号不能为负")
+    if args.max_samples is not None and args.max_samples < 1:
+        parser.error("--max-samples 必须大于零")
+    if args.test_input is not None and (args.split != "test" or args.max_samples is not None):
+        parser.error("显式 --test-input/--ground-truth 时不能同时指定 --split 或 --max-samples")
     if args.phase != "train" and args.ours_output is None:
         parser.error("评测时必须提供 --ours-output")
     if args.include_msanchor and args.seed != 42:
@@ -513,7 +527,8 @@ def main() -> None:
         parser.error("--models 不能重复指定同一方法")
     if len(args.other_models) != len(set(args.other_models)):
         parser.error("--other-models 不能重复指定同一方法")
-    if not args.models and not args.include_msanchor and not args.other_models and not args.baseline_prediction:
+    if (args.phase != "evaluate" and not args.models and not args.include_msanchor
+            and not args.other_models and not args.baseline_prediction):
         parser.error("至少指定一个 baseline")
     if args.phase == "train" and not args.models and not args.include_msanchor:
         parser.error("DiffMS/FRIGID/MADGEN/MBGen 在此入口仅支持已有权重推理")
@@ -538,7 +553,7 @@ def main() -> None:
     if args.models:
         verify_mist_training_subset(data_dir, comparison_dir, args.seed)
     if args.test_input is None:
-        input_rows = prepare_inputs(data_dir, comparison_dir)
+        input_rows = prepare_inputs(data_dir, comparison_dir, args.split, args.max_samples)
         input_path = comparison_dir / "model_input.jsonl"
         truth_path = comparison_dir / "ground_truth.jsonl"
     else:
