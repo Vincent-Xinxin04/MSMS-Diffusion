@@ -26,6 +26,8 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--samples-per-input", type=int, default=None)
     parser.add_argument("--final-step-attempts", type=int, default=None)
+    parser.add_argument("--max-samples", type=int, default=None,
+                        help="Apply the same first-N input cap before sharding both arms")
     parser.add_argument(
         "--set", nargs="*", default=[], metavar="KEY=VALUE",
         help="传递给采样器的通用配置覆盖项，例如 model.selective_fragment_guidance=support_valence",
@@ -57,6 +59,8 @@ def main() -> None:
     )
     if candidate_budget < 1 or final_step_attempts < 1:
         parser.error("候选数和 final-step-attempts 必须为正数")
+    if args.max_samples is not None and args.max_samples < 1:
+        parser.error("--max-samples 必须为正数")
     if not args.gpus or any(gpu < 0 for gpu in args.gpus) or len(set(args.gpus)) != len(args.gpus):
         parser.error("--gpus 必须是不重复的非负 GPU 编号")
     output.mkdir(parents=True, exist_ok=True)
@@ -68,6 +72,8 @@ def main() -> None:
               str(final_step_attempts), "--save-graphs"]
     if args.set:
         common.extend(["--set", *args.set])
+    if args.max_samples is not None:
+        common.extend(["--max-samples", str(args.max_samples)])
     if args.skip_mces:
         common.append("--skip-mces")
     parts = [output / f"{args.split}_top{candidate_budget}_shard{i}.json"
