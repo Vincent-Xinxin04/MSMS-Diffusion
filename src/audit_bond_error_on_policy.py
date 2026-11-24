@@ -17,11 +17,13 @@ from src.diffusion.noise_schedule import build_edge_transition
 from src.models.diffusion_model import FEGDiffModel
 from src.utils import load_checkpoint, load_config
 from src.export_bond_error_features import FEATURE_NAMES, to_device
+from src.graph_alignment import align_reference_to_prediction
 
 
 def audit_batch(batch: dict, model: FEGDiffModel, schedule, transition, classifier,
                 target_step: int, threshold: float, remaining_cutoff: float,
-                export_features: bool = False) -> tuple[list[dict], list[tuple[np.ndarray, np.ndarray]]]:
+                export_features: bool = False, align_reference: bool = False
+                ) -> tuple[list[dict], list[tuple[np.ndarray, np.ndarray]]]:
     x, spec, peak_mask, node_mask = (batch[key] for key in ("X", "S", "peak_mask", "node_mask"))
     encoded = model.encode_condition(x, spec, peak_mask, node_mask, batch["conditions"])
     total_steps = int(model.cfg.timesteps)
@@ -43,7 +45,15 @@ def audit_batch(batch: dict, model: FEGDiffModel, schedule, transition, classifi
     results, exported = [], []
     for row, n in enumerate(batch["num_atoms"]):
         valid = torch.triu(torch.ones(n, n, dtype=torch.bool, device=x.device), diagonal=1)
-        truth = batch["A"][row, :n, :n].argmax(-1)[valid]
+        reference = batch["A"][row, :n, :n].argmax(-1)
+        if align_reference:
+            permutation = align_reference_to_prediction(
+                out["base_probs"][row, :n, :n].float().cpu().numpy(),
+                reference.cpu().numpy(), x[row, :n].argmax(-1).cpu().numpy(),
+            )
+            permutation = torch.as_tensor(permutation, device=x.device, dtype=torch.long)
+            reference = reference[permutation][:, permutation]
+        truth = reference[valid]
         base = out["base_probs"][row, :n, :n][valid].float()
         keep = base.argmax(-1) == 0
         fragment = out["fragment_graph"]
@@ -103,6 +113,7 @@ def main() -> None:
     parser.add_argument("--checkpoint", type=Path, required=True)
     parser.add_argument("--classifier", type=Path)
     parser.add_argument("--export-features", action="store_true")
+    parser.add_argument("--align-reference", action="store_true")
     parser.add_argument("--annotations", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--shard-index", type=int, required=True)
@@ -144,7 +155,8 @@ def main() -> None:
             torch.manual_seed(42 + index * 503 + args.target_step)
             batch = to_device(collate_fegdif_batch([item for _, item in pending]), device)
             measured, exported = audit_batch(batch, model, schedule, transition, classifier,
-                args.target_step, args.score_threshold, args.remaining_cutoff, args.export_features)
+                args.target_step, args.score_threshold, args.remaining_cutoff,
+                args.export_features, args.align_reference)
             rows.extend({"spectrum_index": sample_index, **result}
                         for (sample_index, _), result in zip(pending, measured))
             if args.export_features:
@@ -157,7 +169,8 @@ def main() -> None:
             torch.manual_seed(42 + pending[-1][0] * 503 + args.target_step)
             batch = to_device(collate_fegdif_batch([item for _, item in pending]), device)
             measured, exported = audit_batch(batch, model, schedule, transition, classifier,
-                args.target_step, args.score_threshold, args.remaining_cutoff, args.export_features)
+                args.target_step, args.score_threshold, args.remaining_cutoff,
+                args.export_features, args.align_reference)
             rows.extend({"spectrum_index": sample_index, **result}
                         for (sample_index, _), result in zip(pending, measured))
             if args.export_features:
@@ -179,7 +192,7 @@ def main() -> None:
                "accepted": sum(row["accepted"] for row in rows),
                "correct": sum(row["correct"] for row in rows)}
     summary["false_bonds"] = summary["accepted"] - summary["correct"]
-    args.output.write_text(json.dumps({"protocol": "Generated reverse chain from t500 to t300, one chain per validation spectrum; ground truth used only after model prediction", "summary": summary, "rows": rows}, indent=2) + "\n")
+    args.output.write_text(json.dumps({"protocol": "Generated reverse chain from t500 to t300, one chain per validation spectrum; reference graph used only for post-forward audit alignment when requested", "reference_aligned": args.align_reference, "summary": summary, "rows": rows}, indent=2) + "\n")
     print(json.dumps(summary))
 
 
