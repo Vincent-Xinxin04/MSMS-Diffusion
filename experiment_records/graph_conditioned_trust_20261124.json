@@ -18,7 +18,8 @@
   },
   "validation": {
     "server_container": "8afb67d28867",
-    "structured_regression_tests_passed": 36,
+    "structured_regression_tests_passed": 38,
+    "latest_tested_commit": "c205d6f",
     "checks": ["Neutral initialization preserves nonzero pretrained correction output exactly", "Gate has projection gradients and can depend on current parent states and time", "Parent atom permutation equivariance", "Padded peaks/atoms create no projected evidence", "Warm-start requires all existing backbone/encoder weights"],
     "actual_source": "checkpoints/runs/base36_local_nodes_control_20261124/seed42/cascade_supervised/checkpoint_epoch13.pt",
     "source_epoch": 13,

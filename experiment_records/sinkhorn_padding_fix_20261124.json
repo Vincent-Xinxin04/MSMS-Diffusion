@@ -13,6 +13,6 @@
     "scope": "Synthetic CPU FP32 example. Not a measured incidence rate on real checkpoints or proof of why historical Sinkhorn generation underperformed."
   },
   "fix": "Reapply the parent mask after each Sinkhorn row/column normalization iteration.",
-  "regression": "Adding invalid parent atoms must leave valid membership and projected edge support unchanged; invalid members remain zero and each active local mapping sums to one.",
+  "regression": "Adding invalid parent atoms leaves valid membership and projected edge support unchanged; invalid members remain zero and each active local mapping sums to one. This regression passed on the specified server; the complete structured test file passed 38 tests at c205d6f.",
   "historical_results": "Retain previous Sinkhorn results as outputs from the old implementation. Any future Sinkhorn evaluation must record this correction and must not silently replace those historical numbers."
 }
