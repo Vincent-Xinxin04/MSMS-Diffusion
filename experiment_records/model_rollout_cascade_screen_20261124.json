@@ -18,8 +18,8 @@
     "checkpoint": "checkpoints/runs/base36_local_nodes_control_20261124/seed42/cascade_supervised/checkpoint_epoch13.pt",
     "sha256": "da1b25c1d1949af57b65f0914ae2b24a9a9d3de496a0dc3046d0a4676e774894",
     "source_global_step": 5724,
-    "comparison_control": "checkpoints/runs/base36_graph_trust_control_20261124/seed42/cascade_supervised/checkpoint_epoch14.pt",
-    "control_validation_output": "checkpoints/runs/base36_graph_trust_control_20261124/seed42/cascade_supervised/validation200_100cand32/validation_top100.json"
+    "comparison_control": "checkpoints/runs/base36_model_rollout_control_20261124/seed42/cascade_supervised/checkpoint_epoch14.pt",
+    "historical_control_for_context": "checkpoints/runs/base36_graph_trust_control_20261124/seed42/cascade_supervised/checkpoint_epoch14.pt"
   },
   "training": {
     "dataset": "data/Processed data/NIST20_third_subset",
@@ -53,7 +53,15 @@
     "physical_gpus": [1, 2],
     "train_annotation_sha256": "3160753b0de2c28beca4006498af8bb3eda57dbe42eedf860ba141bec8597ea4",
     "validation_annotation_sha256": "088b8a90405c4f7f6e7505dc9fee66f614e80d0a484252f8052c6b817e947bb7",
-    "control_config_difference": "Historical paired control has optional fragment_graph_conditioned_trust=false, removed from current code. Besides that unused key, the treatment only adds model_rollout_every=2 and model_rollout_jump_steps=100."
+    "matched_current_code_control": {
+      "run_directory": "checkpoints/runs/base36_model_rollout_control_20261124/seed42/cascade_supervised",
+      "server_launcher_pid": 1841443,
+      "server_record": "checkpoints/runs/base36_model_rollout_control_20261124/seed42/cascade_supervised/launch.json",
+      "physical_gpus": [3, 4],
+      "model_rollout_every": 0,
+      "same_source_seed_training_batches_batch_size_and_code": true
+    },
+    "historical_control_config_difference": "The earlier graph-trust control had an optional disabled module field. The newly launched matched control uses the exact current code and settings, with model_rollout_every=0 as the only treatment switch."
   },
   "gates": [
     "Run structured regression tests and one actual-checkpoint update before long training.",
@@ -64,7 +72,7 @@
   ],
   "limitations": [
     "A single reverse jump is a cheap approximation of an inference chain, not a complete model-generated trajectory.",
-    "The saved control was trained with an earlier commit. Its shared configuration, source checkpoint and random streams need verification before a causal claim.",
+    "The prior saved control was trained with an earlier commit; a new matched current-code control is running alongside treatment on GPUs 3 and 4.",
     "The test split has already been used for internal iteration."
   ]
 }
