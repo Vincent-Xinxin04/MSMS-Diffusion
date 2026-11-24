@@ -24,7 +24,7 @@ def audit_batch(batch: dict, model: FEGDiffModel, schedule, transition, classifi
                 target_step: int, threshold: float, remaining_cutoff: float,
                 export_features: bool = False, align_reference: bool = False,
                 per_spectrum_limit: int = 1,
-                ) -> tuple[list[dict], list[tuple[np.ndarray, np.ndarray]]]:
+                ) -> tuple[list[dict], list[tuple[np.ndarray, np.ndarray, np.ndarray]]]:
     x, spec, peak_mask, node_mask = (batch[key] for key in ("X", "S", "peak_mask", "node_mask"))
     encoded = model.encode_condition(x, spec, peak_mask, node_mask, batch["conditions"])
     total_steps = int(model.cfg.timesteps)
@@ -61,7 +61,7 @@ def audit_batch(batch: dict, model: FEGDiffModel, schedule, transition, classifi
         if not bool(keep.any()):
             results.append({"base_absent": 0, "base_missed": 0, "accepted": 0, "correct": 0})
             exported.append((np.empty((0, len(FEATURE_NAMES)), dtype=np.float32),
-                             np.empty(0, dtype=np.uint8)))
+                             np.empty(0, dtype=np.uint8), np.empty(0, dtype=np.uint8)))
             continue
         evidence = fragment["edge_evidence"][row, :n, :n][valid][keep].float()
         support = fragment["edge_support"][row, :n, :n, 0][valid][keep].float()
@@ -92,7 +92,8 @@ def audit_batch(batch: dict, model: FEGDiffModel, schedule, transition, classifi
         labels = (truth[keep] != 0)
         if export_features:
             exported.append((feature.cpu().numpy().astype(np.float32),
-                             labels.cpu().numpy().astype(np.uint8)))
+                             labels.cpu().numpy().astype(np.uint8),
+                             truth[keep].cpu().numpy().astype(np.uint8)))
             results.append({"base_absent": count, "base_missed": int(labels.sum()),
                             "accepted": 0, "correct": 0})
             continue
@@ -157,7 +158,7 @@ def main() -> None:
         shuffle=False, retain_unannotated=True,
         kekulize_aromatic_bonds=bool(cfg.dataset.get("kekulize_aromatic_bonds", False)),
     )
-    rows, pending, exported_features, exported_labels, exported_indices = [], [], [], [], []
+    rows, pending, exported_features, exported_labels, exported_classes, exported_indices = [], [], [], [], [], []
     with torch.inference_mode():
         for index, sample in enumerate(dataset.iter_all()):
             if index >= args.max_samples:
@@ -177,9 +178,10 @@ def main() -> None:
             rows.extend({"spectrum_index": sample_index, **result}
                         for (sample_index, _), result in zip(pending, measured))
             if args.export_features:
-                for (sample_index, _), (feature, label) in zip(pending, exported):
+                for (sample_index, _), (feature, label, classes) in zip(pending, exported):
                     exported_features.append(feature)
                     exported_labels.append(label)
+                    exported_classes.append(classes)
                     exported_indices.append(np.full(len(label), sample_index, dtype=np.int32))
             pending = []
         if pending:
@@ -191,15 +193,17 @@ def main() -> None:
             rows.extend({"spectrum_index": sample_index, **result}
                         for (sample_index, _), result in zip(pending, measured))
             if args.export_features:
-                for (sample_index, _), (feature, label) in zip(pending, exported):
+                for (sample_index, _), (feature, label, classes) in zip(pending, exported):
                     exported_features.append(feature)
                     exported_labels.append(label)
+                    exported_classes.append(classes)
                     exported_indices.append(np.full(len(label), sample_index, dtype=np.int32))
     args.output.parent.mkdir(parents=True, exist_ok=True)
     if args.export_features:
         labels = np.concatenate(exported_labels)
         np.savez_compressed(args.output,
             features=np.concatenate(exported_features), labels=labels,
+            class_labels=np.concatenate(exported_classes),
             spectrum_indices=np.concatenate(exported_indices),
             steps=np.full(len(labels), args.target_step, dtype=np.int16),
             feature_names=np.asarray(FEATURE_NAMES))
