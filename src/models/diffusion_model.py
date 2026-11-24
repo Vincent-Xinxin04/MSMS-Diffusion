@@ -302,12 +302,13 @@ class FEGDiffModel(nn.Module):
             fragment_probs = torch.cat(
                 [(1 - presence), presence * bond_types], dim=-1
             )
-            gate = (
-                F.softplus(delta[..., :1]) - math.log(2.0)
-            ).clamp_min(0)
+            # Signed trust: positive values move toward fragment evidence,
+            # negative values suppress unreliable evidence. Zero is exactly the
+            # frozen base prediction and has a non-zero initial gradient.
+            gate = torch.tanh(delta[..., :1])
             correction_alpha = (
                 strength[:, None, None, None] * gate * presence
-            ).clamp(0, 1)
+            ).clamp(-1, 1)
             if supported is not None:
                 correction_alpha = correction_alpha * supported.to(
                     correction_alpha.dtype
@@ -315,6 +316,9 @@ class FEGDiffModel(nn.Module):
             corrected_probabilities = (
                 (1 - correction_alpha) * base_log_probs.exp()
                 + correction_alpha * fragment_probs
+            ).clamp_min(0)
+            corrected_probabilities = corrected_probabilities / (
+                corrected_probabilities.sum(-1, keepdim=True).clamp_min(1e-8)
             )
             corrected_logits = corrected_probabilities.clamp_min(1e-8).log()
         else:
