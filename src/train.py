@@ -221,6 +221,9 @@ def compute_losses(
         "expected_bonds_per_molecule": expected_bonds.detach(),
         "L_relation": loss_relation.detach(),
         "L_mapping": out.get("fragment_mapping_loss", loss_diffusion * 0).detach(),
+        "L_fragment_peak_presence": out.get(
+            "fragment_peak_presence_loss", loss_diffusion * 0
+        ).detach(),
         "L_projection_presence": out.get("projection_presence_loss", loss_diffusion * 0).detach(),
         "L_projection_type": out.get("projection_type_loss", loss_diffusion * 0).detach(),
         "L_projection_ranking": out.get(
@@ -618,6 +621,7 @@ def run_epoch(
             "bond_presence_precision", "bond_presence_recall", "bond_type_accuracy",
             "true_bonds_per_molecule", "pred_bonds_per_molecule",
             "expected_bonds_per_molecule", "L_relation",
+            "L_fragment_peak_presence",
             "L_projection_presence", "L_projection_type", "L_projection_ranking",
             "L_mapping",
             "projection_presence_precision", "projection_presence_recall",

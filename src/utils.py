@@ -183,6 +183,7 @@ def experiment_signature(cfg):
     projection_losses = {
         key: float(cfg.model.get(key, 0.0))
         for key in (
+            "fragment_peak_presence_loss_weight",
             "projected_edge_presence_loss_weight",
             "projected_edge_type_loss_weight",
         )
@@ -192,6 +193,10 @@ def experiment_signature(cfg):
         if float(cfg.model.get("projected_edge_presence_loss_weight", 0.0)) != 0.0:
             projection_losses["projected_edge_presence_loss_scope"] = str(
                 cfg.model.get("projected_edge_presence_loss_scope", "all_pairs")
+            )
+        if float(cfg.model.get("fragment_peak_presence_loss_weight", 0.0)) != 0.0:
+            projection_losses["fragment_peak_presence_positive_weight"] = float(
+                cfg.model.get("fragment_peak_presence_positive_weight", 0.5)
             )
         signature["projected_edge_losses"] = projection_losses
     return signature

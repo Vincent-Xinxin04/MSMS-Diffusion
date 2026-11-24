@@ -26,9 +26,11 @@ class StructuredDiffusionTests(unittest.TestCase):
         return self.model(b['X'],b['A'],b['S'],b['peak_mask'],b['node_mask'],t,conditions=b['conditions'],supervision=b if supervise else None)
     def test_no_annotations_still_train_and_not_negative(self):
         s=copy.deepcopy(self.sample); s['candidate_mappings']=[[],[]]
+        self.cfg.model.fragment_peak_presence_loss_weight=0.2
         b=collate_fegdif_batch([s]); o=self.forward(b)
         loss,values=compute_losses(o,b,self.cfg,training=True); loss.backward()
         self.assertTrue(torch.isfinite(loss)); self.assertEqual(values['L_relation'],0)
+        self.assertGreater(float(values['L_fragment_peak_presence']),0)
         self.assertEqual(float(values['true_bonds_per_molecule']), 2.0)
         self.assertTrue(torch.isfinite(values['L_diff_bond']))
         self.assertTrue(torch.isfinite(values['L_diff_none']))

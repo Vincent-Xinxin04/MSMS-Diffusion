@@ -732,7 +732,7 @@ def _candidate_local_bond_loss(
 def fragment_relation_loss(module, prediction, batch, cfg):
     """Marginal local supervision plus optional direct parent-edge projection losses."""
     zero = prediction["evidence"].sum() * 0.0
-    graph_terms, confidence_terms, relation_terms = [], [], []
+    graph_terms, confidence_terms, peak_presence_terms, relation_terms = [], [], [], []
     mapping_terms, projection_ranking_terms = [], []
     projection_presence_terms, projection_type_terms = [], []
     projection_true_positive = zero.detach().clone()
@@ -751,9 +751,19 @@ def fragment_relation_loss(module, prediction, batch, cfg):
     boundary_weight = float(cfg.get("fragment_boundary_loss_weight", 0.5))
     local_bond_weight = float(cfg.get("fragment_local_bond_loss_weight", 0.5))
     mapping_weight = float(cfg.get("fragment_mapping_loss_weight", 0.5))
+    peak_presence_weight = float(
+        cfg.get("fragment_peak_presence_loss_weight", 0.0)
+    )
+    peak_presence_positive_weight = float(
+        cfg.get("fragment_peak_presence_positive_weight", 0.5)
+    )
     positive_bond_weight = float(cfg.get("fragment_positive_bond_weight", 0.5))
     if not 0 < positive_bond_weight < 1:
         raise ValueError("fragment_positive_bond_weight 必须在 0 与 1 之间")
+    if peak_presence_weight < 0:
+        raise ValueError("fragment_peak_presence_loss_weight 必须为非负数")
+    if not 0 < peak_presence_positive_weight < 1:
+        raise ValueError("fragment_peak_presence_positive_weight 必须在 0 与 1 之间")
     loss_mapping_limit = int(cfg.get("loss_max_mappings_per_candidate", 4))
     if loss_mapping_limit < 1:
         raise ValueError("loss_max_mappings_per_candidate 必须至少为 1")
@@ -909,6 +919,38 @@ def fragment_relation_loss(module, prediction, batch, cfg):
                 )
             if relation_choices:
                 supervised.append((k, relation_choices))
+
+        if peak_presence_weight > 0:
+            peak_mask = prediction["peak_mask"][b].bool()
+            has_evidence = torch.tensor(
+                [bool(candidate_groups) for candidate_groups in peaks],
+                dtype=torch.bool,
+                device=prediction["confidence"].device,
+            )
+            hypothesis_confidence = prediction["confidence"][b].float().clamp(
+                1e-6, 1 - 1e-6
+            )
+            presence = 1 - torch.prod(1 - hypothesis_confidence, dim=-1)
+            presence = presence.clamp(1e-6, 1 - 1e-6)
+            positive = peak_mask & has_evidence
+            negative = peak_mask & ~has_evidence
+            positive_loss = (
+                -presence.log()[positive].mean() if positive.any() else zero
+            )
+            negative_loss = (
+                -torch.log1p(-presence)[negative].mean()
+                if negative.any() else zero
+            )
+            if positive.any() and negative.any():
+                per_sample = (
+                    peak_presence_positive_weight * positive_loss
+                    + (1 - peak_presence_positive_weight) * negative_loss
+                )
+            elif positive.any() or negative.any():
+                per_sample = positive_loss + negative_loss
+            else:
+                per_sample = zero
+            peak_presence_terms.append(per_sample)
 
         projection_coverage_by_sample.append(
             _mapping_pair_coverage(
@@ -1102,6 +1144,9 @@ def fragment_relation_loss(module, prediction, batch, cfg):
     graph_loss = torch.stack(graph_terms).mean() if graph_terms else zero
     mapping_loss = torch.stack(mapping_terms).mean() if mapping_terms else zero
     confidence_loss = torch.stack(confidence_terms).mean() if confidence_terms else zero
+    peak_presence_loss = (
+        torch.stack(peak_presence_terms).mean() if peak_presence_terms else zero
+    )
     relation_loss = torch.stack(relation_terms).mean() if relation_terms else zero
     projection_presence_loss = (
         torch.stack(projection_presence_terms).mean() if projection_presence_terms else zero
@@ -1130,6 +1175,7 @@ def fragment_relation_loss(module, prediction, batch, cfg):
     total = (
         graph_loss
         + float(cfg.get("confidence_loss_weight", 0.2)) * confidence_loss
+        + peak_presence_weight * peak_presence_loss
         + float(cfg.get("fragment_relation_loss_weight", 0.2)) * relation_loss
         + projection_presence_weight * projection_presence_loss
         + projection_type_weight * projection_type_loss
@@ -1138,6 +1184,7 @@ def fragment_relation_loss(module, prediction, batch, cfg):
     return {
         "total": total,
         "mapping": mapping_loss,
+        "peak_presence": peak_presence_loss,
         "projection_presence": projection_presence_loss,
         "projection_type": projection_type_loss,
         "projection_ranking": projection_ranking_loss,

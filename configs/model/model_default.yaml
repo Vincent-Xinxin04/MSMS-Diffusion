@@ -57,6 +57,8 @@ fragment_hypothesis_topk: 0  # 0=all peak/interpretation hypotheses; >0 keeps hi
 candidate_weights: composite  # uniform | mass | composite
 mass_sigma_ppm: 10.0
 confidence_loss_weight: 0.2
+fragment_peak_presence_loss_weight: 0.0  # calibrate whether any slot on a peak contains fragment evidence
+fragment_peak_presence_positive_weight: 0.5  # balance annotated and unannotated peaks
 fragment_formula_loss_weight: 0.25
 fragment_local_bond_loss_weight: 0.5
 fragment_positive_bond_weight: 0.5  # 匹配槽位中真实键与无键两类损失的平衡系数
