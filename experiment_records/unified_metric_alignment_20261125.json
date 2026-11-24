@@ -1,0 +1,33 @@
+{
+  "status": "implemented_and_server_verified",
+  "implementation_commit": "8e2bb5e",
+  "primary_evaluator": "baseline/src/reproduction/evaluate_predictions.py",
+  "changes": {
+    "src/compare_baselines_nist20.py": [
+      "prepare_inputs now accepts validation or test and an optional first-N cap, with both included in the comparison-directory signature",
+      "--phase evaluate --models with no model names scores only our existing sampled output without launching a baseline decoder",
+      "the existing conversion verifies candidate order, reference SMILES, formula, spectrum count and per-spectrum inference time before invoking the common scorer"
+    ],
+    "README.md_and_experiment_history": "The main table always scores final top-10 outputs with the common evaluator; each method's upstream generation budget is documented as part of its method. Paired ablations still use identical generation budgets. Internal sample-log FGSim and MCES are kept separate from common-scorer values."
+  },
+  "server_tests": "test/test_compare_baselines_nist20.py: 6 passed",
+  "server_validation_checks": [
+    "The first-200 validation reference JSONL files for the frozen control, reverse-jump treatment, source and joint treatment are byte-identical",
+    "Common-scorer Accuracy@1/5/10, Tanimoto@10, Morgan@10 and MRR@10 match the saved-candidate and project-score audits where their definitions coincide",
+    "Common-scorer MCES@1/5/10 was computed for source, joint, frozen control and reverse-jump treatment with the same 11-second limit"
+  ],
+  "reports": {
+    "source": "checkpoints/runs/base36_cascade_joint_backbone_comparison_20261125/unified_source_mces/report/summary.csv",
+    "joint": "checkpoints/runs/base36_cascade_joint_backbone_comparison_20261125/unified_joint_mces/report/summary.csv",
+    "frozen_and_reverse_jump": "checkpoints/runs/base36_model_rollout_comparison_20261125/unified_pair_mces/report/summary.csv"
+  },
+  "metric_definitions": {
+    "Accuracy@k": "Full Standard InChIKey, original final output ranks, all spectra in the denominator",
+    "Tanimoto@k_and_Morgan@k": "Maximum valid-candidate similarity among the first k final ranks",
+    "FGSim": "First final candidate, binary functional-group fingerprint",
+    "Formula_Consistency@1_and_@10": "Whether any valid candidate in the first k ranks matches the target formula",
+    "MCES@k": "myopic_mces with an 11-second per-solve limit and the common scorer's failure penalty",
+    "MRR@10": "Reciprocal rank within the first 10, zero for no hit"
+  },
+  "budget_policy": "Treat upstream candidate generation counts and terminal retry counts as method configuration differences; report them beside the common final-top10 score table. Do not describe unequal generation budgets as equal computation."
+}

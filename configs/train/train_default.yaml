@@ -5,7 +5,6 @@ batch_size: 4  # Base36 末段配置：8 卡时全局 batch size 为 32
 num_epochs: 4  # Base36 末段：从总第 32 轮继续至第 36 轮
 lr: 2e-5  # 去噪器学习率；Base36 联合微调阶段
 encoder_lr: 2e-6  # Base36 联合微调阶段的谱图编码器学习率
-cascade_backbone_lr: null  # 仅 cascade_train_backbone=true 时设置；不得高于 lr
 warmup_steps: 1000
 num_workers: 0  # 直接运行 src.train 的默认值；实验入口传入每卡 2 个 worker
 save_interval: 10

@@ -120,6 +120,32 @@
     "mces_at1_at5_at10_control_treatment": "all null because at least one exact search per aggregate timed out",
     "original_skip_mces_output_backup_relative_to_each_arm": "validation200_100cand32/validation_top100_skip_mces_original.json"
   },
+  "unified_baseline_scorer_result": {
+    "scorer": "baseline/src/reproduction/evaluate_predictions.py",
+    "report": "checkpoints/runs/base36_model_rollout_comparison_20261125/unified_pair_mces/report/summary.csv",
+    "protocol": "Same first 200 validation spectra, final top 10 candidates, full InChIKey, 11-second myopic-MCES limit and 10-candidate scorer budget. Both models generated 100 candidates before final ranking.",
+    "frozen_control": {
+      "hits_top1_top5_top10": [3, 10, 11],
+      "MCES@1": 12.2525, "MCES@5": 10.4025, "MCES@10": 9.8125,
+      "Tanimoto@10": 0.45108986208311924,
+      "Morgan@10": 0.31677763673120556,
+      "FGSim_top1_binary": 0.43321007634436426,
+      "MRR@10": 0.02825,
+      "Formula_Consistency@1": 0.995,
+      "Formula_Consistency@10": 0.995
+    },
+    "reverse_jump": {
+      "hits_top1_top5_top10": [2, 9, 14],
+      "MCES@1": 12.6525, "MCES@5": 10.645, "MCES@10": 10.12,
+      "Tanimoto@10": 0.4524541903907343,
+      "Morgan@10": 0.31759114344455186,
+      "FGSim_top1_binary": 0.4235416043719819,
+      "MRR@10": 0.02751984126984127,
+      "Formula_Consistency@1": 0.985,
+      "Formula_Consistency@10": 0.985
+    },
+    "interpretation": "Unified-scorer MCES is numeric under the baseline solver's failure penalty, unlike the project's Rascal timeout-unknown aggregate. Reverse jump worsens all three MCES ranks and the main Top1/5 accuracy despite Top10 and pool gains."
+  },
   "predeclared_validation_decision": {
     "historical_source_checkpoint_hits_1_5_10_pool100": [4, 11, 12, 14],
     "comparison": "Paired newly trained control and treatment on the identical first 200 validation spectra; use full InChIKey exact match and original candidate ranks.",

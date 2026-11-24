@@ -22,23 +22,6 @@ class StructuredDiffusionTests(unittest.TestCase):
         self.sample={'X':x.numpy(),'A':a.numpy(),'S':np.array([[31.,1.],[45.,.3]],dtype=np.float32),'candidate_mappings':[[[[0],[1]],[[2]]],[]],'formula':'C2H6O'}
         self.model=FEGDiffModel(self.cfg,torch.ones(5)/5,torch.device('cpu'))
 
-    def test_cascade_joint_backbone_receives_anchored_gradients(self):
-        self.cfg.model.ablation = 'cascade_supervised'
-        self.cfg.model.cascade_train_backbone = True
-        self.cfg.model.cascade_base_anchor_weight = 0.2
-        model = FEGDiffModel(self.cfg, torch.ones(5)/5, torch.device('cpu'))
-        model.train()
-        self.assertTrue(model.backbone.training)
-        batch = collate_fegdif_batch([self.sample])
-        t = torch.full((1,), .5)
-        output = model(batch['X'], batch['A'], batch['S'], batch['peak_mask'],
-                       batch['node_mask'], t, conditions=batch['conditions'])
-        loss, values = compute_losses(output, batch, self.cfg, training=True)
-        self.assertTrue(torch.allclose(values['L_base_anchor'], values['L_base'] * 0.2))
-        loss.backward()
-        self.assertTrue(any(p.grad is not None and p.grad.abs().sum() > 0
-                            for p in model.backbone.parameters()))
-
     def test_cascade_warm_start_requires_complete_checkpoint(self):
         self.cfg.model.ablation = 'cascade_supervised'
         model = FEGDiffModel(self.cfg, torch.ones(5)/5, torch.device('cpu'))

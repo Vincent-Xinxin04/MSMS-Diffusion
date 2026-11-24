@@ -1,5 +1,5 @@
 {
-  "status": "validation_generation_running",
+  "status": "rejected_after_unified_validation; archived",
   "purpose": "Let explicit fragment correction adapt the Base36 graph features while preserving the immutable source and limiting backbone drift.",
   "hypothesis": "A frozen Base36 backbone may supply parent-node states that are poor for matching predicted local fragment atoms. A low-rate joint update can align those states with the supervised fragment branch without erasing the base denoiser.",
   "source_checkpoint": "checkpoints/runs/base36_local_nodes_control_20261124/seed42/cascade_supervised/checkpoint_epoch13.pt",
@@ -57,11 +57,41 @@
     "interpretation": "Direct-noise validation loss is higher than the frozen-control value near 0.1987; generation accuracy remains the selection criterion."
   },
   "validation_generation": {
-    "status": "running",
+    "status": "completed",
     "launcher_pid": 1890857,
     "physical_gpus": [1, 2, 3, 4],
     "launch_record": "checkpoints/runs/base36_cascade_joint_backbone_20261125/seed42/cascade_supervised/validation200_100cand32/launch.json",
     "output": "checkpoints/runs/base36_cascade_joint_backbone_20261125/seed42/cascade_supervised/validation200_100cand32/validation_top100.json"
+  },
+  "validation_result": {
+    "paired_audit": "checkpoints/runs/base36_cascade_joint_backbone_comparison_20261125/validation200_paired.json",
+    "unified_source_report": "checkpoints/runs/base36_cascade_joint_backbone_comparison_20261125/unified_source_mces/report/summary.csv",
+    "unified_joint_report": "checkpoints/runs/base36_cascade_joint_backbone_comparison_20261125/unified_joint_mces/report/summary.csv",
+    "source_hits_top1_top5_top10_pool100": [4, 11, 12, 14],
+    "matched_frozen_control_hits_top1_top5_top10_pool100": [3, 10, 11, 13],
+    "joint_hits_top1_top5_top10_pool100": [3, 10, 12, 12],
+    "source_unified": {
+      "MCES@1": 12.65, "MCES@5": 10.475, "MCES@10": 9.79,
+      "Tanimoto@10": 0.4543638870125065,
+      "Morgan@10": 0.3174128410924773,
+      "FGSim_top1_binary": 0.44419622770590267,
+      "MRR@10": 0.03325,
+      "Formula_Consistency@1": 0.99,
+      "Formula_Consistency@10": 0.99
+    },
+    "joint_unified": {
+      "MCES@1": 12.1075, "MCES@5": 10.55, "MCES@10": 10.0,
+      "Tanimoto@10": 0.4465259312604808,
+      "Morgan@10": 0.31364000998001285,
+      "FGSim_top1_binary": 0.45101264918002565,
+      "MRR@10": 0.03013095238095238,
+      "Formula_Consistency@1": 0.99,
+      "Formula_Consistency@10": 0.99
+    },
+    "acceptance_diagnostic": "checkpoints/runs/base36_cascade_joint_backbone_comparison_20261125/candidate_acceptance_diagnostic.json",
+    "source_raw_valid_formula_match_accepted_unique_per100": [0.6162, 0.3382, 0.2924, 25.645],
+    "joint_raw_valid_formula_match_accepted_unique_per100": [0.6162, 0.33335, 0.28945, 25.26],
+    "decision": "Reject joint backbone update: Top1/Top5 and pool coverage fall against the source; Top10 ties, while Tanimoto@10, Morgan@10, MRR@10 and MCES@5/10 worsen. MCES@1 and binary FGSim improve but do not satisfy the primary accuracy gate. Preserve checkpoint and candidates, do not run 885-test generation, and remove optional joint-training code from main."
   },
   "checks": [
     "All original source checkpoint files remain byte-for-byte unchanged",
