@@ -1,0 +1,25 @@
+{
+  "status": "failed_precision_gate",
+  "protocol": "Frozen cascade features from one-third NIST20; fit first 800 train spectra, select threshold on next 200 train spectra, evaluate on independent 200 validation spectra; teacher-forced q(E_t|E_0), t=300/100/20; no annotation mapping passed into inference.",
+  "source_checkpoint": "checkpoints/runs/base36_local_nodes_control_20261124/seed42/cascade_supervised/checkpoint_epoch13.pt",
+  "feature_export_code": "src/export_bond_error_features.py",
+  "fit_code": "src/fit_bond_error_calibrator.py",
+  "features": ["time", "Base36 five-class probabilities", "fragment five-class edge evidence", "log1p fragment support", "parent membership at each endpoint", "parent boundary at each endpoint"],
+  "model": "HistGradientBoostingClassifier, 100 iterations, 15 leaves, max depth 5, min leaf 100, L2 10, learning rate 0.08, seed 42",
+  "fit_pairs": 641277,
+  "fit_missed_bonds": 14386,
+  "precision_gate": {"minimum_precision": 0.6, "minimum_correct_in_calibration": 20, "selected_threshold": null},
+  "calibration": {
+    "t300": {"pairs": 50364, "missed_bonds": 3239, "average_precision": 0.2351, "top20_correct": 9, "top50_correct": 23},
+    "t100": {"pairs": 47857, "missed_bonds": 298, "average_precision": 0.2579, "top20_correct": 9, "top50_correct": 27},
+    "t20": {"pairs": 47655, "missed_bonds": 7, "average_precision": 0.4742, "top20_correct": 6, "top50_correct": 6}
+  },
+  "validation": {
+    "t300": {"pairs": 50069, "missed_bonds": 3338, "average_precision": 0.2370, "top20_correct": 10, "top50_correct": 21},
+    "t100": {"pairs": 47427, "missed_bonds": 374, "average_precision": 0.2398, "top20_correct": 13, "top50_correct": 28},
+    "t20": {"pairs": 47224, "missed_bonds": 16, "average_precision": 0.1553, "top20_correct": 4, "top50_correct": 6}
+  },
+  "raw_result": "checkpoints/runs/bond_error_calibration_20261125/summary.json",
+  "model_artifact": "checkpoints/runs/bond_error_calibration_20261125/classifier.joblib",
+  "decision": "Do not attach v1 classifier to generation. Its calibration set fails the prespecified precision gate. The t100 validation top20 result motivates adding atom type, valence, and current noisy-edge context, then repeating the same independent split protocol. Teacher-forced ranking alone is not proof of Top1/5/10 gain."
+}
