@@ -1,5 +1,17 @@
 {
-  "status": "training_complete_validation_generation_running",
+  "status": "complete_rejected_no_generation_gain",
+  "generation_result": {
+    "split": "validation",
+    "spectra_per_arm": 200,
+    "paired_reference_formula_order_and_candidate_count_verified": 200,
+    "candidates_per_spectrum": 100,
+    "final_step_attempts": 32,
+    "control": {"hits_1_5_10": [4, 11, 12], "pool_hits_100": 14, "Tanimoto@10": 0.45436388701250663, "Morgan@10": 0.3174128410924774, "validity": 0.61615},
+    "treatment": {"hits_1_5_10": [4, 11, 12], "pool_hits_100": 14, "Tanimoto@10": 0.45314422307159774, "Morgan@10": 0.31493713254534367, "validity": 0.61565},
+    "merged_output_relative_to_each_run": "validation200_100cand32/validation_top100.json",
+    "decision": "Do not extend the local atom/activity supervision branch or enable it by default. Exact generation coverage and Top1/5/10 tie the paired control, while similarities and raw validity decrease slightly. Continue the separately planned graph-conditioned trust experiment with node weights zero.",
+    "test_evaluation": "Not run for this rejected screen. These 200 validation hits must not be compared directly with the historical 885 test hits or the different older validation subset."
+  },
   "short_training_result": {
     "source": "Each arm's epoch13 train.log; rounded to four decimal places. Do not substitute inherited best validation metrics from eval_metrics.json.",
     "updates_per_arm": 300,
@@ -31,6 +43,7 @@
     },
     "decision": "No evidence to extend training from validation losses. Complete a matched 200-spectrum generation screen before judging exact structure recovery.",
     "generation": {
+      "status": "complete",
       "split": "validation",
       "max_samples_before_sharding": 200,
       "shards_per_arm": 2,

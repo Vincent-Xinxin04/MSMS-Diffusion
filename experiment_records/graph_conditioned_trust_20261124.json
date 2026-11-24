@@ -1,5 +1,5 @@
 {
-  "status": "implemented_and_smoke_tested_screen_not_started",
+  "status": "paired_training_running",
   "implementation_commit": "845035a",
   "purpose": "Learn which individual fragment explanations suit the current noisy parent graph before projecting their evidence. Preserve Base36 and the method's fragment-supervision/correction structure.",
   "motivation": "Spectrum-only choice/confidence cannot adapt explanation contributions to the current graph. Existing mapping is graph-conditioned, but the explanation weight was fixed for an entire sampling chain.",
@@ -40,7 +40,14 @@
     "interpretation": "Verifies real checkpoint warm-start, optimizer update, logging and saving through src.train. Not an accuracy or throughput experiment; do not use this smoke checkpoint for the paired screen."
   },
   "next_screen": {
-    "status": "planned_after_current_generation_releases_gpus",
+    "status": "both_training_arms_started",
+    "launch": {
+      "code_commit": "9791ede",
+      "source_sha256": "da1b25c1d1949af57b65f0914ae2b24a9a9d3de496a0dc3046d0a4676e774894",
+      "control": {"run_dir": "checkpoints/runs/base36_graph_trust_control_20261124/seed42/cascade_supervised", "launcher_pid": 1777058, "physical_gpus": [1, 2]},
+      "treatment": {"run_dir": "checkpoints/runs/base36_graph_trust_treatment_20261124/seed42/cascade_supervised", "launcher_pid": 1780187, "physical_gpus": [3, 4]},
+      "reproducibility": "Exact command, GPU UUIDs and source checksum saved in launch.json in each run directory. Treatment command differs only in run directory and enabling graph-conditioned trust. Both reset optimizer and warm up for zero steps."
+    },
     "source": "Same control epoch13 checkpoint for both arms; its epoch13 represented a bounded 300-update run, not a full epoch.",
     "arms": ["continued correction with trust disabled", "continued correction with graph-conditioned trust enabled"],
     "per_arm": {"updates": 300, "world_size": 2, "batch_size_per_gpu": 8, "loader_workers_per_gpu": 4, "learning_rate": 0.0002, "seed": 42, "optimizer": "reset", "warmup_steps": 0, "target_epoch_counter": 14},
