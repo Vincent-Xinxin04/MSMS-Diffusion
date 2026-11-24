@@ -27,6 +27,7 @@ class StructuredDiffusionTests(unittest.TestCase):
     def test_no_annotations_still_train_and_not_negative(self):
         s=copy.deepcopy(self.sample); s['candidate_mappings']=[[],[]]
         self.cfg.model.fragment_peak_presence_loss_weight=0.2
+        self.model.ablation='cascade_supervised'
         b=collate_fegdif_batch([s]); o=self.forward(b)
         loss,values=compute_losses(o,b,self.cfg,training=True); loss.backward()
         self.assertTrue(torch.isfinite(loss)); self.assertEqual(values['L_relation'],0)
