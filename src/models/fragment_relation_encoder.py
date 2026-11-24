@@ -89,12 +89,17 @@ class FragmentRelationEncoder(nn.Module):
         factorized_local_bond_decoder: bool = True,
         hypothesis_topk: int = 0,
         mapping_temperature: float = 1.0,
+        mapping_assignment: str = "independent",
+        mapping_sinkhorn_iterations: int = 8,
+        message_passes: int = 1,
     ):
         super().__init__()
         if confidence_temperature <= 0 or not math.isfinite(confidence_temperature):
             raise ValueError("confidence_temperature 必须是有限正数")
         if mapping_temperature <= 0 or not math.isfinite(mapping_temperature):
             raise ValueError("mapping_temperature 必须是有限正数")
+        if mapping_assignment not in ("independent", "sinkhorn"):
+            raise ValueError("mapping_assignment 必须为 independent 或 sinkhorn")
         self.slots = max(1, int(slots))
         self.local_nodes = max(2, int(local_nodes))
         self.relation_neighbors = max(1, int(relation_neighbors))
@@ -106,6 +111,11 @@ class FragmentRelationEncoder(nn.Module):
         self.factorized_local_bond_decoder = bool(factorized_local_bond_decoder)
         self.hypothesis_topk = max(0, int(hypothesis_topk))
         self.mapping_temperature = float(mapping_temperature)
+        self.mapping_assignment = str(mapping_assignment)
+        self.mapping_sinkhorn_iterations = max(
+            1, int(mapping_sinkhorn_iterations)
+        )
+        self.message_passes = max(1, int(message_passes))
         self.temperature = float(confidence_temperature)
         self.atom_types = tuple(atom_types or FORMULA_ATOM_TYPES)
         if self.atom_types != FORMULA_ATOM_TYPES:
@@ -336,23 +346,40 @@ class FragmentRelationEncoder(nn.Module):
         local_bond_logits = (local_bond_logits + local_bond_logits.transpose(3, 4)) / 2
         local_bond = local_bond_logits.softmax(-1)
 
-        # One local message-passing step makes the local node tokens encode their
-        # predicted internal topology before they are projected to parent nodes.
-        local_adj = local_bond[..., 1:].sum(-1) * local_active.unsqueeze(-1) * local_active.unsqueeze(-2)
         off = ~torch.eye(self.local_nodes, device=peaks.device, dtype=torch.bool)
-        local_adj = local_adj * off
-        message = torch.einsum("bksij,bksjh->bksih", local_adj, self.local_message(local_nodes))
-        local_nodes = self.local_norm(local_nodes + message / local_adj.sum(-1, keepdim=True).clamp_min(1.0))
-        local_atom_logits = self.local_atom_head(local_nodes)
-        local_atom_probs = local_atom_logits.softmax(-1)
-        local_active = self.local_active_head(local_nodes).squeeze(-1).sigmoid()
-        local_boundary = self.local_boundary_head(local_nodes).squeeze(-1).sigmoid()
-
-        # Re-decode the local edge matrix after topology-aware node updates.
-        local_bond_logits = self._local_bond_logits(local_nodes, slot)
-        local_bond_logits = (local_bond_logits + local_bond_logits.transpose(3, 4)) / 2
-        local_bond = local_bond_logits.softmax(-1)
-        local_bond = local_bond * off.view(1, 1, 1, self.local_nodes, self.local_nodes, 1)
+        # Alternate local message passing and edge decoding. The layer is reused,
+        # so enabling more passes does not change checkpoint tensor shapes.
+        for _ in range(self.message_passes):
+            local_adj = (
+                local_bond[..., 1:].sum(-1)
+                * local_active.unsqueeze(-1)
+                * local_active.unsqueeze(-2)
+            )
+            local_adj = local_adj * off
+            message = torch.einsum(
+                "bksij,bksjh->bksih", local_adj,
+                self.local_message(local_nodes),
+            )
+            local_nodes = self.local_norm(
+                local_nodes
+                + message / local_adj.sum(-1, keepdim=True).clamp_min(1.0)
+            )
+            local_atom_logits = self.local_atom_head(local_nodes)
+            local_atom_probs = local_atom_logits.softmax(-1)
+            local_active = (
+                self.local_active_head(local_nodes).squeeze(-1).sigmoid()
+            )
+            local_boundary = (
+                self.local_boundary_head(local_nodes).squeeze(-1).sigmoid()
+            )
+            local_bond_logits = self._local_bond_logits(local_nodes, slot)
+            local_bond_logits = (
+                local_bond_logits + local_bond_logits.transpose(3, 4)
+            ) / 2
+            local_bond = local_bond_logits.softmax(-1)
+            local_bond = local_bond * off.view(
+                1, 1, 1, self.local_nodes, self.local_nodes, 1
+            )
         no_bond = local_bond[..., :1] + (~off).to(local_bond.dtype).view(1, 1, 1, self.local_nodes, self.local_nodes, 1)
         local_bond = torch.cat([no_bond, local_bond[..., 1:]], -1)
 
@@ -444,6 +471,13 @@ class FragmentRelationEncoder(nn.Module):
         ).clamp_min(1e-8)
         scores = scores + atom_compatibility.log()
         scores = scores.masked_fill(~node_mask[:, None, None, None, :], -1e4)
+        if self.mapping_assignment == "sinkhorn":
+            # Candidate fragments are injective parent-subgraph occurrences:
+            # distinct local atoms should not all collapse onto one parent atom.
+            # Normalize both local and parent marginals to encourage competition.
+            for _ in range(self.mapping_sinkhorn_iterations):
+                scores = scores - torch.logsumexp(scores, dim=-1, keepdim=True)
+                scores = scores - torch.logsumexp(scores, dim=3, keepdim=True)
         # The full scores are used only to align annotated candidate atoms to
         # unordered local slots during training. Matching is non-differentiable.
         mapping_scores = scores.detach()

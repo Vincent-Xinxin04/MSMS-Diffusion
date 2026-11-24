@@ -236,6 +236,52 @@ class StructuredDiffusionTests(unittest.TestCase):
         ).sum(-1)
         self.assertLessEqual(float(sharp_entropy.mean()), float(flat_entropy.mean()) + 1e-6)
 
+    def test_sinkhorn_mapping_competes_for_parent_atoms(self):
+        batch = collate_fegdif_batch([self.sample])
+        self.cfg.model.ablation = 'cascade_supervised'
+        self.cfg.model.fragment_mapping_assignment = 'sinkhorn'
+        self.cfg.model.fragment_mapping_sinkhorn_iterations = 8
+        model = FEGDiffModel(
+            self.cfg, torch.ones(5) / 5, torch.device('cpu')
+        ).eval()
+        with torch.no_grad():
+            encoded = model.encode_condition(
+                batch['X'], batch['S'], batch['peak_mask'],
+                batch['node_mask'], batch['conditions'],
+            )
+            parent, _, _ = model.backbone(
+                batch['X'], batch['A'], batch['node_mask'],
+                torch.tensor([.5]), global_cond=encoded['g_S'],
+            )
+            mapped = model.fragment_relation_encoder.map_to_parent(
+                encoded['fragment_local'], parent,
+                batch['X'], batch['node_mask'],
+            )
+        self.assertTrue(torch.isfinite(mapped['mapping_weights']).all())
+        self.assertLessEqual(
+            float(mapped['mapping_weights'].sum(-1).max()),
+            1.0 + 1e-5,
+        )
+
+    def test_local_message_passes_reuse_parameters(self):
+        self.cfg.model.fragment_message_passes = 3
+        model = FEGDiffModel(
+            self.cfg, torch.ones(5) / 5, torch.device('cpu')
+        ).eval()
+        one_pass = copy.deepcopy(model)
+        one_pass.fragment_relation_encoder.message_passes = 1
+        self.assertEqual(
+            {k: tuple(v.shape) for k, v in model.state_dict().items()},
+            {k: tuple(v.shape) for k, v in one_pass.state_dict().items()},
+        )
+        batch = collate_fegdif_batch([self.sample])
+        with torch.no_grad():
+            encoded = model.encode_condition(
+                batch['X'], batch['S'], batch['peak_mask'],
+                batch['node_mask'], batch['conditions'],
+            )
+        self.assertTrue(torch.isfinite(encoded['fragment_local']['local_bond']).all())
+
     def test_supervised_bond_labels_follow_atom_permutation(self):
         sample=copy.deepcopy(self.sample)
         sample['candidate_mappings']=[[[[0,1,2]]],[]]

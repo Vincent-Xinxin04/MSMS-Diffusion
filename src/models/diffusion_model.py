@@ -137,6 +137,13 @@ class FEGDiffModel(nn.Module):
             mapping_temperature=float(
                 self.cfg.get("fragment_mapping_temperature", 1.0)
             ),
+            mapping_assignment=str(
+                self.cfg.get("fragment_mapping_assignment", "independent")
+            ),
+            mapping_sinkhorn_iterations=int(
+                self.cfg.get("fragment_mapping_sinkhorn_iterations", 8)
+            ),
+            message_passes=int(self.cfg.get("fragment_message_passes", 1)),
             confidence_temperature=float(self.cfg.get("confidence_temperature", 1.0)),
             atom_types=self.atom_types,
         )
