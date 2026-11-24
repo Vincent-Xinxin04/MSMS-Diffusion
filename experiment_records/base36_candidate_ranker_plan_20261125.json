@@ -8,11 +8,16 @@
   "raw_fit_change": "src/sample.py now saves unstandardized raw_fit_score beside the pre-existing within-batch standardized ranking_score. The current 100 candidates are generated in one batch per spectrum, so the old and new fit scores have the same within-spectrum order.",
   "smoke": {"spectra": 4, "candidates_each": 100, "physical_gpus": [1, 2, 3, 4], "raw_fit_finite_all": true, "ranked_raw_fit_present": true, "seconds_per_spectrum": [14.6, 14.4, 14.4, 14.7]},
   "train_launcher_pid": 2071773,
+  "validation_queue_pid": 2075136,
+  "finalizer_pid": 2075500,
+  "queue_behavior": "After train_top100.json exists and its launcher exits, automatically launch the same 100-candidate protocol on all 876 independent validation spectra using GPUs 1-4. After validation exits successfully, extract grouped candidate features and fit the predeclared ranker on CPU. Any missing output stops the chain.",
   "train_output": "checkpoints/runs/base36_ranker_data_20261125/train1000_100cand32/train_top100.json",
   "validation_output": "checkpoints/runs/base36_ranker_data_20261125/validation876_100cand32/validation_top100.json",
   "feature_extractor": "src/export_candidate_rank_features.py",
   "ranker": "src/fit_candidate_ranker.py",
   "selection_protocol": "Train candidate labels only. Five out-of-fold splits grouped by full reference InChIKey select among a fixed list of ranker/fit score blends. Evaluate the selected blend on independent validation once. Test labels are not used to train or choose the ranker.",
   "advance_gate": "Only if grouped OOF and independent validation show an exact Top1 gain with no material Top5/10 loss, rerank the saved 885-spectrum Base36 test candidates once, then score every unified metric including MCES. Full test Top1 target is at least 30/885; Top5 at least 56 and Top10 at least 71 to exceed all three named baseline accuracy thresholds.",
-  "launch_script": "experiment_records/launch_base36_ranker_data_20261125.sh"
+  "launch_script": "experiment_records/launch_base36_ranker_data_20261125.sh",
+  "validation_queue_script": "experiment_records/launch_base36_ranker_validation_after_train_20261125.sh",
+  "finalizer_script": "experiment_records/finalize_base36_ranker_data_20261125.sh"
 }
