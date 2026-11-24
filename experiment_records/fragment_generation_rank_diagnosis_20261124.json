@@ -1,0 +1,39 @@
+{
+  "status": "completed_historical_candidate_audit",
+  "server_artifacts": [
+    "checkpoints/experiment_nist20_third/unified_fragment_comparison_20261124/candidate_rank_audit.json",
+    "checkpoints/experiment_nist20_third/unified_fragment_comparison_20261124/candidate_ranks_by_sample.json"
+  ],
+  "scope": "885 existing test spectra, full InChIKey; candidate reference identity and ordered input index verified. No regeneration and no ranking changes.",
+  "candidate_pool": {
+    "Base36": {"hits_1_5_10_100": [21, 52, 67, 85], "pool_hits_outside_top10": 18},
+    "Cascade": {"hits_1_5_10_100": [25, 52, 67, 86], "pool_hits_outside_top10": 19, "pool_gained_vs_base": 6, "pool_lost_vs_base": 5},
+    "Support": {"hits_1_5_10_100": [22, 55, 70, 91], "pool_hits_outside_top10": 21, "pool_gained_vs_base": 9, "pool_lost_vs_base": 3},
+    "ProjectionV4": {"hits_1_5_10_100": [24, 52, 67, 85], "pool_hits_outside_top10": 18, "pool_gained_vs_base": 6, "pool_lost_vs_base": 6}
+  },
+  "baseline_target_coverage_by_v4": {
+    "MIST+Neuraldecipher": {"top1_hits": 29, "missing_from_v4_pool": 20, "present_in_v4_but_not_rank1": 5},
+    "MIST+MSNovelist": {"top1_hits": 25, "missing_from_v4_pool": 16, "present_in_v4_but_not_rank1": 5},
+    "MIST+MolForge": {"top1_hits": 6, "missing_from_v4_pool": 2, "present_in_v4_but_not_rank1": 2}
+  },
+  "implications": [
+    "V4 contains the correct structure for 85 spectra but ranks only 24 first; 61 spectra have ranking headroom. This is an oracle upper bound for this saved pool, not a promised learned result.",
+    "Most Neuraldecipher Top1 successes are absent from the V4 pool. Better generation remains necessary to recover those targets; reranking that fixed pool cannot do it.",
+    "Support increases pool coverage by a net 6 over Base36, but also loses 3 Base36 pool hits and has only 22 Top1. Generation diversity and learned ranking must be tracked together.",
+    "Continue graph-conditioned hypothesis weighting first. If projection calibration improves without additional correct generated structures, prioritize coherent graph correction and training on model-produced structural errors over stronger scalar guidance or another hand-written ranking score."
+  ],
+  "historical_validation_review": {
+    "directory": "checkpoints/runs/base36_cascade_prior_validation200_seed42",
+    "spectra_per_variant": 200,
+    "hits_1_5_10": {
+      "raw": [3, 8, 14], "early_gamma1": [2, 8, 14],
+      "mapT025": [3, 8, 12], "mapT05": [3, 8, 12],
+      "projected": [3, 9, 13], "sinkhorn": [3, 8, 12],
+      "sinkhorn_mp2": [3, 10, 14], "sparse_h32_m2": [3, 8, 12],
+      "sparse_h8_m2": [3, 8, 13]
+    },
+    "comparability": "This older 200-spectrum input differs from the current first-200 validation screen in both records and key/formula order. The two lists share 44 distinct key/formula pairs; that is a molecule-identity intersection, not a spectrum count. Do not compare old and current hit counts as a paired improvement.",
+    "related_rejections": ["mapping_ce_screen_plan.json", "projected_edge_ranking_screen_plan.json", "projected_edge_fusion_screen_plan.json"],
+    "decision": "Do not repeat old temperature/gamma/sparsity sweeps without a new mechanism or correction. Current Sinkhorn masking differs from the historical code, so old numbers do not evaluate the repaired implementation."
+  }
+}

@@ -1,5 +1,5 @@
 {
-  "status": "implemented_and_tested_not_trained",
+  "status": "implemented_and_smoke_tested_screen_not_started",
   "implementation_commit": "845035a",
   "purpose": "Learn which individual fragment explanations suit the current noisy parent graph before projecting their evidence. Preserve Base36 and the method's fragment-supervision/correction structure.",
   "motivation": "Spectrum-only choice/confidence cannot adapt explanation contributions to the current graph. Existing mapping is graph-conditioned, but the explanation weight was fixed for an entire sampling chain.",
@@ -26,6 +26,18 @@
     "source_global_step": 5724,
     "base_encoder_tensors_compared": 281,
     "base_encoder_tensors_unchanged": 281
+  },
+  "actual_checkpoint_smoke": {
+    "run_dir": "checkpoints/runs/smoke_graph_conditioned_trust_20261124/seed42/cascade_supervised",
+    "status": "completed",
+    "device": "CPU, FP32; no GPU used",
+    "training_updates": 1,
+    "train_and_validation_samples": [1, 1],
+    "global_step_before_after": [5724, 5725],
+    "base_encoder_tensors_unchanged_after_update": "281 / 281",
+    "gate_last_weight_max_abs_after_update": 0.0001999998203245923,
+    "test_split_used": false,
+    "interpretation": "Verifies real checkpoint warm-start, optimizer update, logging and saving through src.train. Not an accuracy or throughput experiment; do not use this smoke checkpoint for the paired screen."
   },
   "next_screen": {
     "status": "planned_after_current_generation_releases_gpus",
