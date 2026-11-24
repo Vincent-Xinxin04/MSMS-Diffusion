@@ -1,0 +1,44 @@
+{
+  "status": "implemented_and_tested_not_trained",
+  "implementation_commit": "845035a",
+  "purpose": "Learn which individual fragment explanations suit the current noisy parent graph before projecting their evidence. Preserve Base36 and the method's fragment-supervision/correction structure.",
+  "motivation": "Spectrum-only choice/confidence cannot adapt explanation contributions to the current graph. Existing mapping is graph-conditioned, but the explanation weight was fixed for an entire sampling chain.",
+  "architecture": {
+    "config_flag": "model.fragment_graph_conditioned_trust",
+    "default": false,
+    "input": ["hypothesis slot embedding", "membership-weighted current parent node states", "spectrum-only confidence", "membership mass / valid parent atom count", "normalized diffusion time"],
+    "network": "Linear(2*d+3,d), GELU, LayerNorm(d), Linear(d,1)",
+    "multiplier": "2 * sigmoid(network_output)",
+    "initialization": "Last layer weights and bias zero: multiplier exactly 1, preserving loaded cascade output.",
+    "new_parameters_at_d256": 132865,
+    "applied_to": ["local-edge projection mass", "parent-node evidence aggregation", "aggregated parent membership and boundary"],
+    "unchanged": ["spectrum-only confidence targets", "candidate/mapping/hypothesis supervision marginalization", "Base36 parameters", "spectrum encoder parameters", "candidate ranking formula", "post-generation acceptance checks"],
+    "learning_signal": "Existing diffusion correction loss and enabled projected-edge supervision. No additional annotation labels or manual scoring rules.",
+    "limits": ["Weighted aggregation still occurs after the gate; this is not a full hypothesis-specific graph adapter.", "The multiplier is not a calibrated probability of correctness.", "The current graph may be wrong; graph conditioning is a hypothesis to test, not a guarantee of improved generation."]
+  },
+  "validation": {
+    "server_container": "8afb67d28867",
+    "structured_regression_tests_passed": 36,
+    "checks": ["Neutral initialization preserves nonzero pretrained correction output exactly", "Gate has projection gradients and can depend on current parent states and time", "Parent atom permutation equivariance", "Padded peaks/atoms create no projected evidence", "Warm-start requires all existing backbone/encoder weights"],
+    "actual_source": "checkpoints/runs/base36_local_nodes_control_20261124/seed42/cascade_supervised/checkpoint_epoch13.pt",
+    "source_epoch": 13,
+    "source_global_step": 5724,
+    "base_encoder_tensors_compared": 281,
+    "base_encoder_tensors_unchanged": 281
+  },
+  "next_screen": {
+    "status": "planned_after_current_generation_releases_gpus",
+    "source": "Same control epoch13 checkpoint for both arms; its epoch13 represented a bounded 300-update run, not a full epoch.",
+    "arms": ["continued correction with trust disabled", "continued correction with graph-conditioned trust enabled"],
+    "per_arm": {"updates": 300, "world_size": 2, "batch_size_per_gpu": 8, "loader_workers_per_gpu": 4, "learning_rate": 0.0002, "seed": 42, "optimizer": "reset", "warmup_steps": 0, "target_epoch_counter": 14},
+    "dataset": "data/Processed data/NIST20_third_subset",
+    "freeze_base_and_encoder": true,
+    "local_atom_activity_weights": [0.0, 0.0],
+    "projected_presence_type_weights": [0.5, 0.5],
+    "projection_scope": "annotation_pairs",
+    "allowed_physical_gpus": [1, 2, 3, 4],
+    "sampling": {"split": "validation", "same_first_spectra": 200, "candidates": 100, "final_step_attempts": 32, "seed": 42},
+    "decisions": "Check gate mean/within-batch standard deviation, finite training, immutable Base36 tensors, then exact candidate-pool coverage and Top1/5/10. Do not extend training or claim improvement from auxiliary loss alone. Test-set evaluation follows only a promising generation screen."
+  },
+  "documentation": "Root README section 5.2 includes optional gate formulas and explanations. Also corrected the stale claim that the Base36 valence prior is absent from current cascade training/sampling. Experimental history remains outside the method README."
+}

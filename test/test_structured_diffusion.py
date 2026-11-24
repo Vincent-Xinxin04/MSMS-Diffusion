@@ -749,6 +749,10 @@ class StructuredDiffusionTests(unittest.TestCase):
         del state[next(name for name in state if name.startswith('backbone.'))]
         with self.assertRaises(ValueError):
             _load_initial_model_state(adapted, state)
+        partial = dict(adapted.state_dict())
+        del partial['fragment_relation_encoder.hypothesis_trust.0.weight']
+        with self.assertRaises(ValueError):
+            _load_initial_model_state(adapted, partial)
 
     def test_hypothesis_trust_gradients_and_parent_permutation(self):
         self.cfg.model.ablation = 'cascade_supervised'
