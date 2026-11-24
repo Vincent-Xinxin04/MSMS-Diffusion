@@ -13,7 +13,8 @@
     "t100": {"average_precision": 0.2351, "top20_correct": 12, "top50_correct": 22, "top100_correct": 44},
     "t20": {"average_precision": 0.1855, "top20_correct": 4, "top50_correct": 8, "top100_correct": 11}
   },
+  "time_specific_gate_check": {"t300": "no calibration threshold reached 20 correct at >=60% precision", "t100": {"calibration": [39, 65], "threshold": 0.43809, "independent_validation": [25, 56], "validation_precision": 0.4464}, "t20": "no calibration threshold reached 20 correct at >=60% precision"},
   "raw_result": "checkpoints/runs/bond_error_calibration_v2_20261125/summary.json",
   "model_artifact": "checkpoints/runs/bond_error_calibration_v2_20261125/classifier.joblib",
-  "decision": "Do not attach v2 to generation. The prespecified calibration gate still fails; validation top-rank precision is unstable relative to calibration. Explore structure-constrained candidate selection and per-spectrum correction budgets rather than an unconstrained global add-bond threshold."
+  "decision": "Do not attach v2 to generation. A single global threshold fails calibration. A time-specific t100 threshold reaches 60% on calibration but falls to 44.6% on independent validation. Explore structure-constrained candidate selection and per-spectrum correction budgets rather than an unconstrained add-bond threshold."
 }
