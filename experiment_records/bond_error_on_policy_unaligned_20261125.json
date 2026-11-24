@@ -1,0 +1,8 @@
+{
+  "status": "invalid_labels_pending_alignment",
+  "protocol": "One generated trajectory per one-third train/validation spectrum, t500 to t300; first 800 train spectra fit, next 200 train spectra calibrate, 200 separate validation spectra evaluate; four physical GPUs 1-4 used for feature export.",
+  "raw_results": "checkpoints/runs/bond_error_on_policy_training_20261125/summary.json",
+  "raw_reported_average_precision": {"train_calibration": 0.1576, "validation": 0.1546},
+  "invalidity": "Labels compare generated graph atom indices directly to reference atom indices. At inference, atoms of the same element may permute. The reported average precision and threshold failure cannot establish model quality on generated states. Retain the raw artifacts for reproducibility but do not use them to choose a method or make a performance claim.",
+  "next_step": "Align generated node positions to reference positions within atom types using a documented graph matching objective, or use a permutation-invariant graph-level outcome, then recompute the on-policy audit."
+}
