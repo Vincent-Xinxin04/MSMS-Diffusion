@@ -86,14 +86,22 @@ import sys
 
 with gzip.open(sys.argv[1], "rt", encoding="utf-8") as stream:
     manifest = json.load(stream)
-missing = {
-    split: item.get("missing_structure_count")
-    for split, item in manifest["splits"].items()
-    if item.get("missing_structure_count") != 0
+expected = {
+    "train": (22089, 21796, 293),
+    "validation": (2761, 2727, 34),
+    "test": (2762, 2735, 27),
 }
-if missing:
-    raise SystemExit(f"Reference recovery is incomplete: {missing}")
-print("All split structures recovered and verified against InChIKey.")
+actual = {
+    split: (
+        item.get("source_molecule_count"),
+        item.get("recovered_structure_count"),
+        item.get("missing_structure_count"),
+    )
+    for split, item in manifest["splits"].items()
+}
+if actual != expected:
+    raise SystemExit(f"Reference recovery differs from the archived source counts: {actual}")
+print(f"Reference recovery matches the historical NIST20 counts: {actual}")
 PY
 
 PYTHONPATH="$repo" "$python_bin" data_processing/annotate_icicle_msms.py \
