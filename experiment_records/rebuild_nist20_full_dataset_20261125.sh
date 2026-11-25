@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-repo=/hpc2hdd/home/qxiao183/liudexin/MSMS-Diffusion
-python_bin=/hpc2hdd/home/qxiao183/anaconda3/envs/dexinliu_MSDiffusion/bin/python
+repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+python_bin=${MSMS_PYTHON_BIN:-python}
 processed_dir='data/Processed data'
 split_dir="$processed_dir/NIST20_json_split_seed42"
 third_input_dir="$processed_dir/.NIST20_third_subset_annotation_inputs_seed42"

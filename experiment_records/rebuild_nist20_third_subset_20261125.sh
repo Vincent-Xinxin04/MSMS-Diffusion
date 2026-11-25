@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-repo=/hpc2hdd/home/qxiao183/liudexin/MSMS-Diffusion
-source_root='/hpc2hdd/home/qxiao183/SHY/MSMS2SMILES/Experiments/MS2Mol-baselines/data'
-python_bin=/hpc2hdd/home/qxiao183/anaconda3/envs/dexinliu_MSDiffusion/bin/python
+repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+source_root=${NIST20_SOURCE_ROOT:?Set NIST20_SOURCE_ROOT to the data directory containing Raw data and Processed data}
+python_bin=${MSMS_PYTHON_BIN:-python}
 raw_dir='data/Raw data/NIST20 Data'
 processed_dir='data/Processed data'
 split_dir="$processed_dir/NIST20_json_split_seed42"
