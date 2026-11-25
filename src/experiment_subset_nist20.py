@@ -366,6 +366,7 @@ def prepare(
 
     for split, paths in annotations.items():
         seen: dict[str, set[str]] = defaultdict(set)
+        annotation_status_counts: Counter[str] = Counter()
         count = 0
         with gzip.open(prepared_file(output, f"{split}_annotation.jsonl.gz"), "wt", encoding="utf-8") as stream:
             for path in paths:
@@ -381,6 +382,7 @@ def prepare(
                     if spectrum_id in seen[key]:
                         raise ValueError(f"注释中出现重复谱图: {split}/{key}/{spectrum_id}")
                     seen[key].add(spectrum_id)
+                    annotation_status_counts[str(row.get("status") or "missing_status")] += 1
                     stream.write(json.dumps(row, ensure_ascii=False, allow_nan=False) + "\n")
                     count += 1
         expected = sum(map(len, selected_spectra[split].values()))
@@ -388,6 +390,7 @@ def prepare(
             examples = [(key, sorted(ids - seen[key])[:2]) for key, ids in selected_spectra[split].items() if ids - seen[key]]
             raise ValueError(f"{split} 注释/原始谱图标识不匹配: {count}/{expected}；样例 {examples[:3]}")
         counts[split]["annotation_spectra"] = count
+        counts[split]["annotation_status_counts"] = dict(sorted(annotation_status_counts.items()))
     manifest = {"protocol": "fixed_molecule_stratified_subset_v3", "data_layout": "raw_data+annotation_data",
                 "signature": signature,
                 "counts": counts, "selected_inchikeys": {split: sorted(keys) for split, keys in selected_keys.items()},
