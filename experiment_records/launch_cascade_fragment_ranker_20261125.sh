@@ -21,7 +21,7 @@ sha256sum "$checkpoint" "$source_data/train_inputs.jsonl.gz" > "$root/input_chec
 "$python_bin" -m src.run_top10_nist20 \
   --stage "$stage" --checkpoint "$checkpoint" \
   --data-dir "$source_data" --output-dir "$root/train_spread1000_100cand32" \
-  --gpus 0 1 2 3 --split train --seed 42 \
+  --gpus 0 1 --split train --seed 42 \
   --samples-per-input 100 --final-step-attempts 32 --max-samples 1000 --skip-mces
 train="$root/train_spread1000_100cand32/train_top100.json"
 test -s "$train"
@@ -29,7 +29,7 @@ test -s "$train"
 "$python_bin" -m src.run_top10_nist20 \
   --stage "$stage" --checkpoint "$checkpoint" \
   --data-dir "$validation_data" --output-dir "$root/validation876_100cand32" \
-  --gpus 0 1 2 3 --split validation --seed 42 \
+  --gpus 0 1 --split validation --seed 42 \
   --samples-per-input 100 --final-step-attempts 32 --max-samples 876 --skip-mces
 validation="$root/validation876_100cand32/validation_top100.json"
 test -s "$validation"

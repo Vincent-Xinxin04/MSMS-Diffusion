@@ -13,7 +13,7 @@ for split in train validation; do
   mkdir -p "$out"
   pids=()
   for shard in 0 1 2 3; do
-    gpu=$((shard + 1))
+    gpu=$((shard % 2))
     CUDA_VISIBLE_DEVICES="$gpu" "$python_bin/python" -m src.export_bond_error_features \
       --config "$source_run/run_config.yaml" --checkpoint "$source_run/checkpoint_epoch13.pt" \
       --annotations "data/Processed data/NIST20_third_subset/${split}_annotation.jsonl.gz" \

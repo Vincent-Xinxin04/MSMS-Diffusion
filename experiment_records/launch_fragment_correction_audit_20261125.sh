@@ -8,8 +8,8 @@ python_bin=/hpc2hdd/home/qxiao183/anaconda3/envs/dexinliu_MSDiffusion/bin
 mkdir -p "$run_dir"
 export OMP_NUM_THREADS=1
 pids=()
-for gpu in 1 2 3 4; do
-  shard=$((gpu - 1))
+for shard in 0 1 2 3; do
+  gpu=$((shard % 2))
   CUDA_VISIBLE_DEVICES="$gpu" "$python_bin/python" -m src.audit_fragment_correction \
     --config "$source_dir/run_config.yaml" \
     --checkpoint "$source_dir/checkpoint_epoch13.pt" \

@@ -17,7 +17,7 @@ sha256sum "$checkpoint" "$validation_root/ranker/model/ranker.joblib" > "$root/i
 "$python_bin" -m src.run_top10_nist20 \
   --stage "$stage" --checkpoint "$checkpoint" \
   --data-dir 'data/Processed data/NIST20_third_subset' --output-dir "$root/generation" \
-  --gpus 0 1 2 3 --split test --seed 42 \
+  --gpus 0 1 --split test --seed 42 \
   --samples-per-input 100 --final-step-attempts 32 --max-samples 885 --skip-mces
 
 "$python_bin" -m src.export_candidate_rank_features \

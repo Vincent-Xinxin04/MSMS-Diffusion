@@ -5,11 +5,11 @@ cd /hpc2hdd/home/qxiao183/liudexin/MSMS-Diffusion
 arm="${1:?expected control or treatment}"
 case "$arm" in
   control)
-    export CUDA_VISIBLE_DEVICES=1,2
+    export CUDA_VISIBLE_DEVICES=0,1
     focus_weight=0.0
     ;;
   treatment)
-    export CUDA_VISIBLE_DEVICES=3,4
+    export CUDA_VISIBLE_DEVICES=0,1
     focus_weight=0.2
     ;;
   *) echo "unknown arm: $arm" >&2; exit 2 ;;

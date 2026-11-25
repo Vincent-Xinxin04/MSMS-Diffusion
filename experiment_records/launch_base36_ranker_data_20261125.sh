@@ -10,10 +10,10 @@ data_dir="data/Processed data/NIST20_third_subset"
 python_bin=/hpc2hdd/home/qxiao183/anaconda3/envs/dexinliu_MSDiffusion/bin
 export OMP_NUM_THREADS=1
 case "$mode" in
-  smoke) split=train; limit=4; gpus=(1 2 3 4); out="$root/smoke_train4" ;;
-  train) split=train; limit=1000; gpus=(1 2 3 4); out="$root/train1000_100cand32" ;;
-  train_spread) split=train; limit=1000; gpus=(1 2 3 4); data_dir="$root/spread_train_data"; out="$root/train_spread1000_100cand32" ;;
-  validation) split=validation; limit=876; gpus=(1 2 3 4); out="$root/validation876_100cand32" ;;
+  smoke) split=train; limit=4; gpus=(0 1); out="$root/smoke_train4" ;;
+  train) split=train; limit=1000; gpus=(0 1); out="$root/train1000_100cand32" ;;
+  train_spread) split=train; limit=1000; gpus=(0 1); data_dir="$root/spread_train_data"; out="$root/train_spread1000_100cand32" ;;
+  validation) split=validation; limit=876; gpus=(0 1); out="$root/validation876_100cand32" ;;
   *) echo "unknown mode: $mode" >&2; exit 2 ;;
 esac
 test -s "$checkpoint"

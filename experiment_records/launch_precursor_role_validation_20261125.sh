@@ -4,8 +4,8 @@ set -euo pipefail
 cd /hpc2hdd/home/qxiao183/liudexin/MSMS-Diffusion
 arm="${1:?expected control or treatment}"
 case "$arm" in
-  control) gpus=(1 2) ;;
-  treatment) gpus=(3 4) ;;
+  control) gpus=(0 1) ;;
+  treatment) gpus=(0 1) ;;
   *) echo "unknown arm: $arm" >&2; exit 2 ;;
 esac
 export OMP_NUM_THREADS=1

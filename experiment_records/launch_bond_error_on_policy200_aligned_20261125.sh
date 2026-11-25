@@ -10,7 +10,7 @@ export OMP_NUM_THREADS=1
 mkdir -p "$out"
 pids=()
 for shard in 0 1 2 3; do
-  gpu=$((shard + 1))
+  gpu=$((shard % 2))
   CUDA_VISIBLE_DEVICES="$gpu" "$python_bin/python" -m src.audit_bond_error_on_policy \
     --config "$source_run/run_config.yaml" --checkpoint "$source_run/checkpoint_epoch13.pt" \
     --classifier "$classifier" \

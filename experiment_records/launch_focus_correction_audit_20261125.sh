@@ -10,7 +10,7 @@ for arm in control treatment; do
   run_dir="$root/$arm"
   test -s "$run_dir/checkpoint_epoch14.pt"
   mkdir -p "$run_dir/correction_audit200"
-  if [[ "$arm" == control ]]; then gpu_base=1; else gpu_base=3; fi
+  if [[ "$arm" == control ]]; then gpu_base=0; else gpu_base=0; fi
   for shard in 0 1; do
     gpu=$((gpu_base + shard))
     CUDA_VISIBLE_DEVICES="$gpu" "$python_bin/python" -m src.audit_fragment_correction \
