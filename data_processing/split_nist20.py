@@ -280,7 +280,7 @@ def main(msp_path: Path = MSP_PATH, output_dir: Path = OUTPUT_DIR) -> int:
         db = None
         db_path.unlink(missing_ok=True)
         for name in (*SPLITS, "invalid"):
-            (OUTPUT_DIR / f"{name}.json.tmp").replace(OUTPUT_DIR / f"{name}.json")
+            (output_dir / f"{name}.json.tmp").replace(output_dir / f"{name}.json")
 
         print("\n生成完成：", flush=True)
         print(f"  MSP 谱图总数：{total_spectra:,}", flush=True)
