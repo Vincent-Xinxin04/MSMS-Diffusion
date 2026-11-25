@@ -1,5 +1,5 @@
 {
-  "status": "train_candidate_generation_running",
+  "status": "validation_complete_ranker_signal_positive_unified_metrics_pending",
   "purpose": "Test whether the trained explicit fragment branch supplies candidate evidence that improves exact Top1/5/10 beyond Base36, the cascade source, and three MIST combinations.",
   "reason_for_new_run": "The preceding Base36 global_only ranker had exactly zero fragment_support_mean, fragment_support_coverage, and fragment_bond_type_logp on every train and validation candidate; its gains came mainly from sampling frequency and prior rank. Historical cascade validation200 candidates have nonzero fragment evidence; among 14 exact positives, within-spectrum mean rank percentile was 0.686 for support mean and 0.697 for bond-type log probability, a small descriptive signal requiring a larger independent validation.",
   "immutable_base36_checkpoint_sha256": "0b3cc8dfbd85a7c38bb8b3594cb85abedb64fc40ce2b6d13e0e2c0afe537d3d5",
@@ -14,5 +14,50 @@
   "server_root": "checkpoints/runs/cascade_fragment_ranker_20261125",
   "launcher_pid": 2256899,
   "initial_progress": {"completed_spectra": 14, "valid_unique_candidates": 454, "nonzero_fragment_support_candidates": 454, "fragment_support_mean_minmax": [0.5411261916160583, 1.2170521020889282]},
-  "decision_gate": "Report exact Top1/5/10 and Top100 pool on all 876 validation spectra, then compare ablations for fragment feature increment. If credible, score all unified metrics on matched test candidates and compare Base36, source cascade and three MIST baselines. Preserve all checkpoints and result directories."
+  "completed_validation": {
+    "recovered_after_resume": true,
+    "validation_spectra_generated": 876,
+    "valid_spectra_with_ranker_examples": 859,
+    "valid_unique_candidates": 21396,
+    "feature_names": ["log_frequency", "standardized_fit_score", "fragment_support_mean", "fragment_support_coverage", "fragment_bond_type_logp", "final_step_attempts_used", "num_bonds", "num_aromatic_bonds", "num_rings", "num_hetero_atoms", "num_rotatable_bonds", "original_rank_fraction"],
+    "selected_alpha_from_grouped_5fold_oof": 0.75,
+    "grouped_5fold_oof_981_spectra": {
+      "fit_score_only_top1_top5_top10_pool": [25, 71, 106, 148],
+      "ranker_selected_top1_top5_top10_pool": [34, 87, 111, 148]
+    },
+    "validation_matched_859_spectra": {
+      "fit_score_only_top1_top5_top10_pool": [10, 40, 56, 75],
+      "ranker_selected_top1_top5_top10_pool": [19, 50, 63, 75],
+      "absolute_hit_gains_top1_top5_top10": [9, 10, 7],
+      "accuracy_fit_score_only": [0.0116414438, 0.0465657742, 0.0651920838],
+      "accuracy_ranker_selected": [0.0221187427, 0.0582072177, 0.0733410943]
+    },
+    "full_validation_generation_metrics_876_spectra": {
+      "Accuracy@1": 0.0114155251,
+      "Accuracy@5": 0.0456621005,
+      "Accuracy@10": 0.0639269406,
+      "validity": 0.6348059361,
+      "uniqueness": 0.8964016616,
+      "formula_match": 0.3376826484,
+      "Formula Consistency": 0.9326484018,
+      "Tanimoto@1": 0.3077381567,
+      "Tanimoto@5": 0.4123530179,
+      "Tanimoto@10": 0.4519880378,
+      "Morgan Tanimoto@1": 0.1958131567,
+      "Morgan Tanimoto@5": 0.2796871614,
+      "Morgan Tanimoto@10": 0.3124951685,
+      "FGSim": 0.6454420638,
+      "MRR@10": 0.0271925056,
+      "Inference Time": 34.0668493961,
+      "MCES": "skipped during generation; rescore with unified evaluator"
+    },
+    "interpretation": "Positive ranker signal on held-out validation after selecting alpha from train-only grouped OOF. These counts evaluate reranking within the generated candidate pool; they do not establish a generation improvement or a test-set win. Fragment feature ablation and unified all-metric validation scoring remain required before the test gate.",
+    "server_artifacts": [
+      "checkpoints/runs/cascade_fragment_ranker_20261125/validation876_100cand32/validation_top100.json",
+      "checkpoints/runs/cascade_fragment_ranker_20261125/ranker/model/summary.json",
+      "checkpoints/runs/cascade_fragment_ranker_20261125/ranker/model/ranker.joblib",
+      "checkpoints/runs/cascade_fragment_ranker_20261125_resume1.log"
+    ]
+  },
+  "decision_gate": "Run feature ablations and unified all-metric validation scoring. If the selected ranker still wins Top1 without losing Top5/10 and improves the target structural metrics, score the frozen method once on the test split and compare Base36, source cascade and three MIST baselines. Preserve all checkpoints and result directories."
 }
