@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Select the exact seed-fixed one-third spectra that need fragment annotation."""
+"""Select deterministic molecule and spectrum inputs for fragment annotation."""
 from __future__ import annotations
 
 import argparse
@@ -81,9 +81,13 @@ def build(output: Path, fraction: float, seed: int, train_spectra: int) -> dict:
         split: select_molecules(groups, fraction, seed)
         for split, groups in cleaned_groups.items()
     }
-    expected_molecules = {"train": 7265, "validation": 876, "test": 885}
     actual_molecules = {split: len(keys) for split, keys in selected_keys.items()}
-    if actual_molecules != expected_molecules:
+    expected_by_fraction = {
+        0.333333: {"train": 7265, "validation": 876, "test": 885},
+        1.0: {"train": 21796, "validation": 2629, "test": 2655},
+    }
+    expected_molecules = expected_by_fraction.get(fraction)
+    if expected_molecules is not None and actual_molecules != expected_molecules:
         raise ValueError(
             f"Selected molecule counts differ from archived protocol: {actual_molecules}"
         )
@@ -126,7 +130,10 @@ def build(output: Path, fraction: float, seed: int, train_spectra: int) -> dict:
         }
         selected_spectrum_ids[split] = spectrum_ids
 
-    if counts["validation"]["selected_spectra"] != 876 or counts["test"]["selected_spectra"] != 885:
+    expected_eval_spectra = {0.333333: (876, 885), 1.0: (2629, 2655)}.get(fraction)
+    if expected_eval_spectra and (
+        counts["validation"]["selected_spectra"], counts["test"]["selected_spectra"]
+    ) != expected_eval_spectra:
         raise ValueError(f"Validation/test spectrum counts differ from archive: {counts}")
 
     manifest = {

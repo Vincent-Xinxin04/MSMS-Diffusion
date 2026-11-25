@@ -263,18 +263,31 @@ def read_references(path: Path) -> dict[str, object]:
     return structures
 
 
-def prepare(output: Path, fraction: float, seed: int, train_spectra: int = 4) -> dict:
+def prepare(
+    output: Path,
+    fraction: float,
+    seed: int,
+    train_spectra: int = 4,
+    annotation_dir: Path | None = None,
+    supplemental_annotation_dirs: list[Path] | None = None,
+) -> dict:
     if not 0 < fraction <= 1 or train_spectra < 1:
         raise ValueError("fraction 必须在 (0,1]；train_spectra 必须大于 0")
     output.mkdir(parents=True, exist_ok=True)
     inputs = {split: SPLIT_DIR / f"{split}.json" for split in ("train", "validation", "test")}
     references = {split: SPLIT_DIR / "references" / f"{split}_references.json.gz" for split in inputs}
-    annotations = {split: ANNOTATION_DIR / f"{split}_annotation.json.gz" for split in ("train", "validation")}
-    for path in (*inputs.values(), *references.values(), *annotations.values()):
+    annotation_roots = [Path(annotation_dir or ANNOTATION_DIR).expanduser().resolve()]
+    annotation_roots.extend(Path(path).expanduser().resolve() for path in (supplemental_annotation_dirs or []))
+    annotations = {
+        split: [root / f"{split}_annotation.json.gz" for root in annotation_roots]
+        for split in ("train", "validation")
+    }
+    annotation_paths = [path for paths in annotations.values() for path in paths]
+    for path in (*inputs.values(), *references.values(), *annotation_paths):
         if not path.is_file():
             raise FileNotFoundError(f"实验输入不存在: {path}")
     signature = {"protocol_version": 2, "fraction": fraction, "seed": seed, "train_spectra": train_spectra,
-                 "inputs": {str(path): file_state(path) for path in (*inputs.values(), *references.values(), *annotations.values())}}
+                 "inputs": {str(path): file_state(path) for path in (*inputs.values(), *references.values(), *annotation_paths)}}
     manifest_path = output / "manifest.json"
     structured_layout = True
     if manifest_path.is_file():
@@ -351,24 +364,25 @@ def prepare(output: Path, fraction: float, seed: int, train_spectra: int = 4) ->
         with gzip.open(prepared_file(output, f"{split}_references.json.gz"), "wt", encoding="utf-8") as stream:
             json.dump({"structures": {key: source_refs[key] for key in sorted(selected_keys[split])}}, stream, ensure_ascii=False)
 
-    for split, path in annotations.items():
+    for split, paths in annotations.items():
         seen: dict[str, set[str]] = defaultdict(set)
         count = 0
         with gzip.open(prepared_file(output, f"{split}_annotation.jsonl.gz"), "wt", encoding="utf-8") as stream:
-            for row in tqdm(iter_annotation_rows(path),
-                            desc=f"对齐 {split} 注释", unit="spectrum"):
-                record = row.get("original_record") or {}
-                key = str(record.get("inchikey") or "")
-                if key not in selected_spectra[split]:
-                    continue
-                spectrum_id = spectrum_key(record)
-                if spectrum_id not in selected_spectra[split][key]:
-                    continue
-                if spectrum_id in seen[key]:
-                    raise ValueError(f"注释中出现重复谱图: {split}/{key}/{spectrum_id}")
-                seen[key].add(spectrum_id)
-                stream.write(json.dumps(row, ensure_ascii=False, allow_nan=False) + "\n")
-                count += 1
+            for path in paths:
+                for row in tqdm(iter_annotation_rows(path),
+                                desc=f"对齐 {split} 注释 {path.parent.name}", unit="spectrum"):
+                    record = row.get("original_record") or {}
+                    key = str(record.get("inchikey") or "")
+                    if key not in selected_spectra[split]:
+                        continue
+                    spectrum_id = spectrum_key(record)
+                    if spectrum_id not in selected_spectra[split][key]:
+                        continue
+                    if spectrum_id in seen[key]:
+                        raise ValueError(f"注释中出现重复谱图: {split}/{key}/{spectrum_id}")
+                    seen[key].add(spectrum_id)
+                    stream.write(json.dumps(row, ensure_ascii=False, allow_nan=False) + "\n")
+                    count += 1
         expected = sum(map(len, selected_spectra[split].values()))
         if count != expected:
             examples = [(key, sorted(ids - seen[key])[:2]) for key, ids in selected_spectra[split].items() if ids - seen[key]]
@@ -389,11 +403,20 @@ def prepare(output: Path, fraction: float, seed: int, train_spectra: int = 4) ->
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output-dir", type=Path, default=NIST20_FULL_DATASET_DIR)
+    parser.add_argument("--annotation-dir", type=Path, default=ANNOTATION_DIR)
+    parser.add_argument("--supplemental-annotation-dir", type=Path, action="append", default=[])
     parser.add_argument("--fraction", type=float, default=1.0)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--train-spectra-per-molecule", type=int, default=4)
     args = parser.parse_args()
-    manifest = prepare(args.output_dir, args.fraction, args.seed, args.train_spectra_per_molecule)
+    manifest = prepare(
+        args.output_dir,
+        args.fraction,
+        args.seed,
+        args.train_spectra_per_molecule,
+        args.annotation_dir,
+        args.supplemental_annotation_dir,
+    )
     print(json.dumps(manifest["counts"], ensure_ascii=False, indent=2))
 
 

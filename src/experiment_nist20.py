@@ -196,6 +196,10 @@ def main() -> None:
         default=NIST20_FULL_DATASET_DIR,
         help="默认全量数据目录；三分之一实验需传入 --fraction 0.333333 和对应 --data-dir",
     )
+    parser.add_argument("--annotation-dir", type=Path, default=None,
+                        help="指定基础碎片注释目录；默认使用项目标准目录")
+    parser.add_argument("--supplemental-annotation-dir", type=Path, action="append", default=[],
+                        help="合并补充碎片注释目录，可重复传入")
     parser.add_argument("--fraction", type=float, default=1.0)
     parser.add_argument("--subset-seed", type=int, default=42)
     parser.add_argument("--train-spectra-per-molecule", type=int, default=4)
@@ -249,7 +253,14 @@ def main() -> None:
     encoder_checkpoint = (args.encoder_checkpoint.expanduser().resolve() if args.encoder_checkpoint
                           else run_dir / "encoder" / "best.pt")
     if args.phase in ("prepare", "all", "train"):
-        prepare(data, args.fraction, args.subset_seed, args.train_spectra_per_molecule)
+        prepare(
+            data,
+            args.fraction,
+            args.subset_seed,
+            args.train_spectra_per_molecule,
+            args.annotation_dir,
+            args.supplemental_annotation_dir,
+        )
     elif not (data / "manifest.json").is_file():
         parser.error(f"先执行 --phase prepare：{data / 'manifest.json'}")
     if args.phase == "prepare":
