@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-cd /hpc2hdd/home/qxiao183/LDX/MSMS-Diffusion
+cd /hpc2hdd/home/qxiao183/liudexin/MSMS-Diffusion
 python_bin=/hpc2hdd/home/qxiao183/anaconda3/envs/dexinliu_MSDiffusion/bin
 run_dirs=(
   checkpoints/runs/base36_local_nodes_control_20261124/seed42/cascade_supervised

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-cd /hpc2hdd/home/qxiao183/LDX/MSMS-Diffusion
+cd /hpc2hdd/home/qxiao183/liudexin/MSMS-Diffusion
 source_run=checkpoints/runs/base36_local_nodes_control_20261124/seed42/cascade_supervised
 classifier=checkpoints/runs/bond_error_on_policy_aligned_training_20261125/classifier.joblib
 out=checkpoints/runs/bond_error_on_policy_aligned_training_20261125/gate_calibration200_agreement
