@@ -1,5 +1,5 @@
 {
-  "status": "validation_complete_ranker_signal_positive_unified_metrics_pending",
+  "status": "validation_complete_fragment_increment_small_no_test",
   "purpose": "Test whether the trained explicit fragment branch supplies candidate evidence that improves exact Top1/5/10 beyond Base36, the cascade source, and three MIST combinations.",
   "reason_for_new_run": "The preceding Base36 global_only ranker had exactly zero fragment_support_mean, fragment_support_coverage, and fragment_bond_type_logp on every train and validation candidate; its gains came mainly from sampling frequency and prior rank. Historical cascade validation200 candidates have nonzero fragment evidence; among 14 exact positives, within-spectrum mean rank percentile was 0.686 for support mean and 0.697 for bond-type log probability, a small descriptive signal requiring a larger independent validation.",
   "immutable_base36_checkpoint_sha256": "0b3cc8dfbd85a7c38bb8b3594cb85abedb64fc40ce2b6d13e0e2c0afe537d3d5",
@@ -51,7 +51,16 @@
       "Inference Time": 34.0668493961,
       "MCES": "skipped during generation; rescore with unified evaluator"
     },
-    "interpretation": "Positive ranker signal on held-out validation after selecting alpha from train-only grouped OOF. These counts evaluate reranking within the generated candidate pool; they do not establish a generation improvement or a test-set win. Fragment feature ablation and unified all-metric validation scoring remain required before the test gate.",
+    "interpretation": "Positive ranker signal on held-out validation after selecting alpha from train-only grouped OOF. These counts evaluate reranking within the generated candidate pool; they do not establish a generation improvement or a test-set win. Paired feature ablation shows only a small incremental contribution from the three explicit fragment features, so the test gate is not met for the fragment-evidence hypothesis.",
+    "unified_scoring": {
+      "scorer": "baseline/src/reproduction/evaluate_predictions.py via src.compare_baselines_nist20",
+      "split": "same first 876 validation spectra from NIST20_third_subset",
+      "mces": "skipped; all other unified metrics computed",
+      "cascade": {"accuracy@1": 0.0114155251, "accuracy@5": 0.0456621005, "accuracy@10": 0.0639269406, "tanimoto@1": 0.3077381567, "tanimoto@5": 0.4123530179, "tanimoto@10": 0.4519803778, "morgan_tanimoto@1": 0.1958131567, "morgan_tanimoto@5": 0.2796871614, "morgan_tanimoto@10": 0.3124951685, "fgsim": 0.4336867023, "mrr@10": 0.0271925056, "formula_consistency@1": 0.9805936073, "formula_consistency@10": 0.9805936073, "coverage": 0.9805936073, "inference_seconds": 34.0668493961},
+      "full_ranker": {"accuracy@1": 0.0216894977, "accuracy@5": 0.0570776256, "accuracy@10": 0.0719178082, "tanimoto@1": 0.3370055988, "tanimoto@5": 0.4274193401, "tanimoto@10": 0.4605504584, "morgan_tanimoto@1": 0.2208005643, "morgan_tanimoto@5": 0.2976199143, "morgan_tanimoto@10": 0.3241238283, "fgsim": 0.4586701693, "mrr@10": 0.0353523411, "formula_consistency@1": 0.9805936073, "formula_consistency@10": 0.9805936073, "coverage": 0.9805936073, "inference_seconds": 34.1009385816},
+      "no_fragment_ranker": {"accuracy@1": 0.0194063927, "accuracy@5": 0.0559360731, "accuracy@10": 0.0719178082, "tanimoto@1": 0.3324224100, "tanimoto@5": 0.4264631777, "tanimoto@10": 0.4595072220, "morgan_tanimoto@1": 0.2182821097, "morgan_tanimoto@5": 0.2961098721, "morgan_tanimoto@10": 0.3224051168, "fgsim": 0.4585021864, "mrr@10": 0.0341251721, "formula_consistency@1": 0.9805936073, "formula_consistency@10": 0.9805936073, "coverage": 0.9805936073, "inference_seconds": 34.1009173752}
+    },
+    "fragment_increment_on_876_spectra": {"accuracy_hits_top1_top5_top10": [2, 1, 0], "absolute_accuracy_gain": [0.0022831050, 0.0011415525, 0.0], "structural_similarity_gain": "small and positive for Tanimoto, Morgan Tanimoto, FGSim, and MRR"},
     "server_artifacts": [
       "checkpoints/runs/cascade_fragment_ranker_20261125/validation876_100cand32/validation_top100.json",
       "checkpoints/runs/cascade_fragment_ranker_20261125/ranker/model/summary.json",

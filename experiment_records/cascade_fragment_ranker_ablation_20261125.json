@@ -1,5 +1,5 @@
 {
-  "status": "ready_to_run",
+  "status": "complete_fragment_increment_small",
   "purpose": "Measure the incremental contribution of explicit fragment evidence to the selected candidate ranker on the held-out one-third validation split.",
   "parent_experiment": "cascade_fragment_ranker_20261125",
   "train_examples": "checkpoints/runs/cascade_fragment_ranker_20261125/ranker/train_examples.jsonl",
@@ -13,6 +13,12 @@
   "frozen_full_feature_oof_top1_top5_top10_pool": [34, 87, 111, 148],
   "frozen_full_feature_validation_top1_top5_top10_pool": [19, 50, 63, 75],
   "fit_score_only_validation_top1_top5_top10_pool": [10, 40, 56, 75],
+  "no_fragment_oof_selected_alpha": 0.25,
+  "no_fragment_oof_selected_top1_top5_top10_pool": [35, 85, 110, 148],
+  "no_fragment_validation_top1_top5_top10_pool": [17, 49, 63, 75],
+  "full_feature_validation_top1_top5_top10_pool": [19, 50, 63, 75],
+  "fragment_increment_on_859_matched_spectra": [2, 1, 0],
+  "conclusion": "The non-fragment ranker retains most of the held-out improvement. Explicit fragment features add a small Top1/Top5 benefit and no Top10 hits in the selected-alpha comparison; they are not the main cause of the ranker gain.",
   "unified_validation_comparison": {
     "scorer": "baseline/src/reproduction/evaluate_predictions.py via src.compare_baselines_nist20",
     "split": "validation first 876 spectra from NIST20_third_subset",
@@ -29,7 +35,13 @@
     "full_ranker_mrr_at_10": 0.0353523411,
     "formula_consistency_at_1_at_10": [0.9805936073, 0.9805936073],
     "cascade_inference_seconds": 34.0668493961,
-    "full_ranker_inference_seconds": 34.1009385816
+    "full_ranker_inference_seconds": 34.1009385816,
+    "no_fragment_accuracy_top1_top5_top10": [0.0194063927, 0.0559360731, 0.0719178082],
+    "no_fragment_tanimoto_top1_top5_top10": [0.3324224100, 0.4264631777, 0.4595072220],
+    "no_fragment_morgan_tanimoto_top1_top5_top10": [0.2182821097, 0.2961098721, 0.3224051168],
+    "no_fragment_fgsim": 0.4585021864,
+    "no_fragment_mrr_at_10": 0.0341251721,
+    "no_fragment_inference_seconds": 34.1009173752
   },
   "decision_gate": "Proceed to a frozen test evaluation only if the no-fragment ablation loses a meaningful share of the held-out gain and does not preserve Top1/5/10 and structural-similarity improvements."
 }
