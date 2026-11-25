@@ -25,14 +25,19 @@ def main() -> None:
         raise ValueError("invalid source candidate budget")
     spectrum_count = len(source["results"]) // budget
     feature_rows = [json.loads(line) for line in args.features.open(encoding="utf-8")]
-    x = np.asarray([row["features"] for row in feature_rows], dtype=np.float32)
+    all_x = np.asarray([row["features"] for row in feature_rows], dtype=np.float32)
     spectrum = np.asarray([row["input_index"] for row in feature_rows], dtype=np.int32)
     rank = np.asarray([row["original_rank"] for row in feature_rows], dtype=np.int32)
     ranker_summary = json.loads((args.ranker_dir / "summary.json").read_text())
     feature_summary = json.loads(args.features.with_suffix(".summary.json").read_text())
     feature_names = feature_summary["feature_names"]
-    if feature_names != ranker_summary["feature_names"] or x.shape[1] != len(feature_names):
+    if all_x.shape[1] != len(feature_names):
+        raise ValueError("candidate feature width differs from its metadata")
+    if any(name not in feature_names for name in ranker_summary["feature_names"]):
         raise ValueError("ranker and candidate feature names differ")
+    selected_columns = [feature_names.index(name) for name in ranker_summary["feature_names"]]
+    x = all_x[:, selected_columns]
+    feature_names = ranker_summary["feature_names"]
     selected_alpha = float(ranker_summary["selected_alpha"])
     if not 0 <= selected_alpha <= 1:
         raise ValueError("ranker blend is outside [0, 1]")

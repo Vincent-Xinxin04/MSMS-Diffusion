@@ -60,6 +60,17 @@ def make_model() -> HistGradientBoostingClassifier:
     )
 
 
+def select_features(data: dict, dropped: list[str]) -> dict:
+    missing = sorted(set(dropped) - set(data["feature_names"]))
+    if missing:
+        raise ValueError(f"unknown dropped features: {missing}")
+    keep = [i for i, name in enumerate(data["feature_names"]) if name not in dropped]
+    names = [data["feature_names"][i] for i in keep]
+    if "standardized_fit_score" not in names:
+        raise ValueError("standardized_fit_score is required for the fit-score blend")
+    return {**data, "x": data["x"][:, keep], "feature_names": names}
+
+
 def evaluate_alphas(data: dict, predictions: np.ndarray) -> dict[str, dict]:
     fit_score = z_by_spectrum(data["x"][:, data["feature_names"].index("standardized_fit_score")], data["spectrum"])
     ranker_score = z_by_spectrum(predictions, data["spectrum"])
@@ -73,8 +84,10 @@ def main() -> None:
     parser.add_argument("--train", type=Path, required=True)
     parser.add_argument("--validation", type=Path)
     parser.add_argument("--output-dir", type=Path, required=True)
+    parser.add_argument("--drop-features", nargs="*", default=[],
+                        help="Feature ablation: drop named features from fitting and scoring")
     args = parser.parse_args()
-    train = read_examples(args.train)
+    train = select_features(read_examples(args.train), args.drop_features)
     if train["y"].sum() < 20:
         raise ValueError("fewer than 20 positive training candidates")
     groups = train["reference_key"]
@@ -95,10 +108,10 @@ def main() -> None:
         "train_examples": int(len(train["y"])), "train_positive_candidates": int(train["y"].sum()),
         "train_spectra": int(len(np.unique(train["spectrum"]))),
         "oof": oof_metrics, "selected_alpha": float(selected),
-        "feature_names": train["feature_names"],
+        "feature_names": train["feature_names"], "dropped_features": args.drop_features,
     }
     if args.validation:
-        validation = read_examples(args.validation)
+        validation = select_features(read_examples(args.validation), args.drop_features)
         if validation["feature_names"] != train["feature_names"]:
             raise ValueError("train/validation feature names differ")
         predicted = model.predict_proba(validation["x"])[:, 1]

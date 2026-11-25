@@ -1,0 +1,35 @@
+{
+  "status": "ready_to_run",
+  "purpose": "Measure the incremental contribution of explicit fragment evidence to the selected candidate ranker on the held-out one-third validation split.",
+  "parent_experiment": "cascade_fragment_ranker_20261125",
+  "train_examples": "checkpoints/runs/cascade_fragment_ranker_20261125/ranker/train_examples.jsonl",
+  "validation_examples": "checkpoints/runs/cascade_fragment_ranker_20261125/ranker/validation_examples.jsonl",
+  "drop_features": [
+    "fragment_support_mean",
+    "fragment_support_coverage",
+    "fragment_bond_type_logp"
+  ],
+  "protocol": "Refit the same HistGradientBoosting ranker on the same 1000 train spectra, use the same 5-fold GroupKFold by full reference InChIKey to select alpha, and evaluate once on the same 859 validation spectra with candidate examples. Compare against the frozen full-feature model and fit-score-only baseline.",
+  "frozen_full_feature_oof_top1_top5_top10_pool": [34, 87, 111, 148],
+  "frozen_full_feature_validation_top1_top5_top10_pool": [19, 50, 63, 75],
+  "fit_score_only_validation_top1_top5_top10_pool": [10, 40, 56, 75],
+  "unified_validation_comparison": {
+    "scorer": "baseline/src/reproduction/evaluate_predictions.py via src.compare_baselines_nist20",
+    "split": "validation first 876 spectra from NIST20_third_subset",
+    "mces": "skipped",
+    "cascade_accuracy_top1_top5_top10": [0.0114155251, 0.0456621005, 0.0639269406],
+    "full_ranker_accuracy_top1_top5_top10": [0.0216894977, 0.0570776256, 0.0719178082],
+    "cascade_tanimoto_top1_top5_top10": [0.3077381567, 0.4123530179, 0.4519803778],
+    "full_ranker_tanimoto_top1_top5_top10": [0.3370055988, 0.4274193401, 0.4605504584],
+    "cascade_morgan_tanimoto_top1_top5_top10": [0.1958131567, 0.2796871614, 0.3124951685],
+    "full_ranker_morgan_tanimoto_top1_top5_top10": [0.2208005643, 0.2976199143, 0.3241238283],
+    "cascade_fgsim": 0.4336867023,
+    "full_ranker_fgsim": 0.4586701693,
+    "cascade_mrr_at_10": 0.0271925056,
+    "full_ranker_mrr_at_10": 0.0353523411,
+    "formula_consistency_at_1_at_10": [0.9805936073, 0.9805936073],
+    "cascade_inference_seconds": 34.0668493961,
+    "full_ranker_inference_seconds": 34.1009385816
+  },
+  "decision_gate": "Proceed to a frozen test evaluation only if the no-fragment ablation loses a meaningful share of the held-out gain and does not preserve Top1/5/10 and structural-similarity improvements."
+}
