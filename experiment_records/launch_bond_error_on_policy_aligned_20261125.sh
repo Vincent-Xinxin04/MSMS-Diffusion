@@ -14,7 +14,7 @@ for shard in 0 1 2 3; do
   CUDA_VISIBLE_DEVICES="$gpu" "$python_bin/python" -m src.audit_bond_error_on_policy \
     --config "$source_run/run_config.yaml" --checkpoint "$source_run/checkpoint_epoch13.pt" \
     --classifier "$classifier" \
-    --annotations "data/Processed data/NIST20_third_subset/validation_annotation.jsonl.gz" \
+    --annotations "data/Processed data/NIST20_third_subset/annotation_data/validation_annotation.jsonl.gz" \
     --output "$out/shard${shard}.json" --shard-index "$shard" --num-shards 4 \
     --max-samples 80 --batch-size 4 --target-step 300 \
     --score-threshold 0.5 --remaining-cutoff 0.25 --align-reference > "$out/shard${shard}.log" 2>&1 &

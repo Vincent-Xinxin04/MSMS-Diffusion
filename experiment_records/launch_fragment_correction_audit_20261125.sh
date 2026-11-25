@@ -13,7 +13,7 @@ for shard in 0 1 2 3; do
   CUDA_VISIBLE_DEVICES="$gpu" "$python_bin/python" -m src.audit_fragment_correction \
     --config "$source_dir/run_config.yaml" \
     --checkpoint "$source_dir/checkpoint_epoch13.pt" \
-    --annotations "data/Processed data/NIST20_third_subset/validation_annotation.jsonl.gz" \
+    --annotations "data/Processed data/NIST20_third_subset/annotation_data/validation_annotation.jsonl.gz" \
     --output "$run_dir/shard${shard}.json" --shard-index "$shard" --num-shards 4 \
     --max-samples 200 --timesteps 300 100 20 \
     > "$run_dir/shard${shard}.log" 2>&1 &

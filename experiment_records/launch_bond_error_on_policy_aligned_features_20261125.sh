@@ -16,7 +16,7 @@ for split in train validation; do
     gpu=$((shard % 2))
     CUDA_VISIBLE_DEVICES="$gpu" "$python_bin/python" -m src.audit_bond_error_on_policy \
       --config "$source_run/run_config.yaml" --checkpoint "$source_run/checkpoint_epoch13.pt" \
-      --annotations "data/Processed data/NIST20_third_subset/${split}_annotation.jsonl.gz" \
+      --annotations "data/Processed data/NIST20_third_subset/annotation_data/${split}_annotation.jsonl.gz" \
       --output "$out/shard${shard}.npz" --shard-index "$shard" --num-shards 4 \
       --max-samples "$limit" --batch-size 4 --target-step 300 --export-features --align-reference \
       > "$out/shard${shard}.log" 2>&1 &

@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import math
@@ -154,26 +155,26 @@ def write_split_json(db: sqlite3.Connection, output_dir: Path) -> dict[str, tupl
     return stats
 
 
-def main() -> int:
-    if OUTPUT_DIR.exists():
-        if not OUTPUT_DIR.is_dir():
-            raise NotADirectoryError(f"输出路径不是目录：{OUTPUT_DIR}")
+def main(msp_path: Path = MSP_PATH, output_dir: Path = OUTPUT_DIR) -> int:
+    if output_dir.exists():
+        if not output_dir.is_dir():
+            raise NotADirectoryError(f"输出路径不是目录：{output_dir}")
         missing_outputs = [
-            name for name in OUTPUT_FILES if not (OUTPUT_DIR / name).is_file()
+            name for name in OUTPUT_FILES if not (output_dir / name).is_file()
         ]
         if not missing_outputs:
-            print(f"划分结果已存在，跳过生成：{OUTPUT_DIR}", flush=True)
+            print(f"划分结果已存在，跳过生成：{output_dir}", flush=True)
             return 0
         raise FileExistsError(
-            f"输出目录已存在但结果不完整：{OUTPUT_DIR}；缺少 {missing_outputs}。"
+            f"输出目录已存在但结果不完整：{output_dir}；缺少 {missing_outputs}。"
             "请先检查或移走该目录，再重新运行。"
         )
 
-    if not MSP_PATH.is_file():
-        raise FileNotFoundError(f"找不到 MSP 文件：{MSP_PATH}")
-    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    if not msp_path.is_file():
+        raise FileNotFoundError(f"找不到 MSP 文件：{msp_path}")
+    output_dir.mkdir(parents=True, exist_ok=True)
 
-    db_path = OUTPUT_DIR / "working.sqlite3"
+    db_path = output_dir / "working.sqlite3"
     db: sqlite3.Connection | None = sqlite3.connect(db_path)
     invalid_records: list[dict] = []
     total_spectra = valid_spectra = 0
@@ -201,7 +202,7 @@ def main() -> int:
 
         print("正在读取 MSP 并筛选有 InChIKey 的谱图……", flush=True)
         pending: list[tuple[int, str, str]] = []
-        for index, fields, peaks in iter_msp(MSP_PATH):
+        for index, fields, peaks in iter_msp(msp_path):
             total_spectra += 1
             inchikey = fields.get("inchikey", "").strip().upper()
             if not inchikey:
@@ -259,8 +260,8 @@ def main() -> int:
         db.execute("CREATE INDEX spectra_inchikey_index ON spectra (inchikey, spectrum_index)")
         db.commit()
 
-        stats = write_split_json(db, OUTPUT_DIR)
-        invalid_tmp = OUTPUT_DIR / "invalid.json.tmp"
+        stats = write_split_json(db, output_dir)
+        invalid_tmp = output_dir / "invalid.json.tmp"
         with invalid_tmp.open("w", encoding="utf-8", newline="\n") as out:
             json.dump(
                 {
@@ -293,19 +294,23 @@ def main() -> int:
                 flush=True,
             )
         print(f"  invalid.json：{len(invalid_records):,} 条无效记录", flush=True)
-        print(f"输出目录：{OUTPUT_DIR}", flush=True)
+        print(f"输出目录：{output_dir}", flush=True)
         return 0
     finally:
         if db is not None:
             db.close()
         db_path.unlink(missing_ok=True)
         for name in (*SPLITS, "invalid"):
-            (OUTPUT_DIR / f"{name}.json.tmp").unlink(missing_ok=True)
+            (output_dir / f"{name}.json.tmp").unlink(missing_ok=True)
 
 
 if __name__ == "__main__":
     try:
-        raise SystemExit(main())
+        parser = argparse.ArgumentParser(description=__doc__)
+        parser.add_argument("--msp", type=Path, default=MSP_PATH, help="输入 NIST MSP 文件")
+        parser.add_argument("--output-dir", type=Path, default=OUTPUT_DIR, help="split 输出目录")
+        arguments = parser.parse_args()
+        raise SystemExit(main(arguments.msp, arguments.output_dir))
     except Exception as exc:
         print(f"错误：{exc}", file=sys.stderr)
         raise

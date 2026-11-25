@@ -21,7 +21,7 @@ python_bin=/hpc2hdd/home/qxiao183/anaconda3/envs/dexinliu_MSDiffusion/bin
 
 exec "$python_bin/torchrun" --standalone --nproc_per_node=2 -m src.train \
   --config "$source_dir/run_config.yaml" \
-  --train-references "data/Processed data/NIST20_third_subset/train_references.json.gz" \
+  --train-references "data/Processed data/NIST20_third_subset/annotation_data/train_references.json.gz" \
   --resume "$source_dir/checkpoint_epoch13.pt" \
   --resume-reset-optimizer --resume-restart-epoch \
   --epochs 14 --batch-size 8 --loader-workers 4 \

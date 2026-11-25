@@ -15,7 +15,7 @@ for arm in control treatment; do
     gpu=$((gpu_base + shard))
     CUDA_VISIBLE_DEVICES="$gpu" "$python_bin/python" -m src.audit_fragment_correction \
       --config "$run_dir/run_config.yaml" --checkpoint "$run_dir/checkpoint_epoch14.pt" \
-      --annotations "data/Processed data/NIST20_third_subset/validation_annotation.jsonl.gz" \
+      --annotations "data/Processed data/NIST20_third_subset/annotation_data/validation_annotation.jsonl.gz" \
       --output "$run_dir/correction_audit200/shard${shard}.json" \
       --shard-index "$shard" --num-shards 2 --max-samples 200 \
       --timesteps 300 100 20 > "$run_dir/correction_audit200/shard${shard}.log" 2>&1 &
