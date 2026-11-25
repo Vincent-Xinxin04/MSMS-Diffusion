@@ -1,0 +1,31 @@
+{
+  "status": "planned_frozen_test",
+  "parent_experiments": [
+    "cascade_fragment_ranker_20261125",
+    "cascade_fragment_ranker_ablation_20261125"
+  ],
+  "purpose": "One-time independent test of the full candidate ranker, whose alpha and features were frozen from train-only grouped OOF and one-third validation evidence.",
+  "interpretation_scope": "Tests overall candidate reranking. Validation ablation indicates explicit fragment features account for only a small portion of the gain; do not attribute the overall test result to the fragment branch alone.",
+  "dataset": "data/Processed data/NIST20_third_subset",
+  "split": "first 885 test spectra",
+  "checkpoint": "checkpoints/runs/base36_local_nodes_control_20261124/seed42/cascade_supervised/checkpoint_epoch13.pt",
+  "checkpoint_sha256": "da1b25c1d1949af57b65f0914ae2b24a9a9d3de496a0dc3046d0a4676e774894",
+  "generation": {
+    "samples_per_input": 100,
+    "final_step_attempts": 32,
+    "seed": 42,
+    "physical_gpus": [1, 2, 3, 4],
+    "mces_during_generation": "skipped"
+  },
+  "frozen_ranker": {
+    "train_examples": "checkpoints/runs/cascade_fragment_ranker_20261125/ranker/train_examples.jsonl",
+    "model": "checkpoints/runs/cascade_fragment_ranker_20261125/ranker/model/ranker.joblib",
+    "selected_alpha": 0.75,
+    "features": ["log_frequency", "standardized_fit_score", "fragment_support_mean", "fragment_support_coverage", "fragment_bond_type_logp", "final_step_attempts_used", "num_bonds", "num_aromatic_bonds", "num_rings", "num_hetero_atoms", "num_rotatable_bonds", "original_rank_fraction"],
+    "test_labels_used_for_training_or_selection": false
+  },
+  "unified_scorer": "baseline/src/reproduction/evaluate_predictions.py",
+  "unified_mces": "use the same 11-second limit as the existing comparison if runtime permits; report explicitly if skipped",
+  "existing_baseline_report": "checkpoints/experiment_nist20_third/unified_fragment_comparison_20261125_mces/report/summary.csv",
+  "output_root": "checkpoints/runs/cascade_candidate_ranker_test_20261125"
+}
