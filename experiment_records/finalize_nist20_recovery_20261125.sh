@@ -3,7 +3,7 @@ set -euo pipefail
 
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$repo"
-python_bin=${MSMS_PYTHON_BIN:?Set MSMS_PYTHON_BIN to the restored environment's python}
+python_bin=${MSMS_PYTHON_BIN:?Set MSMS_PYTHON_BIN to the restored environment Python}
 log_dir=logs/recovery_20261125
 processed_dir='data/Processed data'
 third_annotation="$processed_dir/NIST20_json_split_seed42_annotation_chem"
