@@ -31,11 +31,12 @@
   "incident": {
     "observation": "After launch, the test sampler began and logged 2/885 spectra; about 10 minutes later the project directory /hpc2hdd/home/qxiao183/LDX/MSMS-Diffusion was absent and the sampler process had stopped.",
     "cause": "unknown; no delete or move command was issued by this workflow",
-    "recovery": "The code-only repository was cloned again from GitHub at commit 152227dfb5a79d0fa92aed01cdb03e67d30376c5. The original checkpoint and one-third data files are not tracked in Git and are absent from the restored checkout.",
+    "recovery": "The code-only repository was cloned again from GitHub and is currently at commit 3f9658e5dbc2bb49a9574b164bf146e5d9851d88. The original checkpoint, one-third data files, candidate feature exports, and fitted ranker are not tracked in Git and are absent from the restored checkout. A related MS2Mol data directory exists elsewhere, but it lacks the exact prepared third-subset and model checkpoint and is not a valid substitute without protocol verification.",
     "test_results": "none; no test metrics should be inferred from the interrupted run",
     "required_to_resume": [
       "Restore checkpoint_epoch13.pt and confirm its SHA-256 matches the frozen checkpoint listed above",
-      "Restore data/Processed data/NIST20_third_subset test inputs and references"
+      "Restore data/Processed data/NIST20_third_subset test inputs and references, or the exact source splits/annotations plus manifest needed to reproduce them",
+      "Restore the frozen ranker joblib and its summary; if unavailable, regenerate the train candidate examples and fit it again with the recorded train-only grouped OOF protocol"
     ]
   }
 }
