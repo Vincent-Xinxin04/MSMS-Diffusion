@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-cd /hpc2hdd/home/qxiao183/liudexin/MSMS-Diffusion
+cd /hpc2hdd/home/qxiao183/LDX/MSMS-Diffusion
 arm="${1:?expected control or treatment}"
 case "$arm" in
   control) gpus=(0 1) ;;

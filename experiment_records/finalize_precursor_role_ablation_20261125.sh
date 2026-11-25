@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-cd /hpc2hdd/home/qxiao183/liudexin/MSMS-Diffusion
+cd /hpc2hdd/home/qxiao183/LDX/MSMS-Diffusion
 root=checkpoints/runs/base36_precursor_role_ablation_20261125
 control="$root/control/validation200_100cand32/validation_top100.json"
 treatment="$root/treatment/validation200_100cand32/validation_top100.json"
