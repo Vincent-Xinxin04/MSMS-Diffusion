@@ -1,0 +1,18 @@
+{
+  "status": "train_candidate_generation_running",
+  "purpose": "Test whether the trained explicit fragment branch supplies candidate evidence that improves exact Top1/5/10 beyond Base36, the cascade source, and three MIST combinations.",
+  "reason_for_new_run": "The preceding Base36 global_only ranker had exactly zero fragment_support_mean, fragment_support_coverage, and fragment_bond_type_logp on every train and validation candidate; its gains came mainly from sampling frequency and prior rank. Historical cascade validation200 candidates have nonzero fragment evidence; among 14 exact positives, within-spectrum mean rank percentile was 0.686 for support mean and 0.697 for bond-type log probability, a small descriptive signal requiring a larger independent validation.",
+  "immutable_base36_checkpoint_sha256": "0b3cc8dfbd85a7c38bb8b3594cb85abedb64fc40ce2b6d13e0e2c0afe537d3d5",
+  "immutable_cascade_checkpoint": "checkpoints/runs/base36_local_nodes_control_20261124/seed42/cascade_supervised/checkpoint_epoch13.pt",
+  "immutable_cascade_checkpoint_sha256": "da1b25c1d1949af57b65f0914ae2b24a9a9d3de496a0dc3046d0a4676e774894",
+  "data": "data/Processed data/NIST20_third_subset",
+  "train_selection": "Reuse the seed42 subset of 1000 different train full InChIKeys, one spectrum each, from the preceding ranker experiment.",
+  "validation_spectra": 876,
+  "generation": {"samples_per_input": 100, "final_step_attempts": 32, "physical_gpus": [1, 2, 3, 4], "seed": 42, "MCES_during_generation": "skipped"},
+  "ranker": "Same portable 12 features and 5-fold grouped OOF blend selection; test only after an independent validation Top1 gain without Top5/10 loss. Fragment evidence must be nonzero and its incremental effect audited.",
+  "launch_script": "experiment_records/launch_cascade_fragment_ranker_20261125.sh",
+  "server_root": "checkpoints/runs/cascade_fragment_ranker_20261125",
+  "launcher_pid": 2256899,
+  "initial_progress": {"completed_spectra": 14, "valid_unique_candidates": 454, "nonzero_fragment_support_candidates": 454, "fragment_support_mean_minmax": [0.5411261916160583, 1.2170521020889282]},
+  "decision_gate": "Report exact Top1/5/10 and Top100 pool on all 876 validation spectra, then compare ablations for fragment feature increment. If credible, score all unified metrics on matched test candidates and compare Base36, source cascade and three MIST baselines. Preserve all checkpoints and result directories."
+}
