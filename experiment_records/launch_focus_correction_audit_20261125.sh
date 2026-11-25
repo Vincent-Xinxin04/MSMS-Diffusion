@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-cd /hpc2hdd/home/qxiao183/LDX/MSMS-Diffusion
+cd /hpc2hdd/home/qxiao183/liudexin/MSMS-Diffusion
 root=checkpoints/runs/base36_correction_error_focus_20261125
 python_bin=/hpc2hdd/home/qxiao183/anaconda3/envs/dexinliu_MSDiffusion/bin
 export OMP_NUM_THREADS=1

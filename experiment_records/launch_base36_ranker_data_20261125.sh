@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-cd /hpc2hdd/home/qxiao183/LDX/MSMS-Diffusion
+cd /hpc2hdd/home/qxiao183/liudexin/MSMS-Diffusion
 mode="${1:?expected smoke, train, or validation}"
 stage=checkpoints/runs/base24_attention_freeze8_unfreeze4_seed42/joint36/seed42/global_only
 checkpoint="$stage/checkpoint_epoch36.pt"

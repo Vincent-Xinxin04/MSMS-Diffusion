@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-cd /hpc2hdd/home/qxiao183/LDX/MSMS-Diffusion
+cd /hpc2hdd/home/qxiao183/liudexin/MSMS-Diffusion
 train_pid="${1:?expected running train launcher PID}"
 train_output=checkpoints/runs/base36_ranker_data_20261125/train1000_100cand32/train_top100.json
 while kill -0 "$train_pid" 2>/dev/null; do sleep 30; done

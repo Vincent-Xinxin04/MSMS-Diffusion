@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-repo=/hpc2hdd/home/qxiao183/LDX/MSMS-Diffusion
+repo=/hpc2hdd/home/qxiao183/liudexin/MSMS-Diffusion
 source_root='/hpc2hdd/home/qxiao183/SHY/MSMS2SMILES/Experiments/MS2Mol-baselines/data'
 python_bin=/hpc2hdd/home/qxiao183/anaconda3/envs/dexinliu_MSDiffusion/bin/python
 raw_dir='data/Raw data/NIST20 Data'
