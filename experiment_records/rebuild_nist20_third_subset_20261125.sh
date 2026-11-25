@@ -71,7 +71,7 @@ if [[ ! -e "$split_dir" ]]; then
 fi
 
 if [[ ! -s "$split_dir/references/manifest.json.gz" ]]; then
-  "$python_bin" data_processing/build_split_references.py \
+  PYTHONPATH="$repo" "$python_bin" data_processing/build_split_references.py \
     --split-dir "$split_dir" --sdf "$raw_dir/hr_msms_nist.SDF" \
     --output-dir "$split_dir/references"
 fi
@@ -96,7 +96,7 @@ if missing:
 print("All split structures recovered and verified against InChIKey.")
 PY
 
-"$python_bin" data_processing/annotate_icicle_msms.py \
+PYTHONPATH="$repo" "$python_bin" data_processing/annotate_icicle_msms.py \
   --input-format splits \
   --train-json "$split_dir/train.json" \
   --validation-json "$split_dir/validation.json" \
