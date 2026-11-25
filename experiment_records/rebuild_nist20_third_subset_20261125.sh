@@ -9,6 +9,7 @@ processed_dir='data/Processed data'
 split_dir="$processed_dir/NIST20_json_split_seed42"
 split_stage="$processed_dir/.NIST20_json_split_seed42_rebuild_v2"
 annotation_dir="$processed_dir/NIST20_json_split_seed42_annotation_chem"
+annotation_input_dir="$processed_dir/.NIST20_third_subset_annotation_inputs_seed42"
 subset_dir="$processed_dir/NIST20_third_subset"
 log_dir=logs/rebuild_nist20_third_subset_20261125
 
@@ -104,10 +105,16 @@ if actual != expected:
 print(f"Reference recovery matches the historical NIST20 counts: {actual}")
 PY
 
+PYTHONPATH="$repo" "$python_bin" -m data_processing.select_subset_annotation_inputs \
+  --output-dir "$annotation_input_dir" --fraction 0.333333 \
+  --seed 42 --train-spectra-per-molecule 4
+find "$annotation_input_dir" -type f -print0 | sort -z | xargs -0 sha256sum \
+  > "$log_dir/selected-annotation-inputs.sha256"
+
 PYTHONPATH="$repo" "$python_bin" data_processing/annotate_icicle_msms.py \
   --input-format splits \
-  --train-json "$split_dir/train.json" \
-  --validation-json "$split_dir/validation.json" \
+  --train-json "$annotation_input_dir/train.json" \
+  --validation-json "$annotation_input_dir/validation.json" \
   --sdf "$raw_dir/hr_msms_nist.SDF" \
   --output "$annotation_dir" \
   --stage all --workers 4 --timeout 300 \
