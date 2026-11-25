@@ -791,10 +791,11 @@ def _resolve_train_references(reference_path: str | None, train_annotation: str)
     return resolved
 
 
-def _log_line(path: str, message: str, echo: bool = True) -> None:
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "a", encoding="utf-8") as stream:
-        stream.write(message + "\n")
+def _log_line(path: str | None, message: str, echo: bool = True) -> None:
+    if path is not None:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "a", encoding="utf-8") as stream:
+            stream.write(message + "\n")
     if echo:
         print(message, flush=True)
 
@@ -870,6 +871,10 @@ def main():
     parser.add_argument(
         "--resume-restart-epoch", action="store_true",
         help="从检查点恢复权重与优化器，但从当前轮开头重新遍历数据",
+    )
+    parser.add_argument(
+        "--write-train-log", action="store_true",
+        help="显式把训练摘要写入 run_dir/train.log；默认只输出到终端",
     )
     args = parser.parse_args()
     if args.resume_restart_epoch and not args.resume:
@@ -1252,7 +1257,7 @@ def main():
             base_outdir,
             training_run_name(cfg, timestamp),
         )
-    log_path = os.path.join(run_dir, "train.log")
+    log_path = os.path.join(run_dir, "train.log") if args.write_train_log else None
     if is_main:
         os.makedirs(run_dir, exist_ok=True)
         OmegaConf.save(cfg, os.path.join(run_dir, "run_config.yaml"))
@@ -1458,7 +1463,8 @@ def main():
         }
         with open(os.path.join(run_dir, "eval_metrics.json"), "w", encoding="utf-8") as stream:
             json.dump(metrics_payload, stream, ensure_ascii=False, indent=2)
-        _log_line(log_path, f"训练结束，日志和检查点目录: {run_dir}")
+        suffix = "日志和检查点" if log_path is not None else "检查点"
+        _log_line(log_path, f"训练结束，{suffix}目录: {run_dir}")
     if distributed:
         dist.destroy_process_group()
 
