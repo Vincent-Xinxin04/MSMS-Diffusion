@@ -30,7 +30,8 @@ PYTHONPATH="$repo" "$python_bin" -m data_processing.build_annotation_complement 
   --full-input-dir "$full_input_dir" --exclude-input-dir "$third_input_dir" \
   --output-dir "$complement_input_dir"
 
-PYTHONPATH="$repo" "$python_bin" data_processing/annotate_icicle_msms.py \
+annotation_status=0
+if PYTHONPATH="$repo" "$python_bin" data_processing/annotate_icicle_msms.py \
   --input-format splits \
   --train-json "$complement_input_dir/train.json" \
   --validation-json "$complement_input_dir/validation.json" \
@@ -40,7 +41,15 @@ PYTHONPATH="$repo" "$python_bin" data_processing/annotate_icicle_msms.py \
   --max-tree-depth 3 --max-broken-bonds 6 --max-peaks 0 \
   --mass-tolerance-ppm 10 --rounding-aware \
   --max-rounding-tolerance-da 0.05 --max-occurrences 200 \
-  --hydrogen-transfer-hypotheses --mclafferty-rearrangement
+  --hydrogen-transfer-hypotheses --mclafferty-rearrangement; then
+  annotation_status=0
+else
+  annotation_status=$?
+  if [[ "$annotation_status" -ne 2 ]]; then
+    exit "$annotation_status"
+  fi
+  echo "Annotation completed with per-record failures; continue only if full dataset count checks pass."
+fi
 
 "$python_bin" -m src.experiment_nist20 \
   --phase prepare --data-dir "$full_dataset_dir" --fraction 1.0 \
