@@ -183,6 +183,27 @@ def seed_extended_baseline(base: Path, stage: Path) -> None:
     )
 
 
+def prepared_training_package_exists(data: Path) -> bool:
+    """Check that a fixed package can train without reopening its source inputs."""
+    required = (
+        "train.json",
+        "validation.json",
+        "test.json",
+        "train_inputs.jsonl.gz",
+        "validation_inputs.jsonl.gz",
+        "test_inputs.jsonl.gz",
+        "train_references.json.gz",
+        "validation_references.json.gz",
+        "test_references.json.gz",
+        "train_annotation.jsonl.gz",
+        "validation_annotation.jsonl.gz",
+        "encoder_validation.json",
+    )
+    return (data / "manifest.json").is_file() and all(
+        prepared_file(data, name).is_file() for name in required
+    )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--phase", choices=("prepare", "train", "evaluate", "report", "all", "test"), default="all")
@@ -252,7 +273,7 @@ def main() -> None:
     data = args.data_dir.expanduser().resolve()
     encoder_checkpoint = (args.encoder_checkpoint.expanduser().resolve() if args.encoder_checkpoint
                           else run_dir / "encoder" / "best.pt")
-    if args.phase in ("prepare", "all", "train"):
+    if args.phase in ("prepare", "all"):
         prepare(
             data,
             args.fraction,
@@ -261,14 +282,26 @@ def main() -> None:
             args.annotation_dir,
             args.supplemental_annotation_dir,
         )
+    elif args.phase == "train" and not prepared_training_package_exists(data):
+        prepare(
+            data,
+            args.fraction,
+            args.subset_seed,
+            args.train_spectra_per_molecule,
+            args.annotation_dir,
+            args.supplemental_annotation_dir,
+        )
+    elif args.phase == "train":
+        print(f"复用完整固定数据包，不重新读取源注释目录: {data}", flush=True)
     elif not (data / "manifest.json").is_file():
         parser.error(f"先执行 --phase prepare：{data / 'manifest.json'}")
     if args.phase == "prepare":
         return
     prepared = json.loads((data / "manifest.json").read_text(encoding="utf-8"))
-    for source, state in prepared["signature"]["inputs"].items():
-        if not Path(source).is_file() or file_state(Path(source)) != state:
-            raise ValueError(f"固定子集源文件发生变化，请重新检查实验目录: {source}")
+    if args.phase in ("prepare", "all"):
+        for source, state in prepared["signature"]["inputs"].items():
+            if not Path(source).is_file() or file_state(Path(source)) != state:
+                raise ValueError(f"固定子集源文件发生变化，请重新检查实验目录: {source}")
 
     if args.phase != "report":
         check_gpus(gpus)
