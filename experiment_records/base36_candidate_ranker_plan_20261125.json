@@ -1,6 +1,6 @@
 {
-  "status": "diverse_train_candidate_collection_running",
-  "hypothesis": "The saved Base36 test pool contains 85 exact structures but ranks only 21/52/67 within Top1/5/10. A train-only learned ranker combining raw model fit, candidate frequency, fragment evidence, and structure features may recover exact hits without changing the graph generator.",
+  "status": "completed_validation_gain_test_top1_regression",
+  "hypothesis": "The saved Base36 test pool contains 85 exact structures but ranks only 21/52/67 within Top1/5/10. A train-only learned ranker using archived-score-compatible model fit, candidate frequency, fragment evidence, and structure features may recover exact hits without changing the graph generator.",
   "dataset": "data/Processed data/NIST20_third_subset",
   "immutable_base_checkpoint": "checkpoints/runs/base24_attention_freeze8_unfreeze4_seed42/joint36/seed42/global_only/checkpoint_epoch36.pt",
   "immutable_base_sha256": "0b3cc8dfbd85a7c38bb8b3594cb85abedb64fc40ce2b6d13e0e2c0afe537d3d5",
@@ -22,4 +22,13 @@
   "launch_script": "experiment_records/launch_base36_ranker_data_20261125.sh",
   "validation_queue_script": "experiment_records/launch_base36_ranker_validation_after_spread_20261125.sh",
   "finalizer_script": "experiment_records/finalize_base36_ranker_spread_20261125.sh"
+  ,"result": {
+    "portable_feature_names": ["log_frequency", "standardized_fit_score", "fragment_support_mean", "fragment_support_coverage", "fragment_bond_type_logp", "final_step_attempts_used", "num_bonds", "num_aromatic_bonds", "num_rings", "num_hetero_atoms", "num_rotatable_bonds", "original_rank_fraction"],
+    "train": {"selected_distinct_molecules": 1000, "valid_candidate_spectra": 983, "positive_candidates": 143, "grouped_oof_base_top1_top5_top10_pool": [22, 67, 104, 143], "grouped_oof_ranker_top1_top5_top10_pool": [32, 80, 106, 143], "selected_alpha": 0.5},
+    "validation": {"spectra": 876, "valid_candidate_spectra": 857, "base_top1_top5_top10_pool": [11, 41, 54, 78], "ranker_top1_top5_top10_pool": [19, 46, 60, 78], "top1_rescued": 13, "top1_lost": 5},
+    "test": {"spectra": 885, "base_top1_top5_top10_pool": [21, 52, 67, 85], "ranker_top1_top5_top10_pool": [19, 57, 69, 85], "base_mces_at_1": 12.575706214689266, "ranker_mces_at_1": 12.411299435028248, "base_tanimoto_at_1": 0.3241726095523322, "ranker_tanimoto_at_1": 0.331939020398948, "base_mrr_at_10": 0.03883822078737334, "ranker_mrr_at_10": 0.037957582279616174},
+    "comparison_report": "checkpoints/runs/base36_ranker_data_20261125/unified_test/report_all_metrics/summary.csv",
+    "comparison_protocol": "885 test spectra; full InChIKey; final 10 of saved 100 generated candidates; MCES myopic 11s; all unified scorer metrics; same ground truth and existing MIST predictions for all five methods",
+    "conclusion": "Retain as an archived Top5/Top10 and similarity improvement, not a final method: independent validation improved all exact accuracies, but test Top1 regressed from 21 to 19 and remains below MSNovelist 25 and Neuraldecipher 29. Test labels were not used in ranker fitting or blend selection. Future method selection must rely on train/validation; this test comparison is internal evidence."
+  }
 }
