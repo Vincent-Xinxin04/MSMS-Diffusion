@@ -14,7 +14,7 @@
     "samples_per_input": 100,
     "final_step_attempts": 32,
     "seed": 42,
-    "physical_gpus": [1, 2, 3, 4],
+    "physical_gpus": [0, 1, 2, 3],
     "mces_during_generation": "skipped"
   },
   "frozen_ranker": {
@@ -30,8 +30,8 @@
   "output_root": "checkpoints/runs/cascade_candidate_ranker_test_20261125",
   "incident": {
     "observation": "After launch, the test sampler began and logged 2/885 spectra; about 10 minutes later the project directory /hpc2hdd/home/qxiao183/LDX/MSMS-Diffusion was absent and the sampler process had stopped.",
-    "cause": "unknown; no delete or move command was issued by this workflow",
-    "recovery": "The code-only repository was cloned again from GitHub and is currently at commit 3f9658e5dbc2bb49a9574b164bf146e5d9851d88. The original checkpoint, one-third data files, candidate feature exports, and fitted ranker are not tracked in Git and are absent from the restored checkout. A related MS2Mol data directory exists elsewhere, but it lacks the exact prepared third-subset and model checkpoint and is not a valid substitute without protocol verification.",
+    "cause": "No delete or move command was issued by this workflow. A cleanup report at /hpc2hdd/home/qxiao183/cleanup_report_20261125_necuLC lists LDX as a requested directory; its directory-results.tsv records exit code 1 and its summary marks LDX present but not verified. This is temporally consistent with the project contents disappearing, but does not prove which command removed MSMS-Diffusion or its checkpoints.",
+    "recovery": "The code-only repository was cloned again from GitHub and is currently at commit c218e4b95b3dc84e2f045c366c3a7632458702bd. The original checkpoint, one-third data files, candidate feature exports, and fitted ranker are not tracked in Git and are absent from the restored checkout. A related MS2Mol data directory exists elsewhere, but it lacks the exact prepared third-subset and model checkpoint and is not a valid substitute without protocol verification.",
     "test_results": "none; no test metrics should be inferred from the interrupted run",
     "required_to_resume": [
       "Restore checkpoint_epoch13.pt and confirm its SHA-256 matches the frozen checkpoint listed above",
