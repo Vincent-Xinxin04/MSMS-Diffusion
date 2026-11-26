@@ -18,8 +18,8 @@ model:
 train:
   seed: 42
   epochs: 20  # 上限；验证集无实质改善时提前停止
-  molecules_per_batch: 64
-  grad_accumulation: 2
+  molecules_per_batch: 512
+  grad_accumulation: 1
   lr: 3.0e-4
   min_lr: 3.0e-5
   weight_decay: 1.0e-4
@@ -45,4 +45,5 @@ train:
   early_stopping_min_delta: 0.002
 
 output:
-  directory: "checkpoints/global_spectrum_encoder"
+  directory: "checkpoints/encoders/pretrained"
+
