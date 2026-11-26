@@ -1,0 +1,49 @@
+# 全局谱图与逐峰表征编码器正式训练；只读取 train/validation JSON。
+name: train_global_spectrum_encoder
+
+data:
+  train_file: "data/Processed data/NIST20_json_split_seed42/train.json"
+  validation_file: "data/Processed data/NIST20_json_split_seed42/validation.json"
+  max_peaks: 64
+  max_train_groups: null   # 服务器小规模流程检查可设置，如 2000
+  max_val_groups: null     # 与训练划分独立，如 300
+
+model:
+  hidden_dim: 256
+  num_layers: 4
+  num_heads: 4
+  dropout: 0.1
+  mass_bins: 2049
+
+train:
+  seed: 42
+  epochs: 20  # 上限；验证集无实质改善时提前停止
+  molecules_per_batch: 512
+  grad_accumulation: 1
+  lr: 3.0e-4
+  min_lr: 3.0e-5
+  weight_decay: 1.0e-4
+  warmup_fraction: 0.05
+  gradient_clip: 1.0
+  peak_dropout: 0.1
+  intensity_jitter: 0.1
+  temperature_global: 0.07
+  temperature_peak: 0.1
+  peak_warmup_fraction: 0.1
+  loss_peak_aug: 0.25
+  loss_peak_cross: 0.25
+  loss_mask: 0.1
+  loss_metadata: 0.05  # 训练期预测实验字段；编码器推理不接收这些字段
+  amp: true
+  device: "cuda"
+  log_every: 100
+  checkpoint_every_steps: 200
+  max_steps_per_epoch: null
+  cache_prepared_spectra: true  # 首轮按组预处理，后续 epoch 在内存中复用
+  min_epochs: 10
+  early_stopping_patience: 5
+  early_stopping_min_delta: 0.002
+
+output:
+  directory: "checkpoints/encoders/pretrained"
+
