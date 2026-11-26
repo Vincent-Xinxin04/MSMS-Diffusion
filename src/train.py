@@ -750,7 +750,9 @@ def _init_distributed(device_name: str) -> tuple[torch.device, int, int, bool]:
     return device, rank, world_size, True
 
 
-def _make_annotation_dataset(path, cfg, rank, world_size, shuffle):
+def _make_annotation_dataset(
+    path, cfg, rank, world_size, shuffle, reference_path=None
+):
     return FEGDiffAnnotationDataset(
         annotation_path=str(path),
         atom_types=list(cfg.dataset.atom_types),
@@ -767,6 +769,7 @@ def _make_annotation_dataset(path, cfg, rank, world_size, shuffle):
         kekulize_aromatic_bonds=bool(
             cfg.dataset.get("kekulize_aromatic_bonds", False)
         ),
+        reference_path=reference_path,
     )
 
 
@@ -975,7 +978,10 @@ def main():
         torch.set_float32_matmul_precision("high")
     is_main = rank == 0
 
-    train_ds = _make_annotation_dataset(train_source, cfg, rank, world_size, shuffle=True)
+    train_ds = _make_annotation_dataset(
+        train_source, cfg, rank, world_size, shuffle=True,
+        reference_path=train_references,
+    )
     val_ds = (
         _make_annotation_dataset(val_source, cfg, rank, world_size, shuffle=False)
         if val_source else None

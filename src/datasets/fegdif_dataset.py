@@ -532,6 +532,7 @@ class FEGDiffAnnotationDataset(IterableDataset):
         retain_unannotated: bool = True,
         edge_marginal_cache: bool = True,
         kekulize_aromatic_bonds: bool = False,
+        reference_path: str | Path | None = None,
     ):
         super().__init__()
         self.annotation_path = Path(annotation_path)
@@ -550,6 +551,17 @@ class FEGDiffAnnotationDataset(IterableDataset):
         self.retain_unannotated = retain_unannotated
         self.edge_marginal_cache = bool(edge_marginal_cache)
         self.kekulize_aromatic_bonds = bool(kekulize_aromatic_bonds)
+        self.reference_path = Path(reference_path) if reference_path is not None else None
+        self._reference_structures: dict[str, Any] = {}
+        if self.reference_path is not None:
+            if not self.reference_path.is_file():
+                raise FileNotFoundError(f"找不到训练 SMILES 参考表: {self.reference_path}")
+            with gzip.open(self.reference_path, "rt", encoding="utf-8") as stream:
+                reference_payload = json.load(stream)
+            structures = reference_payload.get("structures")
+            if not isinstance(structures, dict):
+                raise ValueError(f"训练参考表缺少 structures 映射: {self.reference_path}")
+            self._reference_structures = structures
         self.epoch = 0
         self._shared_epoch = torch.zeros((), dtype=torch.int64).share_memory_()
         self._rank_shard_paths: tuple[Path, ...] | None = None
@@ -608,6 +620,18 @@ class FEGDiffAnnotationDataset(IterableDataset):
         self._shards_per_rank = int(shards_per_rank)
         self._prepared_record_count = int(record_count)
 
+    def _add_reference_smiles(self, record: dict[str, Any]) -> dict[str, Any]:
+        if record.get("smiles") or not self._reference_structures:
+            return record
+        inchikey = str(record.get("inchikey") or "")
+        reference = self._reference_structures.get(inchikey)
+        if isinstance(reference, str):
+            record["smiles"] = reference
+        elif isinstance(reference, dict):
+            record["smiles"] = reference.get("smiles")
+            record["formula"] = record.get("formula") or reference.get("formula")
+        return record
+
     def _open_annotations(self):
         if self.annotation_path.suffix.lower() == ".gz":
             return gzip.open(self.annotation_path, "rt", encoding="utf-8")
@@ -638,6 +662,9 @@ class FEGDiffAnnotationDataset(IterableDataset):
                     if row.get("original_record") and (
                         self.retain_unannotated or row.get("status") == "ok"
                     ):
+                        row["original_record"] = self._add_reference_smiles(
+                            row["original_record"]
+                        )
                         yield row
             return
         shard_count = self.world_size * worker_count
@@ -662,6 +689,7 @@ class FEGDiffAnnotationDataset(IterableDataset):
                 record["smiles"] = record.get("smiles") or molecule.get("smiles")
                 record["formula"] = record.get("formula") or molecule.get("formula")
                 record["inchikey"] = record.get("inchikey") or molecule.get("inchikey") or inchikey
+                record = self._add_reference_smiles(record)
                 record["sample_id"] = record.get("sample_id") or record.get("spectrum_index")
                 yield {**row, "original_record": record}
             return
