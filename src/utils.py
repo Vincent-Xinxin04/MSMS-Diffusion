@@ -173,7 +173,14 @@ def experiment_signature(cfg):
         "retain_unannotated":bool(cfg.dataset.get("retain_unannotated",True)),
         "kekulize_aromatic_bonds":bool(cfg.dataset.get("kekulize_aromatic_bonds",False)),
         "hidden_dim":int(cfg.model.hidden_dim), "layers":int(cfg.model.num_layers),
-        "data_sources":[str(cfg.dataset.get(key)) for key in ("train_annotations","val_annotations","test_annotations")] }
+        "data_sources":[
+            str(cfg.dataset.get(data_key) or cfg.dataset.get(annotation_key))
+            for data_key, annotation_key in (
+                ("train_data", "train_annotations"),
+                ("val_data", "val_annotations"),
+                ("test_data", "test_annotations"),
+            )
+        ] }
     control = str(cfg.model.get("fragment_evidence_control", "normal"))
     if control != "normal":
         signature["fragment_evidence_control"] = control

@@ -510,7 +510,7 @@ def collate_fegdif_batch(batch: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 class FEGDiffAnnotationDataset(IterableDataset):
-    """Stream samples from grouped NIST20 JSON or JSONL annotation output.
+    """Stream samples from grouped NIST20 split JSON or JSONL annotation output.
 
     有效母体与谱图即可进入训练；是否保留无注释谱图由配置控制。
     候选与映射保留稀疏表示；来源片段图和事件元数据仅供监督。
@@ -536,7 +536,7 @@ class FEGDiffAnnotationDataset(IterableDataset):
         super().__init__()
         self.annotation_path = Path(annotation_path)
         if not self.annotation_path.is_file():
-            raise FileNotFoundError(f"找不到碎片注释文件: {self.annotation_path}")
+            raise FileNotFoundError(f"找不到训练数据文件: {self.annotation_path}")
         self.atom_types = list(atom_types)
         self.num_bond_types = int(num_bond_types)
         self.max_peaks = max(1, int(max_peaks))
@@ -564,6 +564,7 @@ class FEGDiffAnnotationDataset(IterableDataset):
         manifest_paths = (
             self.annotation_path.with_name(self.annotation_path.name + ".manifest.json"),
             self.annotation_path.parent / "manifest.json",
+            self.annotation_path.parent.parent / "manifest.json",
         )
         for manifest_path in manifest_paths:
             if not manifest_path.is_file():
@@ -572,9 +573,15 @@ class FEGDiffAnnotationDataset(IterableDataset):
                 with manifest_path.open("r", encoding="utf-8") as stream:
                     manifest = json.load(stream)
                 counts = manifest.get("counts", {}).get("spectra", {})
-                successful = int(counts.get("ok", 0))
-                total = sum(int(value) for value in counts.values())
-                return successful, total
+                if counts:
+                    successful = int(counts.get("ok", 0))
+                    total = sum(int(value) for value in counts.values())
+                    return successful, total
+                split_name = self.annotation_path.name.removesuffix(".gz").removesuffix(".json")
+                split_counts = manifest.get("counts", {}).get(split_name, {})
+                selected = split_counts.get("selected_spectra")
+                if selected is not None:
+                    return int(selected), int(selected)
             except (OSError, ValueError, TypeError):
                 continue
         return 0, 0
@@ -906,11 +913,13 @@ class FEGDiffAnnotationDataset(IterableDataset):
         num_workers = int(num_workers)
         if num_workers < 1:
             raise ValueError("先验统计进程数必须至少为 1")
-        molecule_occurrences = (
-            self._collect_molecules_from_references(reference_path)
-            if reference_path is not None
-            else self._collect_valid_spectra_from_annotations()
-        )
+        if reference_path is not None:
+            molecule_occurrences = self._collect_molecules_from_references(reference_path)
+        elif (self.annotation_path.suffix.lower() == ".json"
+              or self.annotation_path.name.lower().endswith(".json.gz")):
+            molecule_occurrences = self._collect_unique_molecules_from_split_json()
+        else:
+            molecule_occurrences = self._collect_valid_spectra_from_annotations()
 
         tasks = [
             (smiles, formula, occurrence_count)
@@ -958,6 +967,29 @@ class FEGDiffAnnotationDataset(IterableDataset):
         marginals = torch.tensor(counts / counts.sum(), dtype=torch.float32)
         self.save_edge_marginal_cache(marginals, source_path=reference_path)
         return marginals
+
+    def _collect_unique_molecules_from_split_json(self) -> dict[tuple[str, str], int]:
+        """Build the parent-graph prior directly from split JSON, without annotations."""
+        molecule_occurrences: dict[tuple[str, str], int] = {}
+        seen_molecules: set[str | tuple[str, str]] = set()
+        for inchikey, molecule, spectrum in tqdm(
+            _iter_json_spectra(self.annotation_path),
+            total=self._manifest_total_records or None,
+            desc="Reading parent structures from split JSON",
+            unit="spectrum",
+            dynamic_ncols=True,
+        ):
+            smiles = spectrum.get("smiles") or molecule.get("smiles")
+            formula = str(spectrum.get("formula") or molecule.get("formula") or "")
+            key = str(spectrum.get("inchikey") or molecule.get("inchikey") or inchikey or "")
+            if not isinstance(smiles, str) or not smiles:
+                continue
+            molecule_id: str | tuple[str, str] = key or (smiles, formula)
+            if molecule_id in seen_molecules:
+                continue
+            seen_molecules.add(molecule_id)
+            molecule_occurrences[(smiles, formula)] = 1
+        return molecule_occurrences
 
     def _collect_molecules_from_references(
         self, reference_path: str | Path

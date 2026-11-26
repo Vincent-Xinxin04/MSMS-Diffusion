@@ -770,17 +770,19 @@ def _make_annotation_dataset(path, cfg, rank, world_size, shuffle):
     )
 
 
-def _resolve_train_references(reference_path: str | None, train_annotation: str) -> Path:
+def _resolve_train_references(
+    reference_path: str | None, train_source: str
+) -> Path | None:
     if reference_path:
         resolved = Path(reference_path)
     else:
-        annotation_dir = Path(train_annotation).parent
+        source_path = Path(train_source)
+        if source_path.suffix.lower() == ".json" or source_path.name.lower().endswith(".json.gz"):
+            return None
+        annotation_dir = source_path.parent
         suffix = "_annotation_chem"
         if not annotation_dir.name.endswith(suffix):
-            raise FileNotFoundError(
-                "未指定 --train-references，且无法从训练注释目录推断 reference 路径；"
-                "请传入 train_references.json.gz。"
-            )
+            return None
         split_dir_name = annotation_dir.name[:-len(suffix)]
         resolved = (
             annotation_dir.parent / split_dir_name
@@ -803,6 +805,14 @@ def _log_line(path: str | None, message: str, echo: bool = True) -> None:
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", type=str, default="configs/config.yaml")
+    parser.add_argument(
+        "--train-data", type=str, default=None,
+        help="训练 split 的原始 JSON；不需要碎片注释。",
+    )
+    parser.add_argument(
+        "--val-data", type=str, default=None,
+        help="验证 split 的原始 JSON；不需要碎片注释。",
+    )
     parser.add_argument("--train-annotations", type=str, default=None)
     parser.add_argument("--val-annotations", type=str, default=None)
     parser.add_argument(
@@ -812,7 +822,7 @@ def main():
     parser.add_argument("--test-annotations", type=str, default=None)
     parser.add_argument(
         "--train-references", type=str, default=None,
-        help="训练 split 的 InChIKey→SMILES 表；默认从 *_annotation_chem 目录推断",
+        help="训练 split 的 InChIKey→SMILES 表；原始 split JSON 自带母体结构时可省略",
     )
     parser.add_argument(
         "--global-spectrum-encoder-checkpoint",
@@ -932,21 +942,28 @@ def main():
     if args.outdir is not None:
         cfg.general.outdir = args.outdir
 
-    train_annotation = args.train_annotations or cfg.dataset.get("train_annotations")
-    val_annotation = (
-        None if args.skip_validation
-        else args.val_annotations or cfg.dataset.get("val_annotations")
+    train_source = (
+        args.train_data or cfg.dataset.get("train_data")
+        or args.train_annotations or cfg.dataset.get("train_annotations")
+    )
+    val_source = None if args.skip_validation else (
+        args.val_data or cfg.dataset.get("val_data")
+        or args.val_annotations or cfg.dataset.get("val_annotations")
     )
     test_annotation = args.test_annotations or cfg.dataset.get("test_annotations")
-    cfg.dataset.train_annotations = train_annotation
-    cfg.dataset.val_annotations = val_annotation
+    use_raw_train_data = bool(args.train_data or cfg.dataset.get("train_data"))
+    use_raw_val_data = bool(args.val_data or cfg.dataset.get("val_data"))
+    cfg.dataset.train_data = train_source if use_raw_train_data else None
+    cfg.dataset.val_data = val_source if use_raw_val_data else None
+    cfg.dataset.train_annotations = None if use_raw_train_data else train_source
+    cfg.dataset.val_annotations = None if use_raw_val_data else val_source
     cfg.dataset.test_annotations = test_annotation
-    if not train_annotation or (not args.skip_validation and not val_annotation):
+    if not train_source or (not args.skip_validation and not val_source):
         raise ValueError(
-            "必须提供 train_annotations；除非使用 --skip-validation，"
-            "否则还必须提供 val_annotations。"
+            "必须提供 --train-data 或 --train-annotations；除非使用 --skip-validation，"
+            "否则还必须提供 --val-data 或 --val-annotations。"
         )
-    train_references = _resolve_train_references(args.train_references, train_annotation)
+    train_references = _resolve_train_references(args.train_references, train_source)
 
     device, rank, world_size, distributed = _init_distributed(str(cfg.general.device))
     control_group = (
@@ -958,10 +975,10 @@ def main():
         torch.set_float32_matmul_precision("high")
     is_main = rank == 0
 
-    train_ds = _make_annotation_dataset(train_annotation, cfg, rank, world_size, shuffle=True)
+    train_ds = _make_annotation_dataset(train_source, cfg, rank, world_size, shuffle=True)
     val_ds = (
-        _make_annotation_dataset(val_annotation, cfg, rank, world_size, shuffle=False)
-        if val_annotation else None
+        _make_annotation_dataset(val_source, cfg, rank, world_size, shuffle=False)
+        if val_source else None
     )
     test_ds = (
         _make_annotation_dataset(test_annotation, cfg, rank, world_size, shuffle=False)
@@ -1014,9 +1031,9 @@ def main():
             shard_paths, shards_per_rank, payload[0]["record_count"]
         )
 
-    configure_rank_shards(train_ds, train_annotation, "Preparing train annotation shards")
+    configure_rank_shards(train_ds, train_source, "Preparing train data shards")
     if val_ds is not None:
-        configure_rank_shards(val_ds, val_annotation, "Preparing validation annotation shards")
+        configure_rank_shards(val_ds, val_source, "Preparing validation data shards")
     if test_ds is not None:
         configure_rank_shards(test_ds, test_annotation, "Preparing test annotation shards")
 
@@ -1081,7 +1098,8 @@ def main():
                 )
             e_marginals = warm_start_payload["model"]["marginals"]
         else:
-            print(f"键类别先验 SMILES 来源: {train_references}", flush=True)
+            prior_source = train_references or train_source
+            print(f"键类别先验母体结构来源: {prior_source}", flush=True)
             prior_workers = args.prior_workers or min(os.cpu_count() or 1, 8)
             e_marginals = train_ds.compute_edge_marginals(
                 num_workers=prior_workers,
@@ -1266,7 +1284,7 @@ def main():
             f"启动端到端训练: ablation={cfg.model.ablation}, device={device}, world_size={world_size}, "
             f"batch_size_per_gpu={batch_size}, loader_workers_per_gpu={loader_workers}, "
             f"precision={'BF16' if cfg.train.get('amp', True) else 'FP32'}, "
-            f"train_source={train_annotation}, "
+            f"train_source={train_source}, "
             f"warm_start={args.initialize_from_checkpoint or 'none'}",
         )
         if precision_state["force_fp32"]:
