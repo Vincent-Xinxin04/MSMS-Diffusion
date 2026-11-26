@@ -2381,8 +2381,10 @@ def format_formula_counts(counts):
     clean = {element: int(count) for element, count in counts.items() if int(count)}
     if not clean:
         return ''
-    order = (['C', 'H'] if 'C' in clean else []) + sorted(
-        element for element in clean if element not in ('C', 'H'))
+    order = (
+        ['C'] + (['H'] if 'H' in clean else [])
+        if 'C' in clean else []
+    ) + sorted(element for element in clean if element not in ('C', 'H'))
     if 'C' not in clean:
         order = sorted(clean)
     return ''.join(element + (str(clean[element]) if clean[element] != 1 else '')
