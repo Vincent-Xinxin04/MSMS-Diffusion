@@ -889,7 +889,16 @@ class FEGDiffAnnotationDataset(IterableDataset):
     def compute_edge_marginals(
         self, num_workers: int = 1, reference_path: str | Path | None = None
     ) -> torch.Tensor:
-        cache_signature = self._edge_marginal_cache_signature(reference_path)
+        raw_split_path = (
+            self.annotation_path
+            if reference_path is not None
+            and (self.annotation_path.suffix.lower() == ".json"
+                 or self.annotation_path.name.lower().endswith(".json.gz"))
+            else None
+        )
+        cache_signature = self._edge_marginal_cache_signature(
+            reference_path, split_path=raw_split_path
+        )
         cache_path = (
             self._edge_marginal_cache_path(cache_signature)
             if self.edge_marginal_cache else None
@@ -914,7 +923,9 @@ class FEGDiffAnnotationDataset(IterableDataset):
         if num_workers < 1:
             raise ValueError("先验统计进程数必须至少为 1")
         if reference_path is not None:
-            molecule_occurrences = self._collect_molecules_from_references(reference_path)
+            molecule_occurrences = self._collect_molecules_from_references(
+                reference_path, split_path=raw_split_path
+            )
         elif (self.annotation_path.suffix.lower() == ".json"
               or self.annotation_path.name.lower().endswith(".json.gz")):
             molecule_occurrences = self._collect_unique_molecules_from_split_json()
@@ -965,7 +976,9 @@ class FEGDiffAnnotationDataset(IterableDataset):
             raise ValueError(f"没有可用的训练分子: {source}")
         counts = np.maximum(counts / total, 1e-6)
         marginals = torch.tensor(counts / counts.sum(), dtype=torch.float32)
-        self.save_edge_marginal_cache(marginals, source_path=reference_path)
+        self.save_edge_marginal_cache(
+            marginals, source_path=reference_path, split_path=raw_split_path
+        )
         return marginals
 
     def _collect_unique_molecules_from_split_json(self) -> dict[tuple[str, str], int]:
@@ -992,7 +1005,7 @@ class FEGDiffAnnotationDataset(IterableDataset):
         return molecule_occurrences
 
     def _collect_molecules_from_references(
-        self, reference_path: str | Path
+        self, reference_path: str | Path, split_path: str | Path | None = None
     ) -> dict[tuple[str, str], int]:
         with gzip.open(reference_path, "rt", encoding="utf-8") as stream:
             payload = json.load(stream)
@@ -1004,10 +1017,22 @@ class FEGDiffAnnotationDataset(IterableDataset):
         structures = payload.get("structures") if isinstance(payload, dict) else None
         if not isinstance(structures, dict):
             raise ValueError(f"训练参考表缺少 structures 映射: {reference_path}")
+        selected_inchikeys = None
+        if split_path is not None:
+            selected_inchikeys = {
+                str(inchikey)
+                for inchikey, _, _ in _iter_json_spectra(Path(split_path))
+            }
         molecule_counts: dict[tuple[str, str], int] = {}
         for structure in tqdm(
-            structures.values(),
-            total=len(structures),
+            (
+                structure for inchikey, structure in structures.items()
+                if selected_inchikeys is None or inchikey in selected_inchikeys
+            ),
+            total=(
+                len(structures) if selected_inchikeys is None
+                else sum(key in selected_inchikeys for key in structures)
+            ),
             desc="Reading train reference SMILES",
             unit="molecule",
             dynamic_ncols=True,
@@ -1046,7 +1071,10 @@ class FEGDiffAnnotationDataset(IterableDataset):
         return valid_spectrum_counts
 
     def save_edge_marginal_cache(
-        self, marginals: torch.Tensor, source_path: str | Path | None = None
+        self,
+        marginals: torch.Tensor,
+        source_path: str | Path | None = None,
+        split_path: str | Path | None = None,
     ) -> None:
         """Persist a trusted checkpoint prior so later runs can reuse it."""
         if not self.edge_marginal_cache:
@@ -1059,7 +1087,9 @@ class FEGDiffAnnotationDataset(IterableDataset):
             raise ValueError("键类别先验缓存要求有限、非负且和大于零的类别向量")
         marginals = marginals / marginals.sum()
         try:
-            signature = self._edge_marginal_cache_signature(source_path)
+            signature = self._edge_marginal_cache_signature(
+                source_path, split_path=split_path
+            )
             self._save_edge_marginal_cache(
                 self._edge_marginal_cache_path(signature), marginals, signature
             )
@@ -1067,7 +1097,9 @@ class FEGDiffAnnotationDataset(IterableDataset):
             print(f"无法写入键类别先验缓存，将继续训练: {exc}", flush=True)
 
     def _edge_marginal_cache_signature(
-        self, reference_path: str | Path | None = None
+        self,
+        reference_path: str | Path | None = None,
+        split_path: str | Path | None = None,
     ) -> dict[str, Any]:
         source = (
             Path(reference_path).resolve()
@@ -1075,9 +1107,13 @@ class FEGDiffAnnotationDataset(IterableDataset):
             else self.annotation_path.resolve()
         )
         source_stat = source.stat()
-        return {
-            "schema_version": 3,
-            "source_kind": "train_references" if reference_path is not None else "annotations",
+        signature = {
+            "schema_version": 4,
+            "source_kind": (
+                "raw_split_train_references"
+                if reference_path is not None and split_path is not None
+                else "train_references" if reference_path is not None else "annotations"
+            ),
             "source_path": str(source),
             "source_size": source_stat.st_size,
             "source_mtime_ns": source_stat.st_mtime_ns,
@@ -1086,6 +1122,13 @@ class FEGDiffAnnotationDataset(IterableDataset):
             "kekulize_aromatic_bonds": self.kekulize_aromatic_bonds,
             "retain_unannotated": self.retain_unannotated if reference_path is None else None,
         }
+        if split_path is not None:
+            split = Path(split_path).resolve()
+            split_stat = split.stat()
+            signature["split_path"] = str(split)
+            signature["split_size"] = split_stat.st_size
+            signature["split_mtime_ns"] = split_stat.st_mtime_ns
+        return signature
 
     def _edge_marginal_cache_path(self, signature: dict[str, Any] | None = None) -> Path:
         signature = signature or self._edge_marginal_cache_signature()
