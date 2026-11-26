@@ -11,11 +11,8 @@ full_input_dir="$processed_dir/.NIST20_full_annotation_inputs_seed42_rebuild_202
 complement_input_dir="$processed_dir/.NIST20_full_annotation_complement_seed42_rebuild_20261126"
 complement_annotation_dir="$processed_dir/.NIST20_full_annotation_complement_chem_seed42_rebuild_20261126"
 full_dataset_dir="$processed_dir/NIST20_full_dataset"
-log_dir='logs/data_rebuild_20261126'
 
 cd "$repo"
-mkdir -p "$log_dir"
-exec > >(tee -a "$log_dir/full_dataset_rebuild.log") 2>&1
 
 test -s "$split_dir/references/manifest.json.gz"
 test -s "$third_input_dir/selection_manifest.json"
@@ -113,6 +110,9 @@ for split, fields in expected.items():
 print(json.dumps(counts, ensure_ascii=False, indent=2))
 PY
 
-find "$full_dataset_dir" -type f -print0 | sort -z | xargs -0 sha256sum \
-  > "$log_dir/full-dataset-files.sha256"
+(
+  cd "$full_dataset_dir"
+  find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum \
+    > SHA256SUMS
+)
 echo "Full NIST20 fixed dataset was prepared and count-checked."
