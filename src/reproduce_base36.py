@@ -115,6 +115,8 @@ def _cli() -> argparse.Namespace:
                         help="固定三分之一 train raw JSON")
     parser.add_argument("--val-data", type=Path, required=True,
                         help="固定三分之一 validation raw JSON")
+    parser.add_argument("--train-references", type=Path, required=True,
+                        help="训练 split 的母体 InChIKey→SMILES 参考表；不读取碎片注释")
     parser.add_argument("--output-dir", type=Path, required=True,
                         help="本次 Base36 实验目录；各阶段 checkpoint 放在其子目录")
     parser.add_argument("--config", type=Path, default=ROOT / "configs" / "config.yaml")
@@ -139,10 +141,13 @@ def main() -> None:
     encoder = args.encoder_checkpoint.expanduser().resolve()
     train_data = args.train_data.expanduser().resolve()
     val_data = args.val_data.expanduser().resolve()
+    train_references = args.train_references.expanduser().resolve()
     config = args.config.expanduser().resolve()
     output = args.output_dir.expanduser().resolve()
     for path, label in ((encoder, "encoder checkpoint"), (train_data, "train data"),
-                        (val_data, "validation data"), (config, "config")):
+                        (val_data, "validation data"),
+                        (train_references, "train molecular references"),
+                        (config, "config")):
         if not path.is_file():
             raise FileNotFoundError(f"缺少 {label}: {path}")
     if train_data.suffix.lower() != ".json" or val_data.suffix.lower() != ".json":
@@ -154,7 +159,7 @@ def main() -> None:
             or path.parent in output.parents
         )
 
-    if any(overlaps_file(path) for path in (train_data, val_data, encoder)):
+    if any(overlaps_file(path) for path in (train_data, val_data, train_references, encoder)):
         raise ValueError("--output-dir 不能位于数据目录或编码器文件的父目录中")
     if train_data == val_data:
         raise ValueError("train 与 validation 必须是不同文件")
@@ -247,6 +252,9 @@ def main() -> None:
         "encoder_manifest": encoder_info,
         "train_data": {"path": str(train_data), "sha256": _sha256(train_data)},
         "validation_data": {"path": str(val_data), "sha256": _sha256(val_data)},
+        "train_references": {
+            "path": str(train_references), "sha256": _sha256(train_references),
+        },
         "phases": RECIPE,
     }
     output.mkdir(parents=True, exist_ok=True)
@@ -254,9 +262,18 @@ def main() -> None:
     if manifest_path.is_file():
         previous = json.loads(manifest_path.read_text(encoding="utf-8"))
         if {key: previous.get(key) for key in settings} != settings:
-            raise ValueError("该输出目录已有不同训练配方或输入；请指定新的 --output-dir")
-        settings["status"] = previous.get("status", "running")
-        settings["completed_stages"] = previous.get("completed_stages", {})
+            unstarted = (
+                not previous.get("completed_stages")
+                and all(path == manifest_path for path in output.iterdir())
+            )
+            if not unstarted:
+                raise ValueError("该输出目录已有不同训练配方或输入；请指定新的 --output-dir")
+            settings["status"] = previous.get("status", "running")
+            settings["completed_stages"] = {}
+            _write_manifest(manifest_path, settings)
+        else:
+            settings["status"] = previous.get("status", "running")
+            settings["completed_stages"] = previous.get("completed_stages", {})
     elif any(output.iterdir()):
         raise ValueError(f"输出目录已有文件但没有匹配的训练清单，拒绝覆盖: {output}")
     else:
@@ -302,6 +319,7 @@ def main() -> None:
         command = module_command("src.train", gpus) + [
             "--config", str(config),
             "--train-data", str(train_data),
+            "--train-references", str(train_references),
             "--val-data", str(val_data),
             "--global-spectrum-encoder-checkpoint", str(encoder),
             "--seed", "42",
