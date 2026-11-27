@@ -214,16 +214,12 @@ def main() -> None:
     }
     first_stage = source.parent.parent / "global_only"
     history_files = {
-        "base_1_12_train.log": first_stage / "train.log",
         "base_1_12_eval_metrics.json": first_stage / "eval_metrics.json",
-        "base_13_24_train.log": source.parent / "train.log",
         "base_13_24_eval_metrics.json": source.parent / "eval_metrics.json",
         "source_run_config.yaml": source.parent / "run_config.yaml",
         "base_1_12_validation_samples.json": first_stage / "validation_samples.json",
         "base_13_24_validation_samples.json": source.parent / "validation_samples.json",
     }
-    if not history_files["base_13_24_train.log"].is_file():
-        parser.error("来源目录缺少 train.log，无法归档之前的训练记录")
     settings["history"] = {name: file_state(path) for name, path in history_files.items()
                            if path.is_file()}
     output.mkdir(parents=True, exist_ok=True)
@@ -239,13 +235,6 @@ def main() -> None:
         for name, path in history_files.items():
             if path.is_file():
                 shutil.copy2(path, history / name)
-        with (output / "train.log").open("w", encoding="utf-8") as combined:
-            for name in ("base_1_12_train.log", "base_13_24_train.log"):
-                path = history / name
-                if path.is_file():
-                    for line in path.read_text(encoding="utf-8").splitlines():
-                        if line.startswith("[epoch "):
-                            combined.write(line + "\n")
         shutil.copy2(source, output / "latest.pt")
         shutil.copy2(source.parent / "run_config.yaml", output / "run_config.yaml")
         if (source.parent / "best.pt").is_file():

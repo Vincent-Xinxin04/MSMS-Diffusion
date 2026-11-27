@@ -885,10 +885,6 @@ def main():
         "--resume-restart-epoch", action="store_true",
         help="从检查点恢复权重与优化器，但从当前轮开头重新遍历数据",
     )
-    parser.add_argument(
-        "--write-train-log", action="store_true",
-        help="显式把训练摘要写入 run_dir/train.log；默认只输出到终端",
-    )
     args = parser.parse_args()
     if args.resume_restart_epoch and not args.resume:
         parser.error("--resume-restart-epoch 必须与 --resume 一起使用")
@@ -1281,7 +1277,7 @@ def main():
             base_outdir,
             training_run_name(cfg, timestamp),
         )
-    log_path = os.path.join(run_dir, "train.log") if args.write_train_log else None
+    log_path = None
     if is_main:
         os.makedirs(run_dir, exist_ok=True)
         OmegaConf.save(cfg, os.path.join(run_dir, "run_config.yaml"))

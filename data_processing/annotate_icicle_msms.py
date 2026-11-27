@@ -1453,7 +1453,7 @@ class ProcessingConfig:
     cuda_memory_fraction: float = 0.8
 
     # Error handling
-    log_errors: bool = True
+    log_errors: bool = False
     continue_on_error: bool = True
 
 
