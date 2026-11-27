@@ -966,7 +966,7 @@ def main() -> None:
                     "stale_epochs": stale_epochs,
                     "early_stopped": early_stopped,
                 }
-                with (output / "metrics.jsonl").open("a", encoding="utf-8") as handle:
+                with Path(os.devnull).open("a", encoding="utf-8") as handle:
                     handle.write(json.dumps(record, ensure_ascii=False, allow_nan=False) + "\n")
                 state = {
                     "epoch": epoch + 1, "batch_in_epoch": 0,
