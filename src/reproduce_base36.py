@@ -72,6 +72,14 @@ RECIPE = [
     },
 ]
 
+# The best recorded chain used a two-GPU Base24 run, followed by eight-GPU
+# continuation stages. Keep these as provenance checks: a smaller allocation
+# can still run with the same effective batch, but is not the same training
+# trajectory because rank-local RNG streams and data shards differ.
+HISTORICAL_ENCODER_SHA256 = (
+    "f66b8a426654d66415b111b2e5e0bd1cb5b87c455220c6cc890d1b894566e3a"
+)
+
 
 def _sha256(path: Path) -> str:
     digest = hashlib.sha256()
@@ -107,8 +115,18 @@ def _stage_artifacts(stage_dir: Path, phase_name: str) -> dict:
 
 def _cli() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--gpus", nargs="+", required=True,
-                        help="本次参与训练的物理 GPU 编号，例如 --gpus 0 1")
+    parser.add_argument(
+        "--gpus", nargs="+", default=None,
+        help="兼容参数：未分别指定阶段 GPU 时，所有阶段使用这些卡",
+    )
+    parser.add_argument(
+        "--base-gpus", nargs="+", default=None,
+        help="Base24 阶段 GPU；历史配置为 2 张卡，例如 --base-gpus 3 4",
+    )
+    parser.add_argument(
+        "--continuation-gpus", nargs="+", default=None,
+        help="epoch24→36 阶段 GPU；历史配置为 8 张卡",
+    )
     parser.add_argument("--encoder-checkpoint", type=Path, required=True,
                         help="共享预训练编码器 best.pt；不在 decoder 实验目录内生成")
     parser.add_argument("--train-data", type=Path, required=True,
@@ -134,11 +152,24 @@ def _cli() -> argparse.Namespace:
 
 def main() -> None:
     args = _cli()
-    gpus = gpu_ids(args.gpus)
-    check_gpus(gpus)
-    if 32 % len(gpus):
-        raise ValueError("为保持历史 global batch 32，GPU 数量必须整除 32")
-    per_gpu_batch = 32 // len(gpus)
+    if not args.gpus and not (args.base_gpus and args.continuation_gpus):
+        raise ValueError(
+            "请提供 --gpus，或分别提供 --base-gpus 与 --continuation-gpus"
+        )
+    shared_gpus = gpu_ids(args.gpus) if args.gpus else None
+    base_gpus = gpu_ids(args.base_gpus) if args.base_gpus else shared_gpus
+    continuation_gpus = (
+        gpu_ids(args.continuation_gpus)
+        if args.continuation_gpus else shared_gpus
+    )
+    if base_gpus is None or continuation_gpus is None:
+        raise ValueError("Base24 和 continuation 阶段都必须指定 GPU")
+    for requested_gpus in {tuple(base_gpus), tuple(continuation_gpus)}:
+        check_gpus(list(requested_gpus))
+        if 32 % len(requested_gpus):
+            raise ValueError("为保持历史 global batch 32，GPU 数量必须整除 32")
+    base_batch_size = 32 // len(base_gpus)
+    continuation_batch_size = 32 // len(continuation_gpus)
 
     encoder = args.encoder_checkpoint.expanduser().resolve()
     train_data = args.train_data.expanduser().resolve()
@@ -244,8 +275,17 @@ def main() -> None:
         "recipe": "base24_attention_frozen_to32_joint_to36_v1",
         "code_commit": code_commit,
         "seed": 42,
-        "gpus": gpus,
-        "per_gpu_batch_size": per_gpu_batch,
+        "gpus": sorted(set(base_gpus) | set(continuation_gpus)),
+        "gpu_profiles": {
+            "base24": {
+                "gpus": base_gpus,
+                "per_gpu_batch_size": base_batch_size,
+            },
+            "continuation": {
+                "gpus": continuation_gpus,
+                "per_gpu_batch_size": continuation_batch_size,
+            },
+        },
         "global_batch_size": 32,
         "precision": "bfloat16",
         "warmup_steps_requested": 1000,
@@ -255,6 +295,7 @@ def main() -> None:
         ),
         "encoder_checkpoint": str(encoder),
         "encoder_sha256": _sha256(encoder),
+        "historical_alignment": {},
         "encoder_manifest": encoder_info,
         "train_data": {"path": str(train_data), "sha256": _sha256(train_data)},
         "validation_data": {"path": str(val_data), "sha256": _sha256(val_data)},
@@ -265,6 +306,19 @@ def main() -> None:
             "path": str(val_references), "sha256": _sha256(val_references),
         },
         "phases": RECIPE,
+    }
+    fidelity_mismatches = []
+    if settings["encoder_sha256"] != HISTORICAL_ENCODER_SHA256:
+        fidelity_mismatches.append("pretrained encoder SHA-256 differs from historical best")
+    if len(base_gpus) != 2 or base_batch_size != 16:
+        fidelity_mismatches.append("Base24 hardware/batch differs from historical 2 GPUs × 16")
+    if len(continuation_gpus) != 8 or continuation_batch_size != 4:
+        fidelity_mismatches.append(
+            "continuation hardware/batch differs from historical 8 GPUs × 4"
+        )
+    settings["historical_alignment"] = {
+        "exact": not fidelity_mismatches,
+        "mismatches": fidelity_mismatches,
     }
     output.mkdir(parents=True, exist_ok=True)
     manifest_path = output / "base36_reproduction_manifest.json"
@@ -305,11 +359,14 @@ def main() -> None:
         settings["completed_stages"] = {}
         _write_manifest(manifest_path, settings)
 
-    env = dict(os.environ)
-    env["CUDA_VISIBLE_DEVICES"] = ",".join(map(str, gpus))
-    env.setdefault("OMP_NUM_THREADS", "1")
-
     for phase in RECIPE:
+        phase_gpus = base_gpus if phase["name"] == "base24" else continuation_gpus
+        per_gpu_batch = (
+            base_batch_size if phase["name"] == "base24" else continuation_batch_size
+        )
+        env = dict(os.environ)
+        env["CUDA_VISIBLE_DEVICES"] = ",".join(map(str, phase_gpus))
+        env.setdefault("OMP_NUM_THREADS", "1")
         stage_dir = output / phase["name"]
         target_epoch = int(phase["target_epoch"])
         latest = stage_dir / "latest.pt"
@@ -340,7 +397,7 @@ def main() -> None:
                 raise ValueError(f"阶段目录有文件但没有 latest.pt，拒绝从头覆盖: {stage_dir}")
             resume = False
 
-        command = module_command("src.train", gpus) + [
+        command = module_command("src.train", phase_gpus) + [
             "--config", str(config),
             "--train-data", str(train_data),
             "--train-references", str(train_references),
