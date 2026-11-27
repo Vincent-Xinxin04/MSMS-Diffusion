@@ -1,5 +1,5 @@
 # 通用配置
 name: general_default
-seed: 0
+seed: 42
 device: cuda
 outdir: checkpoints  # 权重、配置和训练日志统一按实验保存

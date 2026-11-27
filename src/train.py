@@ -941,17 +941,27 @@ def main():
     if args.outdir is not None:
         cfg.general.outdir = args.outdir
 
-    train_source = (
-        args.train_data or cfg.dataset.get("train_data")
-        or args.train_annotations or cfg.dataset.get("train_annotations")
-    )
-    val_source = None if args.skip_validation else (
-        args.val_data or cfg.dataset.get("val_data")
-        or args.val_annotations or cfg.dataset.get("val_annotations")
-    )
+    # Explicit CLI inputs always take precedence over config defaults. This lets
+    # annotation-based cascade workflows coexist with the raw-data Base36 base.
+    if args.train_data:
+        train_source, use_raw_train_data = args.train_data, True
+    elif args.train_annotations:
+        train_source, use_raw_train_data = args.train_annotations, False
+    elif cfg.dataset.get("train_data"):
+        train_source, use_raw_train_data = cfg.dataset.train_data, True
+    else:
+        train_source, use_raw_train_data = cfg.dataset.get("train_annotations"), False
+    if args.skip_validation:
+        val_source, use_raw_val_data = None, False
+    elif args.val_data:
+        val_source, use_raw_val_data = args.val_data, True
+    elif args.val_annotations:
+        val_source, use_raw_val_data = args.val_annotations, False
+    elif cfg.dataset.get("val_data"):
+        val_source, use_raw_val_data = cfg.dataset.val_data, True
+    else:
+        val_source, use_raw_val_data = cfg.dataset.get("val_annotations"), False
     test_annotation = args.test_annotations or cfg.dataset.get("test_annotations")
-    use_raw_train_data = bool(args.train_data or cfg.dataset.get("train_data"))
-    use_raw_val_data = bool(args.val_data or cfg.dataset.get("val_data"))
     cfg.dataset.train_data = train_source if use_raw_train_data else None
     cfg.dataset.val_data = val_source if use_raw_val_data else None
     cfg.dataset.train_annotations = None if use_raw_train_data else train_source

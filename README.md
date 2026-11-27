@@ -4,9 +4,9 @@
 
 ## 当前默认配置与目录约定
 
-configs/config.yaml 组合数据、模型、训练和采样设置。默认训练与验证数据为全量数据；Base36 的已测训练方案使用固定三分之一训练子集。当前默认模型采用 Base36 架构：可微价态投影、零门控逐峰交叉注意力，以及后段联合微调谱图编码器。推理默认每张谱图生成 100 个候选，每个候选末步最多尝试 32 次，并要求候选为单连通分子；额外的末步成键偏置默认关闭。
+configs/config.yaml 组合数据、模型、训练和采样设置。Base36 安全默认值使用固定三分之一 raw split、seed 42、冻结编码器并关闭逐峰注意力，适用于从头开始的 Base24。后续注意力冻结阶段和 epoch32→36 联合微调由 `src.reproduce_base36` 按历史阶段参数设置。推理默认每张谱图生成 100 个候选，每个候选末步最多尝试 32 次，并要求候选为单连通分子；额外的末步成键偏置默认关闭。
 
-原始数据、处理后数据、编码器权重和训练产物分别放在 data/Raw data/、data/Processed data/、checkpoints/encoders/ 和 checkpoints/runs/。最终全量数据集位于 data/Processed data/NIST20_full_dataset/，其中 raw_data/ 保存谱图和模型输入，annotation_data/ 保存训练/验证碎片注释及评测参考结构，根目录 manifest.json 记录数据来源、筛选参数与数量。配置不硬编码检查点路径。默认联合微调阶段从第 32 轮模型初始化；完整训练过程和实测结果见[实验记录](experiment_records/experiment_history.md)。
+原始数据、处理后数据、共享编码器和 decoder 实验产物分别放在 data/Raw data/、data/Processed data/、checkpoints/encoders/ 和用户指定的实验目录。Base36 默认数据包是 `data/Processed data/NIST20_third_subset/`；raw_data/ 保存训练输入，annotation_data/ 保存碎片注释与评测参考。共享预训练编码器默认位于 `checkpoints/encoders/pretrained/`，可用命令行覆盖；Base36 launcher 要求显式指定输出目录，并在该目录中按阶段保存权重。完整训练过程和实测结果见[实验记录](experiment_records/experiment_history.md)。
 
 主流程包括谱图编码器预训练、图生成训练、扩散采样和统一评测。数据与方法的详细定义见下方各节；逐阶段训练及服务器运行说明单独保存在实验记录中。
 ## 1. 任务输入、输出与符号
@@ -314,6 +314,17 @@ $$
 有效边仍强制对称，无效位置和自环仍设为无键。Base36 默认启用基础分布的可微价态投影，级联训练与采样均先计算相同的投影基础分布，再在其对数概率上加修正；因此上式在此设置下以投影后的基础分布代替 $P_{\rm base}$，而修正器输入仍保留原始基础头的对数概率。级联修正后的额外价态投影默认关闭。最终生成图接受 RDKit 化学合法性、分子式与连通性检查。此处 $q^{(t)}$ 是修正后的**干净图预测分布**；$Q^t$ 是前向噪声转移矩阵，两者不要混淆。
 
 ## 6. 分阶段训练目标
+
+### 历史最佳 Base36 复现入口
+
+先单独预训练共享编码器，再从 Base24 开始训练逐峰注意力：该冻结运行到总第 33 轮，并保留第 30 轮 checkpoint；从第 30 轮分支冻结续到第 32 轮，再联合微调到第 36 轮。两张 GPU 时，编码器使用每卡 64、累积 4 次（有效 batch 512）；decoder launcher 自动使用每卡 batch 16（有效 batch 32）。输出根目录由调用者传入，不在代码中固定到某个实验路径。若中断，可使用相同参数重跑 launcher，它会根据清单和阶段 checkpoint 续接；输入、GPU 数或代码版本改变时会拒绝复用该输出目录。
+
+```bash
+python -m src.pretrain_nist20_encoder --gpus 0 1 --batch-size 64 --effective-batch-size 512 --output-dir "$PRETRAINED_ENCODER_DIR"
+python -m src.reproduce_base36 --gpus 0 1 --encoder-checkpoint "$PRETRAINED_ENCODER_DIR/best.pt" --train-data "$NIST20_THIRD_TRAIN_JSON" --val-data "$NIST20_THIRD_VALIDATION_JSON" --output-dir "$BASE36_EXPERIMENT_DIR"
+```
+
+`src.train_global_spectrum_encoder` 是底层训练引擎；正常预训练使用 `src.pretrain_nist20_encoder` 包装器，以便固定全量输入、有效 batch、早停和来源 manifest。通用 `src.experiment_nist20` 只消费共享预训练编码器，不会在某个 decoder 实验目录里悄悄另训一份。
 
 **输入**：训练谱图与分子式、真实母体边图，以及存在时的碎片候选和原子映射注释。
 

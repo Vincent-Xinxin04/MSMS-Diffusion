@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -12,14 +13,26 @@ from src.experiment_nist20 import check_gpus, gpu_ids, module_command, run
 from src.experiment_subset_nist20 import ROOT, file_state
 
 
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--gpus", nargs="+", default=["4", "5"])
+    parser.add_argument("--gpus", nargs="+", default=["0", "1"])
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--epochs", type=int, default=20, help="最大轮数；满足早停条件会提前结束")
-    parser.add_argument("--batch-size", type=int, default=256, help="每卡分子组数")
+    parser.add_argument("--batch-size", type=int, default=64, help="每卡分子组数；历史编码器设置为 64")
     parser.add_argument("--effective-batch-size", type=int, default=512)
-    parser.add_argument("--output-dir", type=Path, default=ROOT / "checkpoints" / "encoders" / "nist20_full_train_seed42_gpu45_bs256_v2")
+    parser.add_argument(
+        "--output-dir", type=Path,
+        default=ROOT / "checkpoints" / "encoders" / "pretrained",
+        help="共享预训练编码器目录；可覆盖，不按单个 decoder 实验分目录",
+    )
     args = parser.parse_args()
     gpus = gpu_ids(args.gpus)
     check_gpus(gpus)
@@ -45,6 +58,10 @@ def main() -> None:
         "protocol": "full_train_encoder_v2",
         "data": {split: file_state(Path(config["data"][f"{split}_file"]))
                  for split in ("train", "validation")},
+        "data_sha256": {
+            split: sha256_file(Path(config["data"][f"{split}_file"]))
+            for split in ("train", "validation")
+        },
         "config": config,
         "physical_gpus": gpus,
         "effective_batch_size": args.effective_batch_size,

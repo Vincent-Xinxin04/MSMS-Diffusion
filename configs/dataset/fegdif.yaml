@@ -1,10 +1,13 @@
 # FEG-Diff 数据集配置
 name: fegdif
 
-# 读取 annotate_icicle_msms.py 输出的分子分组 JSON 或 JSONL。
-# split 路径可指向 train_annotation.json.gz、validation_annotation.json.gz 和 test_annotation.json.gz。
-train_annotations: "data/Processed data/NIST20_json_split_seed42_annotation_chem/train_annotation.json.gz"
-val_annotations: "data/Processed data/NIST20_json_split_seed42_annotation_chem/validation_annotation.json.gz"
+# Base36 global-only stages train directly from the fixed raw split. This keeps
+# the base model independent of fragment annotation availability.
+train_data: "data/Processed data/NIST20_third_subset/raw_data/train.json"
+val_data: "data/Processed data/NIST20_third_subset/raw_data/validation.json"
+# Annotation-based cascade experiments pass --train-annotations/--val-annotations.
+train_annotations: null
+val_annotations: null
 # Test examples use test_inputs/test_references for post-generation scoring.
 test_annotations: null
 

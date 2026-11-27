@@ -226,11 +226,11 @@ def main() -> None:
     parser.add_argument("--train-spectra-per-molecule", type=int, default=4)
     parser.add_argument("--seeds", type=int, nargs="+", default=[42], help="先用 42；验证通过后可用 42 43 44")
     parser.add_argument("--ablations", nargs="+", choices=ABLATIONS, default=list(ABLATIONS))
-    parser.add_argument("--encoder-checkpoint", type=Path, default=None,
-                        help="已有全量 train 编码器检查点；默认在本次实验目录重新训练")
-    parser.add_argument("--encoder-epochs", type=int, default=20)
-    parser.add_argument("--encoder-batch-size", type=int, default=256, help="每卡分子组数")
-    parser.add_argument("--encoder-effective-batch-size", type=int, default=512)
+    parser.add_argument(
+        "--encoder-checkpoint", type=Path,
+        default=ROOT / "checkpoints" / "encoders" / "pretrained" / "best.pt",
+        help="共享预训练编码器；请先通过 src.pretrain_nist20_encoder 生成",
+    )
     parser.add_argument("--epochs", type=int, default=12)
     parser.add_argument("--batch-size", type=int, default=16, help="每张 GPU 的训练谱图数")
     parser.add_argument(
@@ -267,12 +267,9 @@ def main() -> None:
             parser.error(f"--{name.replace('_', '-')} 必须大于 0")
     if args.loader_workers < 0 or args.prior_workers < 1:
         parser.error("loader-workers 不能为负；prior-workers 必须大于 0")
-    if args.encoder_epochs < 1 or args.encoder_batch_size < 1 or args.encoder_effective_batch_size < 1:
-        parser.error("编码器轮数及 batch 大小必须大于 0")
     run_dir = args.run_dir.expanduser().resolve()
     data = args.data_dir.expanduser().resolve()
-    encoder_checkpoint = (args.encoder_checkpoint.expanduser().resolve() if args.encoder_checkpoint
-                          else run_dir / "encoder" / "best.pt")
+    encoder_checkpoint = args.encoder_checkpoint.expanduser().resolve()
     if args.phase in ("prepare", "all"):
         prepare(
             data,
@@ -312,13 +309,6 @@ def main() -> None:
           f"采样/诊断 GPU: {gpus[0]}", flush=True)
 
     if args.phase in ("train", "all"):
-        if args.encoder_checkpoint is None:
-            run([sys.executable, "-m", "src.pretrain_nist20_encoder",
-                 "--gpus", *map(str, gpus), "--seed", str(args.seeds[0]),
-                 "--epochs", str(args.encoder_epochs),
-                 "--batch-size", str(args.encoder_batch_size),
-                 "--effective-batch-size", str(args.encoder_effective_batch_size),
-                 "--output-dir", str(encoder_checkpoint.parent)], environment)
         training_settings = {
             "training_recipe_version": 5,
             "subset_signature": json.loads((data / "manifest.json").read_text(encoding="utf-8"))["signature"],
@@ -326,9 +316,6 @@ def main() -> None:
             "seeds": args.seeds, "ablations": args.ablations,
             "phase2_precision": args.phase2_precision,
             "config_overrides": args.config_overrides,
-            "encoder_epochs": args.encoder_epochs,
-            "encoder_batch_size": args.encoder_batch_size,
-            "encoder_effective_batch_size": args.encoder_effective_batch_size,
             "encoder_checkpoint": str(encoder_checkpoint),
             "max_train_batches": args.max_train_batches, "max_val_batches": args.max_val_batches,
         }
