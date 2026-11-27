@@ -46,4 +46,3 @@ train:
 
 output:
   directory: "checkpoints/encoders/pretrained"
-
