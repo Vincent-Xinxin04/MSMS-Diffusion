@@ -621,16 +621,27 @@ class FEGDiffAnnotationDataset(IterableDataset):
         self._prepared_record_count = int(record_count)
 
     def _add_reference_smiles(self, record: dict[str, Any]) -> dict[str, Any]:
-        if record.get("smiles") or not self._reference_structures:
+        if not self._reference_structures:
             return record
         inchikey = str(record.get("inchikey") or "")
         reference = self._reference_structures.get(inchikey)
+        if reference is None:
+            raise ValueError(
+                f"结构参考表中缺少 InChIKey {inchikey!r}: {self.reference_path}"
+            )
         if isinstance(reference, str):
-            record["smiles"] = reference
+            smiles, reference_formula = reference, None
         elif isinstance(reference, dict):
-            record["smiles"] = reference.get("smiles")
-            record["formula"] = record.get("formula") or reference.get("formula")
-        return record
+            smiles = reference.get("smiles")
+            reference_formula = reference.get("formula")
+        else:
+            raise ValueError(f"结构参考项格式无效: InChIKey={inchikey!r}")
+        enriched = dict(record)
+        enriched["smiles"] = enriched.get("smiles") or smiles
+        enriched["formula"] = enriched.get("formula") or reference_formula
+        if not enriched.get("smiles"):
+            raise ValueError(f"结构参考表没有 SMILES: InChIKey={inchikey!r}")
+        return enriched
 
     def _open_annotations(self):
         if self.annotation_path.suffix.lower() == ".gz":
