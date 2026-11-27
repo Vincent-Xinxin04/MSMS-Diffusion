@@ -796,6 +796,31 @@ def _resolve_train_references(
     return resolved
 
 
+def _resolve_val_references(
+    reference_path: str | None, val_source: str | None
+) -> Path | None:
+    if not val_source:
+        return None
+    if reference_path:
+        resolved = Path(reference_path)
+    else:
+        source_path = Path(val_source)
+        if source_path.suffix.lower() == ".json" or source_path.name.lower().endswith(".json.gz"):
+            return None
+        annotation_dir = source_path.parent
+        suffix = "_annotation_chem"
+        if not annotation_dir.name.endswith(suffix):
+            return None
+        split_dir_name = annotation_dir.name[:-len(suffix)]
+        resolved = (
+            annotation_dir.parent / split_dir_name
+            / "references" / "validation_references.json.gz"
+        )
+    if not resolved.is_file():
+        raise FileNotFoundError(f"找不到验证 SMILES 参考表: {resolved}")
+    return resolved
+
+
 def _log_line(path: str | None, message: str, echo: bool = True) -> None:
     if path is not None:
         os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -826,6 +851,10 @@ def main():
     parser.add_argument(
         "--train-references", type=str, default=None,
         help="训练 split 的 InChIKey→SMILES 表；原始 split JSON 自带母体结构时可省略",
+    )
+    parser.add_argument(
+        "--val-references", type=str, default=None,
+        help="验证 split 的 InChIKey→SMILES 表；原始 split JSON 自带母体结构时可省略",
     )
     parser.add_argument(
         "--global-spectrum-encoder-checkpoint",
@@ -973,6 +1002,7 @@ def main():
             "否则还必须提供 --val-data 或 --val-annotations。"
         )
     train_references = _resolve_train_references(args.train_references, train_source)
+    val_references = _resolve_val_references(args.val_references, val_source)
 
     device, rank, world_size, distributed = _init_distributed(str(cfg.general.device))
     control_group = (
@@ -989,7 +1019,10 @@ def main():
         reference_path=train_references,
     )
     val_ds = (
-        _make_annotation_dataset(val_source, cfg, rank, world_size, shuffle=False)
+        _make_annotation_dataset(
+            val_source, cfg, rank, world_size, shuffle=False,
+            reference_path=val_references,
+        )
         if val_source else None
     )
     test_ds = (

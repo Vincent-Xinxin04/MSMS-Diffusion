@@ -117,6 +117,8 @@ def _cli() -> argparse.Namespace:
                         help="固定三分之一 validation raw JSON")
     parser.add_argument("--train-references", type=Path, required=True,
                         help="训练 split 的母体 InChIKey→SMILES 参考表；不读取碎片注释")
+    parser.add_argument("--val-references", type=Path, required=True,
+                        help="验证 split 的母体 InChIKey→SMILES 参考表；不读取碎片注释")
     parser.add_argument("--output-dir", type=Path, required=True,
                         help="本次 Base36 实验目录；各阶段 checkpoint 放在其子目录")
     parser.add_argument("--config", type=Path, default=ROOT / "configs" / "config.yaml")
@@ -142,11 +144,13 @@ def main() -> None:
     train_data = args.train_data.expanduser().resolve()
     val_data = args.val_data.expanduser().resolve()
     train_references = args.train_references.expanduser().resolve()
+    val_references = args.val_references.expanduser().resolve()
     config = args.config.expanduser().resolve()
     output = args.output_dir.expanduser().resolve()
     for path, label in ((encoder, "encoder checkpoint"), (train_data, "train data"),
                         (val_data, "validation data"),
                         (train_references, "train molecular references"),
+                        (val_references, "validation molecular references"),
                         (config, "config")):
         if not path.is_file():
             raise FileNotFoundError(f"缺少 {label}: {path}")
@@ -159,7 +163,9 @@ def main() -> None:
             or path.parent in output.parents
         )
 
-    if any(overlaps_file(path) for path in (train_data, val_data, train_references, encoder)):
+    if any(overlaps_file(path) for path in (
+        train_data, val_data, train_references, val_references, encoder
+    )):
         raise ValueError("--output-dir 不能位于数据目录或编码器文件的父目录中")
     if train_data == val_data:
         raise ValueError("train 与 validation 必须是不同文件")
@@ -255,6 +261,9 @@ def main() -> None:
         "train_references": {
             "path": str(train_references), "sha256": _sha256(train_references),
         },
+        "validation_references": {
+            "path": str(val_references), "sha256": _sha256(val_references),
+        },
         "phases": RECIPE,
     }
     output.mkdir(parents=True, exist_ok=True)
@@ -262,11 +271,26 @@ def main() -> None:
     if manifest_path.is_file():
         previous = json.loads(manifest_path.read_text(encoding="utf-8"))
         if {key: previous.get(key) for key in settings} != settings:
-            unstarted = (
-                not previous.get("completed_stages")
-                and all(path == manifest_path for path in output.iterdir())
+            changed_keys = {
+                key for key, value in settings.items()
+                if previous.get(key) != value
+            }
+            incomplete_checkpoints = True
+            for phase in RECIPE:
+                latest = output / phase["name"] / "latest.pt"
+                if latest.is_file():
+                    payload = _checkpoint_state(latest)
+                    if (int(payload.get("epoch", 0)) == int(phase["target_epoch"])
+                            and int(payload.get("batch_in_epoch", 0)) == 0):
+                        incomplete_checkpoints = False
+                        break
+            safe_reference_upgrade = (
+                changed_keys <= {"code_commit", "validation_references"}
+                and previous.get("validation_references") is None
+                and not previous.get("completed_stages")
+                and incomplete_checkpoints
             )
-            if not unstarted:
+            if not safe_reference_upgrade:
                 raise ValueError("该输出目录已有不同训练配方或输入；请指定新的 --output-dir")
             settings["status"] = previous.get("status", "running")
             settings["completed_stages"] = {}
@@ -321,6 +345,7 @@ def main() -> None:
             "--train-data", str(train_data),
             "--train-references", str(train_references),
             "--val-data", str(val_data),
+            "--val-references", str(val_references),
             "--global-spectrum-encoder-checkpoint", str(encoder),
             "--seed", "42",
             "--epochs", str(target_epoch),
