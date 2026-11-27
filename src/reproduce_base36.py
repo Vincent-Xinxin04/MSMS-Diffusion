@@ -18,7 +18,7 @@ import yaml
 
 from src.experiment_nist20 import check_gpus, gpu_ids, module_command, run
 from src.experiment_subset_nist20 import ROOT
-from src.datasets.fegdif_dataset import RawSpectrumSplit
+from src.datasets.spectra_dataset import RawSpectrumSplit
 
 
 RECIPE = [
