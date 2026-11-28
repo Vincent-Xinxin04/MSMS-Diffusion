@@ -1,0 +1,171 @@
+# Base36 重训记录（batch512，2026-11-29）
+
+## 结果
+
+本次从头训练并按旧评测协议完成 885 条 test 评测，生成 88,500 个候选。正式结果为：
+
+| 指标 | 命中数 | 比例 |
+|---|---:|---:|
+| Top1 | 17/885 | 1.9209% |
+| Top5 | 49/885 | 5.5367% |
+| Top10 | 66/885 | 7.4576% |
+
+历史最佳是 **21/52/67 命中**（2.3729% / 5.8757% / 7.5706%），本次分别少 **4/3/1** 个命中：结果非常接近，但不能记作已恢复。旧重训权重的正式结果是 **8/32/55**；本次增加 **9/17/11**。
+
+全量逐谱图配对比较使用同一批 885 条参考结构，参考结构不匹配数为 0：
+
+| TopK | 旧模型命中 | 本次命中 | 两者都命中 | 本次新增命中 | 旧模型独有命中 |
+|---|---:|---:|---:|---:|---:|
+| Top1 | 8 | 17 | 3 | 14 | 5 |
+| Top5 | 32 | 49 | 20 | 29 | 12 |
+| Top10 | 55 | 66 | 39 | 27 | 16 |
+
+这里的 17/49/66 是**命中条数**，不是百分比。最终评测文件为 `checkpoints/decoder/base36_rebuild_batch512/evaluation/test_top100.json`，SHA-256：`b1502716631271beb8641cd194e47c88f47c6da12afdab91e76751e3070fbd3c`。
+
+## 本次实验身份与可复现性限制
+
+- 项目提交：`70cbf44fd35c81d3ea6df83b39040f7c582f9884`（运行时服务器工作区干净）。
+- 环境：`dexinliu_MSDiffusion`；Python 3.10.22、PyTorch 2.5.1+cu118、CUDA 11.8。
+- GPU：2 × NVIDIA A800-SXM4-80GB，driver 570.86.10。
+- 随机种子：42；decoder 有效全局 batch 32。
+- 本次仍不是历史最佳的字节级复原：历史最佳 Base24 直接父模型使用的编码器 SHA-256 未被记录；历史 epoch24→36 continuation 是 8 卡 × 每卡 4，本次为 2 卡 × 每卡 16。全局 batch 相同，但 DDP rank、样本分片和 RNG 流不同。
+- 本次编码器 SHA-256 是 `26f7726c60b95bae5a81eef84e865cbcb899053225d2cdf39a99155ac7668dbc`，不能证明它与历史最佳直接父编码器相同。
+
+## 数据与权重哈希
+
+### 谱图编码器
+
+使用完整初始 split 的 train/validation，测试集不参与编码器训练或权重选择。
+
+| 文件 | SHA-256 |
+|---|---|
+| `data/Processed data/NIST20_json_split_seed42/train.json` | `3cdc920b3a237c0a4ce8e8c5227bb685b5800f962763fb3e6799e0c194061ac2` |
+| `data/Processed data/NIST20_json_split_seed42/validation.json` | `652a5f314ce25b15d95cd0606cffcf508692968e75d95031ec286568aa79c497` |
+| `checkpoints/encoders/pretrained_rebuild_batch512/best.pt` | `26f7726c60b95bae5a81eef84e865cbcb899053225d2cdf39a99155ac7668dbc` |
+
+编码器快照：`train_config.yaml` SHA-256 `eeacaa44af32039e973d4068a05f4f815e5b293a5aa840d508623cf807fcfdbc`；`manifest.json` SHA-256 `a64d9b1fc2a5521bf16be2929eb9ef313af545e6019f5a26ada5edaf970e7f86`。
+
+编码器 checkpoint 为 best epoch 20；本次候选编码器验证集 same-formula Recall@1 为 0.95177375。此前保留的 batch128/grad-accumulation4 编码器验证集 Recall@1 为 0.96138996。检索 Recall@1 略低并未阻止本次 Base36 生成指标相对旧重训明显提高；两者衡量不同任务，不能据前者单独判断最终结构恢复率。
+
+### Decoder 数据
+
+decoder 训练只使用第三分之一子集 raw train/validation、母体参考表和预训练谱图编码器；不读取碎片注释文件，`global_only` 不包含碎片监督损失。
+
+| 文件 | SHA-256 |
+|---|---|
+| `data/Processed data/NIST20_third_subset/raw_data/train.json` | `702b450ee66fd08bb855326401cb7a0ca0a61507266d59fc0aec6dbe96d4cbf5` |
+| `data/Processed data/NIST20_third_subset/raw_data/validation.json` | `42b72933e746a99188772834c3581d0ab65f490b20a5786285a5b8d04ccbfd01` |
+| `data/Processed data/NIST20_json_split_seed42/references/train_references.json.gz` | `71b0e24771d75755547abe60343fa4c705f2e32fd2ebde2d1a8064d705f4158b` |
+| `data/Processed data/NIST20_json_split_seed42/references/validation_references.json.gz` | `c3d3adc90ce8935c961496566bdd35a28a5f18071b7fdb4a553edc8ced241727` |
+| `data/Processed data/NIST20_third_subset/raw_data/test_inputs.jsonl.gz` | `b640ce0777d11f889d6efebb9a326f41a638349f2b17ea648de330a72f6c2fec` |
+| `data/Processed data/NIST20_third_subset/annotation_data/test_references.json.gz` | `00dce09e5850770f44229a56f9c8b84e41718c0739d95d79583595a2af9fda53` |
+
+## 训练方案和实际参数
+
+### 1. 谱图编码器预训练
+
+配置文件：`configs/train_global_spectrum_encoder.yaml`；实际快照：`checkpoints/encoders/pretrained_rebuild_batch512/train_config.yaml` 和 `manifest.json`。
+
+- seed 42；最多 20 epochs；完整 train split；validation 选 best；未使用 test。
+- 2 张 GPU，每卡 256 molecules/groups；全局 batch 512；gradient accumulation 1。
+- 模型：hidden 256，4 层，4 heads，dropout 0.1，mass bins 2049，最多 64 peaks。
+- AdamW；LR `3e-4`，最低 LR `3e-5`，weight decay `1e-4`；warmup fraction 0.05；gradient clip 1.0；AMP。
+- peak dropout 0.1、intensity jitter 0.1；global/peak temperature 0.07/0.1；peak warmup fraction 0.1；loss weights：peak augmentation 0.25、peak cross 0.25、mask 0.1、metadata 0.05。
+- 至少 10 epochs；early stopping patience 5、min delta 0.002；每 200 steps 保存 checkpoint。
+
+### 2. Base24：总 epoch 1–24
+
+- Decoder 从随机初始化开始；载入预训练谱图编码器并冻结。
+- `global_only`；关闭逐峰交叉注意力；无碎片注释监督。
+- 2 GPU × 每卡 batch 16，有效 batch 32；seed 42；24 epochs。
+- Decoder LR `1e-3`；AdamW，weight decay `1e-4`；warmup 1000 steps；gradient clip 1.0；BF16。
+- 模型：hidden 256、6 layers、8 heads、dropout 0；hybrid backbone；500 diffusion steps；cosine schedule；`lambda0=1`、`gamma=2`、3 correction iterations。
+- Base valence projection 开启，weight 0.1、iterations 3；`kekulize_aromatic_bonds=false`。
+- 本次验证最佳 epoch 2，loss `0.18176156`；旧重训 Base24 最佳 loss `0.18228147`。
+
+### 3. 加入门控逐峰注意力的验证阶段
+
+- 从 Base24 `latest.pt`（完整 epoch24）初始化；编码器继续冻结；开启零门控逐峰 cross-attention。
+- 脚本将该阶段训练到总 epoch33并做 validation；LR `2e-4`，其余 batch、seed、weight decay、warmup、BF16 不变。
+- 保存的 epoch30 checkpoint 是**最终分支真正使用的来源**；epoch33 `latest.pt` 不作为后续冻结分支父 checkpoint。
+- 最佳验证 epoch25，loss `0.19054127`；旧重训对应值 `0.18889495`。
+
+### 4. 冻结编码器补到总 epoch32
+
+- 从上一步 `checkpoint_epoch30.pt` 初始化，继续冻结编码器、保持 attention 开启，训练至 epoch32；validation 跳过。
+- Decoder LR `2e-4`；2 GPU × 每卡 batch16，有效 batch32；保存间隔32。
+
+### 5. 联合微调到总 epoch36
+
+- 从 `frozen32/latest.pt`（完整 epoch32）初始化；attention 开启，解冻谱图编码器；训练4 epochs。
+- Decoder LR `2e-5`；encoder LR `2e-6`；BF16；有效 batch32；validation 跳过；保存 epoch36。
+- 每次跨阶段 `initialize-from-checkpoint` 都重新创建 AdamW 优化器状态并保留 global step，符合本次脚本记录。
+- 最终 `joint36/latest.pt`、`best.pt`、`checkpoint_epoch36.pt` SHA-256 均为 `25150b8a3dd90bcd6a9c2e81e3690268403dec42249d0966181a0d5f7f5e41f9`。
+
+### 阶段模型文件哈希
+
+| 阶段文件 | SHA-256 |
+|---|---|
+| `base24/latest.pt` / `base24/checkpoint_epoch24.pt` | `e5696e84e31d929fe1deb727e1366d0eca1fe035482ad284f580d7801139cc1c` |
+| `attention_to33/checkpoint_epoch30.pt` | `e978f803bc9cbbd3cf4f4548d6b5ce7af2c4feb493c1b91af6a305055a6f4353` |
+| `attention_to33/latest.pt`（总 epoch33，非最终分支来源） | `d87e0f1ac624310a3280acf7720661f498928fa1a3b208d35ea3d1ae55d79e70` |
+| `frozen32/latest.pt` | `3a6987c86a5592de200758d7f852e6b19acf41819ba07557b1f84922a3415134` |
+| `joint36/latest.pt` / `best.pt` / `checkpoint_epoch36.pt` | `25150b8a3dd90bcd6a9c2e81e3690268403dec42249d0966181a0d5f7f5e41f9` |
+
+decoder 训练清单 `checkpoints/decoder/base36_rebuild_batch512/base36_reproduction_manifest.json` 的 SHA-256 为 `4819f4e971c98b19a21d3e1278370bce253eb48c2c8bb75ed78d46e18c83e67f`。各阶段 `run_config.yaml` SHA-256：Base24 `91074ecf3ccc2ac92d6f0a9a051f74bb88993c7ded62b23cfbf9148c8f1b964b`；attention_to33 `a5a29a525f9f3ec773b4e483c13d5dd53b7ba291343e6350a322239bcc94e619`；frozen32 `324e663d740e6e8de57e9b34b37d52d2b628b21ae9d4409a29112c34c04b8ec7`；joint36 `55756a78eeb9a0a38ea38c2e2e9a64a142770b02b54b1eb236056cfc25b50c27`。
+
+阶段的完整实际配置均保存在 `checkpoints/decoder/base36_rebuild_batch512/{base24,attention_to33,frozen32,joint36}/run_config.yaml`。这些配置与前一条 8/32/55 重训链的同阶段 YAML 逐项一致；主要模型侧差异是编码器 checkpoint SHA 不同。当前 commit 相对旧运行 commit `12a7d12254d3221966b0f71923690f7d63602232` 只有一个提交，调整编码器 launcher batch profile 和修正历史 encoder SHA 的登记，不改 decoder train 核心实现。
+
+## 推理协议和其他指标
+
+- 数据：第三分之一 test，885 spectra；seed 42。
+- 每条 100 candidates；final-step attempts 32；connectivity filter 开启。
+- Formula-guided edge repair 关闭；bond-presence logit bias 0；normal spectrum condition control。
+- 两卡各一个 shard；跳过耗时较长的 MCES 搜索；其他指标仍由统一评测器计算。
+- 官方输出：`checkpoints/decoder/base36_rebuild_batch512/evaluation/test_top100.json`。
+- 其他指标：validity 0.632079、uniqueness 0.901387、formula_match 0.331898、Formula Consistency 0.925198、Tanimoto@1/5/10 = 0.3194/0.4176/0.4542、Morgan Tanimoto@1/5/10 = 0.2027/0.2861/0.3205；MCES 为 null（按命令跳过）。
+
+## 从头重跑
+
+以下命令应在服务器项目目录运行，代码先 checkout/pull 到记录的提交，激活 `dexinliu_MSDiffusion`。为保留本次结果，完整重跑使用新的输出目录；不要覆盖本次 checkpoint。训练和评测都用 `nohup setsid` 脱离 SSH 会话，stdout/stderr 丢到 `/dev/null`，不创建 `logs/`。
+
+```bash
+cd /hpc2hdd/home/fye374/LDX/MSMS-Diffusion
+conda activate dexinliu_MSDiffusion
+
+# 1) 预训练共享 encoder。此命令使用配置文件中的完整初始 split，产出 best.pt。
+nohup setsid -f env PYTHONUNBUFFERED=1 \
+  /hpc2hdd/home/fye374/.conda/envs/dexinliu_MSDiffusion/bin/python -u -m src.pretrain_nist20_encoder \
+  --gpus 0 1 --seed 42 --epochs 20 --batch-size 256 --effective-batch-size 512 \
+  --output-dir checkpoints/encoders/pretrained_rebuild_batch512_rerun_20261129 \
+  >/dev/null 2>&1 </dev/null &
+
+# encoder 完成且 best.pt 已生成后，再启动 decoder 全阶段复现。
+nohup setsid -f env PYTHONUNBUFFERED=1 \
+  /hpc2hdd/home/fye374/.conda/envs/dexinliu_MSDiffusion/bin/python -u -m src.reproduce_base36 \
+  --base-gpus 0 1 --continuation-gpus 0 1 --seed 42 --loader-workers 2 \
+  --encoder-checkpoint checkpoints/encoders/pretrained_rebuild_batch512_rerun_20261129/best.pt \
+  --train-data 'data/Processed data/NIST20_third_subset/raw_data/train.json' \
+  --val-data 'data/Processed data/NIST20_third_subset/raw_data/validation.json' \
+  --train-references 'data/Processed data/NIST20_json_split_seed42/references/train_references.json.gz' \
+  --val-references 'data/Processed data/NIST20_json_split_seed42/references/validation_references.json.gz' \
+  --output-dir checkpoints/decoder/base36_rebuild_batch512_rerun_20261129 \
+  >/dev/null 2>&1 </dev/null &
+
+# decoder 完成后执行历史评测。新实验用自己的 evaluation 子目录。
+nohup setsid -f env PYTHONUNBUFFERED=1 \
+  /hpc2hdd/home/fye374/.conda/envs/dexinliu_MSDiffusion/bin/python -u -m src.run_top10_nist20 \
+  --stage checkpoints/decoder/base36_rebuild_batch512_rerun_20261129/joint36 \
+  --checkpoint checkpoints/decoder/base36_rebuild_batch512_rerun_20261129/joint36/latest.pt \
+  --data-dir 'data/Processed data/NIST20_third_subset' \
+  --output-dir checkpoints/decoder/base36_rebuild_batch512_rerun_20261129/evaluation \
+  --gpus 0 1 --split test --seed 42 --samples-per-input 100 \
+  --final-step-attempts 32 --skip-mces \
+  >/dev/null 2>&1 </dev/null &
+```
+
+`src.pretrain_nist20_encoder` 会校验已有 manifest；若是相同配置且存在 `latest.pt`，会续训，若已完成则复用 `best.pt`。`src.reproduce_base36` 会按阶段的 `latest.pt` 自动续训，并核对 manifest 和阶段 checkpoint 哈希。续跑时保持原来的参数、encoder 和 `--output-dir` 不变；不要对运行中的 shard 再启动重复评测。只有 2 张 GPU 时继续使用每卡16、全局batch32；要复现历史 continuation 的硬件轨迹，需要 8 卡 × 每卡4，不能把两者宣称为严格相同。
+
+## 本次重跑后的诊断结论
+
+本次已经明显优于可核对的旧重训，并距历史最佳只差 4/3/1 命中；Top10 已基本恢复，Top1/Top5 尚未完全恢复。由于历史直接父编码器哈希不存在，且 continuation 卡数从8变为2，目前能证明的是“高度接近”，不能证明“严格复原”。优化实验应在本记录固定后单独立项；本次没有运行额外调参或改变评测协议。
