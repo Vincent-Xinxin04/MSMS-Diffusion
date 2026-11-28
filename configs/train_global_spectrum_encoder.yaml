@@ -18,8 +18,8 @@ model:
 train:
   seed: 42
   epochs: 20  # 上限；验证集无实质改善时提前停止
-  molecules_per_batch: 128  # 2 GPUs × 64 groups/GPU
-  grad_accumulation: 4  # effective batch 512, matching the recorded encoder recipe
+  molecules_per_batch: 512  # Historical launcher: 2 GPUs × 256 groups/GPU
+  grad_accumulation: 1  # Historical launcher used no accumulation
   lr: 3.0e-4
   min_lr: 3.0e-5
   weight_decay: 1.0e-4

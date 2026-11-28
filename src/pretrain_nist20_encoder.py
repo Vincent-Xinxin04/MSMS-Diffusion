@@ -26,7 +26,10 @@ def main() -> None:
     parser.add_argument("--gpus", nargs="+", default=["0", "1"])
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--epochs", type=int, default=20, help="最大轮数；满足早停条件会提前结束")
-    parser.add_argument("--batch-size", type=int, default=64, help="每卡分子组数；历史编码器设置为 64")
+    parser.add_argument(
+        "--batch-size", type=int, default=256,
+        help="每卡分子组数；历史启动脚本默认值为 256",
+    )
     parser.add_argument("--effective-batch-size", type=int, default=512)
     parser.add_argument(
         "--output-dir", type=Path,

@@ -72,13 +72,10 @@ RECIPE = [
     },
 ]
 
-# The best recorded chain used a two-GPU Base24 run, followed by eight-GPU
-# continuation stages. Keep these as provenance checks: a smaller allocation
-# can still run with the same effective batch, but is not the same training
-# trajectory because rank-local RNG streams and data shards differ.
-HISTORICAL_ENCODER_SHA256 = (
-    "f66b8a426654d66415b111b2e5e0bd1cb5b87c455220c6cc890d1b894566e3a"
-)
+# The reusable encoder registry records this hash for a separate official
+# Base24 branch. The direct Base24 parent of the 21/52/67 model has no recorded
+# encoder hash, so its exact encoder identity cannot currently be verified.
+HISTORICAL_ENCODER_SHA256 = None
 
 
 def _sha256(path: Path) -> str:
@@ -245,15 +242,15 @@ def main() -> None:
             or encoder_train.get("early_stopping_patience") != 5
             or encoder_train.get("early_stopping_min_delta") != 0.002
             or encoder_global_batch % len(encoder_gpus)
-            or encoder_global_batch // len(encoder_gpus) != 64
-            or encoder_accumulation != 4
+            or encoder_global_batch // len(encoder_gpus) != 256
+            or encoder_accumulation != 1
             or encoder_global_batch * encoder_accumulation != 512
             or encoder_model.get("hidden_dim") != 256
             or encoder_model.get("num_layers") != 4
             or encoder_model.get("num_heads") != 4
             or encoder_model.get("dropout") != 0.1
             or encoder_model.get("mass_bins") != 2049):
-        raise ValueError("编码器 manifest 与历史 seed/训练轮数/LR/64-per-GPU、effective-batch512 不符")
+        raise ValueError("编码器 manifest 与历史 seed/训练轮数/LR/256-per-GPU、effective-batch512 不符")
     encoder_config = yaml.safe_load(
         (ROOT / "configs" / "train_global_spectrum_encoder.yaml").read_text(encoding="utf-8-sig")
     )
@@ -308,7 +305,12 @@ def main() -> None:
         "phases": RECIPE,
     }
     fidelity_mismatches = []
-    if settings["encoder_sha256"] != HISTORICAL_ENCODER_SHA256:
+    if HISTORICAL_ENCODER_SHA256 is None:
+        fidelity_mismatches.append(
+            "historical best Base24 parent encoder SHA-256 was not recorded; "
+            "exact encoder identity is unverified"
+        )
+    elif settings["encoder_sha256"] != HISTORICAL_ENCODER_SHA256:
         fidelity_mismatches.append("pretrained encoder SHA-256 differs from historical best")
     if len(base_gpus) != 2 or base_batch_size != 16:
         fidelity_mismatches.append("Base24 hardware/batch differs from historical 2 GPUs × 16")
