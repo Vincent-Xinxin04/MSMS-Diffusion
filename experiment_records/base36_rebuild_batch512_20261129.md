@@ -125,6 +125,17 @@ decoder 训练清单 `checkpoints/decoder/base36_rebuild_batch512/base36_reprodu
 - 官方输出：`checkpoints/decoder/base36_rebuild_batch512/evaluation/test_top100.json`。
 - 其他指标：validity 0.632079、uniqueness 0.901387、formula_match 0.331898、Formula Consistency 0.925198、Tanimoto@1/5/10 = 0.3194/0.4176/0.4542、Morgan Tanimoto@1/5/10 = 0.2027/0.2861/0.3205；MCES 为 null（按命令跳过）。
 
+## 历史链补充核查（2026-11-29）
+
+- **编码器身份仍未完全确认。** `base24_validation_registry.json` 登记的 reusable fullencoder_v4 编码器 SHA-256 是 `f66b8a426654d66415b111b2be5e0bd1cb5b87c455220c6cc890d1b894566e3a`，并记录它与 registry 中的 *official Base24* checkpoint 编码器逐张量一致（83 tensors，L2 difference 0）。但 21/52/67 最佳链的直接 Base24 父模型是另一个 `base24_non_kekule_projection` checkpoint（SHA-256 `a08e9d9b7fd0e1b437e42fd63f1668cce5c6c018a9864103ff21e2bf3b8bde0e`）。它的训练 manifest 和配置快照没有记下实际 `--global-spectrum-encoder-checkpoint` 参数或编码器 SHA；因此 `f66b8a...` 是已知的历史候选编码器，不能据 official Base24 的记录断言它就是最佳分支父模型中的编码器。
+- **历史编码器的 batch 线索。** Git 历史 `9c4f871` 的预训练启动器默认使用 GPU 4、5，每卡 batch 256、effective batch 512；对应的 YAML 曾写 64/2，但 launcher 会按 CLI 参数覆盖为 256/1。当前 batch512 重训使用 2×256、累积1，与该启动器默认的全局 batch 对齐。之前保存的 SHA `59ccc16f...` 使用 batch128/累积4，不符合这条历史启动器默认配置。fullencoder_v4 当次实际启动参数清单没有保存，所以这里确认的是历史启动器默认值，不是该次运行参数的直接日志证据。
+- **Base24 中断恢复不能由 seed 完全重放。** 最佳直接父 Base24 的 manifest 记录 epoch 1、batch 398 处中断并从部分检查点继续。该提交的训练检查点保存模型、AdamW、epoch、batch cursor 和 global step，但不保存 Python/NumPy/PyTorch RNG 状态。恢复进程重新设 seed 后，后续随机原子排列等 RNG 序列无法与不中断训练或原进程连续训练相同。这是 seed 42 相同仍可能走出不同权重轨迹的具体来源。
+- **训练硬件仍有确定差异。** 历史 epoch24→36 continuation 是 8×4、有效 batch32；本次为 2×16、有效 batch32。总 batch 一致，但 DDP rank 分片和每 rank 的随机流不同。Base24 历史 manifest 是 2 卡、全局 batch32；不过它有上述中断恢复差异。
+- **推理代码有一项可能影响数值的实现变化。** 在历史 best commit `9669710` 到本次运行 commit `70cbf44` 之间，`src/sample.py` 将每个候选重复编码的条件计算改成每条谱图只编码一次并广播给候选；其余记录的 `ranking_score` 标准化顺序保持相同。该改动数学上等价，但不同 batch 形状可能产生微小浮点差异，是否足以改变离散采样候选尚未实测。采样代码按原始谱图索引构造每条谱图的 RNG seed，因此 shard 数量本身不会改变该谱图的 seed；历史 8 shard 与当前 2 shard 不应仅因分片数而改变随机流。
+- **当前差距主要体现在候选排序。** 本次 pool 中有 85 个精确参考结构，历史最佳候选池记录也有 85 个；本次排入 Top1/5/10 为 17/49/66，历史为 21/52/67。候选池上限相同，当前比此前 8/32/55 重训的 pool 84 个精确结构多 1 个；不过本次 Top1/5/10 比历史少 4/3/1，不能写作完全恢复。
+- **待完成的验证集 A/B。** 为避免只依据重复使用过的 test 调参，本次新增 current checkpoint 与之前 8/32/55 checkpoint 的完整 876 条 validation 对照，seed42、100 candidates、32 final-step attempts、connectivity filter 开启、跳过 MCES；两项评测分别运行在 GPU0、GPU1，输出目录为 `checkpoints/decoder/base36_rebuild_batch512/validation_diagnostic_{new,old}/`。该对照用于判断 17/49/66 的改进是否泛化，不据此拟合新参数。启动后抽查确认两张卡持续高利用率；完成指标待补。
+- ranker 不是当前首选的直接修复项：此前 train-only ranker 的独立 validation 由 11/41/54 提升到 19/46/60，但在 historical test 上 Top1 从21降到19、Top5/10升到57/69。见 `experiment_records/base36_candidate_ranker_plan_20261125.json`；不应重复同一 blend 并把 test 当调参集。
+
 ## 从头重跑
 
 以下命令应在服务器项目目录运行，代码先 checkout/pull 到记录的提交，激活 `dexinliu_MSDiffusion`。为保留本次结果，完整重跑使用新的输出目录；不要覆盖本次 checkpoint。训练和评测都用 `nohup setsid` 脱离 SSH 会话，stdout/stderr 丢到 `/dev/null`，不创建 `logs/`。
