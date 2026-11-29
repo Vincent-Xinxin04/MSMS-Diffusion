@@ -1160,11 +1160,16 @@ def main():
     schedule, transition = build_edge_transition(
         str(cfg.model.noise_schedule), int(cfg.model.timesteps), e_marginals
     )
-    model = FEGDiffModel(cfg, e_marginals, device).to(device)
     encoder_checkpoint = (
         args.global_spectrum_encoder_checkpoint
         or cfg.model.get("global_spectrum_encoder_checkpoint")
     )
+    if encoder_checkpoint:
+        encoder_checkpoint = str(Path(encoder_checkpoint).expanduser().resolve())
+        # The CLI value controls the weights loaded below. Persist the effective
+        # path too, so run_config.yaml describes the encoder actually used.
+        cfg.model.global_spectrum_encoder_checkpoint = encoder_checkpoint
+    model = FEGDiffModel(cfg, e_marginals, device).to(device)
     if encoder_checkpoint:
         model.load_global_spectrum_encoder_checkpoint(str(encoder_checkpoint))
     if args.initialize_from_base:
