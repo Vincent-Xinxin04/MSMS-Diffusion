@@ -228,8 +228,8 @@ def main() -> None:
     parser.add_argument("--ablations", nargs="+", choices=ABLATIONS, default=list(ABLATIONS))
     parser.add_argument(
         "--encoder-checkpoint", type=Path,
-        default=ROOT / "checkpoints" / "encoders" / "pretrained" / "best.pt",
-        help="共享预训练编码器；请先通过 src.pretrain_nist20_encoder 生成",
+        default=None,
+        help="共享预训练编码器；从基础 checkpoint 继续级联时默认直接使用其中的编码器",
     )
     parser.add_argument("--epochs", type=int, default=12)
     parser.add_argument("--batch-size", type=int, default=16, help="每张 GPU 的训练谱图数")
@@ -269,7 +269,19 @@ def main() -> None:
         parser.error("loader-workers 不能为负；prior-workers 必须大于 0")
     run_dir = args.run_dir.expanduser().resolve()
     data = args.data_dir.expanduser().resolve()
-    encoder_checkpoint = args.encoder_checkpoint.expanduser().resolve()
+    encoder_checkpoint = (
+        args.encoder_checkpoint.expanduser().resolve()
+        if args.encoder_checkpoint is not None else None
+    )
+    if args.base_checkpoint is None and encoder_checkpoint is None:
+        encoder_checkpoint = (
+            ROOT / "checkpoints" / "encoders" / "pretrained" / "best.pt"
+        ).resolve()
+    if args.base_checkpoint is not None and encoder_checkpoint is not None:
+        parser.error(
+            "提供 --base-checkpoint 时，级联训练直接沿用该 checkpoint 内的编码器；"
+            "请省略 --encoder-checkpoint"
+        )
     if args.phase in ("prepare", "all"):
         prepare(
             data,
@@ -310,31 +322,35 @@ def main() -> None:
 
     if args.phase in ("train", "all"):
         training_settings = {
-            "training_recipe_version": 5,
+            "training_recipe_version": 6,
             "subset_signature": json.loads((data / "manifest.json").read_text(encoding="utf-8"))["signature"],
             "gpu_count": len(gpus), "epochs": args.epochs, "batch_size_per_gpu": args.batch_size,
             "seeds": args.seeds, "ablations": args.ablations,
             "phase2_precision": args.phase2_precision,
             "config_overrides": args.config_overrides,
-            "encoder_checkpoint": str(encoder_checkpoint),
+            "encoder_checkpoint": (
+                str(encoder_checkpoint) if encoder_checkpoint is not None
+                else "embedded in base checkpoint"
+            ),
             "max_train_batches": args.max_train_batches, "max_val_batches": args.max_val_batches,
         }
-        if not encoder_checkpoint.is_file():
-            raise FileNotFoundError(f"请先训练全量谱图编码器: {encoder_checkpoint}")
-        encoder_manifest_path = encoder_checkpoint.parent / "manifest.json"
-        if not encoder_manifest_path.is_file():
-            raise FileNotFoundError(f"编码器缺少全量训练来源记录: {encoder_manifest_path}")
-        encoder_manifest = json.loads(encoder_manifest_path.read_text(encoding="utf-8"))
-        if encoder_manifest.get("protocol") != "full_train_encoder_v2" or encoder_manifest.get("test_used") is not False:
-            raise ValueError("编码器检查点不属于 train 全量预训练协议")
-        for split in ("train", "validation"):
-            source = ROOT / "data" / "Processed data" / "NIST20_json_split_seed42" / f"{split}.json"
-            if encoder_manifest["data"].get(split) != file_state(source):
-                raise ValueError(f"编码器 {split} 来源与本次 NIST20 split 不一致")
-        training_settings["encoder_checkpoint_state"] = file_state(
-            encoder_checkpoint
-        )
-        training_settings["encoder_manifest"] = encoder_manifest
+        if encoder_checkpoint is not None:
+            if not encoder_checkpoint.is_file():
+                raise FileNotFoundError(f"请先训练全量谱图编码器: {encoder_checkpoint}")
+            encoder_manifest_path = encoder_checkpoint.parent / "manifest.json"
+            if not encoder_manifest_path.is_file():
+                raise FileNotFoundError(f"编码器缺少全量训练来源记录: {encoder_manifest_path}")
+            encoder_manifest = json.loads(encoder_manifest_path.read_text(encoding="utf-8"))
+            if encoder_manifest.get("protocol") != "full_train_encoder_v2" or encoder_manifest.get("test_used") is not False:
+                raise ValueError("编码器检查点不属于 train 全量预训练协议")
+            for split in ("train", "validation"):
+                source = ROOT / "data" / "Processed data" / "NIST20_json_split_seed42" / f"{split}.json"
+                if encoder_manifest["data"].get(split) != file_state(source):
+                    raise ValueError(f"编码器 {split} 来源与本次 NIST20 split 不一致")
+            training_settings["encoder_checkpoint_state"] = file_state(
+                encoder_checkpoint
+            )
+            training_settings["encoder_manifest"] = encoder_manifest
         if args.base_checkpoint is not None:
             external_base = args.base_checkpoint.expanduser().resolve()
             if not external_base.is_file():
@@ -366,7 +382,6 @@ def main() -> None:
                     "--train-annotations", str(prepared_file(data, "train_annotation.jsonl.gz")),
                     "--val-annotations", str(prepared_file(data, "validation_annotation.jsonl.gz")),
                     "--train-references", str(prepared_file(data, "train_references.json.gz")),
-                    "--global-spectrum-encoder-checkpoint", str(checkpoint),
                     "--seed", str(seed), "--epochs", str(args.epochs * (2 if ablation == "global_only_extended" else 1)),
                     "--batch-size", str(args.batch_size),
                     "--checkpoint-every-steps", "50",
@@ -375,6 +390,8 @@ def main() -> None:
                     "--ablation", "global_only" if ablation == "global_only_extended" else ablation,
                     "--run-dir", str(stage),
                 ]
+                if checkpoint is not None:
+                    command += ["--global-spectrum-encoder-checkpoint", str(checkpoint)]
                 if args.max_train_batches:
                     command += ["--max-train-batches", str(args.max_train_batches)]
                 if args.max_val_batches:
@@ -387,6 +404,8 @@ def main() -> None:
                     if not base.is_file():
                         raise FileNotFoundError(f"级联训练缺少基础模型: {base}")
                     command += ["--initialize-from-base", str(base)]
+                    if args.base_checkpoint is not None:
+                        command.append("--use-base-encoder")
                 config_overrides = [
                     "model.timesteps=500", "general.device=cuda",
                     "model.freeze_spectrum_encoder=true",

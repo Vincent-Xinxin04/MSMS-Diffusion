@@ -900,6 +900,10 @@ def main():
         help="级联实验从同一 global_only 检查点初始化并冻结基础模型",
     )
     parser.add_argument(
+        "--use-base-encoder", action="store_true",
+        help="级联初始化时直接使用基础检查点内的谱图编码器，不加载独立编码器权重",
+    )
+    parser.add_argument(
         "--allow-base-prior-mismatch", action="store_true",
         help=(
             "允许冻结基础模型在不同组成的训练集上训练碎片分支；"
@@ -927,6 +931,10 @@ def main():
         parser.error("--initialize-from-base 与 --initialize-from-checkpoint 不能同时使用")
     if args.allow_base_prior_mismatch and not args.initialize_from_base:
         parser.error("--allow-base-prior-mismatch 必须与 --initialize-from-base 一起使用")
+    if args.use_base_encoder and not args.initialize_from_base:
+        parser.error("--use-base-encoder 必须与 --initialize-from-base 一起使用")
+    if args.use_base_encoder and args.global_spectrum_encoder_checkpoint:
+        parser.error("--use-base-encoder 不能与 --global-spectrum-encoder-checkpoint 同时使用")
     if args.prior_workers is not None and args.prior_workers < 1:
         parser.error("--prior-workers 必须至少为 1")
     if args.loader_workers is not None and args.loader_workers < 0:
@@ -1160,7 +1168,7 @@ def main():
     schedule, transition = build_edge_transition(
         str(cfg.model.noise_schedule), int(cfg.model.timesteps), e_marginals
     )
-    encoder_checkpoint = (
+    encoder_checkpoint = None if args.use_base_encoder else (
         args.global_spectrum_encoder_checkpoint
         or cfg.model.get("global_spectrum_encoder_checkpoint")
     )
@@ -1169,6 +1177,11 @@ def main():
         # The CLI value controls the weights loaded below. Persist the effective
         # path too, so run_config.yaml describes the encoder actually used.
         cfg.model.global_spectrum_encoder_checkpoint = encoder_checkpoint
+    elif args.use_base_encoder:
+        # The Base checkpoint can contain a jointly fine-tuned spectrum encoder.
+        # Clear the config default so the saved run config reflects that this
+        # encoder is loaded from --initialize-from-base below.
+        cfg.model.global_spectrum_encoder_checkpoint = None
     model = FEGDiffModel(cfg, e_marginals, device).to(device)
     if encoder_checkpoint:
         model.load_global_spectrum_encoder_checkpoint(str(encoder_checkpoint))
@@ -1182,10 +1195,11 @@ def main():
                     e_marginals.cpu(), atol=1e-7, rtol=0,
                 )):
             raise ValueError("基础检查点的键先验与当前训练数据不一致")
-        for name, value in model.global_spectrum_encoder.state_dict().items():
-            saved = base_state["model"].get(f"global_spectrum_encoder.{name}")
-            if saved is None or not torch.equal(saved.cpu(), value.cpu()):
-                raise ValueError("基础检查点使用的谱图编码器与本次指定的检查点不同")
+        if not args.use_base_encoder:
+            for name, value in model.global_spectrum_encoder.state_dict().items():
+                saved = base_state["model"].get(f"global_spectrum_encoder.{name}")
+                if saved is None or not torch.equal(saved.cpu(), value.cpu()):
+                    raise ValueError("基础检查点使用的谱图编码器与本次指定的检查点不同")
         _load_initial_model_state(model, base_state["model"])
         torch.nn.init.zeros_(model.edge_corrector[-1].weight)
         torch.nn.init.zeros_(model.edge_corrector[-1].bias)
