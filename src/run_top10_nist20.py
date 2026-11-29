@@ -29,6 +29,10 @@ def main() -> None:
     parser.add_argument("--max-samples", type=int, default=None,
                         help="Apply the same first-N input cap before sharding both arms")
     parser.add_argument(
+        "--legacy-condition-batch-encoding", action="store_true",
+        help="复现 2026-11-21 前逐候选重复编码谱图条件的推理路径",
+    )
+    parser.add_argument(
         "--set", nargs="*", default=[], metavar="KEY=VALUE",
         help="传递给采样器的通用配置覆盖项，例如 model.selective_fragment_guidance=support_valence",
     )
@@ -76,6 +80,8 @@ def main() -> None:
         common.extend(["--max-samples", str(args.max_samples)])
     if args.skip_mces:
         common.append("--skip-mces")
+    if args.legacy_condition_batch_encoding:
+        common.append("--legacy-condition-batch-encoding")
     parts = [output / f"{args.split}_top{candidate_budget}_shard{i}.json"
              for i in range(len(args.gpus))]
     commands = []

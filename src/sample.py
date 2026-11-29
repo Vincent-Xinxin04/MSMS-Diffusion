@@ -644,6 +644,10 @@ def main():
         help="每条谱图独立生成的分子图数量，用于 Top-k 评估",
     )
     parser.add_argument(
+        "--legacy-condition-batch-encoding", action="store_true",
+        help="按 2026-11-21 前的路径在扩展候选 batch 后逐候选重复编码谱图条件",
+    )
+    parser.add_argument(
         "--final-step-attempts", type=int, default=None,
         help="每个候选最多从最终边分布抽取的图数；仅用分子式和化学合法性选图",
     )
@@ -789,6 +793,11 @@ def main():
         "formula_guided_edge_repair": bool(args.formula_guided_edge_repair),
         "max_samples": args.max_samples,
         "spectrum_condition_control": args.spectrum_condition_control,
+        "condition_encoding_mode": (
+            "legacy_repeated_candidate_batch"
+            if args.legacy_condition_batch_encoding
+            else "cached_single_condition_expanded"
+        ),
         "diagnostic_graph_limit": max(0, int(args.diagnostic_graph_limit)),
         "device": str(device),
         "experiment": experiment_signature(cfg),
@@ -893,20 +902,30 @@ def main():
                 torch.cuda.synchronize()
             sample_started = time.perf_counter()
             batch, ref_smiles, formulas = collate_inference([sample], atom_types, device)
-            # All candidate draws for this input share an identical spectrum
-            # and formula. Encode once before repeating the graph batch; the
-            # previous order ran the heavy fragment encoder once per candidate.
-            single_encoded = model.encode_condition(
-                batch["X"], batch["S"], batch["peak_mask"],
-                batch["node_mask"], batch["conditions"],
-            )
-            batch, ref_smiles, formulas, _ = repeat_inference_batch(
-                batch, ref_smiles, formulas, budget
-            )
-            x, spec = batch["X"], batch["S"]
-            pm, nm = batch["peak_mask"], batch["node_mask"]
-            cond = batch["conditions"]
-            encoded = repeat_encoded_condition(single_encoded, budget)
+            if args.legacy_condition_batch_encoding:
+                # Reproduce the historical inference order: first construct a
+                # candidate-sized batch, then encode the repeated conditions.
+                batch, ref_smiles, formulas, _ = repeat_inference_batch(
+                    batch, ref_smiles, formulas, budget
+                )
+                x, spec = batch["X"], batch["S"]
+                pm, nm = batch["peak_mask"], batch["node_mask"]
+                cond = batch["conditions"]
+                encoded = model.encode_condition(x, spec, pm, nm, cond)
+            else:
+                # All candidate draws share one spectrum/formula. Cache its
+                # condition representation and expand it across candidates.
+                single_encoded = model.encode_condition(
+                    batch["X"], batch["S"], batch["peak_mask"],
+                    batch["node_mask"], batch["conditions"],
+                )
+                batch, ref_smiles, formulas, _ = repeat_inference_batch(
+                    batch, ref_smiles, formulas, budget
+                )
+                x, spec = batch["X"], batch["S"]
+                pm, nm = batch["peak_mask"], batch["node_mask"]
+                cond = batch["conditions"]
+                encoded = repeat_encoded_condition(single_encoded, budget)
             chain_trace = []
 
             def record_chain_step(step: int, before: torch.Tensor, output: dict,
@@ -1265,6 +1284,11 @@ def main():
         print(f"反向链统计已保存至 {chain_path}")
     _atomic_write_json(output_path, {
         "experiment": experiment_signature(cfg),
+        "condition_encoding_mode": (
+            "legacy_repeated_candidate_batch"
+            if args.legacy_condition_batch_encoding
+            else "cached_single_condition_expanded"
+        ),
         "task": "spectrum_conditioned_graph_diffusion_sampling",
         "ablation_mode": str(cfg.model.ablation),
         "seed": int(cfg.general.seed),
