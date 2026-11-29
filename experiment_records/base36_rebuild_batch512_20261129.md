@@ -197,12 +197,56 @@ nohup setsid -f env PYTHONUNBUFFERED=1 \
 在上述 Base36 结果及训练链记录完成后，另做一次只改变候选排序、不重新采样、不修改 decoder/encoder 权重的诊断。该排序器只在 train 子集标签上训练，五折按 reference full InChIKey 分组做 OOF 选择；validation 只评估一次。此前 876 条 validation 原始候选池和正确结构集合保持不变。
 
 - Train subset：seed 42、1,000 条谱图/1,000 个唯一母体分子；实际产生至少一个有效候选的有 982 条。候选生成 100 条/谱图、末步最多32次尝试，使用当前重建 Base36 checkpoint 和 `joint36/run_config.yaml`，两张 GPU；跳过 MCES。候选文件为 `checkpoints/decoder/base36_rebuild_batch512/ranker_diagnostic/train_generation/train_top100.json`。
-- 训练特征：`ranker/train_examples.jsonl`，24,891 条有效候选、140 个正例，982 条有有效候选的谱图。Validation 特征：`ranker/validation_examples.jsonl`，20,829 条有效候选，876 条输入中有候选的为858条，另18条原候选池没有有效结构。特征包括原始 ranker 特征和 original rank fraction；InChIKey 只用于 train 标签/GroupKFold 分组及 validation 计分，没有作为输入特征。
+- 固定 train subset 输出 SHA-256：inputs `085cfa5d454085b4ddc0b7766f6ff19a4f9c20e5e4df6512180b08d45ee81254`，references `4df6a37594f1bc2e836d230cae4e5ccb16558f229b7c6f6a88b00ca933bb5c0e7`。源文件视图 symlink 指向 `data/Processed data/NIST20_third_subset/raw_data/train_inputs.jsonl.gz` 和 `data/Processed data/NIST20_third_subset/annotation_data/train_references.json.gz`。
+- 训练特征：`ranker/train_examples.jsonl`，24,891 条有效候选、140 个正例，982 条有有效候选的谱图。Validation 特征：`ranker/validation_examples.jsonl`，20,829 条有效候选，876 条输入中有候选的为858条，另18条原候选池没有有效结构。确切输入特征为 `log_frequency, standardized_fit_score, fragment_support_mean, fragment_support_coverage, fragment_bond_type_logp, final_step_attempts_used, num_bonds, num_aromatic_bonds, num_rings, num_hetero_atoms, num_rotatable_bonds, original_rank_fraction`；InChIKey 只用于 train 标签/GroupKFold 分组及 validation 计分，没有作为输入特征。
 - 拟合配置（`src/fit_candidate_ranker.py`）：HistGradientBoostingClassifier，max_iter=100、max_leaf_nodes=7、max_depth=3、min_samples_leaf=30、L2=5、learning_rate=0.05、balanced class weight、random_state=42；5-fold GroupKFold 按参考 full InChIKey。基于 train OOF Top1/5/10 选出 alpha=1.0（纯 ranker 分数）。Train OOF 从原始 23/68/93/140 改为 32/81/111/140（分母982条有候选谱图）。
 - Validation 上 alpha=1.0 的模型内统计为7/35/54/74（分母858条有有效候选的谱图）。为了和所有输入的正式分母一致，对876条输入逐条重新计分，18条空候选仍计作未命中：原始排序为4/33/54/74，固定 ranker 排序为 **7/35/54/74**。差异分别为+3/+2/0/0；逐谱图 ranker-only/base-only 为 Top1 `5/2`、Top5 `9/7`、Top10 `6/6`、Top100 `0/0`。所以它改善了验证集靠前排序的小幅度，但没有增加正确候选覆盖，不能解释为生成能力提升。
 - Validation 输入/reference 均逐条完全对齐（876/876），候选池相同、每谱图100个；采用 full InChIKey exact match。原始 validation output SHA-256 `c50f41e907c85ec69931de41893803b06949dd2923f527fddc79b692e97f719c`；排序后 output SHA-256 `1d2880c5b4e13a9832f8b83dd9291a673011b302cc28c1440915e2cae7dcc0aa`；排序器 SHA-256 `bebc3144b0391802c05529e883ab8df79dd08bfa780cbeadb191ea49debc946f`。审计 JSON：`checkpoints/decoder/base36_rebuild_batch512/ranker_diagnostic/validation_ranker_audit.json`；模型汇总：`ranker/model/summary.json`。
 - 运行排序器时发现 `dexinliu_MSDiffusion` 缺 `scikit-learn` 和 `joblib`，导致最初自动后处理在两份特征导出后退出。仓库 `requirements.txt` 已声明 `scikit-learn>=1.0.0`。在该 Conda 环境安装 `scikit-learn==1.5.2`（连同 joblib 1.6.0）后完成拟合/验证；未改仓库源代码或模型权重。复跑排序诊断前需在同一环境满足 `requirements.txt`，或安装 `scikit-learn==1.5.2`。
 - 该排序器选择完全来自 train OOF，validation 结果支持把它作为固定排序诊断。test 已被多次查看；任何后续单次 test 对照只能算内部诊断，不得再按 test 结果调 alpha/特征或宣称独立泛化。此次 validation 结果不足以证明整体恢复到历史 21/52/67。
+
+### 排序器诊断重跑命令
+
+在代码提交 `296b62c00e98c512aa3e686cf3e4450e36291b76`、Conda 环境有 `scikit-learn`/`joblib`、原始数据和 Base36 checkpoint 可用时执行。输出目录需要为空/新建；所有长任务脱离 SSH 且不生成 logs：
+
+```bash
+cd /hpc2hdd/home/fye374/LDX/MSMS-Diffusion
+conda activate dexinliu_MSDiffusion
+
+R=checkpoints/decoder/base36_rebuild_batch512/ranker_diagnostic_rerun
+mkdir -p "$R/source_view"
+ln -s 'data/Processed data/NIST20_third_subset/raw_data/train_inputs.jsonl.gz' "$R/source_view/train_inputs.jsonl.gz"
+ln -s 'data/Processed data/NIST20_third_subset/annotation_data/train_references.json.gz' "$R/source_view/train_references.json.gz"
+nohup setsid -f env PYTHONUNBUFFERED=1 python -u -m src.prepare_ranker_train_subset \
+  --source-dir "$R/source_view" --output-dir "$R/train_subset" --molecules 1000 --seed 42 \
+  >/dev/null 2>&1 </dev/null &
+
+# 生成 train 候选；GPU0、GPU1 各一个 shard。
+nohup setsid -f env PYTHONUNBUFFERED=1 python -u -m src.run_top10_nist20 \
+  --stage checkpoints/decoder/base36_rebuild_batch512/joint36 \
+  --checkpoint checkpoints/decoder/base36_rebuild_batch512/joint36/latest.pt \
+  --data-dir "$R/train_subset" --output-dir "$R/train_generation" \
+  --gpus 0 1 --split train --seed 42 --samples-per-input 100 \
+  --final-step-attempts 32 --max-samples 1000 --skip-mces \
+  >/dev/null 2>&1 </dev/null &
+
+# train_top100.json 完成后，分别导出 train 与固定 validation 的特征；确认两份 summary.json 已写出后再拟合。
+nohup setsid -f env PYTHONUNBUFFERED=1 python -u -m src.export_candidate_rank_features \
+  --progress "$R/train_generation/train_top100.json.progress.jsonl" \
+  --output "$R/train_examples.jsonl" --expected-spectra 1000 --candidate-budget 100 --portable \
+  >/dev/null 2>&1 </dev/null &
+nohup setsid -f env PYTHONUNBUFFERED=1 python -u -m src.export_candidate_rank_features \
+  --progress checkpoints/decoder/base36_rebuild_batch512/validation_diagnostic_new/validation_top100.json.progress.jsonl \
+  --output "$R/validation_examples.jsonl" --expected-spectra 876 --candidate-budget 100 --portable \
+  >/dev/null 2>&1 </dev/null &
+# 两个特征导出完成后再启动 fit。
+nohup setsid -f env PYTHONUNBUFFERED=1 OMP_NUM_THREADS=4 OPENBLAS_NUM_THREADS=4 \
+  python -u -m src.fit_candidate_ranker --train "$R/train_examples.jsonl" \
+  --validation "$R/validation_examples.jsonl" --output-dir "$R/model" \
+  >/dev/null 2>&1 </dev/null &
+```
+
+上面 fit 完后可用 `src.apply_candidate_ranker` 对固定 validation 候选做排序，并用 `src.paired_candidate_audit` 的等价 full-InChIKey 计分逻辑核查命中数。不要据 validation 曲线或已反复查看的 test 再调参；正式模型的 21/52/67 评测依然应报告原始 Base36 sampler，不把候选后排序结果混称为模型 checkpoint 指标。
 
 ### 固定排序器在测试候选上的一次性内部对照
 
