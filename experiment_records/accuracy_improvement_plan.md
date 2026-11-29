@@ -140,6 +140,19 @@ Base 逐峰实验采用逐层可学习 `tanh` 门控残差：门控初值为 0�
 
 ## 暂不重复的方向
 
+## 2026-11-29 Base36 阶段检查（仅验证集推理）
+
+在用户指出 Base36 尚未充分优化后，暂停了此前误启动的碎片联合训练（仅运行到 step 200，未完成首轮、未验证、未产生可报告模型指标）。为先确认 Base36 本身的训练阶段贡献，使用同一三分之一验证集前 200 条谱图，对现有 Base24 epoch24、冻结注意力阶段 epoch30、epoch32、联合微调 epoch36 checkpoint 依次进行推理筛查。每条谱图生成10个候选，末步尝试8次，seed42，连通性筛选开启，MCES跳过。所有阶段完成，checkpoint 未修改；原始输出在服务器 `checkpoints/decoder/base36_rebuild_batch512/evaluation/base36_stage_screen_200x10_a8/`。
+
+| Checkpoint | Accuracy@1 | Accuracy@5 | Accuracy@10 | Validity | Formula match | Tanimoto@10 | Morgan Tanimoto@10 | FGSim | MRR@10 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Base24 epoch24 | 0.0% | 1.0% | 1.0% | 44.2% | 16.05% | 0.1949 | 0.1307 | 0.2883 | 0.00417 |
+| Freeze epoch30 | 0.5% | 2.0% | 2.5% | 60.8% | 26.055% | 0.2728 | 0.1836 | 0.4025 | 0.00975 |
+| Freeze epoch32 | 0.0% | 1.5% | 1.5% | 56.45% | 26.355% | 0.2439 | 0.1754 | 0.3651 | 0.00517 |
+| Joint epoch36 | 0.0% | 1.0% | 1.0% | 60.0% | 27.05% | 0.2751 | 0.1826 | 0.4140 | 0.00375 |
+
+Each checkpoint produced 2,000 candidates over the same 200 spectra. MCES@1/5/10 were not computed. These 200 validation spectra with 10 candidates are a screening diagnostic, not comparable to the full 885-spectrum test result 17/49/66 or historical 21/52/67. Stage30 leads this small screen on exact accuracy, while stage36 has higher validity/formula match and similar structural similarity; results are too noisy to select a checkpoint or justify additional training. Next decision gate: evaluate all four checkpoints over the full 876-spectrum validation set with the established validation protocol, then diagnose candidate coverage versus ranking before any training change. No fragment experiment should start before this Base36 audit is resolved.
+
 - **候选重排序：** 已完成实验的 Accuracy@1/5/10 为 1.02%/3.39%/4.41%，相似度指标也低于原始 Base24；相关实现已移除。
 - **逐峰交叉注意力：** 历史简单开关筛查低于匹配 Base24 控制；只考虑有门控零初始化残差的重新设计，不复跑原配置。
 - **增加正键权重/高噪声权重：** 历史筛查没有提升 Top-10 accuracy，并降低了相似度指标。
