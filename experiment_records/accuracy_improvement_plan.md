@@ -153,6 +153,21 @@ Base 逐峰实验采用逐层可学习 `tanh` 门控残差：门控初值为 0�
 
 Each checkpoint produced 2,000 candidates over the same 200 spectra. MCES@1/5/10 were not computed. These 200 validation spectra with 10 candidates are a screening diagnostic, not comparable to the full 885-spectrum test result 17/49/66 or historical 21/52/67. Stage30 leads this small screen on exact accuracy, while stage36 has higher validity/formula match and similar structural similarity; results are too noisy to select a checkpoint or justify additional training. Next decision gate: evaluate all four checkpoints over the full 876-spectrum validation set with the established validation protocol, then diagnose candidate coverage versus ranking before any training change. No fragment experiment should start before this Base36 audit is resolved.
 
+### Full validation stage comparison (876 spectra; 10 candidates; 8 final attempts)
+
+Ran the same seed42 protocol across all four saved checkpoints on all 876 validation spectra, with connected filtering enabled. MCES was skipped; the sampler computed all other current metrics. Results and per-stage JSON hashes are preserved on the server in `checkpoints/decoder/base36_rebuild_batch512/evaluation/base36_stage_screen_fullval_876x10_a8/`.
+
+| Checkpoint | Accuracy@1 | Accuracy@5 | Accuracy@10 | Validity | Uniqueness | Formula match | Tanimoto@10 | Morgan Tanimoto@10 | FGSim | MRR@10 | Formula consistency |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Base24 epoch24 | 0.34% (3/876) | 1.14% (10/876) | 1.14% (10/876) | 44.90% | 98.96% | 15.91% | 0.2047 | 0.1345 | 0.2980 | 0.00666 | 12.69% |
+| Freeze epoch30 | 0.34% (3/876) | 1.94% (17/876) | 2.05% (18/876) | 60.09% | 97.91% | 25.15% | 0.2705 | 0.1803 | 0.3913 | 0.00925 | 19.60% |
+| Freeze epoch32 | 0.57% (5/876) | 2.05% (18/876) | 2.17% (19/876) | 57.35% | 97.71% | 25.72% | 0.2664 | 0.1802 | 0.3788 | 0.01126 | 20.62% |
+| Joint epoch36 | 0.68% (6/876) | 1.94% (17/876) | 2.28% (20/876) | 59.90% | 97.62% | 27.11% | 0.2894 | 0.1899 | 0.4183 | 0.01250 | 21.63% |
+
+All four stages sampled 8,760 candidates. For epoch36, 20 of 876 spectra had an exact structure among the 10 returned candidates; 6 were ranked first, 17 within five, and all 20 within ten. Thus both candidate coverage and ranking leave headroom; on this small candidate budget the pool itself is the larger ceiling for Top1. Paired exact-hit sets between epoch32 and epoch36 overlap on only 9 spectra (10 lost, 11 gained), so the 1–2 hit stage differences are not a stable per-spectrum improvement. The full-validation screen supports retaining epoch36 as the current Base36 checkpoint (best Top1/Top10 and best similarity metrics), while confirming that the rerun is not an exact restoration of historical test metrics.
+
+These validation results use 10 candidates and 8 final attempts, so they must not be compared numerically with the 885-spectrum test evaluation at 100 candidates/32 final attempts (current 17/49/66; historical 21/52/67). To inspect behavior under the established inference budget without using test data, a further diagnostic on the first 200 validation spectra with 100 candidates and 32 final attempts was launched for epoch36; its outcome is pending. No weights were changed, and the fragment run remains paused.
+
 - **候选重排序：** 已完成实验的 Accuracy@1/5/10 为 1.02%/3.39%/4.41%，相似度指标也低于原始 Base24；相关实现已移除。
 - **逐峰交叉注意力：** 历史简单开关筛查低于匹配 Base24 控制；只考虑有门控零初始化残差的重新设计，不复跑原配置。
 - **增加正键权重/高噪声权重：** 历史筛查没有提升 Top-10 accuracy，并降低了相似度指标。
