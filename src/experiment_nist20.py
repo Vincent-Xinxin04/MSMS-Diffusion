@@ -14,6 +14,8 @@ import sys
 import threading
 from pathlib import Path
 
+from omegaconf import OmegaConf
+
 from src.experiment_subset_nist20 import NIST20_FULL_DATASET_DIR, ROOT, file_state, prepare, prepared_file
 from src.utils import get_sampling_defaults
 
@@ -21,6 +23,67 @@ ABLATIONS = (
     "global_only", "global_only_extended", "cascade_masked", "cascade_unsupervised", "cascade_supervised",
 )
 CASCADE_ABLATIONS = ABLATIONS[2:]
+
+# Values that determine the tensor layout or how the Base checkpoint's graph
+# representation is interpreted. A cascade initialized from a checkpoint must
+# inherit these from the checkpoint's own saved config, not current defaults.
+BASE_MODEL_COMPAT_KEYS = (
+    "hidden_dim", "num_layers", "num_heads", "dropout",
+    "global_spectrum_layers", "global_spectrum_num_heads", "backbone",
+    "stable_film", "spectrum_peak_cross_attention", "edge_input_residual",
+    "fragment_slots", "fragment_local_nodes", "fragment_local_edges",
+    "relation_neighbors", "mapping_topk", "fragment_mapping_temperature",
+    "fragment_mapping_assignment", "fragment_mapping_sinkhorn_iterations",
+    "fragment_message_passes", "fragment_local_bond_factorized",
+)
+BASE_DATASET_COMPAT_KEYS = (
+    "atom_types", "num_atom_types", "num_bond_types", "max_peaks",
+    "peak_norm", "max_candidates_per_peak", "max_mappings_per_candidate",
+    "kekulize_aromatic_bonds",
+)
+
+
+def base_compatibility_overrides(checkpoint: Path, user_overrides: list[str]) -> tuple[list[str], dict]:
+    """Inherit checkpoint architecture/representation settings for a cascade."""
+    def plain(value):
+        return OmegaConf.to_container(value, resolve=True) if OmegaConf.is_config(value) else value
+
+    config_path = checkpoint.parent / "run_config.yaml"
+    if not config_path.is_file():
+        raise FileNotFoundError(
+            f"Base checkpoint 缺少同目录训练配置，无法保证模型结构兼容: {config_path}"
+        )
+    source = OmegaConf.load(config_path)
+    inherited = {}
+    overrides = []
+    for section, keys in (("model", BASE_MODEL_COMPAT_KEYS),
+                          ("dataset", BASE_DATASET_COMPAT_KEYS)):
+        values = source.get(section)
+        if values is None:
+            raise ValueError(f"Base 配置缺少 {section} 部分: {config_path}")
+        for key in keys:
+            if key not in values:
+                raise ValueError(f"Base 配置缺少 {section}.{key}: {config_path}")
+            value = plain(values[key])
+            name = f"{section}.{key}"
+            encoded = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+            explicit = [item for item in user_overrides if item.startswith(name + "=")]
+            if explicit:
+                requested_values = [
+                    plain(OmegaConf.from_dotlist(
+                        ["value=" + item.split("=", 1)[1]]
+                    ).value)
+                    for item in explicit
+                ]
+                requested = requested_values[-1]
+                if requested != value:
+                    raise ValueError(
+                        f"配置覆盖 {name}={requested!r} 与 Base checkpoint 的值 "
+                        f"{value!r} 不兼容；请先使用匹配的基础模型"
+                    )
+            inherited[name] = value
+            overrides.append(f"{name}={encoded}")
+    return overrides, {"config": str(config_path), "values": inherited}
 
 
 def gpu_ids(values: list[str]) -> list[int]:
@@ -282,6 +345,12 @@ def main() -> None:
             "提供 --base-checkpoint 时，级联训练直接沿用该 checkpoint 内的编码器；"
             "请省略 --encoder-checkpoint"
         )
+    base_overrides: list[str] = []
+    base_architecture = None
+    if args.base_checkpoint is not None and args.phase in ("train", "all"):
+        base_overrides, base_architecture = base_compatibility_overrides(
+            args.base_checkpoint.expanduser().resolve(), args.config_overrides
+        )
     if args.phase in ("prepare", "all"):
         prepare(
             data,
@@ -328,6 +397,7 @@ def main() -> None:
             "seeds": args.seeds, "ablations": args.ablations,
             "phase2_precision": args.phase2_precision,
             "config_overrides": args.config_overrides,
+            "base_architecture": base_architecture,
             "encoder_checkpoint": (
                 str(encoder_checkpoint) if encoder_checkpoint is not None
                 else "embedded in base checkpoint"
@@ -407,6 +477,7 @@ def main() -> None:
                     if args.base_checkpoint is not None:
                         command.append("--use-base-encoder")
                 config_overrides = [
+                    *base_overrides,
                     "model.timesteps=500", "general.device=cuda",
                     "model.freeze_spectrum_encoder=true",
                     "model.freeze_unused_baseline=true",
