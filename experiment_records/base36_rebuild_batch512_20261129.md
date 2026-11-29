@@ -133,7 +133,16 @@ decoder 训练清单 `checkpoints/decoder/base36_rebuild_batch512/base36_reprodu
 - **训练硬件仍有确定差异。** 历史 epoch24→36 continuation 是 8×4、有效 batch32；本次为 2×16、有效 batch32。总 batch 一致，但 DDP rank 分片和每 rank 的随机流不同。Base24 历史 manifest 是 2 卡、全局 batch32；不过它有上述中断恢复差异。
 - **推理代码有一项可能影响数值的实现变化。** 在历史 best commit `9669710` 到本次运行 commit `70cbf44` 之间，`src/sample.py` 将每个候选重复编码的条件计算改成每条谱图只编码一次并广播给候选；其余记录的 `ranking_score` 标准化顺序保持相同。该改动数学上等价，但不同 batch 形状可能产生微小浮点差异，是否足以改变离散采样候选尚未实测。采样代码按原始谱图索引构造每条谱图的 RNG seed，因此 shard 数量本身不会改变该谱图的 seed；历史 8 shard 与当前 2 shard 不应仅因分片数而改变随机流。
 - **当前差距主要体现在候选排序。** 本次 pool 中有 85 个精确参考结构，历史最佳候选池记录也有 85 个；本次排入 Top1/5/10 为 17/49/66，历史为 21/52/67。候选池上限相同，当前比此前 8/32/55 重训的 pool 84 个精确结构多 1 个；不过本次 Top1/5/10 比历史少 4/3/1，不能写作完全恢复。
-- **待完成的验证集 A/B。** 为避免只依据重复使用过的 test 调参，本次新增 current checkpoint 与之前 8/32/55 checkpoint 的完整 876 条 validation 对照，seed42、100 candidates、32 final-step attempts、connectivity filter 开启、跳过 MCES；两项评测分别运行在 GPU0、GPU1，输出目录为 `checkpoints/decoder/base36_rebuild_batch512/validation_diagnostic_{new,old}/`。该对照用于判断 17/49/66 的改进是否泛化，不据此拟合新参数。启动后抽查确认两张卡持续高利用率；完成指标待补。
+- **验证集 A/B 已完成。** current checkpoint 与之前 8/32/55 checkpoint 分别在 GPU0、GPU1 对相同的 876 条 validation 输入评测；seed42、每谱图100个候选、末步最多32次尝试、连通性筛选开启、跳过 MCES。输入及参考 InChIKey 完全对齐（876/876，无参考不匹配），每组生成87,600个候选。current 输出 `checkpoints/decoder/base36_rebuild_batch512/validation_diagnostic_new/validation_top100.json`，SHA-256 `c50f41e907c85ec69931de41893803b06949dd2923f527fddc79b692e97f719c`；旧模型输出 `checkpoints/decoder/base36_rebuild_batch512/validation_diagnostic_old/validation_top100.json`，SHA-256 `2ceee68f290ad019f80d7900ad8817c6b057895114057c50f40ce77235f19e31`。
+
+| Validation 指标 | 新模型：本次重训 | 旧模型：此前 8/32/55 | 新−旧 |
+|---|---:|---:|---:|
+| Top1 命中 | 4/876（0.46%） | 8/876（0.91%） | −4 |
+| Top5 命中 | 33/876（3.77%） | 39/876（4.45%） | −6 |
+| Top10 命中 | 54/876（6.16%） | 53/876（6.05%） | +1 |
+| Top100 候选池包含参考结构 | 74/876 | 70/876 | +4 |
+
+逐谱图配对结果（both / new-only / old-only）：Top1 为 `2 / 2 / 6`，Top5 为 `17 / 16 / 22`，Top10 为 `33 / 21 / 20`，Top100 为 `46 / 28 / 24`。因此本次模型在验证集上略扩大了候选池覆盖（Top100 +4，Top10 +1），但Top1与Top5分别少4和6个命中；这不支持“整体排序能力优于旧重训”的说法。结合 test 上本次17/49/66、旧重训8/32/55，test 的提升没有在 validation 的 Top1/5 上复现。更合理的结论是本次 test 表现接近历史最佳，但目前没有证据证明它相对旧重训具有稳定的跨数据集优势；不要用这份已反复查看的 test 继续拟合参数。验证集平均推理时间为新模型24.61秒/谱图、旧模型24.52秒/谱图；validity为0.6209/0.6025、uniqueness为0.9072/0.9141、formula_match为0.3235/0.3242、Formula Consistency为0.9303/0.9361（新/旧）。
 - ranker 不是当前首选的直接修复项：此前 train-only ranker 的独立 validation 由 11/41/54 提升到 19/46/60，但在 historical test 上 Top1 从21降到19、Top5/10升到57/69。见 `experiment_records/base36_candidate_ranker_plan_20261125.json`；不应重复同一 blend 并把 test 当调参集。
 
 ## 从头重跑
@@ -179,4 +188,4 @@ nohup setsid -f env PYTHONUNBUFFERED=1 \
 
 ## 本次重跑后的诊断结论
 
-本次已经明显优于可核对的旧重训，并距历史最佳只差 4/3/1 命中；Top10 已基本恢复，Top1/Top5 尚未完全恢复。由于历史直接父编码器哈希不存在，且 continuation 卡数从8变为2，目前能证明的是“高度接近”，不能证明“严格复原”。优化实验应在本记录固定后单独立项；本次没有运行额外调参或改变评测协议。
+本次 test 为17/49/66，距历史最佳21/52/67差4/3/1；相较此前8/32/55重训，test 提升9/17/11。但完整 paired validation 对照显示 Top1/5 为4/33，低于旧重训的8/39，Top10为54对53、Top100覆盖为74对70。故应将这次结果描述为“test 上接近历史最佳、validation 上未显示稳定的 Top1/Top5 改善”，而不是已经恢复或整体优于旧重训。由于最佳链直接父编码器哈希缺失，且 continuation 卡数从8变为2，目前仍不能证明严格复原。后续优化应以训练/验证集上的排序诊断为依据，固定并避免继续调 test；本次 A/B 没有改变训练权重或评测协议。
