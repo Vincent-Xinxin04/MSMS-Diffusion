@@ -273,3 +273,36 @@ nohup setsid -f env PYTHONUNBUFFERED=1 OMP_NUM_THREADS=4 OPENBLAS_NUM_THREADS=4 
 - 只读核查 GitHub 恢复渠道：经仓库认证 API 查询，release 数为0，GitHub Actions artifacts 数为0；远端10个分支的递归 Git tree 中均无 `.pt`、`.pth`、`.ckpt`、`.safetensors`、归档文件或大型 checkpoint 命名 blob。故当前 GitHub 仓库分支、release 与 Actions artifact 未提供可恢复权重；此结论不覆盖 W&B 远端、机构存储或其他外部备份。
 - W&B 403 补充判别：服务器没有设置自定义 `WANDB_BASE_URL`，`~/.config/wandb/settings` 为空；带现有认证和匿名的 GraphQL 请求均返回相同 HTTP 403 HTML，禁用代理直连亦相同。因此现有证据无法区分网络出口/服务访问策略，不能断言是 API key 失效，也不能判断远端账户下是否有 artifact。本人 home 未配置 rclone、AWS 或 GCloud 备份目标，shell 历史中没有匹配到模型权重同步命令；这只说明当前本机没有发现这些备份线索。
 - 用户确认后执行权重清理（2026-11-29）：删除旧 `checkpoints/decoder/base36/` 下25个 `.pt`（3,243,199,558 bytes）、旧 `checkpoints/encoders/pretrained/` 下5个 `.pt`（178,429,728 bytes），以及非目标分数的排序器 `checkpoints/decoder/base36_rebuild_batch512/ranker_diagnostic/ranker/model/ranker.joblib`（70,056 bytes），共31个文件、3,421,699,342 bytes（约3.19 GiB）。保留 17/49/66 重建链 `base36_rebuild_batch512` 下25个 decoder `.pt` 与 `pretrained_rebuild_batch512` 下5个 encoder `.pt`；删除后核实两处旧目录均无 `.pt`，目标最终 `joint36/best.pt` SHA-256 仍为 `25150b8a3dd90bcd6a9c2e81e3690268403dec42249d0966181a0d5f7f5e41f9`，测试评测 JSON 仍存在。清理仅删除上述权重文件和 ranker 模型文件，评测结果、配置与报告均保留；命令使用 `nohup setsid` 脱离 SSH 会话且未生成 logs。
+
+## 历史/当前条件编码路径配对审计（2026-11-30）
+
+为检验 `src/sample.py` 在 2026-11-22 从“先扩展候选 batch 再编码谱图条件”改为“单次编码后广播”的差异是否能解释当前与历史 Base36 的指标差距，固定同一 epoch36 checkpoint、同一验证输入前200条、seed42、100候选、末步最多32次尝试、连通性筛选、2卡分片，只切换 `--legacy-condition-batch-encoding`。当前采样器通过兼容开关重现旧的重复条件编码路径，与默认缓存式路径配对。两臂完整输出均生成；MCES 按筛查方案跳过，其余 sampler 指标均计算。
+
+- 当前模型 checkpoint：`joint36/best.pt`，SHA-256 `25150b8a3dd90bcd6a9c2e81e3690268403dec42249d0966181a0d5f7f5e41f9`；阶段配置 SHA-256 `55756a78eeb9a0a38ea38c2e2e9a64a142770b02b54b1eb236056cfc25b50c27`；代码提交 `35fdbeb`。
+- 验证输入 `raw_data/validation_inputs.jsonl.gz` SHA-256 `f37fd8bc103e86a4240fc049cf5ba7e5daa6f01f58e5409b1a8768fd3ea01994`；验证 references SHA-256 `8523250c5257cc7b01fdbbe2043cc09d00f74d7f76e4ed952589bf0feb83fbe5`。
+
+| 配对指标 | 当前缓存路径 | 历史重复编码路径 | 差值 |
+|---|---:|---:|---:|
+| Top1 命中 | 0/200 | 0/200 | 0 |
+| Top5 命中 | 9/200 | 9/200 | 0 |
+| Top10 命中 | 12/200 | 12/200 | 0 |
+| Top100 候选池含真值 | 17/200 | 17/200 | 0 |
+| 有效率 | 0.621000 | 0.621000 | 0 |
+| 唯一率 | 0.917633 | 0.917633 | 0 |
+| Formula Match | 0.322900 | 0.322900 | 0 |
+| Formula Consistency | 0.941000 | 0.941000 | 0 |
+| Tanimoto@1/5/10 | 0.296310 / 0.404202 / 0.442610 | 相同 | 0 |
+| Morgan Tanimoto@1/5/10 | 0.183592 / 0.276269 / 0.310607 | 相同 | 0 |
+| FGSim / MRR@10 | 0.639445 / 0.019464 | 相同 | 0 |
+
+候选逐谱图核对：198/200 条谱图的100个候选及顺序完全一致；另2条各仅有1个候选位置不同。两种路径在 Top1、Top5、Top10、Top100 均没有命中迁移。结论：批次形状变化会造成极少数候选差异，但本配对屏查没有发现其影响准确率或其他已计算结构指标的证据；它不足以解释历史21/52/67与当前17/49/66的差距，因此不再对历史路径做重复的876谱图全量重采样。
+
+服务器产物（均在 `checkpoints/decoder/base36_rebuild_batch512/evaluation/base36_epoch36_val200x100_a32_legacy_encoding/`）：
+
+- 历史路径候选输出 `validation_top100.json` SHA-256：`8ccebb6542c8ea069c541dada298643c907fc529c2b06f85bf975db708ddf066`。
+- 配对 InChIKey/全部已计算指标报告 `paired_cached_vs_legacy.json` SHA-256：`c7845a5a1beb68f8a80f3a60c44f9dd34588a7fa8d292e0de79633a73a97b5e3`。
+- 逐谱图候选序列差异报告 `paired_candidate_identity.json` SHA-256：`a8e4796c89e0bc2ac75b4301d07cab7d88035479d4c6bbc47aefa273ec63908f`。
+- 当前缓存路径200谱图控制输出 SHA-256：`6ca1fdd07f8d7a58e18f3bb6d74831ec4e28af0146f5e401e532a51d430be5c3`。
+- MCES未计算，记录为 null/N/A，不表示零。该配对使用验证集，仅用于定位推理路径差异；历史 test 已被反复用于项目内比较。
+
+另有一轮重复的876谱图缓存路径任务在生成443/876与220/876后被终止。核实它与已完成的 `validation_diagnostic_new/validation_top100.json` 使用相同checkpoint、seed、预算和模式，首谱图候选也逐项一致。部分文件保留，状态标为 `cancelled_duplicate`；既有全量验证结果未被覆盖。
