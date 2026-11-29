@@ -191,3 +191,30 @@ nohup setsid -f env PYTHONUNBUFFERED=1 \
 ## 本次重跑后的诊断结论
 
 本次 test 为17/49/66，距历史最佳21/52/67差4/3/1；相较此前8/32/55重训，test 提升9/17/11。但完整 paired validation 对照显示 Top1/5 为4/33，低于旧重训的8/39，Top10为54对53、Top100覆盖为74对70；新模型覆盖到的正确结构略多，但更难排在靠前位置。故应将这次结果描述为“test 上接近历史最佳、validation 上未显示稳定的 Top1/Top5 改善”，而不是已经恢复或整体优于旧重训。由于最佳链直接父编码器哈希缺失，且 continuation 卡数从8变为2，目前仍不能证明严格复原。后续优化应针对验证集上候选覆盖与排序之间的落差，使用独立训练/验证数据做排序诊断，固定并避免继续调 test；本次 A/B 没有改变训练权重或评测协议。
+
+## 固定候选排序器诊断（2026-11-29）
+
+在上述 Base36 结果及训练链记录完成后，另做一次只改变候选排序、不重新采样、不修改 decoder/encoder 权重的诊断。该排序器只在 train 子集标签上训练，五折按 reference full InChIKey 分组做 OOF 选择；validation 只评估一次。此前 876 条 validation 原始候选池和正确结构集合保持不变。
+
+- Train subset：seed 42、1,000 条谱图/1,000 个唯一母体分子；实际产生至少一个有效候选的有 982 条。候选生成 100 条/谱图、末步最多32次尝试，使用当前重建 Base36 checkpoint 和 `joint36/run_config.yaml`，两张 GPU；跳过 MCES。候选文件为 `checkpoints/decoder/base36_rebuild_batch512/ranker_diagnostic/train_generation/train_top100.json`。
+- 训练特征：`ranker/train_examples.jsonl`，24,891 条有效候选、140 个正例，982 条有有效候选的谱图。Validation 特征：`ranker/validation_examples.jsonl`，20,829 条有效候选，876 条输入中有候选的为858条，另18条原候选池没有有效结构。特征包括原始 ranker 特征和 original rank fraction；InChIKey 只用于 train 标签/GroupKFold 分组及 validation 计分，没有作为输入特征。
+- 拟合配置（`src/fit_candidate_ranker.py`）：HistGradientBoostingClassifier，max_iter=100、max_leaf_nodes=7、max_depth=3、min_samples_leaf=30、L2=5、learning_rate=0.05、balanced class weight、random_state=42；5-fold GroupKFold 按参考 full InChIKey。基于 train OOF Top1/5/10 选出 alpha=1.0（纯 ranker 分数）。Train OOF 从原始 23/68/93/140 改为 32/81/111/140（分母982条有候选谱图）。
+- Validation 上 alpha=1.0 的模型内统计为7/35/54/74（分母858条有有效候选的谱图）。为了和所有输入的正式分母一致，对876条输入逐条重新计分，18条空候选仍计作未命中：原始排序为4/33/54/74，固定 ranker 排序为 **7/35/54/74**。差异分别为+3/+2/0/0；逐谱图 ranker-only/base-only 为 Top1 `5/2`、Top5 `9/7`、Top10 `6/6`、Top100 `0/0`。所以它改善了验证集靠前排序的小幅度，但没有增加正确候选覆盖，不能解释为生成能力提升。
+- Validation 输入/reference 均逐条完全对齐（876/876），候选池相同、每谱图100个；采用 full InChIKey exact match。原始 validation output SHA-256 `c50f41e907c85ec69931de41893803b06949dd2923f527fddc79b692e97f719c`；排序后 output SHA-256 `1d2880c5b4e13a9832f8b83dd9291a673011b302cc28c1440915e2cae7dcc0aa`；排序器 SHA-256 `bebc3144b0391802c05529e883ab8df79dd08bfa780cbeadb191ea49debc946f`。审计 JSON：`checkpoints/decoder/base36_rebuild_batch512/ranker_diagnostic/validation_ranker_audit.json`；模型汇总：`ranker/model/summary.json`。
+- 运行排序器时发现 `dexinliu_MSDiffusion` 缺 `scikit-learn` 和 `joblib`，导致最初自动后处理在两份特征导出后退出。仓库 `requirements.txt` 已声明 `scikit-learn>=1.0.0`。在该 Conda 环境安装 `scikit-learn==1.5.2`（连同 joblib 1.6.0）后完成拟合/验证；未改仓库源代码或模型权重。复跑排序诊断前需在同一环境满足 `requirements.txt`，或安装 `scikit-learn==1.5.2`。
+- 该排序器选择完全来自 train OOF，validation 结果支持把它作为固定排序诊断。test 已被多次查看；任何后续单次 test 对照只能算内部诊断，不得再按 test 结果调 alpha/特征或宣称独立泛化。此次 validation 结果不足以证明整体恢复到历史 21/52/67。
+
+### 固定排序器在测试候选上的一次性内部对照
+
+验证集评估完成后，将固定的 train-OOF ranker（alpha=1.0）应用到已保存的 885 条 test 候选；候选特征导出使用 `--no-labels`，不读取参考结构，未重新采样、未调 alpha/特征。之后仅用于最终 exact-match 计分。相同候选池和完整 InChIKey 配对得分如下：
+
+| Test 命中数（分母885） | 原始排序 | 固定 ranker | 变化 |
+|---|---:|---:|---:|
+| Top1 | 17 | 19 | +2 |
+| Top5 | 49 | 54 | +5 |
+| Top10 | 66 | 62 | −4 |
+| Top100 pool | 85 | 85 | 0 |
+
+逐谱图配对 ranker-only/base-only：Top1 `8/6`、Top5 `12/7`、Top10 `5/9`、Top100 `0/0`。对历史最佳 `21/52/67`，排序后结果仍是 Top1 少2、Top5 多2、Top10 少5；候选池仍有85个精确结构。因此这改善了前5名命中，但牺牲了一部分 Top10，不能算恢复历史指标，也没有提升生成覆盖。此 test 已被反复用于内部比较，以上只作为固定方案的一次性诊断；不要继续在 test 上选参数。
+
+- 原始 test output SHA-256 `b1502716631271beb8641cd194e47c88f47c6da12afdab91e76751e3070fbd3c`；ranker 输出 SHA-256 `918fd6aa14482bc56908dc4da8e75a4cbf2727c1f52c1d9331cfb128ebe0d080`；排序器模型 SHA-256 `bebc3144b0391802c05529e883ab8df79dd08bfa780cbeadb191ea49debc946f`。审计文件：`checkpoints/decoder/base36_rebuild_batch512/ranker_diagnostic/test_ranker_audit.json`。该对照只重排候选，不改动 Base36 checkpoint。
