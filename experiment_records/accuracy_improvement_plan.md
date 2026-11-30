@@ -233,3 +233,9 @@ NIST20 测试集此前已经用于多轮模型比较，因此后续结果属于�
 - 推荐总执行顺序：当前基线封存（已完成）→Base36验证诊断与一次受控≤36轮候选（待核准）→锁定 Base36→碎片监督与异步/课程式证据的成对实验→候选池固定的学习排序器→统一协议下和五个 baseline 比较。每个新增分支只变一个核心变量；实验无验证收益则停止该分支并保留记录，不删除或覆盖已选Base36。
 - 基线比较的当前可核实阈值来自同一885条 test、统一 scorer 的记录：MIST+Neuraldecipher 29/42/49，MIST+MSNovelist 25/50/53，MIST+MolForge 6/23/27。严格超过这三者逐项最强值至少需 Top1/5/10 达到30/51/54条；DiffMS/FRIGID 尚无本项目该885条 test 的已登记预测/结果，论文在其他数据集上的百分比不能直接当作本项目阈值。
 - 服务器 `checkpoints/` 中未找到路径名含 DiffMS/FRIGID 的模型权重。代码适配器虽有按官方文件大小/MD5准备官方资源的流程，但 `src/compare_baselines_nist20.py --phase train` 只训练 MIST 与 MSAnchor，DiffMS/FRIGID 是官方权重推理入口。今后先分别评测官方权重；若另行按本项目三分之一数据微调，必须增加独立训练清单/验证选模，并明确标注为“项目内微调版”，与“官方预训练、未微调版”分列。微调只用三分之一 train，validation 选模，test 最终只评一次；不得把本项目test用于 DiffMS/FRIGID 的梯度更新或超参选择。
+
+### 断点恢复的逐 rank RNG 状态（2026-11-30）
+
+提交 `42ac1f2` 为后续训练增加了 epoch 边界的随机数状态续接：每个 rank 在验证完成后捕获 Python、NumPy、PyTorch CPU 与当前 CUDA device RNG；通过现有 Gloo control group 汇总所有 rank 状态，并写入 epoch boundary checkpoint。`--resume` 在 world size 匹配且 checkpoint 带完整状态时恢复本 rank 状态。Base36 阶段启动器在未完成阶段优先选择含完整 RNG 信息的 `last_epoch.pt`，否则才使用 step checkpoint。
+
+step checkpoint 明确标记为 `mid_epoch_rank0_without_all_rank_rng`，因为目前只有 rank 0 定期保存 step checkpoint，不能伪称它可精确续接全部 rank 的随机流。旧权重不含该字段，因此新逻辑不能补回历史 RNG；它只能让之后产生的完整 epoch checkpoint 更可靠地续跑。该改动只通过远端 Conda 环境 `py_compile` 和 CUDA0 上 RNG capture/restore 加 `torch.save`/`torch.load` 往返验证；没有启动 DDP 训练，也没有训练效果验证。工作站无 PyTorch，因此未做本地 torch 测试。
