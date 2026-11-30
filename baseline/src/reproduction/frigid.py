@@ -519,7 +519,7 @@ def ensure_frigid_runtime(full: bool = False, ready_flag: str = "--runtime-ready
     ensure_ms_pred_submodule()
     probe = (
         "import sys, importlib.metadata as metadata, torch, numpy, rdkit, lightning, "
-        "transformers, mist, dlm, ms_pred, pulp, myopic_mces, safe, pathos, ngboost; "
+        "transformers, mist, dlm, pulp, myopic_mces, safe, pathos, ngboost; "
         "from rdkit.Chem import Draw; from ngboost import NGBRegressor; "
         "from mist.data.data import Spectra; from mist.data.featurizers import PeakFormula; "
         "from mist.models.checkpoint import load_mist_checkpoint; "
@@ -536,29 +536,36 @@ def ensure_frigid_runtime(full: bool = False, ready_flag: str = "--runtime-ready
     )
     if full:
         probe += (
-            "; import dgl, torch_scatter; "
+            "; import dgl, torch_scatter, ms_pred; "
             "assert metadata.version('dgl') == '2.5.0+cu118'; "
             "assert metadata.version('torch-scatter') == '2.1.2+pt26cu118'; "
             "from dlm.iceberg_sampler import IcebergSampler, IcebergConfig, "
             "ScalingConfig, normalize_instrument_type; "
             "from ms_pred.dag_pred.iceberg_elucidation import load_real_spec"
         )
+    setup_commands = [
+        ["conda", "-c", "conda-forge", "xorg-libxrender"],
+        ["python", "-m", "pip", "install", "rdkit"],
+        ["python", "-m", "pip", "install", "sentry-sdk<2"],
+        torch_cuda_install_command(),
+        ["python", "-m", "pip", "install", "-e", str(FRIGID)],
+        ["python", "-m", "pip", "install", "pulp[cbc]", "myopic-mces"],
+    ]
+    if full:
+        setup_commands[3:3] = [
+            ["python", "-m", "pip", "install", "-r", str(FRIGID / "ms-pred" / "requirements.txt")],
+            ["python", "-m", "pip", "install", "-e", str(FRIGID / "ms-pred")],
+        ]
+        setup_commands.extend([
+            ["python", "-m", "pip", "install", "optuna"],
+            torch_scatter_install_command(),
+            dgl_install_command(),
+        ])
     return ensure_conda_runtime(
         "frigid",
         probe,
         ["env", "create", "-f", str(FRIGID / "env" / "requirements.yaml")],
-        [
-            ["conda", "-c", "conda-forge", "xorg-libxrender"],
-            ["python", "-m", "pip", "install", "rdkit"],
-            ["python", "-m", "pip", "install", "-r", str(FRIGID / "ms-pred" / "requirements.txt")],
-            ["python", "-m", "pip", "install", "-e", str(FRIGID / "ms-pred")],
-            torch_cuda_install_command(),
-            ["python", "-m", "pip", "install", "-e", str(FRIGID)],
-            torch_scatter_install_command(),
-            dgl_install_command(),
-            ["python", "-m", "pip", "install", "optuna"],
-            ["python", "-m", "pip", "install", "pulp[cbc]", "myopic-mces"],
-        ],
+        setup_commands,
         ready_flag,
         root=ROOT,
         python_version=(3, 10),
