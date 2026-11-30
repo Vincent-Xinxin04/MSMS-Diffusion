@@ -307,6 +307,25 @@ nohup setsid -f env PYTHONUNBUFFERED=1 OMP_NUM_THREADS=4 OPENBLAS_NUM_THREADS=4 
 
 另有一轮重复的876谱图缓存路径任务在生成443/876与220/876后被终止。核实它与已完成的 `validation_diagnostic_new/validation_top100.json` 使用相同checkpoint、seed、预算和模式，首谱图候选也逐项一致。部分文件保留，状态标为 `cancelled_duplicate`；既有全量验证结果未被覆盖。
 
+## 三分之一子集编码器验证基线（2026-11-30）
+
+为后续只用三分之一子集重训编码器建立可配对比较的 validation 基线。直接加载现有 batch512/accumulation1 编码器，只调用 `src.train_global_spectrum_encoder.evaluate`，没有反向传播或修改 checkpoint。validation 使用该子集专为编码器准备的 `raw_data/encoder_validation.json`，而非 `raw_data/validation.json`：后者每个分子组只有一张谱图，不能构造同分子谱图配对；encoder validation 有876组、1,746张谱图，其中870组可构造配对。
+
+- checkpoint `checkpoints/encoders/pretrained_rebuild_batch512/best.pt` SHA-256：`26f7726c60b95bae5a81eef84e865cbcb899053225d2cdf39a99155ac7668dbc`（epoch20）。
+- 训练划分用于排除验证检索中的训练 connectivity，7,265个分子组/28,842张谱图，SHA-256：`702b450ee66fd08bb855326401cb7a0ca0a61507266d59fc0aec6dbe96d4cbf5`。
+- encoder validation：876个分子组/1,746张谱图，SHA-256：`9f5f5b699ab2847198b1fb5d5c31a82bea0cae9f95664c614a4098b90407d0db`。使用 CUDA:0，validation batch_groups=64；训练集 connectivity 与验证组无交集。
+- 评估代码提交：`ca2ed48`；训练配置来源 `checkpoints/encoders/pretrained_rebuild_batch512/train_config.yaml`。validation 选组种子为42；评估过程中未写 checkpoint 或指标文件。
+
+| 指标 | 结果 |
+|---|---:|
+| 实际配对组 / hard groups | 870 / 57 |
+| Retrieval R@1 / R@5 | 0.942529 / 0.987356 |
+| Same-formula R@1 / R@5 | 0.842105 / 1.000000 |
+| Peak cross-energy R@1（4,974 peak pairs） | 0.999798 |
+| Masked mass-bin accuracy | 0.078777 |
+
+这组指标作为后续 128/4 编码器在同一 validation 文件、同一代码与同一排除规则下的对照。Same-formula R@1 仅基于57个 hard groups，方差较大；此前报告的0.95177375来自完整初始划分 validation，数据划分不同，不能直接与本数值比较。本次仅评估，没有启动训练。
+
 ## Base36 epoch36 确定性回放复核（2026-11-30）
 
 对 `base36_rebuild_batch512` 的 epoch36 检查点做完整 885 谱图回放，确认当前 17/49/66 结果及采样候选能否重复得到。回放使用 seed 42、每张谱图 100 个候选、每候选末步最多32次尝试、连通性筛选开启、分子式引导修复关闭、成键偏置0；在 GPU 0、1 上分片运行。MCES 按本次命令显式跳过，其余 `src.sample` 指标均计算。

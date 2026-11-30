@@ -225,7 +225,7 @@ DiffMS、FRIGID、MADGEN、MBGen 可通过比较流程选择。入口将同一�
 | src/models/ | 谱图编码器、图去噪器和碎片证据模块。 |
 | src/diffusion/ | 扩散噪声调度与转移计算。 |
 | src/analysis/、src/metrics/ | 化学结构处理与评估指标。 |
-| src/pretrain_nist20_encoder.py、src/experiment_nist20.py | 可复用全量谱图编码器训练与固定三分之一生成实验入口。 |
+| src/pretrain_nist20_encoder.py、src/experiment_nist20.py | 可复用谱图编码器训练入口（默认全量划分，可显式指定 train/validation 文件）与固定三分之一生成实验入口。 |
 | src/train_global_spectrum_encoder.py、src/train.py、src/sample.py | 底层训练与推理入口。 |
 | test/ | 核心行为测试。 |
 | data/、checkpoints/、outputs/ | 本地数据、权重和实验结果，不纳入 Git；清理源码时保留。 |
