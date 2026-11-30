@@ -212,6 +212,10 @@ NIST20 测试集此前已经用于多轮模型比较，因此后续结果属于�
 - 归档 `ARCHIVE_MANIFEST.json` 记录：epoch36 `joint36/best.pt` SHA-256 `25150b8a3dd90bcd6a9c2e81e3690268403dec42249d0966181a0d5f7f5e41f9`；正式测试结果 `evaluation/test_top100.json` SHA-256 `b1502716631271beb8641cd194e47c88f47c6da12afdab91e76751e3070fbd3c`；该评测为885谱图、每谱图100候选、32次末步尝试，Top1/5/10命中17/49/66。
 - 原始实验目录保持不变。任何后续 Base36 候选必须使用新的实验目录；不得覆盖上述原目录或只读归档。
 
+服务器只读复核（2026-11-30）确认当前链条的阶段权重仍可用于验证集诊断：Base24 `base24/latest.pt` SHA-256 `e5696e84e31d929fe1deb727e1366d0eca1fe035482ad284f580d7801139cc1c`；冻结注意力阶段 `attention_to33/checkpoint_epoch30.pt` SHA-256 `e978f803bc9cbbd3cf4f4548d6b5ce7af2c4feb493c1b91af6a305055a6f4353`；冻结至32轮 `frozen32/latest.pt` SHA-256 `3a6987c86a5592de200758d7f852e6b19acf41819ba07557b1f84922a3415134`；联合微调 `joint36/latest.pt` SHA-256 `25150b8a3dd90bcd6a9c2e81e3690268403dec42249d0966181a0d5f7f5e41f9`。最后一个 SHA 与只读归档中的 `joint36/best.pt` 相同，归档基线未被改写。
+
+已有全量 validation 结果中，当前 `joint36/latest.pt` 对应100候选/32次末步尝试、连通筛选的结果为 Top1/5/10 **4/33/54**（876条）。另一个旧诊断目录记录 **8/39/53**，但其 checkpoint 路径指向已不存在的 `checkpoints/decoder/base36/joint36/latest.pt`，且当前找不到该权重的 SHA；因此不能把旧分数当成当前模型的重复结果或据此推断采样随机波动。当前模型还没有在同一正式推理设置下对 epoch32 和 epoch36 做完配对验证，这仍是核准后优先执行的诊断。
+
 ### 待核准的 Base36 优化流程
 
 1. 先用统一评测函数和固定推理参数在876条 validation 上比较已有阶段权重，报告所有可计算指标；已有10候选/8次末步尝试筛查只用于阶段诊断，不能与100候选/32次末步尝试正式结果直接比较。
