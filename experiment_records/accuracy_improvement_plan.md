@@ -202,3 +202,22 @@ NIST20 测试集此前已经用于多轮模型比较，因此后续结果属于�
 - Krzakala et al., [MSAlign: Aligning Molecule and Mass Spectra Foundation Models for Metabolite Identification](https://arxiv.org/abs/2605.19752)：研究候选检索的谱图—分子表示对齐和候选式对比目标；仅作为方向参考，不代表该方法已在本项目数据上验证。
 - Vignac et al., [DiGress: Discrete Denoising diffusion for graph generation](https://arxiv.org/abs/2209.14734)：离散图扩散结合类别边缘转移和图级辅助特征，可作为评估图约束/训练目标设计的基础参考。
 - Ho and Salimans, [Classifier-Free Diffusion Guidance](https://arxiv.org/abs/2207.12598)：通过条件丢弃联合训练条件/无条件预测并在采样中引导；若用于本项目，应只丢弃谱图条件、保留分子式原子约束，并单独校准强度。
+
+## Base36 基线封存与下一步方案（2026-11-30）
+
+### 已完成的保护操作
+
+- 服务器当前工作区为 `main`，提交 `33a0bc56717c2a3473faedc7fc2a07c847cf1267`；核查时没有训练或评测进程，GPU 0、1 均空闲。
+- 将 `checkpoints/decoder/base36_rebuild_batch512/` 整体复制到 `checkpoints/archive/base36_17_49_66_immutable_20261130/`。递归比较源与副本的路径、类型、大小和 SHA-256：292 个条目、261 个普通文件，缺失0、额外0、不匹配0。归档副本已去除写权限。
+- 归档 `ARCHIVE_MANIFEST.json` 记录：epoch36 `joint36/best.pt` SHA-256 `25150b8a3dd90bcd6a9c2e81e3690268403dec42249d0966181a0d5f7f5e41f9`；正式测试结果 `evaluation/test_top100.json` SHA-256 `b1502716631271beb8641cd194e47c88f47c6da12afdab91e76751e3070fbd3c`；该评测为885谱图、每谱图100候选、32次末步尝试，Top1/5/10命中17/49/66。
+- 原始实验目录保持不变。任何后续 Base36 候选必须使用新的实验目录；不得覆盖上述原目录或只读归档。
+
+### 待核准的 Base36 优化流程
+
+1. 先用统一评测函数和固定推理参数在876条 validation 上比较已有阶段权重，报告所有可计算指标；已有10候选/8次末步尝试筛查只用于阶段诊断，不能与100候选/32次末步尝试正式结果直接比较。
+2. 阶段父权重按实际训练清单选择：完整 Base24 使用 `base24/latest.pt`（或核验同权重的 `checkpoint_epoch24.pt`），不是 `base24/best.pt`；注意力阶段来源为 `attention_to33/checkpoint_epoch30.pt`；冻结至32轮后再联合微调至总第36轮。逐个核验阶段 SHA、配置、优化器重置和初始化来源。
+3. 若验证集显示当前 epoch36 仍有改进空间，才从适当的历史阶段 checkpoint 建立新的 Base36 分支；每次只改一个变量，固定三分之一数据、seed42、双卡、相同有效 batch 和推理协议；训练轮数封顶于总第36轮，不做36轮后延长。若候选未在 validation 上稳定优于17/49/66模型，保留原模型为当前 Base36。
+4. validation 选定后，对测试集只做一次最终确认，报告 Top1/5/10命中数、评测函数其余指标、耗时、候选覆盖率及 MCES 是否实际完成。不得把跳过或超时的 MCES 记作0。
+5. 选定的 Base36、配置、阶段命令、完整训练清单、数据哈希、逐阶段权重哈希和完整评测结果归档后，才进入碎片监督/显式修正研究。碎片方法采用独立分支，从只读 Base36 初始化；证据异步/课程学习作为单独变量与固定证据策略配对比较。之后再根据候选池中真值已生成但排名靠后的比例决定是否训练 reranker。
+
+此流程当前是草案，尚未启动阶段评测或新训练。由于历史最佳父模型的编码器 SHA 未记录、旧 checkpoint 不保存各 rank RNG 状态，目标是尽量逼近历史21/52/67，而非承诺字节级恢复。本文早期日期章节是当时的历史状态记录；如其中“运行中”描述与本节不同，以带日期的最新状态为准。
