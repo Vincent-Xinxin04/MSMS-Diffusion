@@ -277,6 +277,16 @@ The observed validation change from epoch24 to epoch30 is +1/+10/+15 exact hits 
 
 At the last successful remote check on 2026-11-30, the epoch36 progress file contained all 876 spectra in both shards and its detached `src.sample --resume` worker was still computing final MCES-enabled metrics on CPU. After reconnecting, the final merged JSON was present and the worker had exited; the run is complete. Per-stage output SHA-256 values are epoch24 `da8e2ae7e22797f98471a43ea93f89a3bd1e69df0e5957d0e9ae41e40b54897c`, epoch30 `15529cafcbea04982097b86afd75715218bed6533f043061ba1c87cf8304878b`, epoch32 `cb62d8618bf2480237a81ee92e32a1f02736f23ccedcf01295ee70657061be87`, and epoch36 `38593f6330acc36709914b0b0e32255274cd4c4b060ab2eac9af84741b26ed65`. These are verified SHA-256 values from the server files and refer to each merged `validation_top100.json`.
 
+A paired exact-hit audit was recomputed from the saved per-candidate outputs using RDKit full InChIKeys. Each cell below is `both / A-only / B-only` across the same 876 spectra; `100` is candidate-pool coverage, not rank accuracy.
+
+| Checkpoint pair (A vs B) | Top1 | Top5 | Top10 | Top100 pool |
+| --- | ---: | ---: | ---: | ---: |
+| epoch30 vs epoch32 | 1 / 5 / 6 | 18 / 16 / 14 | 37 / 14 / 14 | 51 / 16 / 19 |
+| epoch32 vs epoch36 | 2 / 5 / 2 | 22 / 10 / 11 | 39 / 12 / 15 | 54 / 16 / 20 |
+| epoch30 vs epoch36 | 2 / 4 / 2 | 21 / 13 / 12 | 39 / 12 / 15 | 54 / 13 / 20 |
+
+Epoch36 therefore covers 74 validation references in its 100-candidate pool versus 70 for epoch32, but the pools share only 54 references: epoch36 adds 20 and loses 16 relative to epoch32. At Top1, epoch32 has five hits absent from epoch36 while epoch36 has two absent from epoch32; at Top10 the counts are nearly balanced (12 epoch32-only, 15 epoch36-only). This is a small validation sample difference and does not establish statistical superiority. Keep epoch36 as the historically aligned Base36 anchor, and retain epoch32 as a useful frozen-stage comparison for subsequent fragment experiments.
+
 Full per-spectrum outputs and all metrics remain available at the server paths above. The summary values here omit verbose decode-failure dictionaries; consult each immutable output JSON for those. Keep the original epoch36 checkpoint and its 17/49/66 test report unchanged. This stage comparison alone does not authorize test-set tuning; use validation for any checkpoint selection.
 
 ### Historical Base36 code-diff applicability (2026-11-30)
