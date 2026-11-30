@@ -218,6 +218,8 @@ NIST20 测试集此前已经用于多轮模型比较，因此后续结果属于�
 
 阶段训练目录中的 `frozen32/eval_metrics.json` 和 `joint36/eval_metrics.json` 均为 `metrics: {}`、`best_validation_loss: null`，因为对应阶段清单关闭了训练期 validation；它们不能代替候选生成评测。Base24 与 attention 阶段虽保存了扩散验证损失，但这也不是 Top-k 结构恢复指标，不能用来在 epoch32/36 间选最终 Base36。
 
+离线复核已归档 epoch36 validation 的逐谱图进度文件（876条，每条100个候选），使用正式评分相同的 InChIKey exact-match 规则，没有重新加载模型或生成候选。真实分子进入候选池的有 **74/876**；其中 Top1命中4，rank2–5命中29，rank6–10命中21，rank11–20命中13，rank21–50命中6，rank51–100命中1。逐候选原始 SMILES 与通过分子式/连通筛选的 SMILES 都命中74条，说明这批 exact-match 候选没有被末步筛选丢弃。由此当前候选池的 Top-k 排序上限是 Top1/5/10均74条；相对当前排序，Top10最多还有20条、Top1最多还有70条的重排空间。该结论只描述当前 validation 候选池，不代表重排器一定能达到上限；生成召回仍是硬上限，后续 reranker 应先用这些覆盖率指标判断训练价值。
+
 核准后该诊断使用 `src/run_top10_nist20.py`，按 `frozen32/latest.pt`、`joint36/latest.pt` 顺序各运行一次，分别指定各自阶段目录为 `--stage`、明确指定 `--data-dir "data/Processed data/NIST20_third_subset"`、`--split validation`、`--gpus 0 1`、seed42、100候选、末步32次尝试。脚本默认数据目录是 full_dataset，因此三分之一目录必须显式传入。stage `run_config.yaml` 中的连通筛选保持开启、bias为0；不传 `--skip-mces`，以计算完整评测器指标。两个 stage 的输出分别写到 `checkpoints/decoder/base36_rebuild_batch512/evaluation/validation_stage_compare_20261130/epoch32/` 和 `epoch36/`，避免覆盖已有输出。任务经 `nohup setsid` 后台运行并将 stdout/stderr 重定向到 `/dev/null`，不生成服务器日志；状态从脚本的分片进度文件读取，最终 JSON 和配置/哈希清单作为实验结果保留。
 
 源码检查确认采样种子不依赖分片数：`src/sample.py` 先按 shard 抽取原始输入索引，再用 `local_index * num_shards + shard_index` 恢复该全局输入索引，并据此为每条谱图设定 seed。故 epoch32/36 即使保持同样的两卡分片，且历史评测曾用不同分片数，同一原始谱图的采样随机流仍由原始索引和 seed42决定；分片数不应本身改变候选随机序列。
