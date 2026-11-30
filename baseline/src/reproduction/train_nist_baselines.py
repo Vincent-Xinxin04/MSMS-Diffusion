@@ -327,7 +327,7 @@ def train_diffms(args):
     (out / "config.json").write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
     callback = ModelCheckpoint(
         dirpath=out / "checkpoints", filename="epoch{epoch:03d}", save_top_k=-1,
-        every_n_epochs=15, save_last=True, enable_version_counter=False,
+        every_n_epochs=15, save_last=True,
     )
     trainer = pl.Trainer(
         accelerator="gpu" if torch.cuda.is_available() else "cpu", devices=1,
