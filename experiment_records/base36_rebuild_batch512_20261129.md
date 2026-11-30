@@ -306,3 +306,25 @@ nohup setsid -f env PYTHONUNBUFFERED=1 OMP_NUM_THREADS=4 OPENBLAS_NUM_THREADS=4 
 - MCES未计算，记录为 null/N/A，不表示零。该配对使用验证集，仅用于定位推理路径差异；历史 test 已被反复用于项目内比较。
 
 另有一轮重复的876谱图缓存路径任务在生成443/876与220/876后被终止。核实它与已完成的 `validation_diagnostic_new/validation_top100.json` 使用相同checkpoint、seed、预算和模式，首谱图候选也逐项一致。部分文件保留，状态标为 `cancelled_duplicate`；既有全量验证结果未被覆盖。
+
+## Base36 epoch36 确定性回放复核（2026-11-30）
+
+对 `base36_rebuild_batch512` 的 epoch36 检查点做完整 885 谱图回放，确认当前 17/49/66 结果及采样候选能否重复得到。回放使用 seed 42、每张谱图 100 个候选、每候选末步最多32次尝试、连通性筛选开启、分子式引导修复关闭、成键偏置0；在 GPU 0、1 上分片运行。MCES 按本次命令显式跳过，其余 `src.sample` 指标均计算。
+
+- 原 checkpoint：`checkpoints/decoder/base36_rebuild_batch512/joint36/checkpoint_epoch36.pt`，SHA-256 `25150b8a3dd90bcd6a9c2e81e3690268403dec42249d0966181a0d5f7f5e41f9`。
+- 回放 checkpoint：`checkpoints/decoder/base36_rng_resume_replay_20261201/joint36/checkpoint_epoch36.pt`，SHA-256 `71f97c98595519ed860458908e191705448eeb9b9fc9167f06d7dc0f7d119724`。PyTorch 逐项比较得到相同的334个模型张量、0个不同张量；checkpoint 文件 SHA 不同是因为 `initialization_checkpoint` 来源路径元数据不同。
+- 完成885/885张谱图，共88,500个候选。新旧输出的 `(input_index, candidate_index, smiles, raw_smiles, generated_formula, formula_match)` 全部88,500条相同，候选顺序也完全一致。
+- 回放输出 `checkpoints/decoder/base36_rng_resume_replay_20261201/evaluation/test_top100_a32/test_top100.json`，SHA-256 `32923fc325c651894f59882b59e3d02aa92846195a9b070412dea6ca2b9bc186`。基线输出 `checkpoints/decoder/base36_rebuild_batch512/evaluation/test_top100.json`，SHA-256 `b1502716631271beb8641cd194e47c88f47c6da12afdab91e76751e3070fbd3c`。
+
+| 指标 | 完整回放结果 |
+|---|---:|
+| Top1 / Top5 / Top10 命中数（885） | **17 / 49 / 66** |
+| Accuracy@1 / @5 / @10 | 0.019209 / 0.055367 / 0.074576 |
+| Validity / Uniqueness | 0.632079 / 0.901387 |
+| Formula Match / Formula Consistency | 0.331898 / 0.925198 |
+| Tanimoto@1 / @5 / @10 | 0.319436 / 0.417585 / 0.454215 |
+| Morgan Tanimoto@1 / @5 / @10 | 0.202737 / 0.286110 / 0.320453 |
+| FGSim / MRR@10 | 0.642572 / 0.033931 |
+| MCES@1 / @5 / @10 | N/A（本次跳过） |
+
+除推理耗时的微小波动外，新旧汇总指标相同；本次平均推理时间24.66秒/谱图。独立旧文件 `evaluation/mces_rescore_full.json` 曾尝试计算 MCES，但260次超时使 MCES@1/5/10 聚合值仍为 null，不能解释为0。结论：当前17/49/66 checkpoint与其完整回放一致；这次没有产生新模型或准确率提升。没有启动新训练。
