@@ -220,7 +220,7 @@ def train_diffms(args):
     from src.mist.utils.chem_utils import ION_LST, VALID_ELEMENTS, ion_remap
     from src.mist.utils.spectra_utils import assign_subforms, process_spec_file
     from src.mist.data.featurizers import PeakFormula
-    from src.datasets.spec2mol_dataset import SpectraMolDataset
+    from src.mist.data.datasets import SpectraMolDataset
 
     from reproduction import diffms
 
