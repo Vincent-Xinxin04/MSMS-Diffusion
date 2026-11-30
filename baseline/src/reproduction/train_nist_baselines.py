@@ -244,9 +244,12 @@ def train_diffms(args):
     cfg.general.gpus = 1
 
     class InputPeakFormula(PeakFormula):
-        annotation = None
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.annotations_by_name = {}
+
         def _get_peak_dict(self, spec):
-            tree = self.annotation
+            tree = self.annotations_by_name[spec.get_spec_name()]
             table = tree["output_tbl"]
             return {
                 "frags": [] if table is None else table["formula"],
@@ -298,8 +301,9 @@ def train_diffms(args):
         if processed is None or not len(processed):
             excluded["empty_processed_spectrum"] = excluded.get("empty_processed_spectrum", 0) + 1
             continue
-        peak_featurizer.annotation = assign_subforms(row["formula"], processed, ion,
-                                                     mass_diff_thresh=15)
+        peak_featurizer.annotations_by_name[row["sample_id"]] = assign_subforms(
+            row["formula"], processed, ion, mass_diff_thresh=15
+        )
         spectrum = Spectra(spectra_name=row["sample_id"], spectra_formula=row["formula"],
                            instrument=str(row.get("instrument_type") or ""))
         spectra_mols.append((spectrum, mol))
