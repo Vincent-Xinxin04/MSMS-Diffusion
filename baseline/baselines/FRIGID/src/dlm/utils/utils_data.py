@@ -71,12 +71,15 @@ def get_last_checkpoint(save_dir):
     
 
 def get_tokenizer(hf_cache_dir=None):
-    if hf_cache_dir is None:
-        hf_cache_dir = (
-            os.environ.get('HF_HUB_CACHE')
-            or os.environ.get('HUGGINGFACE_HUB_CACHE')
-            or os.path.join(os.path.expanduser('~'), '.cache', 'huggingface', 'hub')
-        )
+    default_cache = (
+        os.environ.get('HF_HUB_CACHE')
+        or os.environ.get('HUGGINGFACE_HUB_CACHE')
+        or os.path.join(os.path.expanduser('~'), '.cache', 'huggingface', 'hub')
+    )
+    if hf_cache_dir is None or not os.path.isdir(os.path.expanduser(str(hf_cache_dir))):
+        # Released checkpoints may embed the publisher's machine-specific cache
+        # path. Use this host's normal Hugging Face cache when that path is absent.
+        hf_cache_dir = default_cache
     cache_kwargs = {'cache_dir': str(hf_cache_dir)}
     try:
         tk = SAFETokenizer.from_pretrained(
