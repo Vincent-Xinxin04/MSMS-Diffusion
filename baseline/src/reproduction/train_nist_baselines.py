@@ -7,6 +7,7 @@ fixed train inputs and references; test evaluation is a separate, one-shot step.
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import gzip
 import hashlib
 import json
@@ -399,7 +400,9 @@ def train_frigid(args):
         meta = json.loads(meta_path.read_text(encoding="utf-8"))
     matrix = np.memmap(fingerprint_path, dtype=np.float16, mode="r", shape=(len(rows), 4096))
     statuses = meta["statuses"]
-    eligible = [i for i, status in enumerate(statuses) if status is None]
+    # The exporter records successful MIST predictions as the explicit string
+    # "ok". Treating success as None silently excluded every usable spectrum.
+    eligible = [i for i, status in enumerate(statuses) if status == "ok"]
     if not eligible:
         raise RuntimeError("FRIGID: MIST did not produce any usable training fingerprints")
 
@@ -452,6 +455,7 @@ def train_frigid(args):
         "fingerprint_conditioning": "spectrum-derived MIST predictions, never target Morgan fingerprints",
         "validation": False, "dataset": "NIST20_third_subset/train",
         "usable_train_spectra": len(eligible), "mist_failed_spectra": len(rows) - len(eligible),
+        "mist_status_counts": dict(sorted(Counter(str(status) for status in statuses).items())),
         "seed": args.seed,
     }
     write_run_manifest(out, "FRIGID", [rows[i] for i in eligible], excluded,
