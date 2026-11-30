@@ -347,3 +347,14 @@ nohup setsid -f env PYTHONUNBUFFERED=1 OMP_NUM_THREADS=4 OPENBLAS_NUM_THREADS=4 
 | MCES@1 / @5 / @10 | N/A（本次跳过） |
 
 除推理耗时的微小波动外，新旧汇总指标相同；本次平均推理时间24.66秒/谱图。独立旧文件 `evaluation/mces_rescore_full.json` 曾尝试计算 MCES，但260次超时使 MCES@1/5/10 聚合值仍为 null，不能解释为0。结论：当前17/49/66 checkpoint与其完整回放一致；这次没有产生新模型或准确率提升。没有启动新训练。
+
+## Base36 输入与边先验逐项一致性复核（2026-11-30）
+
+为判断 raw split 训练入口和 Base24 的边类别先验是否可能解释当前与历史最佳的差异，读取服务器上的 `input_parity_audit.json` 和 `prior_parity_audit.json`。两项审计均为只读，不修改数据、配置或权重。
+
+- raw `train.json` 与 `annotation_data/train_annotation.jsonl.gz` 按 InChIKey + spectrum ID 配对，双方均为 28,842/28,842 条有效谱图、无重复 ID、无无效记录；原子类别 `X`、母体边 `A`、谱图输入 `S` 与分子式的逐条差异数均为0。这说明 Base24 训练不读取碎片字段时，改用 raw split 没有改变送入 global-only 去噪器的这些输入张量。
+- 边先验的 checkpoint、当前 raw split 重算值、按历史注释集与子集参考表模拟的重算值完全相同：`[0.9221065044, 0.0454594083, 0.0059679672, 0.0001193023, 0.0263467971]`。三者最大绝对差和 L1 差均为0，float32 SHA-256 均为 `648f784b781f63539ceed9f4d16bdf698c6ebeb1c65d146adde86d70d68c3af0`。因此当前 Base24 训练入口的数据张量和键先验已与可复核的历史候选做精确对齐。
+- 这两项排除了“raw split 替代注释容器改变了母体/谱图训练输入”及“边先验来源造成差异”这两类原因，但不能排除编码器权重身份、分布式卡数/RNG、未保存 RNG 的历史中断恢复、或历史模型 checkpoint 本身造成的差异。
+- 机器清单字段名是 `code_commit`、`completed_stages`、`train_references`、`validation_references` 和 `phases`，不是 `commit`、`stages`、`references`。这些实际字段均有值；其中 `code_commit` 为 `70cbf44fd35c81d3ea6df83b39040f7c582f9884`，`phases` 记录四段的来源轮次、目标轮次、冻结状态和学习率，`completed_stages` 记录各阶段 checkpoint SHA，训练与验证 references 也含路径和哈希。因此清单对该次训练链是完整的；不要用不存在的简写字段名判定它缺失。
+
+审计产物位于 `checkpoints/decoder/base36_rebuild_batch512/input_parity_audit.json` 与 `prior_parity_audit.json`。它们支持继续以当前 raw split 入口开展实验，不支持把数据表示或边先验视为本次17/49/66与历史21/52/67差距的解释。
