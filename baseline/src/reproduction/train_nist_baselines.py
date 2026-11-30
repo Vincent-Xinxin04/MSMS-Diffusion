@@ -412,8 +412,6 @@ def train_frigid(args):
             config.model.lr_scheduler.T_max = total_steps
             config.model.lr_scheduler.eta_min = lr * 0.1
             config.model.lr_scheduler.warmup_steps = max(1, int(total_steps * 0.05))
-    config.trainer.max_steps = -1
-
     tokenizer = get_tokenizer(config.data.get("hf_cache_dir", None))
     class PairedDataset(Dataset):
         def __len__(self): return len(eligible)
