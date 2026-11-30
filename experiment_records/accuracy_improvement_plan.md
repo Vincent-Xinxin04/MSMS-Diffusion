@@ -216,6 +216,8 @@ NIST20 测试集此前已经用于多轮模型比较，因此后续结果属于�
 
 已有全量 validation 结果中，当前 `joint36/latest.pt` 对应100候选/32次末步尝试、连通筛选的结果为 Top1/5/10 **4/33/54**（876条）。另一个旧诊断目录记录 **8/39/53**，但其 checkpoint 路径指向已不存在的 `checkpoints/decoder/base36/joint36/latest.pt`，且当前找不到该权重的 SHA；因此不能把旧分数当成当前模型的重复结果或据此推断采样随机波动。当前模型还没有在同一正式推理设置下对 epoch32 和 epoch36 做完配对验证，这仍是核准后优先执行的诊断。
 
+核准后该诊断使用 `src/run_top10_nist20.py`，按 `frozen32/latest.pt`、`joint36/latest.pt` 顺序各运行一次，分别指定各自阶段目录为 `--stage`、明确指定 `--data-dir "data/Processed data/NIST20_third_subset"`、`--split validation`、`--gpus 0 1`、seed42、100候选、末步32次尝试。脚本默认数据目录是 full_dataset，因此三分之一目录必须显式传入。stage `run_config.yaml` 中的连通筛选保持开启、bias为0；不传 `--skip-mces`，以计算完整评测器指标。两个 stage 的输出分别写到 `checkpoints/decoder/base36_rebuild_batch512/evaluation/validation_stage_compare_20261130/epoch32/` 和 `epoch36/`，避免覆盖已有输出。任务经 `nohup setsid` 后台运行并将 stdout/stderr 重定向到 `/dev/null`，不生成服务器日志；状态从脚本的分片进度文件读取，最终 JSON 和配置/哈希清单作为实验结果保留。
+
 ### 待核准的 Base36 优化流程
 
 1. 先用统一评测函数和固定推理参数在876条 validation 上比较已有阶段权重，报告所有可计算指标；已有10候选/8次末步尝试筛查只用于阶段诊断，不能与100候选/32次末步尝试正式结果直接比较。
