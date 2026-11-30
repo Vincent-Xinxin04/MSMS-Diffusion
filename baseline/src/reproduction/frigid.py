@@ -634,6 +634,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--input", type=Path, default=DEFAULT_INPUT)
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
     parser.add_argument("--checkpoint-dir", type=Path, default=DEFAULT_CHECKPOINT_DIR)
+    parser.add_argument(
+        "--dlm-checkpoint", type=Path,
+        help="使用指定的 FRIGID DLM checkpoint（例如 NIST20 微调后的权重）",
+    )
     parser.add_argument("--fingerprints-only", action="store_true",
                         help="仅导出 MIST 指纹概率，供其他 decoder baseline 复用")
     parser.add_argument("--top-k", type=int, default=10)
@@ -686,11 +690,16 @@ def main(argv: list[str] | None = None) -> int:
     if not runtime_ready:
         return 0
 
-    if not args.distributed_worker:
-        prepare_assets(args.full, mist_only=args.fingerprints_only)
     args.input = args.input.resolve()
     args.output = args.output.resolve()
     args.checkpoint_dir = args.checkpoint_dir.resolve()
+    if args.dlm_checkpoint is not None:
+        args.dlm_checkpoint = args.dlm_checkpoint.resolve()
+    if not args.distributed_worker:
+        prepare_assets(
+            args.full,
+            mist_only=args.fingerprints_only or args.dlm_checkpoint is not None,
+        )
     if not args.input.is_file():
         raise FileNotFoundError(
             f"找不到 NIST20 模型输入：{args.input}。请先运行 src/data_processing/prepare_nist20.py；"
@@ -701,7 +710,9 @@ def main(argv: list[str] | None = None) -> int:
         raise FileNotFoundError(f"缺少统一评测真值：{truth_path}；请先运行 src/data_processing/prepare_nist20.py。")
 
     mist_path = args.checkpoint_dir / "checkpoints" / "mist_msg_aug.ckpt"
-    dlm_path = args.checkpoint_dir / "frigid_pretrained_checkpoints" / "DLM.ckpt"
+    dlm_path = args.dlm_checkpoint or (
+        args.checkpoint_dir / "frigid_pretrained_checkpoints" / "DLM.ckpt"
+    )
     required_paths = (mist_path,) if args.fingerprints_only else (mist_path, dlm_path)
     for path in required_paths:
         if not path.is_file():
