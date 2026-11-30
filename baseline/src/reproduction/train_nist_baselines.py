@@ -221,6 +221,7 @@ def train_diffms(args):
     from src.mist.utils.spectra_utils import assign_subforms, process_spec_file
     from src.mist.data.featurizers import PeakFormula
     from src.mist.data.datasets import SpectraMolDataset
+    from src.metrics.molecular_metrics_discrete import TrainMolecularMetricsDiscrete
 
     from reproduction import diffms
 
@@ -230,6 +231,7 @@ def train_diffms(args):
     model, _, cfg = diffms.load_release_model(
         official, repo, torch, torch.device("cuda" if torch.cuda.is_available() else "cpu")
     )
+    model.train_metrics = TrainMolecularMetricsDiscrete(model.dataset_info)
     cfg.train.n_epochs = args.epochs
     cfg.train.batch_size = args.batch_size
     cfg.train.eval_batch_size = args.batch_size
