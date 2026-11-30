@@ -71,17 +71,18 @@ def get_last_checkpoint(save_dir):
     
 
 def get_tokenizer(hf_cache_dir=None):
+    cache_kwargs = {} if hf_cache_dir is None else {'cache_dir': str(hf_cache_dir)}
     try:
         tk = SAFETokenizer.from_pretrained(
             'datamol-io/safe-gpt',
-            cache_dir=hf_cache_dir,
+            **cache_kwargs,
             local_files_only=True  # Force using only local cached files, if throws error, set this to False and then re-run
         ).get_pretrained()
     except Exception as e:
         print("Error loading tokenizer from HF cache:", e)
         tk = SAFETokenizer.from_pretrained(
             'datamol-io/safe-gpt',
-            cache_dir=hf_cache_dir,
+            **cache_kwargs,
             local_files_only=False
         ).get_pretrained()
     tk.add_tokens(['<', '>'])   # for bracket_safe
