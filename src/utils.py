@@ -107,6 +107,33 @@ def set_seed(seed: int) -> None:
         torch.cuda.manual_seed_all(seed)
 
 
+def capture_rng_state(device: torch.device | str | None = None) -> dict[str, Any]:
+    """Capture this rank's host and active-device RNG streams for a checkpoint."""
+    resolved = torch.device(device) if device is not None else None
+    state: dict[str, Any] = {
+        "python": random.getstate(),
+        "numpy": np.random.get_state(),
+        "torch_cpu": torch.get_rng_state(),
+        "torch_cuda": None,
+    }
+    if torch.cuda.is_available() and (resolved is None or resolved.type == "cuda"):
+        state["torch_cuda"] = torch.cuda.get_rng_state(resolved)
+    return state
+
+
+def restore_rng_state(state: dict[str, Any], device: torch.device | str | None = None) -> None:
+    """Restore a state emitted by :func:`capture_rng_state` on the current rank."""
+    random.setstate(state["python"])
+    np.random.set_state(state["numpy"])
+    torch.set_rng_state(state["torch_cpu"].cpu())
+    cuda_state = state.get("torch_cuda")
+    resolved = torch.device(device) if device is not None else None
+    if cuda_state is not None and torch.cuda.is_available():
+        if resolved is not None and resolved.type != "cuda":
+            raise ValueError("检查点含 CUDA RNG 状态，但当前 rank 使用的不是 CUDA")
+        torch.cuda.set_rng_state(cuda_state.cpu(), resolved)
+
+
 def get_device(device: str) -> torch.device:
     """解析配置中的设备名，自动回退到可用的 CUDA/CPU。"""
     requested = torch.device(device)

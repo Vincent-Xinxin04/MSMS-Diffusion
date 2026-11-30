@@ -35,7 +35,16 @@ from src.datasets.fegdif_dataset import (
 from src.diffusion.diffusion_utils import apply_noise
 from src.diffusion.noise_schedule import build_edge_transition
 from src.models.diffusion_model import ABLATION_MODES, CASCADE_MODES, FEGDiffModel
-from src.utils import training_run_name, experiment_signature, get_device, load_config, load_checkpoint, set_seed
+from src.utils import (
+    capture_rng_state,
+    training_run_name,
+    experiment_signature,
+    get_device,
+    load_config,
+    load_checkpoint,
+    restore_rng_state,
+    set_seed,
+)
 
 EPS = 1e-8
 
@@ -1291,6 +1300,22 @@ def main():
         else:
             start_epoch = int(saved_epoch or 0)
         global_step = int(resume_state.get("global_step", 0))
+        rank_rng_states = resume_state.get("rng_state_by_rank")
+        if (isinstance(rank_rng_states, list)
+                and len(rank_rng_states) == world_size
+                and isinstance(rank_rng_states[rank], dict)):
+            restore_rng_state(rank_rng_states[rank], device)
+            if rank == 0:
+                print(
+                    f"从 epoch 边界检查点恢复各 rank RNG 状态（world_size={world_size}）。",
+                    flush=True,
+                )
+        elif rank == 0:
+            print(
+                "检查点没有完整的逐 rank RNG 状态；将按 seed 重新初始化随机流，"
+                "此续跑不保证与中断前逐步一致。",
+                flush=True,
+            )
         if args.resume_restart_epoch and resume_batch_in_epoch:
             if rank == 0:
                 print(
@@ -1430,6 +1455,7 @@ def main():
                 "best_val": best_val,
                 "best_epoch": best_epoch,
                 "best_validation_losses": best_validation_losses,
+                "rng_checkpoint_scope": "mid_epoch_rank0_without_all_rank_rng",
             }
             _atomic_save(payload, os.path.join(run_dir, "latest.pt"))
             step_path = os.path.join(run_dir, f"checkpoint_step_{step:08d}.pt")
@@ -1466,6 +1492,14 @@ def main():
                 max_batches=args.max_val_batches,
                 precision_state=precision_state,
             )
+        local_rng_state = capture_rng_state(device)
+        if distributed:
+            rng_state_by_rank = [None for _ in range(world_size)]
+            dist.all_gather_object(
+                rng_state_by_rank, local_rng_state, group=control_group
+            )
+        else:
+            rng_state_by_rank = [local_rng_state]
         if is_main:
             log = {f"train/{key}": value for key, value in train_losses.items()}
             log.update({f"val/{key}": value for key, value in val_losses.items()})
@@ -1491,6 +1525,8 @@ def main():
                     "best_epoch": best_epoch,
                     "best_validation_losses": best_validation_losses,
                     "initialization_checkpoint": args.initialize_from_checkpoint,
+                    "rng_state_by_rank": rng_state_by_rank,
+                    "rng_checkpoint_scope": "after_epoch_validation",
                 }
                 _atomic_save(best_state, os.path.join(run_dir, "best.pt"))
             latest_state = {
@@ -1507,8 +1543,11 @@ def main():
                 "best_epoch": best_epoch,
                 "best_validation_losses": best_validation_losses,
                 "initialization_checkpoint": args.initialize_from_checkpoint,
+                "rng_state_by_rank": rng_state_by_rank,
+                "rng_checkpoint_scope": "after_epoch_validation",
             }
             _atomic_save(latest_state, os.path.join(run_dir, "latest.pt"))
+            _atomic_save(latest_state, os.path.join(run_dir, "last_epoch.pt"))
             if (epoch + 1) % int(cfg.train.save_interval) == 0 or epoch == num_epochs - 1:
                 ckpt = os.path.join(run_dir, f"checkpoint_epoch{epoch + 1}.pt")
                 _atomic_save(latest_state, ckpt)

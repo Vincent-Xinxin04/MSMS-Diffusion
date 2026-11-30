@@ -286,6 +286,10 @@ def main() -> None:
         "global_batch_size": 32,
         "precision": "bfloat16",
         "warmup_steps_requested": 1000,
+        "resume_checkpoint_policy": (
+            "prefer last_epoch.pt with per-rank RNG state for exact epoch-boundary replay; "
+            "fall back to latest.pt step checkpoints only when no valid boundary snapshot exists"
+        ),
         "optimizer_boundary_behavior": (
             "initialize-from-checkpoint resets AdamW state and preserves global_step, "
             "matching the historical training entry point"
@@ -372,6 +376,7 @@ def main() -> None:
         stage_dir = output / phase["name"]
         target_epoch = int(phase["target_epoch"])
         latest = stage_dir / "latest.pt"
+        resume_checkpoint = latest
         if latest.is_file():
             payload = _checkpoint_state(latest)
             epoch = int(payload.get("epoch", 0))
@@ -393,6 +398,21 @@ def main() -> None:
                 continue
             if not phase["validation"] and not phase["source"]:
                 raise ValueError(f"不能恢复缺少来源权重的阶段: {phase['name']}")
+            boundary = stage_dir / "last_epoch.pt"
+            if boundary.is_file():
+                boundary_payload = _checkpoint_state(boundary)
+                boundary_epoch = int(boundary_payload.get("epoch", -1))
+                boundary_rng = boundary_payload.get("rng_state_by_rank")
+                if (
+                    0 <= boundary_epoch < target_epoch
+                    and boundary_epoch <= epoch
+                    and int(boundary_payload.get("batch_in_epoch", -1)) == 0
+                    and boundary_payload.get("rng_checkpoint_scope") == "after_epoch_validation"
+                    and isinstance(boundary_rng, list)
+                    and len(boundary_rng) == len(phase_gpus)
+                    and all(isinstance(state, dict) for state in boundary_rng)
+                ):
+                    resume_checkpoint = boundary
             resume = True
         else:
             if stage_dir.exists() and any(stage_dir.iterdir()):
@@ -414,7 +434,7 @@ def main() -> None:
             "--run-dir", str(stage_dir),
         ]
         if resume:
-            command += ["--resume", str(latest)]
+            command += ["--resume", str(resume_checkpoint)]
         elif phase["source"]:
             source_name, checkpoint_name = phase["source"]
             source = output / source_name / checkpoint_name
