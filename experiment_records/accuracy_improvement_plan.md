@@ -220,6 +220,8 @@ NIST20 测试集此前已经用于多轮模型比较，因此后续结果属于�
 
 核准后该诊断使用 `src/run_top10_nist20.py`，按 `frozen32/latest.pt`、`joint36/latest.pt` 顺序各运行一次，分别指定各自阶段目录为 `--stage`、明确指定 `--data-dir "data/Processed data/NIST20_third_subset"`、`--split validation`、`--gpus 0 1`、seed42、100候选、末步32次尝试。脚本默认数据目录是 full_dataset，因此三分之一目录必须显式传入。stage `run_config.yaml` 中的连通筛选保持开启、bias为0；不传 `--skip-mces`，以计算完整评测器指标。两个 stage 的输出分别写到 `checkpoints/decoder/base36_rebuild_batch512/evaluation/validation_stage_compare_20261130/epoch32/` 和 `epoch36/`，避免覆盖已有输出。任务经 `nohup setsid` 后台运行并将 stdout/stderr 重定向到 `/dev/null`，不生成服务器日志；状态从脚本的分片进度文件读取，最终 JSON 和配置/哈希清单作为实验结果保留。
 
+源码检查确认采样种子不依赖分片数：`src/sample.py` 先按 shard 抽取原始输入索引，再用 `local_index * num_shards + shard_index` 恢复该全局输入索引，并据此为每条谱图设定 seed。故 epoch32/36 即使保持同样的两卡分片，且历史评测曾用不同分片数，同一原始谱图的采样随机流仍由原始索引和 seed42决定；分片数不应本身改变候选随机序列。
+
 ### 待核准的 Base36 优化流程
 
 1. 先用统一评测函数和固定推理参数在876条 validation 上比较已有阶段权重，报告所有可计算指标；已有10候选/8次末步尝试筛查只用于阶段诊断，不能与100候选/32次末步尝试正式结果直接比较。
