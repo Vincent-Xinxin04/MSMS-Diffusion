@@ -121,6 +121,28 @@ def prepare_test_bundle(output_dir: Path):
     )
 
 
+def prepare_train_bundle(output_dir: Path):
+    inputs, refs_path, rows, excluded = fixed_pairs()
+    output_dir.mkdir(parents=True, exist_ok=True)
+    input_path = output_dir / "train_model_input.jsonl"
+    with input_path.open("w", encoding="utf-8", newline="\n") as stream:
+        for row in rows:
+            stream.write(json.dumps({k: v for k, v in row.items() if k != "smiles"},
+                                    ensure_ascii=False) + "\n")
+    manifest = {
+        "schema": "nist20_third_train_bundle_v1", "split": "NIST20_third_subset/train",
+        "records": len(rows), "excluded": excluded,
+        "source_inputs_sha256": sha256(inputs), "source_references_sha256": sha256(refs_path),
+        "model_input_sha256": sha256(input_path),
+        "sample_ids_sha256": hashlib.sha256(
+            "\n".join(row["sample_id"] for row in rows).encode()
+        ).hexdigest(),
+    }
+    (output_dir / "train_bundle_manifest.json").write_text(
+        json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+
+
 def write_run_manifest(folder: Path, model: str, rows: list[dict], excluded: dict,
                        input_path: Path, refs_path: Path, config: dict):
     folder.mkdir(parents=True, exist_ok=True)
@@ -180,6 +202,7 @@ def train_diffms(args):
     from reproduction import diffms
 
     seed_everything(args.seed, torch)
+    diffms.prepare_assets()
     official = diffms.checkpoint_from_directory(args.official_dir)
     model, _, cfg = diffms.load_release_model(
         official, repo, torch, torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -306,11 +329,12 @@ def train_frigid(args):
     from dlm.model import DLM
     from dlm.utils.utils_data import get_tokenizer
     from dlm.utils.utils_chem import smiles_to_safe
-    from reproduction.frigid import export_mist_fingerprints
+    from reproduction.frigid import export_mist_fingerprints, prepare_assets
     from rdkit import Chem
     from rdkit.Chem.rdMolDescriptors import CalcMolFormula
 
     seed_everything(args.seed, torch)
+    prepare_assets(full=False, mist_only=False)
     input_path, refs_path, rows, excluded = fixed_pairs()
     out = args.output.resolve()
     data_dir = out / "data"
@@ -347,7 +371,8 @@ def train_frigid(args):
     if not eligible:
         raise RuntimeError("FRIGID: MIST did not produce any usable training fingerprints")
 
-    checkpoint = args.dlm_checkpoint.resolve()
+    checkpoint = (args.dlm_checkpoint or
+                  mist_checkpoint_dir / "frigid_pretrained_checkpoints" / "DLM.ckpt").resolve()
     model = DLM.load_from_checkpoint(str(checkpoint), map_location="cpu", weights_only=False)
     config = model.config
     batch_size, epochs, lr = args.batch_size, args.epochs, args.lr
@@ -424,15 +449,17 @@ def train_frigid(args):
 def main():
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="model", required=True)
-    prep = sub.add_parser("prepare-test")
-    prep.add_argument("--output-dir", type=Path, required=True)
+    prep_train = sub.add_parser("prepare-train")
+    prep_train.add_argument("--output-dir", type=Path, required=True)
+    prep_test = sub.add_parser("prepare-test")
+    prep_test.add_argument("--output-dir", type=Path, required=True)
     for name in ("diffms", "frigid"):
         p = sub.add_parser(name)
         p.add_argument("--output", type=Path, required=True)
         p.add_argument("--official-dir", type=Path, required=True)
         p.add_argument("--seed", type=int, default=42)
         if name == "frigid":
-            p.add_argument("--dlm-checkpoint", type=Path, required=True)
+            p.add_argument("--dlm-checkpoint", type=Path)
             p.add_argument("--epochs", type=int, default=10)
             p.add_argument("--batch-size", type=int, default=64)
             p.add_argument("--lr", type=float, default=1e-5)
@@ -441,6 +468,9 @@ def main():
             p.add_argument("--batch-size", type=int, default=96)
             p.add_argument("--lr", type=float, default=2e-4)
     args = parser.parse_args()
+    if args.model == "prepare-train":
+        prepare_train_bundle(args.output_dir.resolve())
+        return
     if args.model == "prepare-test":
         prepare_test_bundle(args.output_dir.resolve())
         return
