@@ -44,11 +44,13 @@ def formula_atom_counts(value: str | None):
     matches = list(re.finditer(r"([A-Z][a-z]?)([0-9]*)", value))
     core = "".join(match.group(0) for match in matches)
     suffix = value[len(core):]
-    if not matches or suffix not in {"", "+", "-", "+2", "-2", "2+", "2-"}:
+    if not matches or (suffix and not re.fullmatch(r"(?:[+-]\d+|\d+[+-]|[+-])", suffix)):
         return None
     counts = {}
     for match in matches:
         symbol, amount = match.groups()
+        if symbol == "D":
+            symbol = "H"  # reference InChIKeys/SMILES omit deuterium isotopes
         counts[symbol] = counts.get(symbol, 0) + int(amount or 1)
     return counts
 
@@ -257,6 +259,9 @@ def train_diffms(args):
         ion = ion_remap.get(row.get("precursor_type"), row.get("precursor_type"))
         if ion not in ION_LST or not row.get("formula") or not row.get("peaks"):
             excluded["unsupported_spectrum"] = excluded.get("unsupported_spectrum", 0) + 1
+            continue
+        if re.search(r"D\d*", row["formula"]):
+            excluded["unsupported_deuterium_isotope"] = excluded.get("unsupported_deuterium_isotope", 0) + 1
             continue
         mol = Mol.MolFromSmiles(row["smiles"], inchikey=row["inchikey"])
         if mol is None or not formulas_equivalent(mol.mol_formula, row["formula"]):
