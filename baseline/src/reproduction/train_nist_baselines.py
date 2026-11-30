@@ -13,6 +13,7 @@ import json
 import math
 import os
 import random
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -35,6 +36,26 @@ def read_jsonl_gz(path: Path):
         for line in stream:
             if line.strip():
                 yield json.loads(line)
+
+
+def formula_atom_counts(value: str | None):
+    if not isinstance(value, str) or not value:
+        return None
+    matches = list(re.finditer(r"([A-Z][a-z]?)([0-9]*)", value))
+    core = "".join(match.group(0) for match in matches)
+    suffix = value[len(core):]
+    if not matches or suffix not in {"", "+", "-", "+2", "-2", "2+", "2-"}:
+        return None
+    counts = {}
+    for match in matches:
+        symbol, amount = match.groups()
+        counts[symbol] = counts.get(symbol, 0) + int(amount or 1)
+    return counts
+
+
+def formulas_equivalent(left: str | None, right: str | None) -> bool:
+    left_counts = formula_atom_counts(left)
+    return left_counts is not None and left_counts == formula_atom_counts(right)
 
 
 def fixed_pairs():
@@ -62,7 +83,7 @@ def fixed_pairs():
             "inchikey": inchikey,
             "smiles": ref["smiles"],
         }
-        if row["formula"] != ref.get("formula"):
+        if not formulas_equivalent(row["formula"], ref.get("formula")):
             excluded["formula_mismatch"] = excluded.get("formula_mismatch", 0) + 1
             continue
         rows.append(row)
@@ -86,8 +107,8 @@ def prepare_test_bundle(output_dir: Path):
             continue
         mol = Chem.MolFromSmiles(ref["smiles"])
         if (mol is None or Chem.MolToInchiKey(mol) != source.get("inchikey")
-                or CalcMolFormula(mol) != source.get("formula")
-                or ref.get("formula") != source.get("formula")):
+                or not formulas_equivalent(CalcMolFormula(mol), source.get("formula"))
+                or not formulas_equivalent(ref.get("formula"), source.get("formula"))):
             excluded["reference_mismatch"] = excluded.get("reference_mismatch", 0) + 1
             continue
         model_input.append({
@@ -238,7 +259,7 @@ def train_diffms(args):
             excluded["unsupported_spectrum"] = excluded.get("unsupported_spectrum", 0) + 1
             continue
         mol = Mol.MolFromSmiles(row["smiles"], inchikey=row["inchikey"])
-        if mol is None or mol.mol_formula != row["formula"]:
+        if mol is None or not formulas_equivalent(mol.mol_formula, row["formula"]):
             excluded["invalid_or_mismatched_structure"] = excluded.get("invalid_or_mismatched_structure", 0) + 1
             continue
         if any(a.GetSymbol() not in ["C", "O", "P", "N", "S", "Cl", "F", "H"]
@@ -345,7 +366,7 @@ def train_frigid(args):
     checked_rows = []
     for row in rows:
         mol = Chem.MolFromSmiles(row["smiles"])
-        if mol is None or CalcMolFormula(mol) != row["formula"]:
+        if mol is None or not formulas_equivalent(CalcMolFormula(mol), row["formula"]):
             excluded["invalid_or_mismatched_structure"] = excluded.get("invalid_or_mismatched_structure", 0) + 1
             continue
         if Chem.MolToInchiKey(mol) != row["inchikey"]:
