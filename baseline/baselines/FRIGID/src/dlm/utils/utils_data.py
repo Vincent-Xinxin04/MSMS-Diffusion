@@ -71,7 +71,13 @@ def get_last_checkpoint(save_dir):
     
 
 def get_tokenizer(hf_cache_dir=None):
-    cache_kwargs = {} if hf_cache_dir is None else {'cache_dir': str(hf_cache_dir)}
+    if hf_cache_dir is None:
+        hf_cache_dir = (
+            os.environ.get('HF_HUB_CACHE')
+            or os.environ.get('HUGGINGFACE_HUB_CACHE')
+            or os.path.join(os.path.expanduser('~'), '.cache', 'huggingface', 'hub')
+        )
+    cache_kwargs = {'cache_dir': str(hf_cache_dir)}
     try:
         tk = SAFETokenizer.from_pretrained(
             'datamol-io/safe-gpt',
