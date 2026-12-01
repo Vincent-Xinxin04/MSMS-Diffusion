@@ -130,16 +130,17 @@
     "torchrun_pid": 3275629,
     "initial_state": "Both GPUs active; approximately 34.5 GiB allocated per GPU. Data shard preparation completed and training began.",
     "latest_progress": {
-      "global_step": 100,
+      "global_step": 150,
       "epoch_zero_based": 0,
-      "batch_in_epoch": 100,
+      "batch_in_epoch": 150,
       "latest_checkpoint": "checkpoints/decoder/base36_17_49_66_fragment_annotation_pairs_20261201/training/seed42/cascade_supervised/latest.pt",
-      "checkpoint_mtime_local": "2026-12-01 19:56:26 CST",
+      "checkpoint_mtime_local": "2026-12-01 20:06:40 CST",
       "checkpoint_step_50_mtime_local": "2026-12-01 19:46:39 CST",
       "step_50_to_100_elapsed_seconds": 587.16,
-      "estimated_seconds_per_step": 11.74,
-      "estimated_training_hours_at_observed_rate_excluding_validation": 17.7,
-      "measurement_note": "Estimate uses 28,842 training spectra, global batch 64, 12 epochs (about 5,400 updates), and the observed 50-step checkpoint interval; throughput can vary."
+      "step_100_to_150_elapsed_seconds": 613.46,
+      "observed_100_step_average_seconds_per_step": 12.01,
+      "estimated_training_hours_at_observed_rate_excluding_validation": 18.0,
+      "measurement_note": "Estimate uses 28,842 training spectra, global batch 64, 12 epochs (about 5,400 updates), and two observed 50-step checkpoint intervals; throughput can vary."
     }
   },
   "comparators": {
