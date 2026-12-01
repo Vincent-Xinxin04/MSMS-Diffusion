@@ -130,12 +130,13 @@
     "torchrun_pid": 3275629,
     "initial_state": "Both GPUs active; approximately 34.5 GiB allocated per GPU. Data shard preparation completed and training began.",
     "latest_progress": {
-      "global_step": 450,
+      "global_step": 500,
       "epoch_zero_based": 0,
-      "batch_in_epoch": 450,
+      "batch_in_epoch": 500,
       "latest_checkpoint": "checkpoints/decoder/base36_17_49_66_fragment_annotation_pairs_20261201/training/seed42/cascade_supervised/latest.pt",
-      "latest_checkpoint_sha256": "33d29daba4490783893f4a5c7d2e2e55c5c1cb32ffb119b770dc8186fbb4fa497",
-      "checkpoint_mtime_local": "2026-12-01 21:08:11 CST",
+      "latest_checkpoint_sha256": "089676493fcbeec433bc627f75752c9b73aeb5ab620c8bc6d43be9e8a9ace419",
+      "checkpoint_mtime_local": "2026-12-01 21:19:40 CST",
+      "checkpoint_step_450_to_500_elapsed_seconds": 689.19,
       "checkpoint_step_50_mtime_local": "2026-12-01 19:46:39 CST",
       "step_50_to_100_elapsed_seconds": 587.16,
       "step_100_to_150_elapsed_seconds": 613.46,
@@ -145,10 +146,10 @@
       "step_300_to_350_elapsed_seconds": 614.96,
       "step_350_to_400_elapsed_seconds": 573.66,
       "step_400_to_450_elapsed_seconds": 611.21,
-      "observed_400_step_average_seconds_per_step": 12.23,
-      "estimated_training_hours_at_observed_rate_excluding_validation": 18.3,
-      "estimated_remaining_hours_at_observed_rate_excluding_validation": 16.8,
-      "measurement_note": "Estimate uses 28,842 training spectra, global batch 64, 12 epochs (about 5,400 updates), and eight observed 50-step checkpoint intervals; throughput can vary."
+      "observed_450_step_average_seconds_per_step": 12.40,
+      "estimated_training_hours_at_observed_rate_excluding_validation": 18.6,
+      "estimated_remaining_hours_at_observed_rate_excluding_validation": 16.9,
+      "measurement_note": "Estimate uses 28,842 training spectra, global batch 64, 12 epochs (about 5,400 updates), and nine observed 50-step checkpoint intervals; throughput can vary."
     },
     "runtime_performance_audit": {
       "observed_at_local": "2026-12-01 20:33-20:39 CST",
