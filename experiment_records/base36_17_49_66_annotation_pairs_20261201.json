@@ -1,6 +1,6 @@
 {
   "protocol": "base36_current_annotation_pairs_projection_v1",
-  "status": "preflight_pending",
+  "status": "ready_to_launch",
   "created_date": "2026-12-01",
   "purpose": "Train explicit fragment projection supervision from the preserved current Base36 checkpoint, then use validation-only teacher-forced correction diagnostics as the gate for candidate generation.",
   "source": {
@@ -28,6 +28,7 @@
     "physical_gpus": [0, 1],
     "batch_size_per_gpu": 32,
     "effective_batch_size": 64,
+    "fragment_local_bond_checkpoint": true,
     "precision": "bfloat16",
     "optimizer": "fresh AdamW initialized from immutable Base36 weights",
     "learning_rate": 0.00002,
@@ -54,15 +55,74 @@
     "run_directory": "checkpoints/decoder/base36_17_49_66_fragment_annotation_pairs_20261201/training"
   },
   "preflight": {
-    "status": "pending",
-    "planned": "one training update on one available GPU at batch 32; verify finite loss, nonzero annotation coverage, and peak VRAM before a two-GPU batch-32-per-GPU run",
-    "server_gpu_state_at_plan": "GPU0 occupied by an unrelated active Qwen job using about 16.6 GiB; GPU1 idle; no Base36 or fragment run active",
+    "status": "passed; two-GPU DDP smoke completed",
+    "tests": [
+      {
+        "physical_gpus": [1],
+        "batch_size_per_gpu": 32,
+        "fragment_local_bond_checkpoint": false,
+        "status": "failed_exit_1_before_training_checkpoint",
+        "observed_memory_gib": 79.46,
+        "interpretation": "VRAM was nearly full; CUDA OOM is likely but the exact exception was not retained because server logs are disabled."
+      },
+      {
+        "physical_gpus": [1],
+        "batch_size_per_gpu": 16,
+        "fragment_local_bond_checkpoint": false,
+        "status": "passed_one_update",
+        "train_peak_gib": 38.79,
+        "validation_L_total_one_batch": 1.6351,
+        "validation_annotation_pair_coverage_one_batch": 0.6140,
+        "validation_projection_annotation_coverage_one_batch": 0.5016
+      },
+      {
+        "physical_gpus": [1],
+        "batch_size_per_gpu": 24,
+        "fragment_local_bond_checkpoint": false,
+        "status": "passed_one_update",
+        "train_peak_gib": 58.15,
+        "validation_L_total_one_batch": 1.6182,
+        "validation_annotation_pair_coverage_one_batch": 0.5408,
+        "validation_projection_annotation_coverage_one_batch": 0.6364
+      },
+      {
+        "physical_gpus": [1],
+        "batch_size_per_gpu": 32,
+        "fragment_local_bond_checkpoint": true,
+        "status": "passed_one_update",
+        "validation_L_total_one_batch": 1.5955,
+        "validation_projection_annotation_coverage_one_batch": 0.7139,
+        "validation_peak_gib": 27.35,
+        "checkpoint_sha256": "2fc89e5013849de8dda59b1ed5478f0753eb6b778ad913cbc39930708f51b0f41"
+      },
+      {
+        "physical_gpus": [0, 1],
+        "batch_size_per_gpu": 32,
+        "effective_batch_size": 64,
+        "fragment_local_bond_checkpoint": true,
+        "status": "passed_one_DDP_update",
+        "validation_L_total_one_batch": 1.5976,
+        "validation_projection_annotation_coverage_one_batch": 0.6501,
+        "validation_peak_gib": 27.36,
+        "checkpoint_sha256": "aaa70b67f29add415cd3368643eb9f6b034eecb00fb183bf5e54fa3285e0e0988"
+      }
+    ],
+    "planned": "Full 12-epoch training on both GPUs at batch 32 per GPU with local-bond activation checkpointing.",
+    "server_gpu_state_at_launch_decision": "Both GPUs idle after the unrelated Qwen process ended; no Base36 or fragment job is active.",
     "server_logs": "disabled; stdout/stderr discarded, checkpoints and structured metrics only"
   },
   "evaluation_gate": {
     "first": "Run src.audit_fragment_correction on the 876-spectrum validation annotations at timesteps 300, 100, and 20; compare fixed Base36 vs trained correction using fixes, harms, edge NLL, support AUC, and coverage.",
     "advance_to_generation_only_if": "The trained correction fixes more parent-edge argmax errors than it harms at the principal audited timesteps and does not materially worsen edge NLL; then generate and score the complete validation split with the project evaluator and all registered metrics.",
     "test_policy": "Do not use test to select this run. If validation improves, run one final 885-spectrum comparison under the locked 100-candidate, 32-final-attempt, connected protocol and report every evaluator metric."
+  },
+  "launch": {
+    "status": "not_started",
+    "run_directory": "checkpoints/decoder/base36_17_49_66_fragment_annotation_pairs_20261201/training",
+    "command": "python -m src.experiment_nist20 --phase train --gpus 0 1 --run-dir checkpoints/decoder/base36_17_49_66_fragment_annotation_pairs_20261201/training --base-checkpoint checkpoints/archive/base36_17_49_66_immutable_20261130/joint36/checkpoint_epoch36.pt --data-dir 'data/Processed data/NIST20_third_subset' --fraction 0.333333 --seeds 42 --ablations cascade_supervised --epochs 12 --batch-size 32 --loader-workers 4 --prior-workers 8 --set model.fragment_local_bond_checkpoint=true model.projected_edge_presence_loss_weight=0.5 model.projected_edge_type_loss_weight=0.5 model.projected_edge_presence_loss_scope=annotation_pairs model.fragment_mapping_loss_weight=0.0 model.projected_edge_ranking_loss_weight=0.0 model.fragment_hypothesis_topk=0",
+    "detached": true,
+    "stdout_stderr": "/dev/null; no server log files",
+    "checkpoint_policy": "best.pt and latest.pt each epoch; step checkpoints every 50 updates, keeping the latest three"
   },
   "comparators": {
     "current_base36_test_hits": [17, 49, 66],
