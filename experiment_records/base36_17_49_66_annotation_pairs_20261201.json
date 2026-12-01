@@ -112,7 +112,7 @@
     "server_logs": "disabled; stdout/stderr discarded, checkpoints and structured metrics only"
   },
   "evaluation_gate": {
-    "first": "Run src.audit_fragment_correction on the 876-spectrum validation annotations at timesteps 300, 100, and 20; compare fixed Base36 vs trained correction using fixes, harms, edge NLL, support AUC, and coverage.",
+    "first": "Run src.audit_fragment_correction with the trained validation-selected checkpoint on all 876 validation spectra (--max-samples 876), split over two detached GPU workers (--num-shards 2; shard indices 0 and 1), at timesteps 300, 100, and 20. Compare base_probs against guided_probs using fixes, harms, edge NLL, support AUC, and coverage. Do not rely on the script's 200-spectrum default.",
     "advance_to_generation_only_if": "The trained correction fixes more parent-edge argmax errors than it harms at the principal audited timesteps and does not materially worsen edge NLL; then generate and score the complete validation split with the project evaluator and all registered metrics.",
     "test_policy": "Do not use test to select this run. If validation improves, run one final 885-spectrum comparison under the locked 100-candidate, 32-final-attempt, connected protocol and report every evaluator metric."
   },
@@ -148,6 +148,18 @@
     "historical_best_test_hits_reference_only": [21, 52, 67],
     "prior_projected_pairs_v4_on_deleted_historical_parent": [24, 52, 67],
     "prior_unsupported_cascade_on_deleted_historical_parent": [25, 52, 67]
+  },
+  "checkpoint_invariants": {
+    "verified_checkpoint": "checkpoints/decoder/base36_17_49_66_fragment_annotation_pairs_20261201/training/seed42/cascade_supervised/checkpoint_step_00000150.pt",
+    "verified_global_step": 150,
+    "source_base36_sha256": "25150b8a3dd90bcd6a9c2e81e3690268403dec42249d0966181a0d5f7f5e41f9",
+    "training_checkpoint_sha256": "24e28053699d02efd9c3e1fdd5e7668beb2cb842e0b5309fc80009bd81662e53",
+    "source_model_keys": 334,
+    "training_model_keys": 334,
+    "shared_tensor_keys": 334,
+    "changed_shared_tensor_keys": 48,
+    "changed_key_prefixes": ["edge_corrector", "fragment_relation_encoder"],
+    "interpretation": "At step 150, all changed shared model tensors were confined to fragment_relation_encoder and edge_corrector; the Base36 backbone and spectrum encoder remained tensor-identical to the preserved source checkpoint."
   },
   "limitations": [
     "Prior fragment results used a different, now-deleted 21/52/67 parent and are not predictions for this run.",
