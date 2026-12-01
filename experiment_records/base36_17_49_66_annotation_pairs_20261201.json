@@ -1,0 +1,79 @@
+{
+  "protocol": "base36_current_annotation_pairs_projection_v1",
+  "status": "preflight_pending",
+  "created_date": "2026-12-01",
+  "purpose": "Train explicit fragment projection supervision from the preserved current Base36 checkpoint, then use validation-only teacher-forced correction diagnostics as the gate for candidate generation.",
+  "source": {
+    "checkpoint": "checkpoints/archive/base36_17_49_66_immutable_20261130/joint36/checkpoint_epoch36.pt",
+    "sha256": "25150b8a3dd90bcd6a9c2e81e3690268403dec42249d0966181a0d5f7f5e41f9",
+    "test_hits_top1_top5_top10": [17, 49, 66],
+    "spectra": 885,
+    "read_only": true
+  },
+  "data": {
+    "dataset": "data/Processed data/NIST20_third_subset",
+    "train_annotations": "data/Processed data/NIST20_third_subset/annotation_data/train_annotation.jsonl.gz",
+    "train_annotations_sha256": "1401d7c30f37c5c7aa618040047d83716e89b4c431a57431ee5e10f3ae93e581",
+    "validation_annotations": "data/Processed data/NIST20_third_subset/annotation_data/validation_annotation.jsonl.gz",
+    "validation_annotations_sha256": "acb0c30223c5ece5f161167201746ed5d59d0c21b8c12e317d9a00df6a6b53e8",
+    "dataset_manifest_sha256": "9ee857420ebaefc7db6aeba39af8a5599c343a825ef2238ced79850350059922",
+    "scope": "one-third NIST20 only; annotations are training labels, not verified fragment truth; unannotated pairs remain unknown"
+  },
+  "training": {
+    "ablation": "cascade_supervised",
+    "base_backbone_frozen": true,
+    "spectrum_encoder_frozen": true,
+    "seed": 42,
+    "epochs": 12,
+    "physical_gpus": [0, 1],
+    "batch_size_per_gpu": 32,
+    "effective_batch_size": 64,
+    "precision": "bfloat16",
+    "optimizer": "fresh AdamW initialized from immutable Base36 weights",
+    "learning_rate": 0.00002,
+    "warmup_steps": 1000,
+    "weight_decay": 0.0001,
+    "gradient_clip": 1.0,
+    "loader_workers_per_gpu": 4,
+    "fragment_loss_weights": {
+      "cascade_fragment_weight": 0.1,
+      "fragment_peak_presence_loss_weight": 0.0,
+      "fragment_formula_loss_weight": 0.25,
+      "fragment_local_bond_loss_weight": 0.5,
+      "fragment_boundary_loss_weight": 0.5,
+      "fragment_relation_loss_weight": 0.2,
+      "confidence_loss_weight": 0.2,
+      "projected_edge_presence_loss_weight": 0.5,
+      "projected_edge_type_loss_weight": 0.5,
+      "projected_edge_presence_loss_scope": "annotation_pairs",
+      "fragment_mapping_loss_weight": 0.0,
+      "projected_edge_ranking_loss_weight": 0.0,
+      "correction_error_focus_weight": 0.0
+    },
+    "validation": "per-epoch annotation loss for checkpoint diagnostics; no test data or test-driven checkpoint selection",
+    "run_directory": "checkpoints/decoder/base36_17_49_66_fragment_annotation_pairs_20261201/training"
+  },
+  "preflight": {
+    "status": "pending",
+    "planned": "one training update on one available GPU at batch 32; verify finite loss, nonzero annotation coverage, and peak VRAM before a two-GPU batch-32-per-GPU run",
+    "server_gpu_state_at_plan": "GPU0 occupied by an unrelated active Qwen job using about 16.6 GiB; GPU1 idle; no Base36 or fragment run active",
+    "server_logs": "disabled; stdout/stderr discarded, checkpoints and structured metrics only"
+  },
+  "evaluation_gate": {
+    "first": "Run src.audit_fragment_correction on the 876-spectrum validation annotations at timesteps 300, 100, and 20; compare fixed Base36 vs trained correction using fixes, harms, edge NLL, support AUC, and coverage.",
+    "advance_to_generation_only_if": "The trained correction fixes more parent-edge argmax errors than it harms at the principal audited timesteps and does not materially worsen edge NLL; then generate and score the complete validation split with the project evaluator and all registered metrics.",
+    "test_policy": "Do not use test to select this run. If validation improves, run one final 885-spectrum comparison under the locked 100-candidate, 32-final-attempt, connected protocol and report every evaluator metric."
+  },
+  "comparators": {
+    "current_base36_test_hits": [17, 49, 66],
+    "historical_best_test_hits_reference_only": [21, 52, 67],
+    "prior_projected_pairs_v4_on_deleted_historical_parent": [24, 52, 67],
+    "prior_unsupported_cascade_on_deleted_historical_parent": [25, 52, 67]
+  },
+  "limitations": [
+    "Prior fragment results used a different, now-deleted 21/52/67 parent and are not predictions for this run.",
+    "NIST20 test has been used repeatedly for internal model selection; final test results remain internal evidence.",
+    "GPU0 is currently shared with the Qwen job; the preflight must confirm sufficient remaining memory before using both GPUs."
+  ],
+  "result": null
+}
