@@ -190,7 +190,10 @@ def evaluate_sample(
             candidate_mces_mol = Chem.Mol(mol)
             Chem.RemoveStereochemistry(candidate_mces_mol)
             candidate_mces_smiles = Chem.MolToSmiles(candidate_mces_mol, canonical=True)
-            if MCES is None:
+            # The evaluator reports MCES only at @1/@5/@10. Computing it for
+            # lower-ranked candidates cannot affect any reported metric and
+            # dominates runtime for large candidate lists.
+            if MCES is None or len(candidates) >= max(TOP_K):
                 mces = None
             elif candidate_mces_smiles == target_mces_smiles:
                 mces = 0.0
