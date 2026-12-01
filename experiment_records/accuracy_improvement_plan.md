@@ -275,6 +275,8 @@ NIST20 测试集此前已经用于多轮模型比较，因此后续结果属于�
 
 DiffMS当前项目微调清单记录从官方 checkpoint 开始，使用可训练全模型、12,095条可用三分之一训练谱图、75轮、batch96、AdamW LR `2e-4`、OneCycleLR；FRIGID清单记录从官方DLM与MIST编码器开始，使用12,914条可用训练谱图、10轮、batch64、LR `1e-5`、MIST冻结。两者都未使用 validation 选 checkpoint，所以现存分数是“项目微调、无验证选点”的探索性 baseline；不能写成未微调官方结果或经过验证选模的最终 baseline。已有清单分别为 `checkpoints/baseline_comparison_nist20_third_seed42/{diffms,frigid}/run_manifest.json`，源权重和训练后权重哈希均需保留。
 
+已从同一885条保存预测按各方法 `status == null` 的 supported sample IDs 筛出子集，并用统一 evaluator 的 InChIKey exact-match 规则配对重算：DiffMS支持363条，Base36在这363条为7/17/26、DiffMS为7/21/28；FRIGID支持386条，Base36在这386条为9/20/29、FRIGID为85/107/119。两者的baseline命中均落在各自支持样本内。故FRIGID的优势不只是“unsupported按失败计分”造成；后续需在同一supported IDs上同时报告，并另处理adduct覆盖的产品问题。此为现存FT checkpoint的一次描述性比较，不作模型调参依据。
+
 当前Base36 100候选池的 validation oracle 为74/876；已多次查看的 test 池 oracle 为85/885。Oracle表示候选中出现过真实 InChIKey 的谱图数，重排器无法超过它。特别是该固定 test 池即使完美重排，Top1/5/10也最多85，不能超过FRIGID-FT的85/107/119。因此不能把“重训ranker”当作击败所有baseline的充分方案，必须先提升候选生成召回。test oracle只作不可调参的可行性说明；后续候选预算和方法选择全部看 validation。
 
 #### 执行顺序与判定门槛
