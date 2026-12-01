@@ -158,7 +158,9 @@ def find_msg_stats_root(repo: Path) -> Path:
     )
 
 
-def load_release_model(checkpoint: Path, repo: Path, torch, device):
+def load_release_model(
+    checkpoint: Path, repo: Path, torch, device, *, allow_pickle_checkpoint: bool = False
+):
     """Rebuild the native MSG model around the official state-dict-only release."""
     import numpy as np
     from omegaconf import OmegaConf
@@ -172,7 +174,11 @@ def load_release_model(checkpoint: Path, repo: Path, torch, device):
     from src.diffusion_model_spec2mol import Spec2MolDenoisingDiffusion
 
     data_root = find_msg_stats_root(repo)
-    saved = torch.load(checkpoint, map_location="cpu", weights_only=True)
+    saved = torch.load(
+        checkpoint,
+        map_location="cpu",
+        weights_only=not allow_pickle_checkpoint,
+    )
     state_dict = saved.get("state_dict", saved) if isinstance(saved, dict) else None
     if not isinstance(state_dict, dict) or not state_dict:
         raise RuntimeError(f"{checkpoint} 不是可识别的 DiffMS state_dict checkpoint")
@@ -392,6 +398,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
     parser.add_argument("--checkpoint-dir", type=Path, default=DEFAULT_CHECKPOINT_DIR)
     parser.add_argument("--checkpoint", type=Path, help="默认使用官方 diffms_msg.ckpt")
+    parser.add_argument(
+        "--trusted-checkpoint-sha256",
+        help="仅在 SHA-256 完全匹配时，以完整 PyTorch checkpoint 格式加载权重",
+    )
     parser.add_argument("--top-k", type=int, default=10)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument(
@@ -441,7 +451,22 @@ def run_worker(args: argparse.Namespace) -> int:
         "cpu" if args.check_only else ("cuda" if torch.cuda.is_available() else "cpu")
     )
 
-    model, infos, cfg = load_release_model(checkpoint, repo, torch, device)
+    allow_pickle_checkpoint = False
+    if args.trusted_checkpoint_sha256:
+        digest = hashlib.sha256()
+        with checkpoint.open("rb") as source:
+            for chunk in iter(lambda: source.read(8 * 1024 * 1024), b""):
+                digest.update(chunk)
+        actual_sha256 = digest.hexdigest()
+        if actual_sha256.lower() != args.trusted_checkpoint_sha256.lower():
+            raise ValueError(
+                f"checkpoint SHA-256 与显式信任值不匹配：{actual_sha256}"
+            )
+        allow_pickle_checkpoint = True
+    model, infos, cfg = load_release_model(
+        checkpoint, repo, torch, device,
+        allow_pickle_checkpoint=allow_pickle_checkpoint,
+    )
     if args.check_only:
         parameter_count = sum(parameter.numel() for parameter in model.parameters())
         print(
@@ -932,10 +957,6 @@ def run_parallel(args: argparse.Namespace) -> int:
         if re.fullmatch(r"prediction_\d+\.jsonl", path.name) and path.name not in active_output_names:
             path.unlink()
 
-    log_dir = args.output.parent / "logs"
-    log_dir.mkdir(parents=True, exist_ok=True)
-    run_id = time.strftime("%Y%m%d_%H%M%S")
-    logs = []
     processes = []
     started = time.perf_counter()
     progress_path = args.output.with_name(f"{args.output.stem}.progress.json")
@@ -975,8 +996,6 @@ def run_parallel(args: argparse.Namespace) -> int:
 
     try:
         for index, gpu_id in enumerate(gpu_ids):
-            log = (log_dir / f"diffms_{run_id}_gpu{gpu_id.replace(':', '_')}.log").open("w", encoding="utf-8")
-            logs.append(log)
             env = os.environ.copy()
             env["CUDA_VISIBLE_DEVICES"] = gpu_id
             env["OMP_NUM_THREADS"] = os.environ.get("DIFFMS_OMP_NUM_THREADS", "1")
@@ -990,7 +1009,9 @@ def run_parallel(args: argparse.Namespace) -> int:
             ]
             if args.checkpoint:
                 command.extend(("--checkpoint", str(args.checkpoint)))
-            processes.append(subprocess.Popen(command, cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT))
+            if args.trusted_checkpoint_sha256:
+                command.extend(("--trusted-checkpoint-sha256", args.trusted_checkpoint_sha256))
+            processes.append(subprocess.Popen(command, cwd=ROOT, env=env))
         last_report = time.perf_counter()
         while any(process.poll() is None for process in processes):
             completed = 0
@@ -1037,7 +1058,7 @@ def run_parallel(args: argparse.Namespace) -> int:
                 progress_path, "failed", observed_completed(), count, gpu_ids, started,
                 work_dir, initial_completed=len(preserved_ids),
             )
-            raise RuntimeError(f"DiffMS worker 失败：{failures}；进度和中间结果保存在 {work_dir}，日志在 {log_dir}")
+            raise RuntimeError(f"DiffMS worker 失败：{failures}；进度和中间结果保存在 {work_dir}")
 
         streams = [path.open("r", encoding="utf-8") for path in shard_outputs]
         temporary = args.output.with_name(args.output.name + ".tmp")
@@ -1082,9 +1103,6 @@ def run_parallel(args: argparse.Namespace) -> int:
         except OSError:
             pass
         raise
-    finally:
-        for log in logs:
-            log.close()
     if not args.skip_evaluation:
         write_parent_progress(progress_path, "evaluating", count, count, gpu_ids, started, work_dir)
         evaluate(args.output, truth)
