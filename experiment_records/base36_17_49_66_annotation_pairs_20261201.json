@@ -108,7 +108,7 @@
       }
     ],
     "planned": "Full 12-epoch training on both GPUs at batch 32 per GPU with local-bond activation checkpointing.",
-    "server_gpu_state_at_launch_decision": "Both GPUs idle after the unrelated Qwen process ended; no Base36 or fragment job is active.",
+    "server_gpu_state_at_launch_decision": "Both GPUs were available for this run; the unrelated Qwen process had ended before launch.",
     "server_logs": "disabled; stdout/stderr discarded, checkpoints and structured metrics only"
   },
   "evaluation_gate": {
@@ -117,16 +117,30 @@
     "test_policy": "Do not use test to select this run. If validation improves, run one final 885-spectrum comparison under the locked 100-candidate, 32-final-attempt, connected protocol and report every evaluator metric."
   },
   "launch": {
-    "status": "running_data_pipeline",
+    "status": "running_training",
     "run_directory": "checkpoints/decoder/base36_17_49_66_fragment_annotation_pairs_20261201/training",
     "command": "python -m src.experiment_nist20 --phase train --gpus 0 1 --run-dir checkpoints/decoder/base36_17_49_66_fragment_annotation_pairs_20261201/training --base-checkpoint checkpoints/archive/base36_17_49_66_immutable_20261130/joint36/checkpoint_epoch36.pt --data-dir 'data/Processed data/NIST20_third_subset' --fraction 0.333333 --seeds 42 --ablations cascade_supervised --epochs 12 --batch-size 32 --loader-workers 4 --prior-workers 8 --set model.fragment_local_bond_checkpoint=true model.projected_edge_presence_loss_weight=0.5 model.projected_edge_type_loss_weight=0.5 model.projected_edge_presence_loss_scope=annotation_pairs model.fragment_mapping_loss_weight=0.0 model.projected_edge_ranking_loss_weight=0.0 model.fragment_hypothesis_topk=0",
     "detached": true,
     "stdout_stderr": "/dev/null; no server log files",
     "checkpoint_policy": "best.pt and latest.pt each epoch; step checkpoints every 50 updates, keeping the latest three",
     "started_at_utc": "2026-12-01T11:37:14Z",
+    "training_code_commit_at_launch": "5e3c89e",
+    "runtime_code_note": "The process imported code from 5e3c89e at startup. Commit be9bb8c was pulled after launch and does not affect this running process.",
     "launcher_pid": 3275548,
     "torchrun_pid": 3275629,
-    "initial_state": "Both GPUs active; approximately 34.5 GiB allocated per GPU. Data shard preparation was in progress; no optimizer update had been verified yet."
+    "initial_state": "Both GPUs active; approximately 34.5 GiB allocated per GPU. Data shard preparation completed and training began.",
+    "latest_progress": {
+      "global_step": 100,
+      "epoch_zero_based": 0,
+      "batch_in_epoch": 100,
+      "latest_checkpoint": "checkpoints/decoder/base36_17_49_66_fragment_annotation_pairs_20261201/training/seed42/cascade_supervised/latest.pt",
+      "checkpoint_mtime_local": "2026-12-01 19:56:26 CST",
+      "checkpoint_step_50_mtime_local": "2026-12-01 19:46:39 CST",
+      "step_50_to_100_elapsed_seconds": 587.16,
+      "estimated_seconds_per_step": 11.74,
+      "estimated_training_hours_at_observed_rate_excluding_validation": 17.7,
+      "measurement_note": "Estimate uses 28,842 training spectra, global batch 64, 12 epochs (about 5,400 updates), and the observed 50-step checkpoint interval; throughput can vary."
+    }
   },
   "comparators": {
     "current_base36_test_hits": [17, 49, 66],
@@ -137,7 +151,7 @@
   "limitations": [
     "Prior fragment results used a different, now-deleted 21/52/67 parent and are not predictions for this run.",
     "NIST20 test has been used repeatedly for internal model selection; final test results remain internal evidence.",
-    "GPU0 is currently shared with the Qwen job; the preflight must confirm sufficient remaining memory before using both GPUs."
+    "The measured throughput is CPU/synchronization bound in current snapshots (rank processes near one CPU core each and GPU utilization variable); the post-launch synchronization optimization is not included in this run."
   ],
   "result": null
 }
