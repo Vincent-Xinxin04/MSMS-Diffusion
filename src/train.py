@@ -578,14 +578,16 @@ def run_epoch(
                     flat_grad = torch.cat([
                         grad.detach().reshape(-1) for _, grad in named_grads
                     ])
-                    gradients_finite = bool(torch.isfinite(flat_grad).all().item())
-                    grad_norm = (
-                        torch.linalg.vector_norm(flat_grad.double(), ord=2)
-                        if gradients_finite else None
-                    )
-                    loss_finite = bool(torch.isfinite(loss.detach()).item())
-                    if (loss_finite and gradients_finite
-                            and bool(torch.isfinite(grad_norm).item())):
+                    gradients_finite = torch.isfinite(flat_grad).all()
+                    # Keep the same FP64 norm and finite checks, but combine
+                    # their scalar results so CUDA synchronizes only once.
+                    grad_norm = torch.linalg.vector_norm(flat_grad.double(), ord=2)
+                    checks_passed = torch.stack((
+                        torch.isfinite(loss.detach()),
+                        gradients_finite,
+                        torch.isfinite(grad_norm),
+                    )).all().item()
+                    if checks_passed:
                         clip_scale = (max_grad_norm / (grad_norm + 1e-6)).clamp(max=1.0)
                         for _, grad in named_grads:
                             grad.mul_(clip_scale.to(dtype=grad.dtype))
