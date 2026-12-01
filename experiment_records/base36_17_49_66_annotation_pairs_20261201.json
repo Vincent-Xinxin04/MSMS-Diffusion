@@ -130,12 +130,12 @@
     "torchrun_pid": 3275629,
     "initial_state": "Both GPUs active; approximately 34.5 GiB allocated per GPU. Data shard preparation completed and training began.",
     "latest_progress": {
-      "global_step": 400,
+      "global_step": 450,
       "epoch_zero_based": 0,
-      "batch_in_epoch": 400,
+      "batch_in_epoch": 450,
       "latest_checkpoint": "checkpoints/decoder/base36_17_49_66_fragment_annotation_pairs_20261201/training/seed42/cascade_supervised/latest.pt",
-      "latest_checkpoint_sha256": "3bcaeb2b153083425d055b3affbc5055b22af45a9496fda138f1d466b430bc9df",
-      "checkpoint_mtime_local": "2026-12-01 20:58:00 CST",
+      "latest_checkpoint_sha256": "33d29daba4490783893f4a5c7d2e2e55c5c1cb32ffb119b770dc8186fbb4fa497",
+      "checkpoint_mtime_local": "2026-12-01 21:08:11 CST",
       "checkpoint_step_50_mtime_local": "2026-12-01 19:46:39 CST",
       "step_50_to_100_elapsed_seconds": 587.16,
       "step_100_to_150_elapsed_seconds": 613.46,
@@ -144,10 +144,11 @@
       "step_250_to_300_elapsed_seconds": 598.38,
       "step_300_to_350_elapsed_seconds": 614.96,
       "step_350_to_400_elapsed_seconds": 573.66,
-      "observed_350_step_average_seconds_per_step": 12.23,
+      "step_400_to_450_elapsed_seconds": 611.21,
+      "observed_400_step_average_seconds_per_step": 12.23,
       "estimated_training_hours_at_observed_rate_excluding_validation": 18.3,
-      "estimated_remaining_hours_at_observed_rate_excluding_validation": 17.0,
-      "measurement_note": "Estimate uses 28,842 training spectra, global batch 64, 12 epochs (about 5,400 updates), and seven observed 50-step checkpoint intervals; throughput can vary."
+      "estimated_remaining_hours_at_observed_rate_excluding_validation": 16.8,
+      "measurement_note": "Estimate uses 28,842 training spectra, global batch 64, 12 epochs (about 5,400 updates), and eight observed 50-step checkpoint intervals; throughput can vary."
     },
     "runtime_performance_audit": {
       "observed_at_local": "2026-12-01 20:33-20:39 CST",
