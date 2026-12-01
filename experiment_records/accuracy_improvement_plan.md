@@ -255,8 +255,42 @@ NIST20 测试集此前已经用于多轮模型比较，因此后续结果属于�
 - 已有 `correction_error_focus_weight=0.2` 方案应标记为拒绝，不再复跑：200条教师强制验证中t300修正改变578条边，修正226个错误却新增324个错误；t100为110修正/336新增错误；t20为5修正/49新增错误。单纯增加support范围内的修正力度不足以保证纠错方向正确。
 - 碎片标注不是经实验验证的真实产物离子标签：完整训练集仅约32.05%的峰带候选解释，带候选峰中约64.53%存在多候选，标注器不提供后验概率。后续碎片分支从Base36与编码器只读初始化，优先保留候选/映射边缘化和来源假设身份；区分source-subgraph键与经过氢迁移/化学修饰的product-ion键，未注释峰按未知而非负例处理。先比较原有监督和一种明确的软可靠度/证据可信门控，再单独加入随扩散时间变化的证据权重；使用同一验证样本的教师强制错误修正/伤害计数作为进入全量生成的前置门槛。
 - 推荐总执行顺序：当前基线封存（已完成）→Base36验证诊断与一次受控≤36轮候选（待核准）→锁定 Base36→碎片监督与异步/课程式证据的成对实验→候选池固定的学习排序器→统一协议下和五个 baseline 比较。每个新增分支只变一个核心变量；实验无验证收益则停止该分支并保留记录，不删除或覆盖已选Base36。
-- 基线比较的当前可核实阈值来自同一885条 test、统一 scorer 的记录：MIST+Neuraldecipher 29/42/49，MIST+MSNovelist 25/50/53，MIST+MolForge 6/23/27。严格超过这三者逐项最强值至少需 Top1/5/10 达到30/51/54条；DiffMS/FRIGID 尚无本项目该885条 test 的已登记预测/结果，论文在其他数据集上的百分比不能直接当作本项目阈值。
-- 服务器 `checkpoints/` 中未找到路径名含 DiffMS/FRIGID 的模型权重。代码适配器虽有按官方文件大小/MD5准备官方资源的流程，但 `src/compare_baselines_nist20.py --phase train` 只训练 MIST 与 MSAnchor，DiffMS/FRIGID 是官方权重推理入口。今后先分别评测官方权重；若另行按本项目三分之一数据微调，必须增加独立训练清单/验证选模，并明确标注为“项目内微调版”，与“官方预训练、未微调版”分列。微调只用三分之一 train，validation 选模，test 最终只评一次；不得把本项目test用于 DiffMS/FRIGID 的梯度更新或超参选择。
+- 2026-12-01 后续取得的 885 条 test 统一评测已包含 DiffMS/FRIGID 输出；它们是从官方初始化权重继续训练的项目微调版，不是官方零样本结果。其旧训练没有使用 validation 选 checkpoint；后续必须与官方权重零样本结果分开报告，并用 validation 重新训练/选模后再定最终比较版本。
+- 该统一报告的严格原始分母目标应超过各 baseline 的逐项最高命中数。MIST+Neuraldecipher 为29/42/49，MIST+MSNovelist为25/50/53，MIST+MolForge为6/23/27，因此超过三者需至少30/51/54。当前 DiffMS-FT 为7/21/28，FRIGID-FT 为85/107/119；若要求超过全部五类 baseline，当前报告下的严格目标是至少 **86/108/120**。DiffMS 有522/885条 unsupported，FRIGID有499/885条 unsupported；比较中应把unsupported按全量分母记为失败，同时附报两种方法各自受支持子集上的配对结果，不能只比较覆盖率不同的分母。模型名称、是否官方权重/微调、训练数据和支持数都必须随指标展示。
+
+### 2026-12-01 主执行路线：目标为超过全部 baseline
+
+本节覆盖并取代本文较早的待执行建议。当前不可变 Base36 是 epoch36、17/49/66；历史21/52/67仅作参照。任何实验都从该只读模型复制到独立实验目录，不覆盖该权重。仅使用 `NIST20_third_subset`；实验进程以双卡 detached 启动，训练 stdout/stderr 丢弃，不创建服务器 `logs/`，所有设置、输入哈希、checkpoint哈希、进度和完整评测写入 manifest。
+
+#### 当前已知基线与成功门槛
+
+| 比较对象 | 当前 test Top1/5/10 命中/885 | 附加状态 | 严格超过所需命中 |
+|---|---:|---|---:|
+| Base36 | 17/49/66 | 不可变项目基线 | 目标是明显提升 |
+| MIST+Neuraldecipher | 29/42/49 | 同一885条统一评分 | 30/51/54可超过三种MIST组合逐项最强值 |
+| MIST+MSNovelist | 25/50/53 | 同一885条统一评分 | 同上 |
+| MIST+MolForge | 6/23/27 | 同一885条统一评分 | 同上 |
+| DiffMS-FT | 7/21/28 | 522/885 unsupported | 需另报363条受支持子集的配对比较 |
+| FRIGID-FT | 85/107/119 | 499/885 unsupported | **86/108/120** 才能在全885分母严格超过 |
+
+DiffMS当前项目微调清单记录从官方 checkpoint 开始，使用可训练全模型、12,095条可用三分之一训练谱图、75轮、batch96、AdamW LR `2e-4`、OneCycleLR；FRIGID清单记录从官方DLM与MIST编码器开始，使用12,914条可用训练谱图、10轮、batch64、LR `1e-5`、MIST冻结。两者都未使用 validation 选 checkpoint，所以现存分数是“项目微调、无验证选点”的探索性 baseline；不能写成未微调官方结果或经过验证选模的最终 baseline。已有清单分别为 `checkpoints/baseline_comparison_nist20_third_seed42/{diffms,frigid}/run_manifest.json`，源权重和训练后权重哈希均需保留。
+
+当前Base36 100候选池的 validation oracle 为74/876；已多次查看的 test 池 oracle 为85/885。Oracle表示候选中出现过真实 InChIKey 的谱图数，重排器无法超过它。特别是该固定 test 池即使完美重排，Top1/5/10也最多85，不能超过FRIGID-FT的85/107/119。因此不能把“重训ranker”当作击败所有baseline的充分方案，必须先提升候选生成召回。test oracle只作不可调参的可行性说明；后续候选预算和方法选择全部看 validation。
+
+#### 执行顺序与判定门槛
+
+1. **跑完当前冻结 Base36 的碎片监督分支。** 当前运行是seed42、双卡、每卡batch32、global batch64、12轮、Base36主干与谱图编码器冻结、annotation-pairs投影存在性/键类型监督各0.5；来源是只读17/49/66权重。训练结束先用validation损失选 `best.pt`，验证源主干与谱图编码器仍与源Base36逐张量相同，并保存配置/权重哈希。不能按test挑epoch。
+2. **validation教师强制纠错门。** 对best checkpoint在完整876条validation运行 `src.audit_fragment_correction`，使用t=300/100/20、`--max-samples 876`、两卡各一个shard。这个审计把真值只用于模型前向之后的诊断。报告每个t的fix/harm、base/guided edge NLL、support AUC、coverage和按谱图配对区间。若关键timestep fix不大于harm，或NLL有实质回退，则不跑全候选生成、不跑test；据错误类型进入第5步的可靠度/异步证据小实验。
+3. **validation全候选评估。** 只有教师强制门通过才在876条validation上按锁定协议生成100候选、每候选末步最多32次尝试、连通性筛选、无分子式修复、零成键bias；用项目统一评测器报告所有指标、候选池oracle及逐谱图命中迁移。以冻结Base36作配对对照。Top1/5/10优先，其他结构指标不得出现不可接受退化。
+4. **先提升生成池oracle，再选择reranker。** 从validation中按不同分子 InChIKey 固定抽取200条、每分子一张谱图，记录抽样manifest；每张只生成一次最大500候选，再从同一候选序列的前100、前300、全部500分别计分，避免用不同随机流比较预算。记录每个前缀的unique valid候选、oracle@pool、Top1/5/10、公式一致性、时耗和显存。若oracle随预算增加仍未接近超过baseline所需的池覆盖，先检查采样多样性/重复率与扩散误差；不允许拿test调采样温度、bias或预算。只有候选池覆盖足够，才对全876 validation验证选定预算。
+5. **碎片证据的后续方法按单变量分支。** 先看第2步各t的fix/harm：若证据只在部分扩散时间有用，再从Base36初始化零增量的t-conditioned trust gate，让模型按timestep、峰/解释置信度和投影不确定度决定证据幅度；先做teacher-forced audit，再做validation生成。若错误主要来自注释歧义，则先做候选质量软权重/来源子结构与product-ion修饰的可靠度区分，未注释峰始终视为未知而非负例。课程学习只作为其后的独立训练日程对照（固定架构和总步数，渐进启用碎片损失），不与时间门控一次性混改。已有 `correction_error_focus_weight=0.2` 和仅加大原始support力度的路线已被validation证据否决，不重跑。
+6. **reranker只在固定候选池上研究。** 重新用选定生成器从第三分之一train的不同InChIKey分组生成候选，按完整InChIKey做grouped 5-fold OOF；训练/验证候选池独立，验证阶段只测一次。可用raw生成分数、重复频次、有效性/化学特征，以及经验证非零且有用的碎片支持/置信度/跨timestep稳定性。禁止使用真值InChIKey或test标签作输入。旧ranker validation虽从11/41/54升到19/46/60，但test Top1从21降到19且碎片特征全为0；所以不原样复跑。验证上需稳定提高Top1且Top5/10不实质下降，才有资格进入锁定test。
+7. **重做baseline正式参考。** 首先分别用未改官方权重在同一validation/test输入评估DiffMS和FRIGID，保留原始支持状态；再从官方权重启动项目三分之一train微调，确保只用可处理且有标签的train样本训练，完整validation选checkpoint，不把test用于梯度、epoch、超参或adduct规则选择。FRIGID与DiffMS的输入/adduct/元素适配必须遵循各自原代码和论文；不能把不支持样本偷偷删出总分母或伪造adduct。官方零样本、现存无validation选点FT、新validation选点FT三种结果分列。必要时另报各自supported IDs上的Base36配对分数。
+8. **锁定后只做一次最终885-test对照。** 在validation选定Base/碎片模型、candidate预算和reranker之后，冻结所有设置，统一生成/评分Base36及五类baseline；主表使用全885分母与full InChIKey exact match，unsupported计未命中，另表给supported-only配对结果。报告Accuracy@1/5/10命中数和比例、Validity、Uniqueness、Formula Match/Consistency、Tanimoto、Morgan、FGSim、MRR、MCES@1/5/10、候选oracle、支持率、推理时长；MCES timeout/null必须如实报告。目标至少达到FRIGID全量分母严格门槛86/108/120，并超过MIST阈值30/51/54；达不到就报告未超过，不能以某一子集或单一指标宣称胜出。
+
+#### Base36训练重开条件
+
+已完成的full-budget validation stage comparison为epoch24 5/24/36、epoch30 6/34/51、epoch32 7/32/51、epoch36 4/33/54。epoch32在validation Top1领先、epoch36在Top10领先，故epoch36仍是按历史链定义的锚点，epoch32保留作对照。当前先完成碎片分支；只有纠错/候选扩增后仍显示基础去噪器是主要瓶颈，才重开Base36训练。若重开，只从已有epoch24/30/32选择父权重，在总epoch36封顶内一次改变注意力冻结/解冻时点或有效batch实现，不做36轮后续训。每条分支单独目录，原Base36永远只读保留；先看876 validation，最终test只在整条方法锁定后运行。
 
 ### 断点恢复的逐 rank RNG 状态（2026-11-30）
 
