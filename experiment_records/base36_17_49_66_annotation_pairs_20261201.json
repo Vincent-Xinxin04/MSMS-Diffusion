@@ -130,20 +130,31 @@
     "torchrun_pid": 3275629,
     "initial_state": "Both GPUs active; approximately 34.5 GiB allocated per GPU. Data shard preparation completed and training began.",
     "latest_progress": {
-      "global_step": 250,
+      "global_step": 300,
       "epoch_zero_based": 0,
-      "batch_in_epoch": 250,
+      "batch_in_epoch": 300,
       "latest_checkpoint": "checkpoints/decoder/base36_17_49_66_fragment_annotation_pairs_20261201/training/seed42/cascade_supervised/latest.pt",
-      "latest_checkpoint_sha256": "00f435ae949d2d57c0c05d470af2e73669fa7d0a9b90bcc78c6aab1eca9ae8f4",
-      "checkpoint_mtime_local": "2026-12-01 20:28:13 CST",
+      "latest_checkpoint_sha256": "4f5eb46a784b619604d4c4f9ba70e6b4b424ef13e888f5c9fef12b4f890b169b4f",
+      "checkpoint_mtime_local": "2026-12-01 20:38:11 CST",
       "checkpoint_step_50_mtime_local": "2026-12-01 19:46:39 CST",
       "step_50_to_100_elapsed_seconds": 587.16,
       "step_100_to_150_elapsed_seconds": 613.46,
       "step_150_to_200_elapsed_seconds": 690.84,
       "step_200_to_250_elapsed_seconds": 601.89,
-      "observed_200_step_average_seconds_per_step": 12.47,
-      "estimated_training_hours_at_observed_rate_excluding_validation": 18.8,
-      "measurement_note": "Estimate uses 28,842 training spectra, global batch 64, 12 epochs (about 5,400 updates), and four observed 50-step checkpoint intervals; throughput can vary."
+      "step_250_to_300_elapsed_seconds": 598.38,
+      "observed_250_step_average_seconds_per_step": 12.37,
+      "estimated_training_hours_at_observed_rate_excluding_validation": 18.6,
+      "estimated_remaining_hours_at_observed_rate_excluding_validation": 17.5,
+      "measurement_note": "Estimate uses 28,842 training spectra, global batch 64, 12 epochs (about 5,400 updates), and five observed 50-step checkpoint intervals; throughput can vary."
+    },
+    "runtime_performance_audit": {
+      "observed_at_local": "2026-12-01 20:33-20:39 CST",
+      "rank_cpu": "Each DDP rank used about 98% of one CPU core; OMP_NUM_THREADS=1. Data-loader workers were mostly idle (about 1% CPU each).",
+      "gpu_utilization": "Short samples varied widely (roughly 16-100%); two five-sample dmon windows were mostly 20-42%, indicating intermittent GPU work rather than sustained saturation.",
+      "gpu_memory": "About 34.6 GiB per GPU during the run.",
+      "activation_checkpoint_constraint": "Preflight at per-GPU batch 32 without local-bond activation checkpoint exited before a checkpoint at 79.46 GiB observed memory; batch 24 without checkpoint passed at 58.15 GiB, while batch 32 with checkpoint passed at 27.36 GiB. Keep checkpointing enabled for this run; disabling it at current batch is unsafe.",
+      "safe_changes_in_running_process": "None identified. Do not change batch, precision, or activation-checkpoint setting mid-run.",
+      "future_benchmark": "After this run, compare microbatch plus gradient accumulation with activation checkpointing disabled against the current batch-32/checkpointed path. Require a memory preflight, gradient/update equivalence audit, and validation metric comparison before adoption."
     }
   },
   "comparators": {
