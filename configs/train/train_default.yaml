@@ -1,14 +1,16 @@
 # 训练配置
 name: train_default
-# Base24 safe defaults. The Base36 reproduction entry point applies the
-# recorded optimizer/epoch values at each phase boundary.
-batch_size: 16  # Two GPUs give the historical effective batch size of 32
-num_epochs: 24
-lr: 1e-3
-encoder_lr: null
+# Default model state matches the preserved Base36 epoch36 joint phase
+# (currently 17/49/66 on the 885-spectrum test set). For the complete
+# multi-phase 24 -> 30 -> 32 -> 36 chain, use src.reproduce_base36; it
+# explicitly overrides these values at each stage.
+batch_size: 16  # Two available GPUs: global batch 32
+num_epochs: 36
+lr: 2e-5
+encoder_lr: 2e-6
 warmup_steps: 1000
 num_workers: 2
-save_interval: 10
+save_interval: 36
 checkpoint_every_steps: 100
 weight_decay: 1e-4
 grad_clip: 1.0

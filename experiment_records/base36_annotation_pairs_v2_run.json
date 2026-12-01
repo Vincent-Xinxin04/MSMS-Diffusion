@@ -1,6 +1,6 @@
 {
   "protocol": "base36_annotation_pairs_projection_v2",
-  "status": "running",
+  "status": "stale_no_current_artifacts_or_process",
   "started_at": "2026-11-24T11:09:55+08:00",
   "purpose": "Train only the fragment-evidence and explicit edge-correction branch from the frozen Base36 best checkpoint on the existing one-third NIST20 training subset.",
   "source": {
@@ -10,7 +10,16 @@
   },
   "training": {
     "dataset": "data/Processed data/NIST20_third_subset/train_annotation.jsonl.gz",
-    "gpus": [0, 1, 2, 3, 4, 5, 6, 7],
+    "gpus": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7
+    ],
     "world_size": 8,
     "batch_size_per_gpu": 8,
     "global_batch_size": 64,
@@ -32,7 +41,7 @@
     "mixed_graph_fix": "Per-molecule annotation coverage masks are padded before batching."
   },
   "evaluation": {
-    "status": "pending_training",
+    "status": "not_available_no_verified_run_artifacts",
     "split": "third-subset test",
     "spectra": 885,
     "samples_per_spectrum": 100,
@@ -41,15 +50,41 @@
     "skip_exact_mces_after_candidate_generation": true
   },
   "comparators": {
-    "base36_top1_top5_top10": [21, 52, 67],
-    "v4_projected_pairs_top1_top5_top10": [24, 52, 67],
-    "old_unsupported_cascade_top1_top5_top10": [25, 52, 67],
-    "old_support_cascade_top1_top5_top10": [22, 55, 70],
-    "mist_msnovelist_top1_top5_top10": [25, 50, 53]
+    "base36_top1_top5_top10": [
+      21,
+      52,
+      67
+    ],
+    "v4_projected_pairs_top1_top5_top10": [
+      24,
+      52,
+      67
+    ],
+    "old_unsupported_cascade_top1_top5_top10": [
+      25,
+      52,
+      67
+    ],
+    "old_support_cascade_top1_top5_top10": [
+      22,
+      55,
+      70
+    ],
+    "mist_msnovelist_top1_top5_top10": [
+      25,
+      50,
+      53
+    ]
   },
   "notes": [
     "The Base36 checkpoint is never modified.",
     "No full-dataset examples are used.",
     "The NIST20 test split has already participated in repeated project iteration and is not an untouched external test set."
-  ]
+  ],
+  "current_state_audit_2026_12_01": {
+    "active_process_found": false,
+    "run_directory_found": false,
+    "checkpoint_found": false,
+    "interpretation": "This old running status is stale. The current server state cannot verify a completed training run or evaluation result; do not cite it as an experiment outcome."
+  }
 }

@@ -1,6 +1,6 @@
 {
   "protocol": "base36_annotation_pairs_projection_v1",
-  "status": "ready_to_launch",
+  "status": "superseded_source_checkpoint_removed",
   "date": "2026-11-24",
   "purpose": "Replace self-selected projected-support supervision with annotation-covered parent atom pairs while keeping the Base36 backbone and spectrum encoder frozen.",
   "single_variable": "model.projected_edge_presence_loss_scope: projected_pairs -> annotation_pairs",
@@ -55,9 +55,19 @@
     "skip_exact_mces": true
   },
   "success_criteria": {
-    "current_comparator_hits_at_1_5_10": [24, 52, 67],
+    "current_comparator_hits_at_1_5_10": [
+      24,
+      52,
+      67
+    ],
     "minimum_useful_gain": "Exceed the current comparator at Top-1 without reducing Top-5/Top-10.",
     "stretch_target": "Reach at least 26/55/70 and exceed the strongest baseline's Top-1 while retaining the current Top-5/Top-10 advantage.",
     "interpretation_limit": "NIST20 test has been used repeatedly for project-internal selection and is not an untouched holdout."
+  },
+  "lifecycle_update_2026_12_01": {
+    "status": "not_runnable_as_written",
+    "reason": "The source 21/52/67 checkpoint and spectrum encoder snapshot named by this plan were deleted. Current Base36 is the separately preserved 17/49/66 checkpoint.",
+    "action": "Do not launch this legacy plan. Any future fragment experiment must use the archived current Base36 checkpoint SHA 25150b8a3dd90bcd6a9c2e81e3690268403dec42249d0966181a0d5f7f5e41f9 and a new experiment manifest.",
+    "server_audit": "On 2026-12-01 no matching annotation_pairs run directory, checkpoint, or active process was found."
   }
 }

@@ -1,5 +1,11 @@
 # Base36 重训记录（batch512，2026-11-29）
 
+## 当前默认配置登记（2026-12-01）
+
+本次 `17/49/66` 重建链现作为当前 Base36 默认基线。配置默认文件中的训练参数指向 epoch36 联合阶段：seed 42、global-only、逐峰门控注意力开启、谱图编码器解冻、decoder/encoder LR `2e-5`/`2e-6`、BF16、两张 GPU 每卡 batch 16、有效 batch 32、warmup 配置1000、weight decay `1e-4`、gradient clip `1.0`。完整训练仍必须使用 `src.reproduce_base36.py`：Base24 24轮（LR `1e-3`、冻结编码器、无逐峰注意力）→ attention阶段从 epoch24 初始化并训练到保存 epoch30（LR `2e-4`，冻结）→ 冻结至 epoch32（LR `2e-4`）→ 联合微调至 epoch36（LR `2e-5`/`2e-6`）。启动器对每个阶段显式覆盖默认值，因此默认文件不会把整个分阶段方案误作单阶段训练。
+
+当前模型默认引用共享编码器 `checkpoints/encoders/pretrained_rebuild_batch512/best.pt`，SHA-256 `26f7726c60b95bae5a81eef84e865cbcb899053225d2cdf39a99155ac7668dbc`；测试推理默认参数仍为100候选、32次末步尝试、连通性筛选开启、分子式修复关闭、成键偏置0。完整检查点、配置与评测均由 `ARCHIVE_MANIFEST.json` 校验并只读保留。新 Base36 候选使用独立目录，不覆盖当前基线。
+
 ## 结果
 
 本次从头训练并按旧评测协议完成 885 条 test 评测，生成 88,500 个候选。正式结果为：

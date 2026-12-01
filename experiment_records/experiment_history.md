@@ -231,3 +231,13 @@ DiffMS、FRIGID、MADGEN、MBGen 可通过比较流程选择。入口将同一�
 | data/、checkpoints/、outputs/ | 本地数据、权重和实验结果，不纳入 Git；清理源码时保留。 |
 
 训练、推理和评测由仓库中的对应入口完成。历史权重与结果保存在服务器原有目录；旧训练代码可通过 Git 历史恢复。
+
+## 当前 Base36 默认基线与评测登记（2026-12-01）
+
+当前默认模型是 epoch36 重建权重，不是已删除的历史最佳权重。只读归档为 `checkpoints/archive/base36_17_49_66_immutable_20261130/`，归档清单确认保存完整；主权重 SHA-256 `25150b8a3dd90bcd6a9c2e81e3690268403dec42249d0966181a0d5f7f5e41f9`，正式885谱图结果为 **17/49/66**。历史最好 **21/52/67** 只作为结果对照。
+
+当前统一比较（分母885）为：Base36 17/49/66；MIST+Neuraldecipher 29/42/49；MIST+MSNovelist 25/50/53；MIST+MolForge 6/23/27；DiffMS-FT 7/21/28；FRIGID-FT 85/107/119。DiffMS-FT有522个不支持样本、FRIGID-FT有499个不支持样本，均按全体885谱图计命中并另行披露支持范围。二者是项目微调结果，不能标成未经微调的官方基线。完整二级指标在 HPC `checkpoints/baseline_comparison_nist20_third_seed42/metrics_mces_parallel/final_combined/metrics.json`，SHA-256 `5a09f29493f0b90ca623525213691755087b37acb8e9345aeedfba8fc58396e3`；摘要 CSV SHA-256 `0ff405fba0a7809f712f16c393b8112d7fd2b72fc2529c0a44a12dd5948700bb`。不同批次 MCES timeout 不一致，不能直接比较其 MCES 列。
+
+配置文件当前默认指向 Base36 最终联合阶段：seed42、global-only、门控逐峰注意力开启、编码器解冻、decoder/encoder LR `2e-5`/`2e-6`、BF16、双卡每卡batch16、有效batch32；推理为100候选、32次末步尝试、连通性筛选、无分子式修复、成键偏置0。全量分阶段训练必须使用 `src/reproduce_base36.py`，其中 Base24/attention/frozen/joint 阶段仍分别显式覆盖其参数。
+
+历史 `base36_annotation_pairs` 训练计划引用的旧21/52/67 checkpoint 已删除，服务器上没有该任务的有效模型产物或运行进程；原计划和旧运行登记已标记为过期/未启动，不能照旧执行。下一次碎片实验应从上述只读保存的当前 Base36 初始化，单独建立新清单和输出目录；不会改变或覆盖 Base36 默认权重。

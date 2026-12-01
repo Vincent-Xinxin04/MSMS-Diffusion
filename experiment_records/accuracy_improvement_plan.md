@@ -1,4 +1,12 @@
-# Base24 准确率提升实验计划
+# Base36 与碎片分支准确率提升计划
+
+## 当前权重与配置基线（2026-12-01）
+
+- 当前默认 Base36 是完整重建的 epoch36 权重，885 张 test 的 Top1/5/10 命中为 **17/49/66**；历史最佳 **21/52/67** 只保留结果记录，权重已删除。当前权重和结果只读归档于 `checkpoints/archive/base36_17_49_66_immutable_20261130/`，主权重 SHA-256 为 `25150b8a3dd90bcd6a9c2e81e3690268403dec42249d0966181a0d5f7f5e41f9`。
+- `configs/train/train_default.yaml` 与 `configs/model/model_default.yaml` 已更新为当前模型的 epoch36 联合微调/推理状态；完整多阶段重建仍由 `src/reproduce_base36.py` 执行，各阶段通过显式 overrides 使用历史学习率、冻结状态和轮次。
+- Base36 阶段权重的全验证集对照和 100候选/32次末步尝试诊断已完成，记录见本文件下文。数据张量、边先验及推理条件编码路径的已知问题均已核查；当前差距不能归因于这些已排除项。旧 annotation-pairs 训练计划引用已删除的历史 Base36 checkpoint，已标记为过期，不能照旧启动。
+- 同一885谱图上的 MIST、DiffMS-FT、FRIGID-FT 与当前 Base36 统一比较已保存于服务器 `checkpoints/baseline_comparison_nist20_third_seed42/metrics_mces_parallel/final_combined/`；指标 JSON SHA-256 `5a09f29493f0b90ca623525213691755087b37acb8e9345aeedfba8fc58396e3`，CSV SHA-256 `0ff405fba0a7809f712f16c393b8112d7fd2b72fc2529c0a44a12dd5948700bb`。
+- 下一步实验尚未启动；先使用本次默认配置及已更新的全量记录作为唯一当前基线。任何碎片实验必须从上述 current checkpoint 初始化，不改写 Base36；所有方法选择使用 validation，不再按已重复使用的 test 调参。
 
 日期：2026-11-21  
 状态：迭代中；暂不做全量训练。当前最佳训练时机是门控逐峰注意力配合编码器冻结至第32轮、再联合微调至第36轮；加连通性筛选得21/52/67。该 checkpoint 上叠加末步键存在偏置0.1后为22/52/66，只多1个Top1、Top5持平、Top10少1个，指标变化混合，暂不纳入默认。正在从该 checkpoint 以去噪器/编码器学习率1e-5/1e-6续训至第40轮，不加载验证集；随后按相同100候选/32次末步尝试/连通性筛选完整评测。

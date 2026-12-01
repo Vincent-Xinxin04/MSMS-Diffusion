@@ -4,11 +4,31 @@ This directory is the lightweight, version-controlled index for reusable experim
 
 ## Current Base36 comparison, unified 885-spectrum test scorer
 
+**Current default checkpoint:** Base36 epoch36 rebuild, 17/49/66 hits. The historical 21/52/67 checkpoint was deleted; its result remains a historical comparator, not the current model. The current decoder checkpoint and all phase artifacts are preserved read-only on HPC at `checkpoints/archive/base36_17_49_66_immutable_20261130/`; its SHA-256 is recorded in `ARCHIVE_MANIFEST.json` and `base36_rebuild_batch512_20261129.md`.
+
+| Model | Status | Top-1/5/10 hits (885) |
+| --- | --- | ---: |
+| **Base36 current default** | Rebuilt, epoch 36 | **17/49/66** |
+| Base36 historical best | Deleted weights; result retained | 21/52/67 |
+| MIST+Neuraldecipher | Existing baseline predictions | 29/42/49 |
+| MIST+MSNovelist | Existing baseline predictions | 25/50/53 |
+| MIST+MolForge | Existing baseline predictions | 6/23/27 |
+| DiffMS-FT | Project-finetuned; 522 unsupported inputs counted as misses | 7/21/28 |
+| FRIGID-FT | Project-finetuned; 499 unsupported inputs counted as misses | 85/107/119 |
+
+The latest all-model output is HPC `checkpoints/baseline_comparison_nist20_third_seed42/metrics_mces_parallel/final_combined/metrics.json` (SHA-256 `5a09f29493f0b90ca623525213691755087b37acb8e9345aeedfba8fc58396e3`) and `summary.csv` (SHA-256 `0ff405fba0a7809f712f16c393b8112d7fd2b72fc2529c0a44a12dd5948700bb`). Full secondary metrics are preserved there. MCES solver limits differ between the earlier MIST scorecard and later project runs, so compare MCES only where the timeout protocol matches. The 17/49/66 model's own final output and all non-MCES metrics are also recorded in `base36_rebuild_batch512_20261129.md`.
+
+The tracked defaults now describe the **final Base36 joint phase**: seed 42, global-only graph diffusion, gated peak cross-attention enabled, encoder unfrozen, decoder/encoder LR `2e-5`/`2e-6`, BF16, 2 GPUs × batch 16 (effective batch 32), 100 candidates, 32 final-step attempts, connected filtering, formula repair off, and bond bias 0. The full 24→30→32→36 schedule is still launched through `src/reproduce_base36.py`, which applies explicit per-phase overrides. See `base36_rebuild_batch512_20261129.md` for the exact encoder and stage configs and their hashes.
+
+`base36_annotation_pairs_training_plan.json` and `base36_annotation_pairs_v2_run.json` are historical records, not runnable jobs: they referenced the deleted 21/52/67 checkpoint. Their status now records that the source is unavailable and that no matching run artifact/process is present. Any new fragment run must be rebound to the immutable current Base36 SHA and receive a new run manifest.
+
+### Historical-best scorecard (2026-11-25; not the current checkpoint)
+
 The preserved final top-10 predictions were scored by `baseline/src/reproduction/evaluate_predictions.py`. MCES uses an 11-second solver limit; lower is better. Other metric columns are in `unified_main_comparison_mces_20261125.json` and the full server `summary.csv`. Our methods generated 100 candidates with up to 32 final-step attempts before final ranking; MIST baselines supplied stored top-10 predictions. This budget difference is part of each method's protocol.
 
 | Model | Top-1/5/10 hits | MCES@1 | MCES@5 | MCES@10 |
 | --- | ---: | ---: | ---: | ---: |
-| Base36 | 21/52/67 | 12.5757 | 10.7819 | 10.1446 |
+| Base36 historical best | 21/52/67 | 12.5757 | 10.7819 | 10.1446 |
 | Cascade | 25/52/67 | 12.1367 | 10.5073 | 9.9000 |
 | Support | 22/55/70 | 12.3113 | 10.4802 | 9.8520 |
 | ProjectionV4 | 24/52/67 | 12.3045 | 10.6667 | 10.0017 |
@@ -16,7 +36,7 @@ The preserved final top-10 predictions were scored by `baseline/src/reproduction
 | MIST+MSNovelist | 25/50/53 | 38.7944 | 38.6017 | 38.5791 |
 | MIST+MolForge | 6/23/27 | 33.9085 | 33.1644 | 33.0345 |
 
-The previously scored non-MCES columns matched exactly after MCES was added. None of the current project variants beats Neuraldecipher on Top-1. The test split has already been used for iteration, so these numbers are internal comparisons rather than an untouched holdout result.
+The previously scored non-MCES columns matched exactly after MCES was added. These historical project variants do not beat Neuraldecipher on Top-1. The test split has already been used for iteration, so these numbers are internal comparisons rather than an untouched holdout result.
 
 ## Existing completed records
 
