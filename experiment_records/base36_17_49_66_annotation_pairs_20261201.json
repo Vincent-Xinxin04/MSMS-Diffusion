@@ -125,7 +125,7 @@
     "checkpoint_policy": "best.pt and latest.pt each epoch; step checkpoints every 50 updates, keeping the latest three",
     "started_at_utc": "2026-12-01T11:37:14Z",
     "training_code_commit_at_launch": "5e3c89e",
-    "runtime_code_note": "The process imported code from 5e3c89e at startup. Commit be9bb8c was pulled after launch and does not affect this running process.",
+    "runtime_code_note": "The process imported code from 5e3c89e at startup. Performance-only commits be9bb8c (retain CPU Hungarian indices for CPU weight lookup) and bbeb521 (combine finite checks into one synchronization) were pulled after launch and do not affect this running process.",
     "launcher_pid": 3275548,
     "torchrun_pid": 3275629,
     "initial_state": "Both GPUs active; approximately 34.5 GiB allocated per GPU. Data shard preparation completed and training began.",
