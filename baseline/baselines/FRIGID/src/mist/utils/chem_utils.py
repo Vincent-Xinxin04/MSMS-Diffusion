@@ -103,6 +103,9 @@ ion_remap = dict(zip(ION_LST, ION_LST))
 ion_remap.update(
     {
         "[M+NH4]+": "[M+H3N+H]+",
+        # Equivalent orderings of the same neutral-loss adducts used in NIST20.
+        "[M+H-H2O]+": "[M-H2O+H]+",
+        "[M+H-2H2O]+": "[M-H4O2+H]+",
         "M+H": "[M+H]+",
         "M+Na": "[M+Na]+",
         "M+H-H2O": "[M-H2O+H]+",
