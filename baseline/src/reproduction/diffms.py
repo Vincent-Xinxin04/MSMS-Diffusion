@@ -872,7 +872,7 @@ def run_parallel(args: argparse.Namespace) -> int:
             "diffms.py 不会重新划分或转换数据。"
         )
     truth = DEFAULT_TRUTH
-    if not truth.is_file():
+    if not args.skip_evaluation and not truth.is_file():
         raise FileNotFoundError(f"缺少统一评测真值：{truth}；请先运行 NIST20 数据准备脚本。")
     count = validate_model_input(args.input, {
         "required_fields": ["sample_id", "formula", "peaks"],
