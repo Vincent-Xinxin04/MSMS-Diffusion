@@ -739,8 +739,10 @@ def _candidate_local_bond_loss(
     for slot_id in range(slot_logits.shape[0]):
         scores = (mapping_scores_cpu[b, k, slot_id][:, candidate_indices]
                   + np.log(np.clip(activity_cpu[b, k, slot_id], 1e-8, 1))[:, None])
-        local_rows, candidate_columns = linear_sum_assignment(-scores)
-        local_rows = torch.as_tensor(local_rows, device=slot_logits.device, dtype=torch.long)
+        local_rows_cpu, candidate_columns = linear_sum_assignment(-scores)
+        local_rows = torch.as_tensor(
+            local_rows_cpu, device=slot_logits.device, dtype=torch.long
+        )
         parent_ids = candidate_ids[torch.as_tensor(
             candidate_columns, device=candidate_ids.device, dtype=torch.long
         )]
@@ -760,9 +762,9 @@ def _candidate_local_bond_loss(
         target_parent = parent_ids.detach()
         row_logits = mapping_logits[slot_id].index_select(0, local_rows)
         row_loss = F.cross_entropy(row_logits, target_parent, reduction="none")
-        row_weight_cpu = activity_cpu[
-            b, k, slot_id, local_rows.detach().cpu().numpy()
-        ]
+        # Keep the Hungarian row indices on CPU for CPU-side weight lookup.
+        # Copying them to CUDA and back here synchronizes once per slot.
+        row_weight_cpu = activity_cpu[b, k, slot_id, local_rows_cpu]
         row_weight = torch.as_tensor(
             row_weight_cpu, dtype=row_loss.dtype, device=row_loss.device,
         )
