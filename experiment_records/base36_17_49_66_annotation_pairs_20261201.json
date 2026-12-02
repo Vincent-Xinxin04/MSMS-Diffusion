@@ -118,6 +118,12 @@
   },
   "post_training_evaluation_dispatch": {
     "status": "prepared_not_started_training_must_finish_first",
+    "dispatcher_module": "src.dispatch_post_training_eval",
+    "dispatcher_status_file": "checkpoints/decoder/base36_17_49_66_fragment_annotation_pairs_20261201/training/post_training_evaluation_state.json",
+    "training_launcher_pid_to_watch": 93980,
+    "training_completion_gate": "Wait until the torch.distributed.run launcher exits, then require last_epoch.pt payload epoch>=11 and global_step>=5424 before launching evaluation.",
+    "poll_interval_seconds": 60,
+    "dispatcher_process_stdout_stderr": "/dev/null; no logs",
     "split_inputs": "data/Processed data/NIST20_third_subset/raw_data/test_inputs.jsonl.gz",
     "split_references": "data/Processed data/NIST20_third_subset/annotation_data/test_references.json.gz",
     "reference_count": 885,
