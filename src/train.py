@@ -673,7 +673,10 @@ def run_epoch(
                 continue
             process_batch(batch)
             progress_bar.update(1)
-            if batch_count % 10 == 0:
+            # Formatting CUDA losses for tqdm calls .item(), which synchronizes
+            # the device. Progress is display-only, so update it less often and
+            # only on rank 0; this does not affect model math or optimizer steps.
+            if rank == 0 and batch_count % 100 == 0:
                 progress_bar.set_postfix(
                     samples=sample_count,
                     diffusion=f"{(sums['L_diff'] / max(sample_count, 1)).item():.3f}",
