@@ -117,10 +117,10 @@
     "test_policy": "Training uses only one-third train annotations. Test references are read only after training/checkpoint settings are fixed; they are never used for gradients, candidate filtering, ranker fitting, or training-time checkpoint selection. NIST20 test has already been repeatedly used and all results are internal."
   },
   "post_training_evaluation_dispatch": {
-    "status": "prepared_not_started_training_must_finish_first",
+    "status": "waiting_for_resumed_training",
     "dispatcher_module": "src.dispatch_post_training_eval",
     "dispatcher_status_file": "checkpoints/decoder/base36_17_49_66_fragment_annotation_pairs_20261201/training/post_training_evaluation_state.json",
-    "training_launcher_pid_to_watch": 93980,
+    "training_launcher_pid_to_watch": 166905,
     "training_completion_gate": "Wait until the torch.distributed.run launcher exits, then require last_epoch.pt payload epoch>=11 and global_step>=5424 before launching evaluation.",
     "poll_interval_seconds": 60,
     "dispatcher_process_stdout_stderr": "/dev/null; no logs",
@@ -154,7 +154,7 @@
     "notes": "Both direct src.sample jobs include --reference-file only for post-generation metrics, use --legacy-condition-batch-encoding, --bond-presence-logit-bias 0, --require-connected, --save-graphs, and do not pass --formula-guided-edge-repair or --skip-mces. Detached execution will discard stdout/stderr to /dev/null; the candidate JSON and progress JSONL files are evaluation artifacts, not server logs. The original Base36 checkpoint is read-only."
   },
   "launch": {
-    "status": "running_resumed_skip_validation",
+    "status": "running_resumed_after_step1600_restart",
     "run_directory": "checkpoints/decoder/base36_17_49_66_fragment_annotation_pairs_20261201/training",
     "command": "python -m src.experiment_nist20 --phase train --gpus 0 1 --run-dir checkpoints/decoder/base36_17_49_66_fragment_annotation_pairs_20261201/training --base-checkpoint checkpoints/archive/base36_17_49_66_immutable_20261130/joint36/checkpoint_epoch36.pt --data-dir 'data/Processed data/NIST20_third_subset' --fraction 0.333333 --seeds 42 --ablations cascade_supervised --epochs 12 --batch-size 32 --loader-workers 4 --prior-workers 8 --set model.fragment_local_bond_checkpoint=true model.projected_edge_presence_loss_weight=0.5 model.projected_edge_type_loss_weight=0.5 model.projected_edge_presence_loss_scope=annotation_pairs model.fragment_mapping_loss_weight=0.0 model.projected_edge_ranking_loss_weight=0.0 model.fragment_hypothesis_topk=0",
     "detached": true,
@@ -163,17 +163,17 @@
     "started_at_utc": "2026-12-01T11:37:14Z",
     "training_code_commit_at_launch": "5e3c89e",
     "runtime_code_note": "The first attempt imported code from 5e3c89e. After server expiry, the step550 checkpoint was resumed under 930c6bf; intervening training-code changes are limited to behavior-equivalent performance edits be9bb8c and bbeb521, documented in recovery_after_server_expiry.code_delta_from_original_launch.",
-    "launcher_pid": 93979,
-    "torchrun_pid": 93980,
+    "launcher_pid": 166905,
+    "torchrun_pid": 166905,
     "initial_state": "Original attempt stopped by server expiry at step550. Resumed after renewal; both DDP ranks 94046/94047 are active on physical GPUs 0/1 with about 35.3 GiB allocated each. Step600 was saved at 2026-12-02 14:13:45 CST.",
     "latest_progress": {
-      "global_step": 1550,
+      "global_step": 1600,
       "epoch_zero_based": 3,
-      "batch_in_epoch": 194,
-      "latest_checkpoint": "checkpoints/decoder/base36_17_49_66_fragment_annotation_pairs_20261201/training/seed42/cascade_supervised/checkpoint_step_00001550.pt",
-      "latest_checkpoint_sha256": "038019a516ed331f8fc1a9c2b1be2257c5ae0a35bba9075c62f7330a96c09776",
-      "latest_pt_sha256": "038019a516ed331f8fc1a9c2b1be2257c5ae0a35bba9075c62f7330a96c09776",
-      "checkpoint_mtime_local": "2026-12-02 18:28:11 CST",
+      "batch_in_epoch": 244,
+      "latest_checkpoint": "checkpoints/decoder/base36_17_49_66_fragment_annotation_pairs_20261201/training/seed42/cascade_supervised/checkpoint_step_00001600.pt",
+      "latest_checkpoint_sha256": "04f55da3a7d571ff9c154be0ae44b506e56bc8e9d6a52544e8045e52e8605a68",
+      "latest_pt_sha256": "04f55da3a7d571ff9c154be0ae44b506e56bc8e9d6a52544e8045e52e8605a68",
+      "checkpoint_mtime_local": "2026-12-02 18:41:30 CST",
       "checkpoint_step_450_to_500_elapsed_seconds": 689.19,
       "checkpoint_step_500_to_550_elapsed_seconds": 687.61,
       "resume_step_550_to_600_elapsed_seconds_including_batch_replay": 819.67,
@@ -197,7 +197,7 @@
       "checkpoint_step_650_sha256": "35a4f5efad5314957da074769663d6dc48c6a20ac4085aba9742a2d2db3eb8a1",
       "checkpoint_step_650_mtime_local": "2026-12-02 14:27:37 CST",
       "estimated_remaining_hours_from_step650_at_recent_rate": 22.07,
-      "updated_measurement_note": "The 12-epoch run totals 5,424 optimizer updates (452 per epoch). Step1500-to-1550 took 776.3742 s (15.527484 s/update); 3,874 updates remain at step1550, giving a linear estimate of 16.70 hours, excluding checkpoint and final paired-evaluation overhead.",
+      "updated_measurement_note": "The 12-epoch run totals 5,424 optimizer updates (452 per epoch). Step1550-to-1600 took 798.4905 s (15.96981 s/update); 3,824 updates remain at step1600, giving a linear estimate of 16.95 hours, excluding dataloader replay from batch 244, checkpoint and final paired-evaluation overhead.",
       "step_650_to_700_elapsed_seconds": 802.0128,
       "step_650_to_700_average_seconds_per_update": 16.040256,
       "step_700_to_750_elapsed_seconds": 817.0017,
@@ -296,10 +296,12 @@
       "estimated_remaining_hours_from_step1500_at_recent_rate": 18.17,
       "step_1500_to_1550_elapsed_seconds": 776.3742,
       "step_1500_to_1550_average_seconds_per_update": 15.527484,
-      "latest_checkpoint_step": 1550,
-      "latest_checkpoint_step_sha256": "038019a516ed331f8fc1a9c2b1be2257c5ae0a35bba9075c62f7330a96c09776",
-      "latest_checkpoint_mtime_local": "2026-12-02 18:28:11 CST",
-      "estimated_remaining_hours_from_step1550_at_recent_rate": 16.70
+      "step_1550_to_1600_elapsed_seconds": 798.4905,
+      "step_1550_to_1600_average_seconds_per_update": 15.96981,
+      "latest_checkpoint_step": 1600,
+      "latest_checkpoint_step_sha256": "04f55da3a7d571ff9c154be0ae44b506e56bc8e9d6a52544e8045e52e8605a68",
+      "latest_checkpoint_mtime_local": "2026-12-02 18:41:30 CST",
+      "estimated_remaining_hours_from_step1600_at_recent_rate": 16.95
     },
     "runtime_performance_audit": {
       "observed_at_local": "2026-12-01 20:33-20:39 CST",
@@ -330,6 +332,7 @@
       "post_step1450_observation": "checkpoint_step_00001450.pt was saved at 2026-12-02 18:01:21.695140 +0800 with SHA-256 b04594e7e6f4d576f51a799b924fe13614fc82ab9fd6415e90d7752f02d28b30; latest.pt matched exactly. Payload: epoch index 3, batch_in_epoch=94, global_step=1450, best_val=inf, best_epoch=3, rng_checkpoint_scope=mid_epoch_rank0_without_all_rank_rng. Step1400-to-1450 took 795.1479 seconds (15.902958 s/update). Training ranks 94046/94047 and dispatcher PID 116534 were alive at 18:02; dispatcher state remained waiting_for_training.",
       "post_step1500_observation": "checkpoint_step_00001500.pt was saved at 2026-12-02 18:15:15.296764 +0800 with SHA-256 f93ea6d32a359d3f75c60adbddcbdf7a4f9d3ff943f405f5eeda8bf3bf05eef6; latest.pt matched exactly. Payload: epoch index 3, batch_in_epoch=144, global_step=1500, best_val=inf, best_epoch=3, rng_checkpoint_scope=mid_epoch_rank0_without_all_rank_rng. Step1450-to-1500 took 833.6016 seconds (16.672032 s/update). At 18:16 CST both ranks and dispatcher process 116534 remained alive; state waiting_for_training.",
       "post_step1550_observation": "checkpoint_step_00001550.pt was saved at 2026-12-02 18:28:11.670948 +0800 with SHA-256 038019a516ed331f8fc1a9c2b1be2257c5ae0a35bba9075c62f7330a96c09776; latest.pt matched exactly. Payload: epoch index 3, batch_in_epoch=194, global_step=1550, best_val=inf, best_epoch=3, rng_checkpoint_scope=mid_epoch_rank0_without_all_rank_rng. Step1500-to-1550 took 776.3742 seconds (15.527484 s/update). Both training ranks and dispatcher process 116534 were alive at 18:28; dispatcher state remained waiting_for_training.",
+      "post_step1600_observation": "checkpoint_step_00001600.pt and latest.pt were verified on 2026-12-02 18:50 CST; SHA-256 04f55da3a7d571ff9c154be0ae44b506e56bc8e9d6a52544e8045e52e8605a68. Payload: epoch index 3, batch_in_epoch=244, global_step=1600, best_val=inf, best_epoch=3, rng_checkpoint_scope=mid_epoch_rank0_without_all_rank_rng. Step1550-to-1600 took 798.4905 seconds. At the 18:50 check, the previous training launcher/ranks and dispatcher were gone, no GPU process was listed, and dispatcher state was failed_training_endpoint; cgroup memory.events reported oom_kill=0. Restarted from latest.pt on both GPUs with launcher PID 166905 and a fresh dispatcher PID 166906 at 18:53 CST; both ranks subsequently appeared alive and GPUs began allocating memory. The failure cause was not recorded because stdout/stderr were intentionally discarded; do not infer OOM.",
       "post_step1350_observation": "checkpoint_step_00001350.pt was saved at 2026-12-02 17:35:05.911059 +0800 with SHA-256 778ef6ea75bf8beb971949e758b3566c2a588eb9dcc5ae3a2672f4868e4c6efd. Payload: epoch index 2, batch_in_epoch=446, global_step=1350, best_val=inf, best_epoch=2, rng_checkpoint_scope=mid_epoch_rank0_without_all_rank_rng. At the epoch boundary, latest.pt advanced to global_step=1356, epoch index 3, batch_in_epoch=0, best_val=inf, rng_checkpoint_scope=after_epoch_validation, SHA-256 1f860293bcfafcaea8fd8ed3b3c666f84e79129c3359bfd0c4d399db76d906e8, saved 17:36:23. Both DDP ranks and dispatcher process 116534 were alive at 17:37:43; dispatcher state was waiting_for_training."
     }
   },
