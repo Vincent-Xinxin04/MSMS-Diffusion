@@ -167,13 +167,13 @@
     "torchrun_pid": 93980,
     "initial_state": "Original attempt stopped by server expiry at step550. Resumed after renewal; both DDP ranks 94046/94047 are active on physical GPUs 0/1 with about 35.3 GiB allocated each. Step600 was saved at 2026-12-02 14:13:45 CST.",
     "latest_progress": {
-      "global_step": 800,
+      "global_step": 900,
       "epoch_zero_based": 1,
-      "batch_in_epoch": 348,
-      "latest_checkpoint": "checkpoints/decoder/base36_17_49_66_fragment_annotation_pairs_20261201/training/seed42/cascade_supervised/checkpoint_step_00000800.pt",
-      "latest_checkpoint_sha256": "69416847cd55d4bd09ce308f5985703d366f068005aefeba667613d2a6415d04",
-      "latest_pt_sha256": "69416847cd55d4bd09ce308f5985703d366f068005aefeba667613d2a6415d04",
-      "checkpoint_mtime_local": "2026-12-02 15:07:55 CST",
+      "batch_in_epoch": 448,
+      "latest_checkpoint": "checkpoints/decoder/base36_17_49_66_fragment_annotation_pairs_20261201/training/seed42/cascade_supervised/checkpoint_step_00000900.pt",
+      "latest_checkpoint_sha256": "346679c16c784c870526b9a927ca224e24c9aaab8942f011fa7d70deaeb0a3d2",
+      "latest_pt_sha256": "1be5481ef1b4655e7b0c11aafdda631df2f06026d6be883b729d595230539e2d",
+      "checkpoint_mtime_local": "2026-12-02 15:34:41 CST",
       "checkpoint_step_450_to_500_elapsed_seconds": 689.19,
       "checkpoint_step_500_to_550_elapsed_seconds": 687.61,
       "resume_step_550_to_600_elapsed_seconds_including_batch_replay": 819.67,
@@ -197,7 +197,7 @@
       "checkpoint_step_650_sha256": "35a4f5efad5314957da074769663d6dc48c6a20ac4085aba9742a2d2db3eb8a1",
       "checkpoint_step_650_mtime_local": "2026-12-02 14:27:37 CST",
       "estimated_remaining_hours_from_step650_at_recent_rate": 22.07,
-      "updated_measurement_note": "The 12-epoch run totals 5,424 updates (452 per epoch). Step600-to-650 took 831.9469 s; step650-to-700 took 802.0128 s; step700-to-750 took 817.0017 s; step750-to-800 took 799.1080 s. At step800, 4,624 updates remain. The latest interval gives a linear estimate of about 20.53 hours, excluding final checkpoint/evaluation overhead.",
+      "updated_measurement_note": "The 12-epoch run totals 5,424 optimizer updates (452 per epoch). Step850-to-900 took 839.8466 s (16.796932 s/update); 4,524 updates remain at step900, giving a linear estimate of 21.11 hours, excluding checkpoint and final paired-evaluation overhead. At 2026-12-02 15:35:27 CST latest.pt had advanced to global_step=904, epoch index 2, batch_in_epoch=0; its hash differs from the step900 snapshot because it is a later epoch-boundary checkpoint.",
       "step_650_to_700_elapsed_seconds": 802.0128,
       "step_650_to_700_average_seconds_per_update": 16.040256,
       "step_700_to_750_elapsed_seconds": 817.0017,
@@ -210,10 +210,16 @@
       "checkpoint_step_750": 750,
       "checkpoint_step_750_sha256": "24c28cc141678c76b64a706219d07b3a9c8ea1f65940a4f3a589c2697b7796d8",
       "checkpoint_step_750_mtime_local": "2026-12-02 14:54:36 CST",
-      "latest_checkpoint_step": 800,
-      "latest_checkpoint_step_sha256": "69416847cd55d4bd09ce308f5985703d366f068005aefeba667613d2a6415d04",
-      "latest_checkpoint_mtime_local": "2026-12-02 15:07:55 CST",
-      "estimated_remaining_hours_from_step800_at_recent_rate": 20.53
+      "latest_checkpoint_step": 900,
+      "latest_checkpoint_step_sha256": "346679c16c784c870526b9a927ca224e24c9aaab8942f011fa7d70deaeb0a3d2",
+      "latest_checkpoint_mtime_local": "2026-12-02 15:34:41 CST",
+      "estimated_remaining_hours_from_step800_at_recent_rate": 20.53,
+      "step_850_to_900_elapsed_seconds": 839.8466,
+      "step_850_to_900_average_seconds_per_update": 16.796932,
+      "checkpoint_step_850": 850,
+      "checkpoint_step_850_sha256": "9bfb2dbaeb531d681502f615f836bacc750622c03e0e9857f2313dea3030338c",
+      "checkpoint_step_850_mtime_local": "2026-12-02 15:20:41 CST",
+      "estimated_remaining_hours_from_step900_at_recent_rate": 21.11
     },
     "runtime_performance_audit": {
       "observed_at_local": "2026-12-01 20:33-20:39 CST",
@@ -230,7 +236,8 @@
       "post_step650_observation": "At 2026-12-02 14:26 CST both DDP ranks were active at about 98% of one CPU core each. Step650 was saved at 14:27:37 CST. The step600-to-650 interval was 831.9469 seconds, slower than step500-to-550 (about 12 minutes). The checkpoint SHA-256 was 35a4f5efad5314957da074769663d6dc48c6a20ac4085aba9742a2d2db3eb8a1.",
       "post_step700_observation": "Step700 checkpoint was saved at 2026-12-02 14:40:59.635403 +0800. Step650-to-700 took 802.0128 seconds (16.040256 s/update). Checkpoint payload: epoch=1, batch_in_epoch=248, best_val=inf, best_epoch=1, rng_checkpoint_scope=mid_epoch_rank0_without_all_rank_rng. SHA-256 for checkpoint_step_00000700.pt and latest.pt is 53acf553f3ddc6f777ca0a02bf5423eafdc1572a7a3753741ee3beec8b34c58a.",
       "post_step750_observation": "Step750 checkpoint was saved at 2026-12-02 14:54:36.637096 +0800. Step700-to-750 took 817.0017 seconds (16.340034 s/update). Checkpoint payload: epoch=1, batch_in_epoch=298, best_val=inf, best_epoch=1, rng_checkpoint_scope=mid_epoch_rank0_without_all_rank_rng. SHA-256 for checkpoint_step_00000750.pt and latest.pt is 24c28cc141678c76b64a706219d07b3a9c8ea1f65940a4f3a589c2697b7796d8.",
-      "post_step800_observation": "Step800 checkpoint was saved at 2026-12-02 15:07:55.745129 +0800. Step750-to-800 took 799.1080 seconds (15.98216 s/update). Checkpoint payload: epoch=1, batch_in_epoch=348, best_val=inf, best_epoch=1, rng_checkpoint_scope=mid_epoch_rank0_without_all_rank_rng. SHA-256 for checkpoint_step_00000800.pt and latest.pt is 69416847cd55d4bd09ce308f5985703d366f068005aefeba667613d2a6415d04."
+      "post_step800_observation": "Step800 checkpoint was saved at 2026-12-02 15:07:55.745129 +0800. Step750-to-800 took 799.1080 seconds (15.98216 s/update). Checkpoint payload: epoch=1, batch_in_epoch=348, best_val=inf, best_epoch=1, rng_checkpoint_scope=mid_epoch_rank0_without_all_rank_rng. SHA-256 for checkpoint_step_00000800.pt and latest.pt is 69416847cd55d4bd09ce308f5985703d366f068005aefeba667613d2a6415d04.",
+      "post_step900_observation": "checkpoint_step_00000900.pt was saved at 2026-12-02 15:34:41.589815 +0800 with SHA-256 346679c16c784c870526b9a927ca224e24c9aaab8942f011fa7d70deaeb0a3d2. Payload: epoch index 1, batch_in_epoch=448, global_step=900, best_val=inf, best_epoch=1, rng_checkpoint_scope=mid_epoch_rank0_without_all_rank_rng. Step850-to-900 took 839.8466 seconds (16.796932 s/update). At 15:35:27 latest.pt was already at epoch index 2, batch_in_epoch=0, global_step=904, SHA-256 1be5481ef1b4655e7b0c11aafdda631df2f06026d6be883b729d595230539e2d. Both training ranks and the detached post-training evaluation dispatcher remained alive; dispatcher state was waiting_for_training."
     }
   },
   "recovery_after_server_expiry": {
