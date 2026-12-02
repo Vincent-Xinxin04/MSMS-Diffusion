@@ -2,7 +2,7 @@
   "protocol": "base36_current_annotation_pairs_projection_v1",
   "status": "running",
   "created_date": "2026-12-01",
-  "purpose": "Train explicit fragment projection supervision from the preserved current Base36 checkpoint, then use validation-only teacher-forced correction diagnostics as the gate for candidate generation.",
+  "purpose": "Train explicit fragment projection supervision from the preserved current Base36 checkpoint, then assess the predeclared final checkpoint on the NIST20 one-third test split for internal exploratory comparison.",
   "source": {
     "checkpoint": "checkpoints/archive/base36_17_49_66_immutable_20261130/joint36/checkpoint_epoch36.pt",
     "sha256": "25150b8a3dd90bcd6a9c2e81e3690268403dec42249d0966181a0d5f7f5e41f9",
@@ -51,7 +51,7 @@
       "projected_edge_ranking_loss_weight": 0.0,
       "correction_error_focus_weight": 0.0
     },
-    "validation": "per-epoch annotation loss for checkpoint diagnostics; no test data or test-driven checkpoint selection",
+    "validation": "The first epoch of the original attempt computed validation loss. After server-expiry resume, --skip-validation is enabled; no validation metrics are consumed. The final epoch-12 checkpoint is predetermined, and best.pt is ignored.",
     "run_directory": "checkpoints/decoder/base36_17_49_66_fragment_annotation_pairs_20261201/training"
   },
   "preflight": {
@@ -112,9 +112,9 @@
     "server_logs": "disabled; stdout/stderr discarded, checkpoints and structured metrics only"
   },
   "evaluation_gate": {
-    "first": "Run src.audit_fragment_correction with the trained validation-selected checkpoint on all 876 validation spectra (--max-samples 876), split over two detached GPU workers (--num-shards 2; shard indices 0 and 1), at timesteps 300, 100, and 20. Compare base_probs against guided_probs using fixes, harms, edge NLL, support AUC, and coverage. Do not rely on the script's 200-spectrum default.",
-    "advance_to_generation_only_if": "The trained correction fixes more parent-edge argmax errors than it harms at the principal audited timesteps and does not materially worsen edge NLL; then generate and score the complete validation split with the project evaluator and all registered metrics.",
-    "test_policy": "Do not use test to select this run. If validation improves, run one final 885-spectrum comparison under the locked 100-candidate, 32-final-attempt, connected protocol and report every evaluator metric."
+    "first": "After the predeclared epoch-12 checkpoint is fixed, run the complete 885-spectrum test split with src.sample and the project evaluator: seed42, 100 candidates, up to 32 final-step attempts, connected filtering, no formula repair, zero bond bias. Save ranked and raw candidates and every evaluator metric.",
+    "advance_to_generation_only_if": "Use test results only for this internal exploratory campaign. Compare exact per-spectrum gains/losses, candidate-pool oracle, Top1/5/10 and all registered metrics against the immutable 17/49/66 Base36. The result is test-selected exploratory evidence, not an independent generalization estimate.",
+    "test_policy": "Training uses only one-third train annotations. Test references are read only after training/checkpoint settings are fixed; they are never used for gradients, candidate filtering, ranker fitting, or training-time checkpoint selection. NIST20 test has already been repeatedly used and all results are internal."
   },
   "launch": {
     "status": "running_resumed_skip_validation",
@@ -128,16 +128,18 @@
     "runtime_code_note": "The first attempt imported code from 5e3c89e. After server expiry, the step550 checkpoint was resumed under 930c6bf; intervening training-code changes are limited to behavior-equivalent performance edits be9bb8c and bbeb521, documented in recovery_after_server_expiry.code_delta_from_original_launch.",
     "launcher_pid": 93979,
     "torchrun_pid": 93980,
-    "initial_state": "Original attempt stopped by server expiry at step550. Resumed after renewal; both DDP ranks 94046/94047 became active on physical GPUs 0/1 with about 34.5 GiB allocated each.",
+    "initial_state": "Original attempt stopped by server expiry at step550. Resumed after renewal; both DDP ranks 94046/94047 are active on physical GPUs 0/1 with about 35.3 GiB allocated each. Step600 was saved at 2026-12-02 14:13:45 CST.",
     "latest_progress": {
-      "global_step": 550,
+      "global_step": 600,
       "epoch_zero_based": 1,
-      "batch_in_epoch": 98,
+      "batch_in_epoch": 148,
       "latest_checkpoint": "checkpoints/decoder/base36_17_49_66_fragment_annotation_pairs_20261201/training/seed42/cascade_supervised/latest.pt",
-      "latest_checkpoint_sha256": "4fbbe8fd99451fa401e9bbc6d6b3668af00ab80d35da0ece3c82a2c6ca1c9c0a",
-      "checkpoint_mtime_local": "2026-12-01 21:31:08 CST",
+      "latest_checkpoint_sha256": "672e75e76fe637c3f271ca28ed7eff34eacf1a5c6511bd364ee016395051ea2e",
+      "checkpoint_mtime_local": "2026-12-02 14:13:45 CST",
       "checkpoint_step_450_to_500_elapsed_seconds": 689.19,
       "checkpoint_step_500_to_550_elapsed_seconds": 687.61,
+      "resume_step_550_to_600_elapsed_seconds_including_batch_replay": 819.67,
+      "resume_replay_note": "Checkpoint step550 had epoch=1 and batch_in_epoch=98. run_epoch re-iterates and skips the first 98 batches before processing updates; this added data-loader replay time before step600. The first post-resume interval is not a steady-state throughput measurement.",
       "checkpoint_step_50_mtime_local": "2026-12-01 19:46:39 CST",
       "step_50_to_100_elapsed_seconds": 587.16,
       "step_100_to_150_elapsed_seconds": 613.46,
@@ -149,8 +151,8 @@
       "step_400_to_450_elapsed_seconds": 611.21,
       "observed_500_step_average_seconds_per_step": 12.54,
       "estimated_training_hours_at_observed_rate_excluding_validation": 18.8,
-      "estimated_remaining_hours_at_observed_rate_excluding_validation": 16.9,
-      "measurement_note": "Estimate uses 28,842 training spectra, global batch 64, 12 epochs (about 5,400 updates), and ten observed 50-step checkpoint intervals; throughput can vary."
+      "estimated_remaining_hours_at_observed_rate_excluding_validation": 16.7,
+      "measurement_note": "The steady-state estimate uses 28,842 training spectra, global batch 64, 12 epochs (about 5,400 updates), and the first ten pre-resume 50-step intervals. The step550-to-600 interval includes replaying 98 batches after resume and is excluded from the throughput estimate."
     },
     "runtime_performance_audit": {
       "observed_at_local": "2026-12-01 20:33-20:39 CST",
@@ -159,12 +161,14 @@
       "gpu_memory": "About 34.6 GiB per GPU during the run.",
       "activation_checkpoint_constraint": "Preflight at per-GPU batch 32 without local-bond activation checkpoint exited before a checkpoint at 79.46 GiB observed memory; batch 24 without checkpoint passed at 58.15 GiB, while batch 32 with checkpoint passed at 27.36 GiB. Keep checkpointing enabled for this run; disabling it at current batch is unsafe.",
       "safe_changes_in_running_process": "None identified. Do not change batch, precision, or activation-checkpoint setting mid-run.",
-      "future_benchmark": "After this run, compare microbatch plus gradient accumulation with activation checkpointing disabled against the current batch-32/checkpointed path. Require a memory preflight, gradient/update equivalence audit, and validation metric comparison before adoption."
+      "future_benchmark": "After this run, first compare a reporting-only optimization that updates tqdm postfix every 100 batches on rank 0 rather than every 10 batches on every rank. This removes repeated CUDA scalar synchronization without changing forward/backward, gradients, optimizer steps, or RNG. Separately benchmark microbatch plus gradient accumulation with activation checkpointing disabled; require memory preflight, gradient/update equivalence audit, and the requested test metric comparison before adoption. The local-bond checkpoint must remain enabled for the current batch32 run because disabling it previously reached 79.46 GiB and failed before a checkpoint.",
+      "post_resume_step600_observation": "At 2026-12-02 14:12:40 CST both ranks were alive, CPU usage was about 95.7% per rank, and nvidia-smi listed no competing compute process. GPU SM utilization in that short sample was about 34% per device. Step550-to-600 took 819.67 seconds including replay of 98 already-consumed batches; this interval does not measure steady-state step throughput.",
+      "hot_path_sync_finding": "src/train.py currently computes three CUDA-backed .item() values for the progress postfix every 10 batches on every rank, although nonzero ranks have progress display disabled and stdout is discarded. Guarding this display update to rank0 and reducing its cadence is expected to save synchronization overhead without changing model math; the running processes will not pick up code edits made after launch."
     }
   },
   "recovery_after_server_expiry": {
     "verified_at_local": "2026-12-02 13:54 CST",
-    "training_processes": "Resumed detached at 2026-12-02 14:00 CST from step550; launcher PID 93979, torchrun PID 93980, DDP rank PIDs 94046 and 94047 were alive at 14:01 CST.",
+    "training_processes": "Resumed detached at 2026-12-02 14:00:04 CST from step550; launcher PID 93979, torchrun PID 93980, DDP rank PIDs 94046 and 94047 were alive after checkpoint600.",
     "gpu_state": "Both GPUs idle at approximately 1.6 GiB used each before resume.",
     "checkpoint_step_550_sha256": "4fbbe8fd99451fa401e9bbc6d6b3668af00ab80d35da0ece3c82a2c6ca1c9c0a",
     "checkpoint_payload": {
