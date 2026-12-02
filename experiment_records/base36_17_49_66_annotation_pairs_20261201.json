@@ -117,7 +117,7 @@
     "test_policy": "Do not use test to select this run. If validation improves, run one final 885-spectrum comparison under the locked 100-candidate, 32-final-attempt, connected protocol and report every evaluator metric."
   },
   "launch": {
-    "status": "running_training",
+    "status": "running_resumed_skip_validation",
     "run_directory": "checkpoints/decoder/base36_17_49_66_fragment_annotation_pairs_20261201/training",
     "command": "python -m src.experiment_nist20 --phase train --gpus 0 1 --run-dir checkpoints/decoder/base36_17_49_66_fragment_annotation_pairs_20261201/training --base-checkpoint checkpoints/archive/base36_17_49_66_immutable_20261130/joint36/checkpoint_epoch36.pt --data-dir 'data/Processed data/NIST20_third_subset' --fraction 0.333333 --seeds 42 --ablations cascade_supervised --epochs 12 --batch-size 32 --loader-workers 4 --prior-workers 8 --set model.fragment_local_bond_checkpoint=true model.projected_edge_presence_loss_weight=0.5 model.projected_edge_type_loss_weight=0.5 model.projected_edge_presence_loss_scope=annotation_pairs model.fragment_mapping_loss_weight=0.0 model.projected_edge_ranking_loss_weight=0.0 model.fragment_hypothesis_topk=0",
     "detached": true,
@@ -125,10 +125,10 @@
     "checkpoint_policy": "best.pt and latest.pt each epoch; step checkpoints every 50 updates, keeping the latest three",
     "started_at_utc": "2026-12-01T11:37:14Z",
     "training_code_commit_at_launch": "5e3c89e",
-    "runtime_code_note": "The process imported code from 5e3c89e at startup. Performance-only commits be9bb8c (retain CPU Hungarian indices for CPU weight lookup) and bbeb521 (combine finite checks into one synchronization) were pulled after launch and do not affect this running process.",
-    "launcher_pid": 3275548,
-    "torchrun_pid": 3275629,
-    "initial_state": "Both GPUs active; approximately 34.5 GiB allocated per GPU. Data shard preparation completed and training began.",
+    "runtime_code_note": "The first attempt imported code from 5e3c89e. After server expiry, the step550 checkpoint was resumed under 930c6bf; intervening training-code changes are limited to behavior-equivalent performance edits be9bb8c and bbeb521, documented in recovery_after_server_expiry.code_delta_from_original_launch.",
+    "launcher_pid": 93979,
+    "torchrun_pid": 93980,
+    "initial_state": "Original attempt stopped by server expiry at step550. Resumed after renewal; both DDP ranks 94046/94047 became active on physical GPUs 0/1 with about 34.5 GiB allocated each.",
     "latest_progress": {
       "global_step": 550,
       "epoch_zero_based": 1,
@@ -164,7 +164,7 @@
   },
   "recovery_after_server_expiry": {
     "verified_at_local": "2026-12-02 13:54 CST",
-    "training_processes": "Not running after server renewal; no duplicate was found.",
+    "training_processes": "Resumed detached at 2026-12-02 14:00 CST from step550; launcher PID 93979, torchrun PID 93980, DDP rank PIDs 94046 and 94047 were alive at 14:01 CST.",
     "gpu_state": "Both GPUs idle at approximately 1.6 GiB used each before resume.",
     "checkpoint_step_550_sha256": "4fbbe8fd99451fa401e9bbc6d6b3668af00ab80d35da0ece3c82a2c6ca1c9c0a",
     "checkpoint_payload": {
@@ -176,7 +176,17 @@
       "optimizer_state_entries": 48
     },
     "validation_history": "The saved step-550 payload has best_val=1.1877158526416238 and best_epoch=1, confirming that the run evaluated validation during its first completed epoch. The test-only policy will ignore best.pt/validation selection, resume from latest.pt with --skip-validation, and use the predeclared final epoch-12 checkpoint.",
-    "resume_state": "Checkpoint and optimizer state are recoverable; exact per-rank random-stream continuation is not guaranteed because this mid-epoch checkpoint lacks all-rank RNG states."
+    "resume_state": "Checkpoint and optimizer state are recoverable; exact per-rank random-stream continuation is not guaranteed because this mid-epoch checkpoint lacks all-rank RNG states.",
+    "resumed_at_local": "2026-12-02 14:00 CST",
+    "resume_code_commit": "930c6bf",
+    "code_delta_from_original_launch": "Only post-launch performance edits be9bb8c and bbeb521 affect training code. The first preserves identical Hungarian assignment row indices while avoiding a CUDA-to-CPU sync; the second combines finite checks while keeping the same FP64 norm. No model, loss, optimizer, or data behavior changed.",
+    "resume_run_config": {
+      "pre_skip_validation_sha256": "956a92aa9cba7d96c5ee57a5719a60e3c322cd3c1c4ffd15ce4931266d544dd4",
+      "skip_validation_sha256": "6fc1f8d86bf33a0d15af7f2188fe655d02c464b69b3bc73e780dee5e08b8c5e4",
+      "saved_copy": "checkpoints/decoder/base36_17_49_66_fragment_annotation_pairs_20261201/training/seed42/cascade_supervised/run_config_before_skip_validation.yaml"
+    },
+    "resume_command": "CUDA_VISIBLE_DEVICES=0,1 nohup /hpc2hdd/home/fye374/.conda/envs/dexinliu_MSDiffusion/bin/python -m torch.distributed.run --standalone --nnodes=1 --nproc_per_node=2 -m src.train --config <run_dir>/run_config.yaml --train-annotations <third_subset>/annotation_data/train_annotation.jsonl.gz --train-references <third_subset>/annotation_data/train_references.json.gz --skip-validation --seed 42 --epochs 12 --batch-size 32 --checkpoint-every-steps 50 --loader-workers 4 --prior-workers 8 --ablation cascade_supervised --run-dir <run_dir> --resume <run_dir>/latest.pt",
+    "resume_policy": "Detached with stdout/stderr to /dev/null; final epoch12 last_epoch.pt/latest.pt is preselected and validation/best.pt metrics are ignored."
   },
   "comparators": {
     "current_base36_test_hits": [17, 49, 66],
