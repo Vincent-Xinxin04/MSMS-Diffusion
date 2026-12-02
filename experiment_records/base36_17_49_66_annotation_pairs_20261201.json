@@ -185,13 +185,13 @@
     "torchrun_pid": 182358,
     "initial_state": "Original attempt stopped by server expiry at step550. Resumed after renewal; both DDP ranks 94046/94047 are active on physical GPUs 0/1 with about 35.3 GiB allocated each. Step600 was saved at 2026-12-02 14:13:45 CST.",
     "latest_progress": {
-      "global_step": 4200,
+      "global_step": 4250,
       "epoch_zero_based": 9,
-      "batch_in_epoch": 132,
-      "latest_checkpoint": "checkpoints/decoder/base36_17_49_66_fragment_annotation_pairs_20261201/training/seed42/cascade_supervised/checkpoint_step_00004200.pt",
-      "latest_checkpoint_sha256": "bd79c4999e2d1bd7e874353a4559501377cc051331650441150ff61c8ef7183d",
-      "latest_pt_sha256": "bd79c4999e2d1bd7e874353a4559501377cc051331650441150ff61c8ef7183d",
-      "checkpoint_mtime_local": "2026-12-03 07:22:54.319603415 +0800",
+      "batch_in_epoch": 182,
+      "latest_checkpoint": "checkpoints/decoder/base36_17_49_66_fragment_annotation_pairs_20261201/training/seed42/cascade_supervised/checkpoint_step_00004250.pt",
+      "latest_checkpoint_sha256": "738db336d0f8e70ffe114f88f73391abea4b74ba798bc81e2e46f879f1217277",
+      "latest_pt_sha256": "738db336d0f8e70ffe114f88f73391abea4b74ba798bc81e2e46f879f1217277",
+      "checkpoint_mtime_local": "2026-12-03 07:35:53.976788078 +0800",
       "checkpoint_step_450_to_500_elapsed_seconds": 689.19,
       "checkpoint_step_500_to_550_elapsed_seconds": 687.61,
       "resume_step_550_to_600_elapsed_seconds_including_batch_replay": 819.67,
@@ -402,7 +402,11 @@
       "step_4150_to_4200_elapsed_seconds": 799.253,
       "step_4150_to_4200_average_seconds_per_update": 15.98506,
       "estimated_remaining_hours_from_step4200_at_latest_rate": 5.435,
-      "post_step4200_observation": "checkpoint_step_00004200.pt saved at 2026-12-03 07:22:54.319603415 +0800; SHA-256 bd79c4999e2d1bd7e874353a4559501377cc051331650441150ff61c8ef7183d. Payload position derived from 452 updates/epoch: epoch index 9, batch 132, global_step 4200. Step4150-to-4200 interval 799.253 seconds (15.98506 s/update). At inspection 07:23 CST, launcher, both DDP ranks and evaluation dispatcher remained alive; dispatcher remained waiting_for_training."
+      "post_step4200_observation": "checkpoint_step_00004200.pt saved at 2026-12-03 07:22:54.319603415 +0800; SHA-256 bd79c4999e2d1bd7e874353a4559501377cc051331650441150ff61c8ef7183d. Payload position derived from 452 updates/epoch: epoch index 9, batch 132, global_step 4200. Step4150-to-4200 interval 799.253 seconds (15.98506 s/update). At inspection 07:23 CST, launcher, both DDP ranks and evaluation dispatcher remained alive; dispatcher remained waiting_for_training.",
+      "step_4200_to_4250_elapsed_seconds": 779.657,
+      "step_4200_to_4250_average_seconds_per_update": 15.59314,
+      "estimated_remaining_hours_from_step4250_at_latest_rate": 5.085,
+      "post_step4250_observation": "checkpoint_step_00004250.pt saved at 2026-12-03 07:35:53.976788078 +0800; SHA-256 738db336d0f8e70ffe114f88f73391abea4b74ba798bc81e2e46f879f1217277. Payload position derived from 452 updates/epoch: epoch index 9, batch 182, global_step 4250. Step4200-to-4250 interval 779.657 seconds (15.59314 s/update). At inspection 07:37 CST, launcher, both DDP ranks and evaluation dispatcher remained alive; dispatcher remained waiting_for_training."
     },
     "runtime_performance_audit": {
       "post_step2350_observation": "checkpoint_step_00002350.pt and latest.pt saved at 2026-12-02 23:18:00.560 +0800; matching SHA-256 3fd0a3b7efbe016ae1655d0010d60ee35782090de5ec6b8c6bcfdaf9d66a41a5. Payload: epoch=5, batch_in_epoch=90, global_step=2350, best_epoch=5, best_val=inf, rng_checkpoint_scope=mid_epoch_rank0_without_all_rank_rng. Step2300-to-2350 took 811.606 seconds (16.23212 s/update). Both ranks and the dispatcher remained live.",
