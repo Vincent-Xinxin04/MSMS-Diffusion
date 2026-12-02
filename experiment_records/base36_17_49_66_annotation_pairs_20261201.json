@@ -152,7 +152,14 @@
       "observed_500_step_average_seconds_per_step": 12.54,
       "estimated_training_hours_at_observed_rate_excluding_validation": 18.8,
       "estimated_remaining_hours_at_observed_rate_excluding_validation": 16.7,
-      "measurement_note": "The steady-state estimate uses 28,842 training spectra, global batch 64, 12 epochs (about 5,400 updates), and the first ten pre-resume 50-step intervals. The step550-to-600 interval includes replaying 98 batches after resume and is excluded from the throughput estimate."
+      "measurement_note": "The steady-state estimate uses 28,842 training spectra, global batch 64, 12 epochs (about 5,400 updates), and the first ten pre-resume 50-step intervals. The step550-to-600 interval includes replaying 98 batches after resume and is excluded from the throughput estimate.",
+      "step_600_to_650_elapsed_seconds": 831.9469,
+      "step_600_to_650_average_seconds_per_update": 16.638938,
+      "latest_checkpoint_step": 650,
+      "latest_checkpoint_step_sha256": "35a4f5efad5314957da074769663d6dc48c6a20ac4085aba9742a2d2db3eb8a1",
+      "latest_checkpoint_mtime_local": "2026-12-02 14:27:37 CST",
+      "estimated_remaining_hours_from_step650_at_recent_rate": 22.07,
+      "updated_measurement_note": "The exact step600-to-650 checkpoint interval was 831.9469 seconds. The 12-epoch run totals 5,424 updates (452 per epoch); at step650, 4,774 updates remain, or about 22.07 hours at this single recent interval, excluding final checkpoint/evaluation overhead."
     },
     "runtime_performance_audit": {
       "observed_at_local": "2026-12-01 20:33-20:39 CST",
@@ -165,7 +172,8 @@
       "post_resume_step600_observation": "At 2026-12-02 14:12:40 CST both ranks were alive, CPU usage was about 95.7% per rank, and nvidia-smi listed no competing compute process. GPU SM utilization in that short sample was about 34% per device. Step550-to-600 took 819.67 seconds including replay of 98 already-consumed batches; this interval does not measure steady-state step throughput.",
       "post_step600_data_loading_audit": "At 2026-12-02 14:20:09 CST each DDP rank used about 97% of one CPU core, while its four DataLoader workers each used about 1.8-2.4% CPU. GPU SM samples varied (31%/60% in pmon; 46%/95% in nvidia-smi); no other compute process was listed. This does not indicate a DataLoader bottleneck, so do not restart or preload data for speed. The one-time batch replay after resuming at step550 is already complete.",
       "data_preload_decision": "Not warranted for the current steady-state run based on idle DataLoader worker CPU; keep running from step600 without restart.",
-      "hot_path_sync_finding": "Before commit 6bb01ce, src/train.py computed three CUDA-backed .item() values for the progress postfix every 10 batches on every rank, although nonzero ranks have progress display disabled and stdout is discarded. Commit 6bb01ce changed this display-only work to rank0 every 100 batches. The active process still uses the pre-change code in memory."
+      "hot_path_sync_finding": "Before commit 6bb01ce, src/train.py computed three CUDA-backed .item() values for the progress postfix every 10 batches on every rank, although nonzero ranks have progress display disabled and stdout is discarded. Commit 6bb01ce changed this display-only work to rank0 every 100 batches. The active process still uses the pre-change code in memory.",
+      "post_step650_observation": "At 2026-12-02 14:26 CST both DDP ranks were active at about 98% of one CPU core each. Step650 was saved at 14:27:37 CST. The step600-to-650 interval was 831.9469 seconds, slower than step500-to-550 (about 12 minutes). The latest checkpoint SHA-256 is 35a4f5efad5314957da074769663d6dc48c6a20ac4085aba9742a2d2db3eb8a1."
     }
   },
   "recovery_after_server_expiry": {
@@ -192,7 +200,19 @@
       "saved_copy": "checkpoints/decoder/base36_17_49_66_fragment_annotation_pairs_20261201/training/seed42/cascade_supervised/run_config_before_skip_validation.yaml"
     },
     "resume_command": "CUDA_VISIBLE_DEVICES=0,1 nohup /hpc2hdd/home/fye374/.conda/envs/dexinliu_MSDiffusion/bin/python -m torch.distributed.run --standalone --nnodes=1 --nproc_per_node=2 -m src.train --config <run_dir>/run_config.yaml --train-annotations <third_subset>/annotation_data/train_annotation.jsonl.gz --train-references <third_subset>/annotation_data/train_references.json.gz --skip-validation --seed 42 --epochs 12 --batch-size 32 --checkpoint-every-steps 50 --loader-workers 4 --prior-workers 8 --ablation cascade_supervised --run-dir <run_dir> --resume <run_dir>/latest.pt",
-    "resume_policy": "Detached with stdout/stderr to /dev/null; final epoch12 last_epoch.pt/latest.pt is preselected and validation/best.pt metrics are ignored."
+    "resume_policy": "Detached with stdout/stderr to /dev/null; final epoch12 last_epoch.pt/latest.pt is preselected and validation/best.pt metrics are ignored.",
+    "latest_verified_checkpoint": {
+      "global_step": 650,
+      "path": "checkpoints/decoder/base36_17_49_66_fragment_annotation_pairs_20261201/training/seed42/cascade_supervised/checkpoint_step_00000650.pt",
+      "sha256": "35a4f5efad5314957da074769663d6dc48c6a20ac4085aba9742a2d2db3eb8a1",
+      "latest_pt_sha256": "35a4f5efad5314957da074769663d6dc48c6a20ac4085aba9742a2d2db3eb8a1",
+      "epoch_zero_based": 1,
+      "batch_in_epoch": 198,
+      "best_val": "inf",
+      "best_epoch": 1,
+      "rng_checkpoint_scope": "mid_epoch_rank0_without_all_rank_rng",
+      "saved_at_local": "2026-12-02 14:27:37 CST"
+    }
   },
   "comparators": {
     "current_base36_test_hits": [17, 49, 66],
