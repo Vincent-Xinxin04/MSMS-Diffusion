@@ -6,7 +6,7 @@
 - `configs/train/train_default.yaml` 与 `configs/model/model_default.yaml` 已更新为当前模型的 epoch36 联合微调/推理状态；完整多阶段重建仍由 `src/reproduce_base36.py` 执行，各阶段通过显式 overrides 使用历史学习率、冻结状态和轮次。
 - Base36 阶段权重的全验证集对照和 100候选/32次末步尝试诊断已完成，记录见本文件下文。数据张量、边先验及推理条件编码路径的已知问题均已核查；当前差距不能归因于这些已排除项。旧 annotation-pairs 训练计划引用已删除的历史 Base36 checkpoint，已标记为过期，不能照旧启动。
 - 同一885谱图上的 MIST、DiffMS-FT、FRIGID-FT 与当前 Base36 统一比较已保存于服务器 `checkpoints/baseline_comparison_nist20_third_seed42/metrics_mces_parallel/final_combined/`；指标 JSON SHA-256 `5a09f29493f0b90ca623525213691755087b37acb8e9345aeedfba8fc58396e3`，CSV SHA-256 `0ff405fba0a7809f712f16c393b8112d7fd2b72fc2529c0a44a12dd5948700bb`。
-- 2026-12-01 已启动当前 Base36 碎片监督实验：从只读归档的 17/49/66 Base36 初始化，双卡、seed42、每卡 batch32、12轮，冻结 Base36 主干与谱图编码器，只新增 annotation-pairs 投影存在性/键类型监督。2026-12-02 已从 step550 恢复并用 `--skip-validation` 续跑；截至 15:35 CST，`latest.pt` 到 global_step 904（epoch index 2 边界）；step900 固定步 checkpoint SHA-256 为 `346679c16c784c870526b9a927ca224e24c9aaab8942f011fa7d70deaeb0a3d2`。step850→900耗时839.847秒，按该区间线性估计约剩21.11小时（仅估算）。总进度与恢复信息见 `base36_17_49_66_annotation_pairs_20261201.json`。历史 step550 checkpoint 显示初次启动阶段曾执行 validation；恢复之后按用户要求跳过 validation，固定使用预先指定的 epoch12 最终 checkpoint，不以 `best.pt` 或 test 选 epoch。后续测试结果作为已反复使用的 NIST20 test 上的内部探索证据。
+- 2026-12-01 已启动当前 Base36 碎片监督实验：从只读归档的 17/49/66 Base36 初始化，双卡、seed42、每卡 batch32、12轮，冻结 Base36 主干与谱图编码器，只新增 annotation-pairs 投影存在性/键类型监督。2026-12-02 已从 step550 恢复并用 `--skip-validation` 续跑；截至 15:48 CST，`latest.pt` 与固定步 checkpoint 均到 global_step 950（epoch index 2，batch 46），SHA-256 为 `476f172d9a6dae0642ec032ab60c3973da4160a55cf52c4d33f489c3bb86b9f3`。step900→950耗时约789.968秒，按该区间线性估计约剩19.64小时（仅估算）。总进度与恢复信息见 `base36_17_49_66_annotation_pairs_20261201.json`。历史 step550 checkpoint 显示初次启动阶段曾执行 validation；恢复之后按用户要求跳过 validation，固定使用预先指定的 epoch12 最终 checkpoint，不以 `best.pt` 或 test 选 epoch。后续测试结果作为已反复使用的 NIST20 test 上的内部探索证据。
 
 日期：2026-11-21  
 状态：迭代中；暂不做全量训练。当前最佳训练时机是门控逐峰注意力配合编码器冻结至第32轮、再联合微调至第36轮；加连通性筛选得21/52/67。该 checkpoint 上叠加末步键存在偏置0.1后为22/52/66，只多1个Top1、Top5持平、Top10少1个，指标变化混合，暂不纳入默认。正在从该 checkpoint 以去噪器/编码器学习率1e-5/1e-6续训至第40轮，不加载验证集；随后按相同100候选/32次末步尝试/连通性筛选完整评测。
@@ -308,7 +308,7 @@ step checkpoint 明确标记为 `mid_epoch_rank0_without_all_rank_rng`，因为�
 
 执行顺序：
 
-1. **已完成：** 核对 step550 checkpoint、数据哈希、源 Base36 哈希和当前代码提交；确认没有重复训练进程后，以双卡 detached 方式从 step550 续跑。恢复后使用 `--skip-validation`，固定完成12轮；最终用 `last_epoch.pt`/最终 `latest.pt`，不按 validation 或 test 挑选中间 epoch。当前最新进度 global_step 904（固定步快照 step900）；后续只监控该进程和 checkpoint，不另起同配置训练。
+1. **已完成：** 核对 step550 checkpoint、数据哈希、源 Base36 哈希和当前代码提交；确认没有重复训练进程后，以双卡 detached 方式从 step550 续跑。恢复后使用 `--skip-validation`，固定完成12轮；最终用 `last_epoch.pt`/最终 `latest.pt`，不按 validation 或 test 挑选中间 epoch。当前最新进度 global_step 950；后续只监控该进程和 checkpoint，不另起同配置训练。
 2. 先对当前 annotation-pairs 分支使用固定 seed42 和历史推理预算（885条、每谱图100候选、每候选最多32次末步尝试、连通性筛选、无公式修复、bond bias=0）跑完整 test。Base36 对照使用只读17/49/66 checkpoint与同一 evaluator。报告 evaluator 所有指标、候选 oracle 和逐样本 Top-k 命中迁移。
 3. 若完整测试耗时过高，可先用预先固定的200条 test 谱图筛查，但样本列表和哈希必须在看到结果前写入 manifest；通过后才跑885条全量。子集结果不和885分母的 baseline 混比。
 4. 对有潜力的碎片分支，下一项单变量实验为零初始化 timestep-conditioned trust gate，使证据强度随扩散步、峰解释置信度和 mapping 不确定性变化。候选解释保持边缘化；未注释峰、跨映射未覆盖边按未知处理；来源子结构键与 product-ion 修饰分开。之后才独立比较软可靠度和固定总步数的课程学习，不同时改变架构和训练日程。
