@@ -130,13 +130,14 @@
     "torchrun_pid": 3275629,
     "initial_state": "Both GPUs active; approximately 34.5 GiB allocated per GPU. Data shard preparation completed and training began.",
     "latest_progress": {
-      "global_step": 500,
-      "epoch_zero_based": 0,
-      "batch_in_epoch": 500,
+      "global_step": 550,
+      "epoch_zero_based": 1,
+      "batch_in_epoch": 98,
       "latest_checkpoint": "checkpoints/decoder/base36_17_49_66_fragment_annotation_pairs_20261201/training/seed42/cascade_supervised/latest.pt",
-      "latest_checkpoint_sha256": "089676493fcbeec433bc627f75752c9b73aeb5ab620c8bc6d43be9e8a9ace419",
-      "checkpoint_mtime_local": "2026-12-01 21:19:40 CST",
+      "latest_checkpoint_sha256": "4fbbe8fd99451fa401e9bbc6d6b3668af00ab80d35da0ece3c82a2c6ca1c9c0a",
+      "checkpoint_mtime_local": "2026-12-01 21:31:08 CST",
       "checkpoint_step_450_to_500_elapsed_seconds": 689.19,
+      "checkpoint_step_500_to_550_elapsed_seconds": 687.61,
       "checkpoint_step_50_mtime_local": "2026-12-01 19:46:39 CST",
       "step_50_to_100_elapsed_seconds": 587.16,
       "step_100_to_150_elapsed_seconds": 613.46,
@@ -146,10 +147,10 @@
       "step_300_to_350_elapsed_seconds": 614.96,
       "step_350_to_400_elapsed_seconds": 573.66,
       "step_400_to_450_elapsed_seconds": 611.21,
-      "observed_450_step_average_seconds_per_step": 12.40,
-      "estimated_training_hours_at_observed_rate_excluding_validation": 18.6,
+      "observed_500_step_average_seconds_per_step": 12.54,
+      "estimated_training_hours_at_observed_rate_excluding_validation": 18.8,
       "estimated_remaining_hours_at_observed_rate_excluding_validation": 16.9,
-      "measurement_note": "Estimate uses 28,842 training spectra, global batch 64, 12 epochs (about 5,400 updates), and nine observed 50-step checkpoint intervals; throughput can vary."
+      "measurement_note": "Estimate uses 28,842 training spectra, global batch 64, 12 epochs (about 5,400 updates), and ten observed 50-step checkpoint intervals; throughput can vary."
     },
     "runtime_performance_audit": {
       "observed_at_local": "2026-12-01 20:33-20:39 CST",
@@ -160,6 +161,22 @@
       "safe_changes_in_running_process": "None identified. Do not change batch, precision, or activation-checkpoint setting mid-run.",
       "future_benchmark": "After this run, compare microbatch plus gradient accumulation with activation checkpointing disabled against the current batch-32/checkpointed path. Require a memory preflight, gradient/update equivalence audit, and validation metric comparison before adoption."
     }
+  },
+  "recovery_after_server_expiry": {
+    "verified_at_local": "2026-12-02 13:54 CST",
+    "training_processes": "Not running after server renewal; no duplicate was found.",
+    "gpu_state": "Both GPUs idle at approximately 1.6 GiB used each before resume.",
+    "checkpoint_step_550_sha256": "4fbbe8fd99451fa401e9bbc6d6b3668af00ab80d35da0ece3c82a2c6ca1c9c0a",
+    "checkpoint_payload": {
+      "global_step": 550,
+      "epoch_zero_based": 1,
+      "batch_in_epoch": 98,
+      "rng_checkpoint_scope": "mid_epoch_rank0_without_all_rank_rng",
+      "model_tensor_keys": 334,
+      "optimizer_state_entries": 48
+    },
+    "validation_history": "The saved step-550 payload has best_val=1.1877158526416238 and best_epoch=1, confirming that the run evaluated validation during its first completed epoch. The test-only policy will ignore best.pt/validation selection, resume from latest.pt with --skip-validation, and use the predeclared final epoch-12 checkpoint.",
+    "resume_state": "Checkpoint and optimizer state are recoverable; exact per-rank random-stream continuation is not guaranteed because this mid-epoch checkpoint lacks all-rank RNG states."
   },
   "comparators": {
     "current_base36_test_hits": [17, 49, 66],

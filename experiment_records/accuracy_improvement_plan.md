@@ -6,7 +6,7 @@
 - `configs/train/train_default.yaml` 与 `configs/model/model_default.yaml` 已更新为当前模型的 epoch36 联合微调/推理状态；完整多阶段重建仍由 `src/reproduce_base36.py` 执行，各阶段通过显式 overrides 使用历史学习率、冻结状态和轮次。
 - Base36 阶段权重的全验证集对照和 100候选/32次末步尝试诊断已完成，记录见本文件下文。数据张量、边先验及推理条件编码路径的已知问题均已核查；当前差距不能归因于这些已排除项。旧 annotation-pairs 训练计划引用已删除的历史 Base36 checkpoint，已标记为过期，不能照旧启动。
 - 同一885谱图上的 MIST、DiffMS-FT、FRIGID-FT 与当前 Base36 统一比较已保存于服务器 `checkpoints/baseline_comparison_nist20_third_seed42/metrics_mces_parallel/final_combined/`；指标 JSON SHA-256 `5a09f29493f0b90ca623525213691755087b37acb8e9345aeedfba8fc58396e3`，CSV SHA-256 `0ff405fba0a7809f712f16c393b8112d7fd2b72fc2529c0a44a12dd5948700bb`。
-- 2026-12-01 已启动当前 Base36 碎片监督实验：从只读归档的 17/49/66 Base36 初始化，双卡、seed42、每卡 batch32、12轮，冻结 Base36 主干与谱图编码器，只新增 annotation-pairs 投影存在性/键类型监督；实时配置、哈希和进度以 `base36_17_49_66_annotation_pairs_20261201.json` 为准。最近已验证到 step500（2026-12-01 21:19:40 CST）；没有 validation/test 结果，不能据训练进度推断准确率改善。该实验结束后严格按本文下方 validation 门槛推进，不按已重复使用的 test 调参。
+- 2026-12-01 已启动当前 Base36 碎片监督实验：从只读归档的 17/49/66 Base36 初始化，双卡、seed42、每卡 batch32、12轮，冻结 Base36 主干与谱图编码器，只新增 annotation-pairs 投影存在性/键类型监督。2026-12-02 服务器恢复后确认任务因服务器到期已停止，但 step550 checkpoint 仍在，SHA-256 为 `4fbbe8fd99451fa401e9bbc6d6b3668af00ab80d35da0ece3c82a2c6ca1c9c0a`；进度、恢复状态和配置见 `base36_17_49_66_annotation_pairs_20261201.json`。用户现要求本轮不使用 validation；step550 checkpoint 显示第一个 epoch 已计算过 validation，但此后恢复时跳过 validation，固定使用预先指定的 epoch12 最终 checkpoint，不以 `best.pt` 或 test 选 epoch。后续测试结果作为已反复使用的 NIST20 test 上的内部探索证据。
 
 日期：2026-11-21  
 状态：迭代中；暂不做全量训练。当前最佳训练时机是门控逐峰注意力配合编码器冻结至第32轮、再联合微调至第36轮；加连通性筛选得21/52/67。该 checkpoint 上叠加末步键存在偏置0.1后为22/52/66，只多1个Top1、Top5持平、Top10少1个，指标变化混合，暂不纳入默认。正在从该 checkpoint 以去噪器/编码器学习率1e-5/1e-6续训至第40轮，不加载验证集；随后按相同100候选/32次末步尝试/连通性筛选完整评测。
@@ -299,6 +299,23 @@ DiffMS当前项目微调清单记录从官方 checkpoint 开始，使用可训�
 提交 `42ac1f2` 为后续训练增加了 epoch 边界的随机数状态续接：每个 rank 在验证完成后捕获 Python、NumPy、PyTorch CPU 与当前 CUDA device RNG；通过现有 Gloo control group 汇总所有 rank 状态，并写入 epoch boundary checkpoint。`--resume` 在 world size 匹配且 checkpoint 带完整状态时恢复本 rank 状态。Base36 阶段启动器在未完成阶段优先选择含完整 RNG 信息的 `last_epoch.pt`，否则才使用 step checkpoint。
 
 step checkpoint 明确标记为 `mid_epoch_rank0_without_all_rank_rng`，因为目前只有 rank 0 定期保存 step checkpoint，不能伪称它可精确续接全部 rank 的随机流。旧权重不含该字段，因此新逻辑不能补回历史 RNG；它只能让之后产生的完整 epoch checkpoint 更可靠地续跑。该改动只通过远端 Conda 环境 `py_compile` 和 CUDA0 上 RNG capture/restore 加 `torch.save`/`torch.load` 往返验证；没有启动 DDP 训练，也没有训练效果验证。工作站无 PyTorch，因此未做本地 torch 测试。
+
+### 2026-12-02 用户指定的 test-only 碎片实验策略
+
+本轮按用户要求不使用 validation 选择方法或 checkpoint。训练数据仍仅为 NIST20 三分之一 train；test 标签只在固定训练方案完成、checkpoint 预先确定后用于统一 evaluator，不参与训练梯度、候选过滤或特征拟合。NIST20 test 既往已反复用于内部比较，因此本轮所有 test 数字均标为内部探索，不作为独立泛化结论。
+
+服务器恢复时发现 2026-12-01 的 annotation-pairs DDP 已停止，step550 `latest.pt` 和 `checkpoint_step_00000550.pt` 均存在且哈希一致；载荷记录 `epoch=1`、`batch_in_epoch=98`、`global_step=550`、`rng_checkpoint_scope=mid_epoch_rank0_without_all_rank_rng`。载荷的 `best_val=1.1877158526416238` 证明该运行第一个 epoch 已评估 validation。后续恢复应从 step550 `latest.pt` 加载模型与优化器状态、带 `--skip-validation` 继续，不用 `best.pt`；训练终点预先固定为12轮最终 checkpoint。该中途检查点没有所有 rank 的 RNG 状态，故优化器与模型状态可续接，但后续随机流不能宣称逐位复现。
+
+执行顺序：
+
+1. 核对 step550 checkpoint、数据哈希、源 Base36 哈希和当前代码提交；确认没有重复训练进程后，以双卡 detached 方式续跑。恢复后的剩余 epoch 使用 `--skip-validation`，固定完成12轮；最终用 `last_epoch.pt`/最终 `latest.pt`，不按 validation 或 test 挑选中间 epoch。
+2. 先对当前 annotation-pairs 分支使用固定 seed42 和历史推理预算（885条、每谱图100候选、每候选最多32次末步尝试、连通性筛选、无公式修复、bond bias=0）跑完整 test。Base36 对照使用只读17/49/66 checkpoint与同一 evaluator。报告 evaluator 所有指标、候选 oracle 和逐样本 Top-k 命中迁移。
+3. 若完整测试耗时过高，可先用预先固定的200条 test 谱图筛查，但样本列表和哈希必须在看到结果前写入 manifest；通过后才跑885条全量。子集结果不和885分母的 baseline 混比。
+4. 对有潜力的碎片分支，下一项单变量实验为零初始化 timestep-conditioned trust gate，使证据强度随扩散步、峰解释置信度和 mapping 不确定性变化。候选解释保持边缘化；未注释峰、跨映射未覆盖边按未知处理；来源子结构键与 product-ion 修饰分开。之后才独立比较软可靠度和固定总步数的课程学习，不同时改变架构和训练日程。
+5. 只有候选池 oracle 有提升后才做 reranker：仅用 train 生成的候选和 train reference，按完整 InChIKey 做 grouped OOF；模型与超参数在训练 fold 内确定，test 只做评分。不得把 test InChIKey 或测试命中标签用于候选特征、训练或调参。
+6. DiffMS/FRIGID 后续微调使用论文预先固定的训练配置与 epoch，不使用 validation 选 checkpoint；官方零样本、已有微调版和论文配置重训版分别报告。最终统一比较必须同时列全885分母和相同 supported IDs 的配对结果。
+
+每个分支的探索性门槛：相对17/49/66至少增加2个 Top1 且 Top5/10 不下降，其他主要指标无明显退化，才继续投入；达到历史21/52/67是追平目标。超过 MIST 家族需要至少30/51/54；严格超过当前FRIGID-FT则需86/108/120。现有Base36 test 100候选池 oracle 为85，故 reranker 单独无法达到FRIGID门槛，必须先提高生成覆盖。即使达到门槛，反复使用的test只支持内部探索结论。
 
 ### Validation inference-mode pinning (2026-11-30)
 
