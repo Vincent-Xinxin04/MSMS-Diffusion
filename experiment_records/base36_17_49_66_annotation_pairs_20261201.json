@@ -6,7 +6,11 @@
   "source": {
     "checkpoint": "checkpoints/archive/base36_17_49_66_immutable_20261130/joint36/checkpoint_epoch36.pt",
     "sha256": "25150b8a3dd90bcd6a9c2e81e3690268403dec42249d0966181a0d5f7f5e41f9",
-    "test_hits_top1_top5_top10": [17, 49, 66],
+    "test_hits_top1_top5_top10": [
+      17,
+      49,
+      66
+    ],
     "spectra": 885,
     "read_only": true
   },
@@ -25,13 +29,16 @@
     "spectrum_encoder_frozen": true,
     "seed": 42,
     "epochs": 12,
-    "physical_gpus": [0, 1],
+    "physical_gpus": [
+      0,
+      1
+    ],
     "batch_size_per_gpu": 32,
     "effective_batch_size": 64,
     "fragment_local_bond_checkpoint": true,
     "precision": "bfloat16",
     "optimizer": "fresh AdamW initialized from immutable Base36 weights",
-    "learning_rate": 0.00002,
+    "learning_rate": 2e-05,
     "warmup_steps": 1000,
     "weight_decay": 0.0001,
     "gradient_clip": 1.0,
@@ -58,7 +65,9 @@
     "status": "passed; two-GPU DDP smoke completed",
     "tests": [
       {
-        "physical_gpus": [1],
+        "physical_gpus": [
+          1
+        ],
         "batch_size_per_gpu": 32,
         "fragment_local_bond_checkpoint": false,
         "status": "failed_exit_1_before_training_checkpoint",
@@ -66,17 +75,21 @@
         "interpretation": "VRAM was nearly full; CUDA OOM is likely but the exact exception was not retained because server logs are disabled."
       },
       {
-        "physical_gpus": [1],
+        "physical_gpus": [
+          1
+        ],
         "batch_size_per_gpu": 16,
         "fragment_local_bond_checkpoint": false,
         "status": "passed_one_update",
         "train_peak_gib": 38.79,
         "validation_L_total_one_batch": 1.6351,
-        "validation_annotation_pair_coverage_one_batch": 0.6140,
+        "validation_annotation_pair_coverage_one_batch": 0.614,
         "validation_projection_annotation_coverage_one_batch": 0.5016
       },
       {
-        "physical_gpus": [1],
+        "physical_gpus": [
+          1
+        ],
         "batch_size_per_gpu": 24,
         "fragment_local_bond_checkpoint": false,
         "status": "passed_one_update",
@@ -86,7 +99,9 @@
         "validation_projection_annotation_coverage_one_batch": 0.6364
       },
       {
-        "physical_gpus": [1],
+        "physical_gpus": [
+          1
+        ],
         "batch_size_per_gpu": 32,
         "fragment_local_bond_checkpoint": true,
         "status": "passed_one_update",
@@ -96,7 +111,10 @@
         "checkpoint_sha256": "2fc89e5013849de8dda59b1ed5478f0753eb6b778ad913cbc39930708f51b0f41"
       },
       {
-        "physical_gpus": [0, 1],
+        "physical_gpus": [
+          0,
+          1
+        ],
         "batch_size_per_gpu": 32,
         "effective_batch_size": 64,
         "fragment_local_bond_checkpoint": true,
@@ -167,13 +185,13 @@
     "torchrun_pid": 182358,
     "initial_state": "Original attempt stopped by server expiry at step550. Resumed after renewal; both DDP ranks 94046/94047 are active on physical GPUs 0/1 with about 35.3 GiB allocated each. Step600 was saved at 2026-12-02 14:13:45 CST.",
     "latest_progress": {
-      "global_step": 2350,
-      "epoch_zero_based": 3,
-      "batch_in_epoch": 90,
-      "latest_checkpoint": "checkpoints/decoder/base36_17_49_66_fragment_annotation_pairs_20261201/training/seed42/cascade_supervised/checkpoint_step_00002350.pt",
-      "latest_checkpoint_sha256": "3fd0a3b7efbe016ae1655d0010d60ee35782090de5ec6b8c6bcfdaf9d66a41a5",
-      "latest_pt_sha256": "3fd0a3b7efbe016ae1655d0010d60ee35782090de5ec6b8c6bcfdaf9d66a41a5",
-      "checkpoint_mtime_local": "2026-12-02 23:18:00 CST",
+      "global_step": 2400,
+      "epoch_zero_based": 5,
+      "batch_in_epoch": 140,
+      "latest_checkpoint": "checkpoints/decoder/base36_17_49_66_fragment_annotation_pairs_20261201/training/seed42/cascade_supervised/checkpoint_step_00002400.pt",
+      "latest_checkpoint_sha256": "a12b8a829b3851e14e988aad5ecc2a50b65f82419fdb5ac39e11e51af54002dd",
+      "latest_pt_sha256": "1f860293bcfafcaea8fd8ed3b3c666f84e79129c3359bfd0c4d399db76d906e8",
+      "checkpoint_mtime_local": "2026-12-02 23:31:21.849 +0800",
       "checkpoint_step_450_to_500_elapsed_seconds": 689.19,
       "checkpoint_step_500_to_550_elapsed_seconds": 687.61,
       "resume_step_550_to_600_elapsed_seconds_including_batch_replay": 819.67,
@@ -205,14 +223,14 @@
       "checkpoint_step_700": 700,
       "checkpoint_step_700_sha256": "53acf553f3ddc6f777ca0a02bf5423eafdc1572a7a3753741ee3beec8b34c58a",
       "checkpoint_step_700_mtime_local": "2026-12-02 14:40:59 CST",
-      "step_750_to_800_elapsed_seconds": 799.1080,
+      "step_750_to_800_elapsed_seconds": 799.108,
       "step_750_to_800_average_seconds_per_update": 15.98216,
       "checkpoint_step_750": 750,
       "checkpoint_step_750_sha256": "24c28cc141678c76b64a706219d07b3a9c8ea1f65940a4f3a589c2697b7796d8",
       "checkpoint_step_750_mtime_local": "2026-12-02 14:54:36 CST",
-      "latest_checkpoint_step": 1550,
-      "latest_checkpoint_step_sha256": "038019a516ed331f8fc1a9c2b1be2257c5ae0a35bba9075c62f7330a96c09776",
-      "latest_checkpoint_mtime_local": "2026-12-02 18:28:11 CST",
+      "latest_checkpoint_step": 2350,
+      "latest_checkpoint_step_sha256": "3fd0a3b7efbe016ae1655d0010d60ee35782090de5ec6b8c6bcfdaf9d66a41a5",
+      "latest_checkpoint_mtime_local": "2026-12-02 23:18:00 CST",
       "estimated_remaining_hours_from_step800_at_recent_rate": 20.53,
       "step_850_to_900_elapsed_seconds": 839.8466,
       "step_850_to_900_average_seconds_per_update": 16.796932,
@@ -222,77 +240,40 @@
       "estimated_remaining_hours_from_step900_at_recent_rate": 21.11,
       "step_900_to_950_elapsed_seconds": 789.9679,
       "step_900_to_950_average_seconds_per_update": 15.799358,
-      "latest_checkpoint_step": 950,
-      "latest_checkpoint_step_sha256": "476f172d9a6dae0642ec032ab60c3973da4160a55cf52c4d33f489c3bb86b9f3",
-      "latest_checkpoint_mtime_local": "2026-12-02 15:47:51 CST",
       "estimated_remaining_hours_from_step950_at_recent_rate": 19.64,
       "step_950_to_1000_elapsed_seconds": 800.9258,
       "step_950_to_1000_average_seconds_per_update": 16.018516,
-      "latest_checkpoint_step": 1000,
-      "latest_checkpoint_step_sha256": "96dd4c0700fe1581dfe1f56fcba1a2b53719221d98ae4291e494345f60c5abcb",
-      "latest_checkpoint_mtime_local": "2026-12-02 16:01:12 CST",
       "estimated_remaining_hours_from_step1000_at_recent_rate": 19.68,
       "step_1000_to_1050_elapsed_seconds": 818.8882,
       "step_1000_to_1050_average_seconds_per_update": 16.377764,
-      "latest_checkpoint_step": 1050,
-      "latest_checkpoint_step_sha256": "9e1faa210aaa35d24814442b695bdf31c43a464d58e5c9a2e83735c5610d2a9d",
-      "latest_checkpoint_mtime_local": "2026-12-02 16:14:51 CST",
-      "estimated_remaining_hours_from_step1050_at_recent_rate": 19.90,
+      "estimated_remaining_hours_from_step1050_at_recent_rate": 19.9,
       "step_1050_to_1100_elapsed_seconds": 797.6017,
       "step_1050_to_1100_average_seconds_per_update": 15.952034,
-      "latest_checkpoint_step": 1100,
-      "latest_checkpoint_step_sha256": "fa06710ee19d75448232ab6f6b3113500ed38799106062d8605ba76287a7cdfd",
-      "latest_checkpoint_mtime_local": "2026-12-02 16:28:09 CST",
       "estimated_remaining_hours_from_step1100_at_recent_rate": 19.15,
       "step_1100_to_1150_elapsed_seconds": 813.3623,
       "step_1100_to_1150_average_seconds_per_update": 16.267246,
-      "latest_checkpoint_step": 1150,
-      "latest_checkpoint_step_sha256": "f87abed09d691e7569f02b819208c07136ae53edab81d880c4f1a812374242eb",
-      "latest_checkpoint_mtime_local": "2026-12-02 16:41:42 CST",
       "estimated_remaining_hours_from_step1150_at_recent_rate": 19.32,
       "step_1150_to_1200_elapsed_seconds": 789.3126,
       "step_1150_to_1200_average_seconds_per_update": 15.786252,
-      "latest_checkpoint_step": 1200,
-      "latest_checkpoint_step_sha256": "cc2ea7324f3090703c4db61909d821af4abac4816f418c31cadd65f3f0d094c1",
-      "latest_checkpoint_mtime_local": "2026-12-02 16:54:51 CST",
       "estimated_remaining_hours_from_step1200_at_recent_rate": 18.52,
       "step_1200_to_1250_elapsed_seconds": 789.0402,
       "step_1200_to_1250_average_seconds_per_update": 15.780804,
-      "latest_checkpoint_step": 1250,
-      "latest_checkpoint_step_sha256": "745b2ea558eb2d403a65a102d80c51d9ce913506169d4c4362d3ab7315d9ed52",
-      "latest_checkpoint_mtime_local": "2026-12-02 17:08:00 CST",
       "estimated_remaining_hours_from_step1250_at_recent_rate": 18.29,
       "step_1250_to_1300_elapsed_seconds": 811.2986,
       "step_1250_to_1300_average_seconds_per_update": 16.225972,
-      "latest_checkpoint_step": 1300,
-      "latest_checkpoint_step_sha256": "9202927d7302931261bb4c05f1cafc1fd1097ba17f3604c549c48f533cc52421",
-      "latest_checkpoint_mtime_local": "2026-12-02 17:21:32 CST",
       "estimated_remaining_hours_from_step1300_at_recent_rate": 18.58,
       "step_1300_to_1350_elapsed_seconds": 813.7691,
       "step_1300_to_1350_average_seconds_per_update": 16.275382,
-      "latest_checkpoint_step": 1350,
-      "latest_checkpoint_step_sha256": "778ef6ea75bf8beb971949e758b3566c2a588eb9dcc5ae3a2672f4868e4c6efd",
-      "latest_checkpoint_mtime_local": "2026-12-02 17:35:05 CST",
       "latest_pt_epoch_boundary_global_step": 1356,
-      "latest_pt_sha256": "1f860293bcfafcaea8fd8ed3b3c666f84e79129c3359bfd0c4d399db76d906e8",
       "estimated_remaining_hours_from_step1356_at_recent_rate": 18.42,
       "step_1350_to_1400_elapsed_seconds": 780.6361,
       "step_1350_to_1400_average_seconds_per_update": 15.612722,
-      "latest_checkpoint_step": 1400,
-      "latest_checkpoint_step_sha256": "e2313daa4df1630632d2361eef9500621e49724b857899c9154b8a506db75b83",
-      "latest_checkpoint_mtime_local": "2026-12-02 17:48:06 CST",
       "estimated_remaining_hours_from_step1400_at_recent_rate": 17.45,
       "step_1400_to_1450_elapsed_seconds": 795.1479,
       "step_1400_to_1450_average_seconds_per_update": 15.902958,
-      "latest_checkpoint_step": 1450,
-      "latest_checkpoint_step_sha256": "b04594e7e6f4d576f51a799b924fe13614fc82ab9fd6415e90d7752f02d28b30",
-      "latest_checkpoint_mtime_local": "2026-12-02 18:01:21 CST",
       "estimated_remaining_hours_from_step1450_at_recent_rate": 17.55,
       "step_1450_to_1500_elapsed_seconds": 833.6016,
       "step_1450_to_1500_average_seconds_per_update": 16.672032,
-      "latest_checkpoint_step": 1500,
-      "latest_checkpoint_step_sha256": "f93ea6d32a359d3f75c60adbddcbdf7a4f9d3ff943f405f5eeda8bf3bf05eef6",
-      "latest_checkpoint_mtime_local": "2026-12-02 18:15:15 CST",
       "estimated_remaining_hours_from_step1500_at_recent_rate": 18.17,
       "step_1500_to_1550_elapsed_seconds": 776.3742,
       "step_1500_to_1550_average_seconds_per_update": 15.527484,
@@ -308,10 +289,10 @@
       "step_2300_to_2350_average_seconds_per_update": 16.23212,
       "resume_step1600_to_1650_elapsed_wall_seconds": 866.9,
       "resume_replay_note_step1600": "Restarted from epoch index 3, batch_in_epoch=244. Wall interval includes replaying those batches, then 50 optimizer updates; do not treat as steady-state throughput.",
-      "latest_checkpoint_step": 2350,
-      "latest_checkpoint_step_sha256": "3fd0a3b7efbe016ae1655d0010d60ee35782090de5ec6b8c6bcfdaf9d66a41a5",
-      "latest_checkpoint_mtime_local": "2026-12-02 23:18:00 CST",
-      "estimated_remaining_hours_from_step2350_at_latest_rate": 13.86
+      "estimated_remaining_hours_from_step2350_at_latest_rate": 13.86,
+      "step_2350_to_2400_elapsed_seconds": 801.4189,
+      "step_2350_to_2400_average_seconds_per_update": 16.028378,
+      "estimated_remaining_hours_from_step2400_at_latest_rate": 13.46
     },
     "runtime_performance_audit": {
       "post_step2350_observation": "checkpoint_step_00002350.pt and latest.pt saved at 2026-12-02 23:18:00.560 +0800; matching SHA-256 3fd0a3b7efbe016ae1655d0010d60ee35782090de5ec6b8c6bcfdaf9d66a41a5. Payload: epoch=5, batch_in_epoch=90, global_step=2350, best_epoch=5, best_val=inf, rng_checkpoint_scope=mid_epoch_rank0_without_all_rank_rng. Step2300-to-2350 took 811.606 seconds (16.23212 s/update). Both ranks and the dispatcher remained live.",
@@ -351,7 +332,8 @@
       "post_step1650_observation": "checkpoint_step_00001650.pt and latest.pt saved at 2026-12-02 20:08:30.918 +0800; matching SHA-256 c878ce2ed388cb5554e3efb5af8118c936ba81c50a8441b62df710f45512fc75. Payload: epoch index 3, batch_in_epoch=294, global_step=1650, best_val=inf, best_epoch=3, rng_checkpoint_scope=mid_epoch_rank0_without_all_rank_rng. Step1600-to-1650 elapsed wall time 866.9 seconds includes 244-batch replay and is not a throughput measurement. Both ranks 182440/182441 and launcher 182358 were active; GPU0/1 memory ~36.2 GiB; dispatcher state waiting_for_training.",
       "post_step1700_observation": "checkpoint_step_00001700.pt and latest.pt saved at 2026-12-02 20:22:25.315 +0800; matching SHA-256 daa044959fac2e167bd7286b37c261833725a070cd609c8668410102d3d8b8ff. Payload: epoch index 3, batch_in_epoch=344, global_step=1700, best_val=inf, best_epoch=3, rng_checkpoint_scope=mid_epoch_rank0_without_all_rank_rng. Step1650-to-1700 took 834.396 seconds (16.68792 s/update). Both DDP ranks and dispatcher remain live; dispatcher state waiting_for_training.",
       "post_step1750_observation": "checkpoint_step_00001750.pt and latest.pt saved at 2026-12-02 20:36:02.381 +0800; matching SHA-256 8d29f8c2b7499a1007cefbbb0911e289f130fba68f6538b5415ffebaf835a02e. Payload: epoch index 3, batch_in_epoch=394, global_step=1750, best_val=inf, best_epoch=3, rng_checkpoint_scope=mid_epoch_rank0_without_all_rank_rng. Step1700-to-1750 took 817.066 seconds (16.34132 s/update). Both DDP ranks and dispatcher remain live; dispatcher state waiting_for_training.",
-      "post_step1350_observation": "checkpoint_step_00001350.pt was saved at 2026-12-02 17:35:05.911059 +0800 with SHA-256 778ef6ea75bf8beb971949e758b3566c2a588eb9dcc5ae3a2672f4868e4c6efd. Payload: epoch index 2, batch_in_epoch=446, global_step=1350, best_val=inf, best_epoch=2, rng_checkpoint_scope=mid_epoch_rank0_without_all_rank_rng. At the epoch boundary, latest.pt advanced to global_step=1356, epoch index 3, batch_in_epoch=0, best_val=inf, rng_checkpoint_scope=after_epoch_validation, SHA-256 1f860293bcfafcaea8fd8ed3b3c666f84e79129c3359bfd0c4d399db76d906e8, saved 17:36:23. Both DDP ranks and dispatcher process 116534 were alive at 17:37:43; dispatcher state was waiting_for_training."
+      "post_step1350_observation": "checkpoint_step_00001350.pt was saved at 2026-12-02 17:35:05.911059 +0800 with SHA-256 778ef6ea75bf8beb971949e758b3566c2a588eb9dcc5ae3a2672f4868e4c6efd. Payload: epoch index 2, batch_in_epoch=446, global_step=1350, best_val=inf, best_epoch=2, rng_checkpoint_scope=mid_epoch_rank0_without_all_rank_rng. At the epoch boundary, latest.pt advanced to global_step=1356, epoch index 3, batch_in_epoch=0, best_val=inf, rng_checkpoint_scope=after_epoch_validation, SHA-256 1f860293bcfafcaea8fd8ed3b3c666f84e79129c3359bfd0c4d399db76d906e8, saved 17:36:23. Both DDP ranks and dispatcher process 116534 were alive at 17:37:43; dispatcher state was waiting_for_training.",
+      "post_step2400_observation": "checkpoint_step_00002400.pt saved at 2026-12-02 23:31:21.849613381 +0800; SHA-256 a12b8a829b3851e14e988aad5ecc2a50b65f82419fdb5ac39e11e51af54002dd. Derived payload position from 452 updates/epoch and step1600 payload: epoch index 5, batch 140. Step2350-to-2400 interval 801.4189 seconds (16.028378 s/update). At inspection 23:32 CST, launcher and both DDP ranks remained alive; eval dispatcher remained waiting_for_training. GPU utilization sampled during this interval fluctuated (27/23%, later 100/41%)."
     }
   },
   "recovery_after_server_expiry": {
@@ -408,10 +390,26 @@
     }
   },
   "comparators": {
-    "current_base36_test_hits": [17, 49, 66],
-    "historical_best_test_hits_reference_only": [21, 52, 67],
-    "prior_projected_pairs_v4_on_deleted_historical_parent": [24, 52, 67],
-    "prior_unsupported_cascade_on_deleted_historical_parent": [25, 52, 67]
+    "current_base36_test_hits": [
+      17,
+      49,
+      66
+    ],
+    "historical_best_test_hits_reference_only": [
+      21,
+      52,
+      67
+    ],
+    "prior_projected_pairs_v4_on_deleted_historical_parent": [
+      24,
+      52,
+      67
+    ],
+    "prior_unsupported_cascade_on_deleted_historical_parent": [
+      25,
+      52,
+      67
+    ]
   },
   "checkpoint_invariants": {
     "verified_checkpoint": "checkpoints/decoder/base36_17_49_66_fragment_annotation_pairs_20261201/training/seed42/cascade_supervised/checkpoint_step_00000150.pt",
@@ -422,7 +420,10 @@
     "training_model_keys": 334,
     "shared_tensor_keys": 334,
     "changed_shared_tensor_keys": 48,
-    "changed_key_prefixes": ["edge_corrector", "fragment_relation_encoder"],
+    "changed_key_prefixes": [
+      "edge_corrector",
+      "fragment_relation_encoder"
+    ],
     "interpretation": "At step 150, all changed shared model tensors were confined to fragment_relation_encoder and edge_corrector; the Base36 backbone and spectrum encoder remained tensor-identical to the preserved source checkpoint."
   },
   "limitations": [
