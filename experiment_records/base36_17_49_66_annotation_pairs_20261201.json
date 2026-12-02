@@ -116,6 +116,37 @@
     "advance_to_generation_only_if": "Use test results only for this internal exploratory campaign. Compare exact per-spectrum gains/losses, candidate-pool oracle, Top1/5/10 and all registered metrics against the immutable 17/49/66 Base36. The result is test-selected exploratory evidence, not an independent generalization estimate.",
     "test_policy": "Training uses only one-third train annotations. Test references are read only after training/checkpoint settings are fixed; they are never used for gradients, candidate filtering, ranker fitting, or training-time checkpoint selection. NIST20 test has already been repeatedly used and all results are internal."
   },
+  "post_training_evaluation_dispatch": {
+    "status": "prepared_not_started_training_must_finish_first",
+    "split_inputs": "data/Processed data/NIST20_third_subset/raw_data/test_inputs.jsonl.gz",
+    "split_references": "data/Processed data/NIST20_third_subset/annotation_data/test_references.json.gz",
+    "reference_count": 885,
+    "gpu_plan": "Use both GPUs concurrently after training stops: GPU0 samples immutable Base36; GPU1 samples the predeclared final cascade checkpoint. Each process reads the full same 885-spectrum split, with separate output/progress files; then run experiment_report_nist20 once both samplers finish.",
+    "shared_sampling_settings": {
+      "seed": 42,
+      "samples_per_input": 100,
+      "final_step_attempts": 32,
+      "require_connected": true,
+      "formula_guided_edge_repair": false,
+      "bond_presence_logit_bias": 0.0,
+      "condition_encoding_mode": "legacy_repeated_candidate_batch",
+      "compute_mces": true,
+      "save_graphs": true
+    },
+    "base36_checkpoint": "checkpoints/archive/base36_17_49_66_immutable_20261130/joint36/checkpoint_epoch36.pt",
+    "base36_config": "checkpoints/archive/base36_17_49_66_immutable_20261130/joint36/run_config.yaml",
+    "cascade_checkpoint_after_successful_training": "checkpoints/decoder/base36_17_49_66_fragment_annotation_pairs_20261201/training/seed42/cascade_supervised/last_epoch.pt",
+    "cascade_config": "checkpoints/decoder/base36_17_49_66_fragment_annotation_pairs_20261201/training/seed42/cascade_supervised/run_config.yaml",
+    "base36_sampling_command": "CUDA_VISIBLE_DEVICES=0 <conda-env>/bin/python -m src.sample --config <base36_config> --checkpoint <base36_checkpoint> --samples 'data/Processed data/NIST20_third_subset/raw_data/test_inputs.jsonl.gz' --reference-file 'data/Processed data/NIST20_third_subset/annotation_data/test_references.json.gz' --output <training-run-dir>/seed42/global_only/test_samples.json --device cuda --seed 42 --samples-per-input 100 --final-step-attempts 32 --bond-presence-logit-bias 0 --require-connected --legacy-condition-batch-encoding --save-graphs --no-progress",
+    "cascade_sampling_command": "CUDA_VISIBLE_DEVICES=1 <conda-env>/bin/python -m src.sample --config <cascade_config> --checkpoint <cascade-final-checkpoint> --samples 'data/Processed data/NIST20_third_subset/raw_data/test_inputs.jsonl.gz' --reference-file 'data/Processed data/NIST20_third_subset/annotation_data/test_references.json.gz' --output <training-run-dir>/seed42/cascade_supervised/test_samples.json --device cuda --seed 42 --samples-per-input 100 --final-step-attempts 32 --bond-presence-logit-bias 0 --require-connected --legacy-condition-batch-encoding --save-graphs --no-progress",
+    "outputs": [
+      "checkpoints/decoder/base36_17_49_66_fragment_annotation_pairs_20261201/training/seed42/global_only/test_samples.json",
+      "checkpoints/decoder/base36_17_49_66_fragment_annotation_pairs_20261201/training/seed42/cascade_supervised/test_samples.json",
+      "checkpoints/decoder/base36_17_49_66_fragment_annotation_pairs_20261201/training/reports/test/summary.json"
+    ],
+    "post_sampling_report": "python -m src.experiment_report_nist20 --run-dir <training-run-dir> --split test --seeds 42 --ablations global_only cascade_supervised",
+    "notes": "Both direct src.sample jobs include --reference-file only for post-generation metrics, use --legacy-condition-batch-encoding, --bond-presence-logit-bias 0, --require-connected, --save-graphs, and do not pass --formula-guided-edge-repair or --skip-mces. Detached execution will discard stdout/stderr to /dev/null; the candidate JSON and progress JSONL files are evaluation artifacts, not server logs. The original Base36 checkpoint is read-only."
+  },
   "launch": {
     "status": "running_resumed_skip_validation",
     "run_directory": "checkpoints/decoder/base36_17_49_66_fragment_annotation_pairs_20261201/training",
