@@ -778,7 +778,8 @@
       "status": "ssh_unreachable_from_workstation",
       "evidence": "Connection to 10.120.18.240:6988 timed out; a TCP port probe also failed.",
       "last_verified_remote_progress": "2026-12-03 16:00:14 CST: shard0 145/443 and shard1 129/442; both worker PIDs were alive and both GPUs were at 100% utilization.",
-      "local_record_commit": "2fcef27",
+      "server_last_verified_commit": "600bcd0",
+      "previous_local_record_commit_before_sync_note": "5be3f6d",
       "server_pull_status": "unverified; fast-forward pull pending after connectivity returns",
       "resume_instruction": "First inspect existing PIDs, shard progress files, output state files, and GPU process mapping. Do not restart based only on an SSH timeout."
     },
