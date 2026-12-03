@@ -53,5 +53,24 @@
       "20": {"samples": 200, "base_wrong": 24, "guided_wrong": 24, "changed": 0, "fixed": 0, "harmed": 0}
     },
     "interpretation": "Compared with ungated inference, the gate suppresses the small harmful correction activity at t=300 and t=20 while preserving the t=100 behavior (7 fixes, 2 harms). This is a promising mechanistic result, not evidence yet of better end-to-end molecular accuracy."
+  },
+  "end_to_end_validation_screen": {
+    "status": "planned",
+    "dataset": "NIST20 third-subset validation inputs and references",
+    "spectra": 200,
+    "samples_per_spectrum": 100,
+    "final_step_attempts": 32,
+    "require_connected": true,
+    "formula_guided_edge_repair": false,
+    "bond_presence_logit_bias": 0.0,
+    "seed": 42,
+    "paired_runs": {
+      "gated": {"gpu": 0, "num_shards": 1},
+      "ungated": {"gpu": 1, "num_shards": 1}
+    },
+    "metric_workers": 8,
+    "skip_mces": true,
+    "paired_ungated_baseline": "same checkpoint, same 200 spectra, same seed and protocol, gate disabled, sampled concurrently on GPU 1",
+    "purpose": "Estimate end-to-end accuracy and chemistry metrics on validation before any test-set comparison."
   }
 }
