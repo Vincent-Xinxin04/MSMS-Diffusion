@@ -143,7 +143,7 @@ def compute_group_exact_match_metrics(candidate_groups, references, workers=1,
             max_workers=workers, mp_context=mp.get_context("spawn")
         ) as executor:
             results = list(executor.map(_group_exact_hits, tasks, chunksize=1))
-    reference_count = sum(int(has_reference) for _, _, has_reference in results)
+    reference_count = sum(int(has_reference) for _, _, _, has_reference in results)
     if not reference_count:
         return None, None, None
     top1_hits = sum(top1 for top1, _, _, _ in results)
