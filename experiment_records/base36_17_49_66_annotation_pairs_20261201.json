@@ -1,6 +1,6 @@
 {
   "protocol": "base36_current_annotation_pairs_projection_v1",
-  "status": "cascade_evaluation_restarted_two_gpu_shards",
+  "status": "cascade_test_evaluation_completed_accuracy_regressed",
   "created_date": "2026-12-01",
   "purpose": "Train explicit fragment projection supervision from the preserved current Base36 checkpoint, then assess the predeclared final checkpoint on the NIST20 one-third test split for internal exploratory comparison.",
   "source": {
@@ -771,16 +771,96 @@
     "NIST20 test has been used repeatedly for internal model selection; final test results remain internal evidence.",
     "The measured throughput is CPU/synchronization bound in current snapshots (rank processes near one CPU core each and GPU utilization variable); the post-launch synchronization optimization is not included in this run."
   ],
-  "result": null,
+  "result": {
+    "status": "completed",
+    "checkpoint": "checkpoints/decoder/base36_17_49_66_fragment_annotation_pairs_20261201/training/seed42/cascade_supervised/last_epoch.pt",
+    "checkpoint_sha256": "375022926ec3133398082b6f180d957b7f21d3c1b9fdc97dcc0bf2cf22c4e7fd",
+    "output": "checkpoints/decoder/base36_17_49_66_fragment_annotation_pairs_20261201/training/seed42/cascade_supervised/test_samples.json",
+    "output_sha256": "ce63df44a915f7109a06615603eeda212b15827fd877661116bba941cc2d7558",
+    "spectra": 885,
+    "candidates": 88500,
+    "progress_records": 885,
+    "metric_code_commit": "a14eb72",
+    "metric_workers": 16,
+    "cpu_quota_cores": 16,
+    "seed": 42,
+    "samples_per_spectrum": 100,
+    "final_step_attempts": 32,
+    "connected_only": true,
+    "formula_guided_edge_repair": false,
+    "bond_presence_logit_bias": 0,
+    "condition_encoding_mode": "cached_single_condition_expanded",
+    "metrics": {
+      "validity": 0.6452203389830509,
+      "uniqueness": 0.8902120803488556,
+      "formula_match": 0.3467231638418079,
+      "sampled_candidate_count": 88500,
+      "initial_validity": 0.6100112994350283,
+      "initial_formula_match": 0.2600225988700565,
+      "Accuracy@1": 0.014689265536723164,
+      "Accuracy@5": 0.0519774011299435,
+      "Accuracy@10": 0.06666666666666667,
+      "MCES@1": null,
+      "MCES@5": null,
+      "MCES@10": null,
+      "MCES timeouts": 260,
+      "MCES evaluation": "computed",
+      "Tanimoto@1": 0.3150152998367899,
+      "Tanimoto@5": 0.417397821784301,
+      "Tanimoto@10": 0.45157056614984953,
+      "Morgan Tanimoto@1": 0.20096866130356758,
+      "Morgan Tanimoto@5": 0.28604291381945435,
+      "Morgan Tanimoto@10": 0.31758690555759095,
+      "FGSim": 0.6478830078058244,
+      "MRR@10": 0.028513137835171735,
+      "Formula Consistency": 0.9309604519774014,
+      "Inference Time": 50.93346552180789,
+      "top1_exact_match": 0.014689265536723164,
+      "topk_exact_match": 0.0903954802259887,
+      "candidate_exact_match": 0.000903954802259887,
+      "raw_morgan_top1": 0.12468537998057434,
+      "raw_morgan_top5": 0.2151262868081377,
+      "raw_connected_validity": 0.5040564971751412,
+      "raw_connected_formula_at5": 0.5774011299435028,
+      "reference_count": 885,
+      "spectrum_count": 885,
+      "samples_per_input": 100,
+      "final_step_attempts_per_candidate": 32,
+      "exact_match": 0.014689265536723164,
+      "detailed_failure_graphs_saved": 100,
+      "initial_decode_failure_counts": {
+        "sanitize:AtomKekulizeException": 1117,
+        "sanitize:AtomValenceException": 9343,
+        "sanitize:KekulizeException": 24054
+      },
+      "decode_failure_counts": {
+        "sanitize:AtomKekulizeException": 572,
+        "sanitize:AtomValenceException": 7801,
+        "sanitize:KekulizeException": 23025
+      }
+    },
+    "hit_counts_top1_top5_top10": [
+      13,
+      46,
+      59
+    ],
+    "comparison_vs_base36_hits": [
+      -4,
+      -3,
+      -7
+    ],
+    "candidate_pool_oracle_top100_hits": 80,
+    "interpretation": "The fragment-supervised checkpoint regressed exact-match accuracy vs the frozen Base36 baseline. Test-set result is exploratory because NIST20 test has been used repeatedly."
+  },
   "evaluation_runtime_recovery": {
     "monitoring_access": {
-      "checked_at_local": "2026-12-03 23:41 CST",
-      "status": "ssh_unreachable_after_mid_check_reset",
-      "evidence": "At 23:41 SSH login briefly succeeded, but the command session reset before GPU/progress checks completed. ps showed no rows for old sampler PIDs 450530/450531; their exit status and final outputs were not verified. Subsequent SSH connection attempts timed out.",
+      "checked_at_local": "2026-12-04 00:38:32 CST",
+      "status": "connected; evaluation completed",
+      "evidence": "Interactive password SSH connected to the specified project. Both evaluation shards were complete; merged progress verified at indices 0..884, 885 spectra and 88,500 candidates. Full metrics completed at 2026-12-04 00:38:32 CST with exit code 0.",
       "last_verified_remote_progress": "2026-12-03 17:33:08 CST: shard0 254/443 and shard1 248/442; both workers were alive and both GPUs were at 100% utilization.",
-      "server_last_verified_commit": "7503fb2",
+      "server_last_verified_commit": "a14eb72",
       "previous_local_record_commit_before_sync_note": "7503fb2",
-      "server_pull_status": "server checkout was verified at 7503fb2 at 17:14 CST; this later progress snapshot is pending a server pull",
+      "server_pull_status": "fast-forwarded to a14eb72 before parallel metric recomputation",
       "connectivity_recheck": {
         "checked_at_local": "2026-12-03 23:50:52 CST",
         "ssh_6988": "30-second retry timed out during SSH banner exchange before authentication",
@@ -796,34 +876,43 @@
       "global_only": 0
     },
     "note": "Condition broadcast is deterministic and batch-independent in eval mode; no weights or candidate/ranking/score parameters changed. Verify full outputs and metrics before accepting comparison.",
-    "sampling_state": "unknown_after_workers_absent_and_ssh_reset_at_2026-12-03_23:41; last full progress verified at 17:33:08 CST",
+    "sampling_state": "completed_885_of_885; 88,500 candidates; full metrics recomputed",
     "comparison_protocol_matched": true,
     "full_sampling_arms_completed": false,
     "base36_reference_source": "Reuse the preserved full 885-spectrum Base36 evaluation (17/49/66); the duplicate Base36 sampler was stopped at 102/885 and its partial output archived. Only cascade_supervised is intended to finish the current full evaluation.",
     "condition_encoding_mode": "cached_single_condition_expanded",
     "latest_progress": {
-      "test_metrics_available": false,
-      "shard1": {
-        "utilization_percent": 100,
-        "pid": 450531,
-        "gpu": 1,
-        "completed_spectra": 248,
-        "memory_gib": 17.3,
-        "total_spectra": 442
-      },
-      "elapsed_since_sharding_seconds": 12556,
-      "estimated_remaining_hours": 2.7,
-      "observed_at_local": "2026-12-03 17:33:08 CST",
-      "shard0": {
-        "utilization_percent": 100,
-        "pid": 450530,
-        "gpu": 0,
-        "completed_spectra": 254,
-        "memory_gib": 12.2,
-        "total_spectra": 443
-      },
-      "status": "sampling_two_shards",
-      "note": "Both workers active, no OOM; estimate uses per-shard observed throughput."
+      "status": "completed",
+      "observed_at_local": "2026-12-04 00:38:32 CST",
+      "shard0_completed": 443,
+      "shard0_total": 443,
+      "shard1_completed": 442,
+      "shard1_total": 442,
+      "spectra": 885,
+      "candidates": 88500,
+      "test_metrics_available": true,
+      "hits_top1_top5_top10": [
+        13,
+        46,
+        59
+      ]
+    },
+    "metric_recompute": {
+      "status": "completed",
+      "finished_at_local": "2026-12-04 00:38:32 CST",
+      "launcher_pid": 603926,
+      "python_pid": 603928,
+      "exit_code": 0,
+      "cpu_workers": 16,
+      "cpu_quota_cores": 16,
+      "cpu_process_group_peak": "about 16 cores",
+      "all_gpus_used": false,
+      "gpu_note": "RDKit metrics are CPU computations; both A800 GPUs were not required by the evaluator.",
+      "detached": "nohup + setsid",
+      "stdout_stderr": "discarded; no logs generated",
+      "interrupted_serial_attempt": "PID 593154 stopped before output; no candidate data were changed",
+      "output_sha256": "ce63df44a915f7109a06615603eeda212b15827fd877661116bba941cc2d7558",
+      "code_commit": "a14eb72"
     }
   }
 }
