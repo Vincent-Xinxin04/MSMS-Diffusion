@@ -774,14 +774,14 @@
   "result": null,
   "evaluation_runtime_recovery": {
     "monitoring_access": {
-      "checked_at_local": "2026-12-03 17:12:28 CST",
-      "status": "ssh_reconnected_and_sampling_verified",
-      "evidence": "SSH succeeded after the interruption; the server fast-forwarded from 600bcd0 to d99cbec. Both detached sampler PIDs 450530 and 450531 are alive.",
-      "last_verified_remote_progress": "2026-12-03 17:12:28 CST: shard0 226/443 and shard1 215/442; GPU0 utilization 70%, GPU1 98% at the snapshot.",
-      "server_last_verified_commit": "d99cbec",
-      "previous_local_record_commit_before_sync_note": "d99cbec",
-      "server_pull_status": "fast-forwarded to d99cbec; this progress snapshot is being committed now and will be pulled separately",
-      "resume_instruction": "First inspect existing PIDs, shard progress files, output state files, and GPU process mapping. Do not restart based only on an SSH timeout."
+      "checked_at_local": "2026-12-03 23:41 CST",
+      "status": "ssh_unreachable_after_mid_check_reset",
+      "evidence": "At 23:41 SSH login briefly succeeded, but the command session reset before GPU/progress checks completed. ps showed no rows for old sampler PIDs 450530/450531; their exit status and final outputs were not verified. Subsequent SSH connection attempts timed out.",
+      "last_verified_remote_progress": "2026-12-03 17:33:08 CST: shard0 254/443 and shard1 248/442; both workers were alive and both GPUs were at 100% utilization.",
+      "server_last_verified_commit": "7503fb2",
+      "previous_local_record_commit_before_sync_note": "7503fb2",
+      "server_pull_status": "server checkout was verified at 7503fb2 at 17:14 CST; this later progress snapshot is pending a server pull",
+      "resume_instruction": "First inspect the sampler output JSON, progress JSONL, state files, process table, and GPU state. Determine whether both shards completed or failed before resuming. Do not restart based only on missing old PIDs or an SSH timeout."
     },
     "partial_legacy_outputs_preserved": "checkpoints/decoder/base36_17_49_66_fragment_annotation_pairs_20261201/training/evaluation_partial_legacy_oom_20261203/",
     "gpu_assignments": {
@@ -789,7 +789,7 @@
       "global_only": 0
     },
     "note": "Condition broadcast is deterministic and batch-independent in eval mode; no weights or candidate/ranking/score parameters changed. Verify full outputs and metrics before accepting comparison.",
-    "sampling_state": "sampling_two_shards_running; verified 2026-12-03 17:12:28 CST",
+    "sampling_state": "unknown_after_workers_absent_and_ssh_reset_at_2026-12-03_23:41; last full progress verified at 17:33:08 CST",
     "comparison_protocol_matched": true,
     "full_sampling_arms_completed": false,
     "base36_reference_source": "Reuse the preserved full 885-spectrum Base36 evaluation (17/49/66); the duplicate Base36 sampler was stopped at 102/885 and its partial output archived. Only cascade_supervised is intended to finish the current full evaluation.",
@@ -797,21 +797,21 @@
     "latest_progress": {
       "test_metrics_available": false,
       "shard1": {
-        "utilization_percent": 98,
+        "utilization_percent": 100,
         "pid": 450531,
         "gpu": 1,
-        "completed_spectra": 215,
+        "completed_spectra": 248,
         "memory_gib": 17.3,
         "total_spectra": 442
       },
-      "elapsed_since_sharding_seconds": 11316,
-      "estimated_remaining_hours": 3.3,
-      "observed_at_local": "2026-12-03 17:12:28 CST",
+      "elapsed_since_sharding_seconds": 12556,
+      "estimated_remaining_hours": 2.7,
+      "observed_at_local": "2026-12-03 17:33:08 CST",
       "shard0": {
-        "utilization_percent": 70,
+        "utilization_percent": 100,
         "pid": 450530,
         "gpu": 0,
-        "completed_spectra": 226,
+        "completed_spectra": 254,
         "memory_gib": 12.2,
         "total_spectra": 443
       },
