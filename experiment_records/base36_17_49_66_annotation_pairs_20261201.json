@@ -781,6 +781,11 @@
       "server_last_verified_commit": "7503fb2",
       "previous_local_record_commit_before_sync_note": "7503fb2",
       "server_pull_status": "server checkout was verified at 7503fb2 at 17:14 CST; this later progress snapshot is pending a server pull",
+      "connectivity_recheck": {
+        "checked_at_local": "2026-12-03 23:46:53 CST",
+        "ssh_6988": "connection timeout",
+        "web_ide_5000": "TCP connection failed"
+      },
       "resume_instruction": "First inspect the sampler output JSON, progress JSONL, state files, process table, and GPU state. Determine whether both shards completed or failed before resuming. Do not restart based only on missing old PIDs or an SSH timeout."
     },
     "partial_legacy_outputs_preserved": "checkpoints/decoder/base36_17_49_66_fragment_annotation_pairs_20261201/training/evaluation_partial_legacy_oom_20261203/",
