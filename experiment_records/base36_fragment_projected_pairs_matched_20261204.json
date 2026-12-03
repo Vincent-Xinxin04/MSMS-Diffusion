@@ -1,0 +1,78 @@
+{
+  "experiment_id": "base36_fragment_projected_pairs_matched_20261204",
+  "status": "running_initialization",
+  "started_at_utc": "2026-12-04",
+  "objective": "Controlled comparison of projected parent-edge supervision coverage while keeping the Base36 parent and cascade recipe matched to the annotation_pairs control.",
+  "code_revision": "a409f924b13103ed9535a9271e01a79e8f2964f0",
+  "source": {
+    "checkpoint": "checkpoints/archive/base36_17_49_66_immutable_20261130/joint36/checkpoint_epoch36.pt",
+    "sha256": "25150b8a3dd90bcd6a9c2e81e3690268403dec42249d09666181a0d5f7f5e41f9",
+    "config": "checkpoints/decoder/base36_17_49_66_fragment_annotation_pairs_20261201/training/seed42/cascade_supervised/run_config.yaml",
+    "config_sha256": "b01d6215c5984e3ad016695f9abb221ae6dec9703cdc0c58db7ab581189d63f5",
+    "training_data": "data/Processed data/NIST20_third_subset/annotation_data/train_annotation.jsonl.gz",
+    "data_scope": "NIST20 third-subset only"
+  },
+  "training": {
+    "ablation": "cascade_supervised",
+    "seed": 42,
+    "epochs": 12,
+    "gpus": [0, 1],
+    "gpu_model": "NVIDIA A800-SXM4-80GB",
+    "microbatch_per_gpu": 32,
+    "effective_batch_size": 64,
+    "precision": "bfloat16",
+    "base_backbone_frozen": true,
+    "spectrum_encoder_frozen": true,
+    "optimizer": "fresh AdamW initialized from immutable Base36 weights",
+    "learning_rate": 0.00002,
+    "warmup_steps": 1000,
+    "weight_decay": 0.0001,
+    "gradient_clip": 1.0,
+    "loader_workers_per_gpu": 4,
+    "prior_workers": 8,
+    "validation": "skipped during training; checkpoint selection is predetermined at epoch 12",
+    "fragment_local_bond_checkpoint": true,
+    "fragment_loss_weights": {
+      "cascade_fragment_weight": 0.1,
+      "fragment_peak_presence_loss_weight": 0.0,
+      "fragment_formula_loss_weight": 0.25,
+      "fragment_local_bond_loss_weight": 0.5,
+      "fragment_boundary_loss_weight": 0.5,
+      "fragment_relation_loss_weight": 0.2,
+      "confidence_loss_weight": 0.2,
+      "projected_edge_presence_loss_weight": 0.5,
+      "projected_edge_type_loss_weight": 0.5,
+      "projected_edge_presence_loss_scope": "projected_pairs",
+      "fragment_mapping_loss_weight": 0.0,
+      "projected_edge_ranking_loss_weight": 0.0,
+      "fragment_hypothesis_topk": 0
+    },
+    "controlled_difference_from_annotation_pairs": "Only projected_edge_presence_loss_scope changes from annotation_pairs to projected_pairs."
+  },
+  "launch": {
+    "detached_process_group_leader_pid": 690567,
+    "launcher_command": "CUDA_VISIBLE_DEVICES=0,1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 torchrun --standalone --nproc_per_node=2 -m src.train --config <recorded-control-run_config.yaml> --train-annotations 'data/Processed data/NIST20_third_subset/annotation_data/train_annotation.jsonl.gz' --skip-validation --seed 42 --epochs 12 --batch-size 32 --loader-workers 4 --prior-workers 8 --ablation cascade_supervised --initialize-from-base <immutable-Base36-checkpoint> --use-base-encoder --run-dir checkpoints/decoder/base36_fragment_projected_pairs_matched_20261204/training/seed42/cascade_supervised --set model.projected_edge_presence_loss_scope=projected_pairs",
+    "stdout_stderr": "/dev/null",
+    "server_logs_created": false,
+    "run_directory": "checkpoints/decoder/base36_fragment_projected_pairs_matched_20261204/training/seed42/cascade_supervised",
+    "validation_samples_screen": "checkpoints/decoder/base36_fragment_projected_pairs_matched_20261204/validation_screen"
+  },
+  "prior_gate_screen": {
+    "record": "experiment_records/time_gate_validation200_paired_20261204.json",
+    "ungated_accuracy_top1_top5_top10": [0.01, 0.05, 0.055],
+    "gated_accuracy_top1_top5_top10": [0.0, 0.045, 0.06],
+    "decision": "Retain ungated inference; the gate lowers Top1 and Top5 on this paired 200-spectrum screen."
+  },
+  "evaluation_plan": {
+    "holdout_use": "Validation screen for promotion decisions; no test-based tuning.",
+    "screen": "First 200 ordered validation spectra, seed 42, 100 candidates, 32 final-step attempts, connected-only, no formula repair, bond bias 0; compare paired against the saved ungated annotation_pairs control output.",
+    "mces": "May be skipped only in the initial screen and must be marked skipped.",
+    "promotion": "If promoted, run one locked full 885-spectrum third-subset test evaluation with all registered metrics including MCES, preserving the current immutable Base36 and annotation_pairs control."
+  },
+  "artifact_retention": {
+    "preserve_parent_checkpoint": true,
+    "preserve_annotation_pairs_control": true,
+    "do_not_create_logs": true,
+    "keep_configs_hashes_progress_and_final_metrics": true
+  }
+}
