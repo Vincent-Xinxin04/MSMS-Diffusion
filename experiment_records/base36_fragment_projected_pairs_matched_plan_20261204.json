@@ -1,6 +1,6 @@
 {
   "experiment_id": "base36_fragment_projected_pairs_matched_20261204",
-  "status": "ready_to_launch",
+  "status": "running",
   "objective": "Run a controlled fragment-supervision experiment from the immutable current Base36 checkpoint. Change the parent-edge supervision scope from annotation_pairs to projected_pairs while holding the current 12-epoch cascade recipe fixed.",
   "launch_gate": "PASS: paired time-gate validation completed on 200 identical validation spectra, both output JSON files and paired audit are saved, and both samplers exited.",
   "source": {
@@ -30,7 +30,9 @@
     "spectrum_encoder_frozen": true,
     "optimizer": "fresh AdamW",
     "learning_rate": 0.00002,
-    "warmup_steps": 1000,
+    "configured_warmup_steps": 1000,
+    "effective_warmup_steps": 271,
+    "warmup_schedule_rule": "Fresh runs cap configured warmup at 5% of planned optimizer updates: min(1000, round(5424*0.05))=271. Step-800 checkpoint confirms lr_policy.warmup_steps=271 and optimizer LR=2e-5.",
     "weight_decay": 0.0001,
     "gradient_clip": 1.0,
     "loader_workers_per_gpu": 4,
