@@ -147,17 +147,32 @@
     ]
   },
   "progress": {
-    "status_as_of_utc": "2026-12-03T22:21:38Z",
-    "global_step": 500,
+    "status_as_of_utc": "2026-12-03T22:47:23Z",
+    "global_step": 600,
     "planned_optimizer_updates": 5424,
-    "completed_fraction": 0.09218289085545722,
+    "completed_fraction": 0.11061946902654868,
     "epoch_index": 1,
-    "batch_in_epoch": 48,
-    "measured_seconds_per_update_recent_100_steps": 15.985842082500458,
-    "estimated_remaining_hours_at_recent_speed": 21.86507955950896,
-    "note": "Cursor verified from step-500 checkpoint metadata (epoch_index=1, batch_in_epoch=48). The 400-to-500 checkpoint interval was 1,598.584 seconds; ETA extrapolates this interval across the remaining 4,924 updates. stdout/stderr are /dev/null by design, so per-step progress is observable only from checkpoint metadata. A prior perceived wall-clock jump was a terminal line-wrap misread and was corrected in the record."
+    "batch_in_epoch": 148,
+    "measured_seconds_per_update_recent_100_steps": 15.565817222595214,
+    "estimated_remaining_hours_at_recent_speed": 20.85819507827759,
+    "note": "Cursor verified from step-600 checkpoint metadata (epoch_index=1, batch_in_epoch=148). The 500-to-600 checkpoint interval was 1,556.582 seconds; ETA extrapolates this interval across the remaining 4,824 updates. stdout/stderr are /dev/null by design, so per-step progress is observable only from checkpoint metadata."
   },
   "resource_monitoring": [
+    {
+      "observed_at_utc": "2026-12-03T22:47:23Z",
+      "training_pids_active": [
+        696381,
+        696398,
+        696399
+      ],
+      "latest_checkpoint_step": 600,
+      "process_elapsed_seconds": 9556,
+      "gpu_utilization_instant_percent": [
+        37,
+        56
+      ],
+      "decision": "Both DDP ranks remain active; continue the controlled run unchanged."
+    },
     {
       "observed_at_utc": "2026-12-03T22:21:38Z",
       "training_pids_active": [
@@ -243,6 +258,14 @@
       "checkpoint": "checkpoints/decoder/base36_fragment_projected_pairs_matched_20261204/training/seed42/cascade_supervised/checkpoint_step_00000500.pt",
       "sha256": "2f49f8b337e4a2d8d1375f4f1196f83b301c2bf6f94368c7f478d6195423693d",
       "written_at_utc": "2026-12-03T22:21:20Z"
+    },
+    {
+      "global_step": 600,
+      "epoch_index": 1,
+      "batch_in_epoch": 148,
+      "checkpoint": "checkpoints/decoder/base36_fragment_projected_pairs_matched_20261204/training/seed42/cascade_supervised/checkpoint_step_00000600.pt",
+      "sha256": "090fb51cc45373a9d838498d8be08b5a4e4ab933481b165aec0f85897b2976f6",
+      "written_at_utc": "2026-12-03T22:47:16Z"
     }
   ]
 }
