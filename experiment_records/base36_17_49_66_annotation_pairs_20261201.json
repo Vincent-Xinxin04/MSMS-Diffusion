@@ -711,6 +711,21 @@
     "note": "Condition broadcast is deterministic and batch-independent in eval mode; no weights or candidate/ranking/score parameters changed. Verify full outputs and metrics before accepting comparison.",
     "sampling_state": "running",
     "both_arms_matched": true,
-    "condition_encoding_mode": "cached_single_condition_expanded"
+    "condition_encoding_mode": "cached_single_condition_expanded",
+    "latest_progress": {
+      "observed_cascade_seconds_per_spectrum": 45.24,
+      "total_spectra": 885,
+      "observed_at_local": "2026-12-03 13:06:59 CST",
+      "test_metrics_available": false,
+      "global_only_completed_spectra": 22,
+      "sampler_pids": {
+        "cascade_supervised": 433705,
+        "global_only": 433704
+      },
+      "estimated_global_only_remaining_hours": 8.39,
+      "estimated_cascade_remaining_hours": 10.91,
+      "observed_global_only_seconds_per_spectrum": 34.95,
+      "cascade_supervised_completed_spectra": 17
+    }
   }
 }
