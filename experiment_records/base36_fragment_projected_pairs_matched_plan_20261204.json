@@ -1,8 +1,8 @@
 {
   "experiment_id": "base36_fragment_projected_pairs_matched_20261204",
-  "status": "planned_after_time_gate_validation_screen",
+  "status": "ready_to_launch",
   "objective": "Run a controlled fragment-supervision experiment from the immutable current Base36 checkpoint. Change the parent-edge supervision scope from annotation_pairs to projected_pairs while holding the current 12-epoch cascade recipe fixed.",
-  "do_not_start_until": "The paired time-gate validation sampling currently using both A800 GPUs has completed and its outputs and metrics are saved.",
+  "launch_gate": "PASS: paired time-gate validation completed on 200 identical validation spectra, both output JSON files and paired audit are saved, and both samplers exited.",
   "source": {
     "base36_checkpoint": "checkpoints/archive/base36_17_49_66_immutable_20261130/joint36/checkpoint_epoch36.pt",
     "base36_sha256": "25150b8a3dd90bcd6a9c2e81e3690268403dec42249d0966181a0d5f7f5e41f9",
@@ -67,6 +67,16 @@
   "historical_context": {
     "projected_pairs_v4_recorded_test_hits": [24, 52, 67],
     "historical_checkpoint_and_exact_run_config": "Missing from the remote paths recorded in its manifest. Its result is a reference only, not a recoverable control or a guaranteed target.",
-    "current_annotation_pairs_validation_gate_screen": "Pending; this plan remains unstarted until the current paired sample run is complete."
+    "current_annotation_pairs_validation_gate_screen": {
+      "status": "completed",
+      "control_ungated_accuracy_top1_top5_top10": [0.01, 0.05, 0.055],
+      "treatment_gaussian_gate_accuracy_top1_top5_top10": [0.0, 0.045, 0.06],
+      "paired_hits_top1_control_treatment": [2, 0],
+      "paired_hits_top5_control_treatment": [10, 9],
+      "paired_hits_top10_control_treatment": [11, 12],
+      "paired_hits_pool_control_treatment": [15, 16],
+      "decision": "Do not adopt the inference gate: Top1 and Top5 declined; Top10 and pool each gained only one hit. Keep ungated inference as the control.",
+      "record": "experiment_records/time_gate_validation200_paired_20261204.json"
+    }
   }
 }
