@@ -782,9 +782,11 @@
       "previous_local_record_commit_before_sync_note": "7503fb2",
       "server_pull_status": "server checkout was verified at 7503fb2 at 17:14 CST; this later progress snapshot is pending a server pull",
       "connectivity_recheck": {
-        "checked_at_local": "2026-12-03 23:46:53 CST",
-        "ssh_6988": "connection timeout",
-        "web_ide_5000": "TCP connection failed"
+        "checked_at_local": "2026-12-03 23:50:52 CST",
+        "ssh_6988": "30-second retry timed out during SSH banner exchange before authentication",
+        "ssh_tcp_probe": "TCP connection failed",
+        "web_ide_5000": "TCP connection failed at 23:46 CST",
+        "local_route": "source 10.21.0.252 via 10.21.0.254"
       },
       "resume_instruction": "First inspect the sampler output JSON, progress JSONL, state files, process table, and GPU state. Determine whether both shards completed or failed before resuming. Do not restart based only on missing old PIDs or an SSH timeout."
     },
