@@ -474,7 +474,11 @@
       "step_5200_to_5250_elapsed_seconds": 759.095,
       "step_5200_to_5250_average_seconds_per_update": 15.1819,
       "estimated_remaining_hours_from_step5250_at_latest_rate": 0.734,
-      "post_step5250_observation": "checkpoint_step_00005250.pt saved at 2026-12-03 11:58:33.328682104 +0800; SHA-256 b8f852a0f2b452cd32aa4bdfd0eec0d4d79d2c1a4abd914ed44b1d4552267b84. Payload position derived from 452 updates/epoch: epoch index 11, batch 278, global_step 5250. Step5200-to-5250 interval 759.095 seconds (15.1819 s/update). At inspection 11:58 CST, launcher, both DDP ranks and evaluation dispatcher remained alive; dispatcher remained waiting_for_training."
+      "post_step5250_observation": "checkpoint_step_00005250.pt saved at 2026-12-03 11:58:33.328682104 +0800; SHA-256 b8f852a0f2b452cd32aa4bdfd0eec0d4d79d2c1a4abd914ed44b1d4552267b84. Payload position derived from 452 updates/epoch: epoch index 11, batch 278, global_step 5250. Step5200-to-5250 interval 759.095 seconds (15.1819 s/update). At inspection 11:58 CST, launcher, both DDP ranks and evaluation dispatcher remained alive; dispatcher remained waiting_for_training.",
+      "step_5250_to_5300_elapsed_seconds": 783.591,
+      "step_5250_to_5300_average_seconds_per_update": 15.67182,
+      "estimated_remaining_hours_from_step5300_at_latest_rate": 0.54,
+      "post_step5300_observation": "checkpoint_step_00005300.pt saved at 2026-12-03 12:11:36.920042155 +0800; SHA-256 4a559cb4744f0da7d93d5a08f3354dab98744504b9b3102b2033866f3e4cfb49. Payload position derived from 452 updates/epoch: epoch index 11, batch 328, global_step 5300. Step5250-to-5300 interval 783.591 seconds (15.67182 s/update). At inspection 12:12 CST, launcher, both DDP ranks and evaluation dispatcher remained alive; dispatcher remained waiting_for_training."
     },
     "runtime_performance_audit": {
       "post_step2350_observation": "checkpoint_step_00002350.pt and latest.pt saved at 2026-12-02 23:18:00.560 +0800; matching SHA-256 3fd0a3b7efbe016ae1655d0010d60ee35782090de5ec6b8c6bcfdaf9d66a41a5. Payload: epoch=5, batch_in_epoch=90, global_step=2350, best_epoch=5, best_val=inf, rng_checkpoint_scope=mid_epoch_rank0_without_all_rank_rng. Step2300-to-2350 took 811.606 seconds (16.23212 s/update). Both ranks and the dispatcher remained live.",
