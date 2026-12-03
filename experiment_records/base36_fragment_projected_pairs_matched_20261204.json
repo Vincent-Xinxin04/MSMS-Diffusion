@@ -147,15 +147,15 @@
     ]
   },
   "progress": {
-    "status_as_of_utc": "2026-12-03T23:14:16Z",
-    "global_step": 700,
+    "status_as_of_utc": "2026-12-03T23:40:34Z",
+    "global_step": 800,
     "planned_optimizer_updates": 5424,
-    "completed_fraction": 0.1290560471976401,
+    "completed_fraction": 0.14749262536873156,
     "epoch_index": 1,
-    "batch_in_epoch": 248,
-    "measured_seconds_per_update_recent_100_steps": 16.03134486436844,
-    "estimated_remaining_hours_at_recent_speed": 21.036686983132363,
-    "note": "Cursor verified from step-700 checkpoint metadata (epoch_index=1, batch_in_epoch=248). The 600-to-700 checkpoint interval was 1,603.134 seconds; ETA extrapolates this interval across the remaining 4,724 updates. stdout/stderr are /dev/null by design, so per-step progress is observable only from checkpoint metadata."
+    "batch_in_epoch": 348,
+    "measured_seconds_per_update_recent_100_steps": 15.948316051959992,
+    "estimated_remaining_hours_at_recent_speed": 20.484725951184167,
+    "note": "Cursor verified from step-800 checkpoint metadata (epoch_index=1, batch_in_epoch=348). The 700-to-800 checkpoint interval was 1,594.832 seconds; ETA extrapolates this interval across the remaining 4,624 updates. stdout/stderr are /dev/null by design, so per-step progress is observable only from checkpoint metadata."
   },
   "resource_monitoring": [
     {
@@ -289,6 +289,14 @@
       "checkpoint": "checkpoints/decoder/base36_fragment_projected_pairs_matched_20261204/training/seed42/cascade_supervised/checkpoint_step_00000700.pt",
       "sha256": "aeb0aeba01a92c160a7675e44512bd83bb36ae08c73939a734ba5332b7a851d5",
       "written_at_utc": "2026-12-03T23:13:59Z"
+    },
+    {
+      "global_step": 800,
+      "epoch_index": 1,
+      "batch_in_epoch": 348,
+      "checkpoint": "checkpoints/decoder/base36_fragment_projected_pairs_matched_20261204/training/seed42/cascade_supervised/checkpoint_step_00000800.pt",
+      "sha256": "802242eb879dde0003d3db64bfb44d08bbcf7a512efcc90d5249eb2384b08a953",
+      "written_at_utc": "2026-12-03T23:40:34Z"
     }
   ]
 }
