@@ -1,6 +1,6 @@
 {
   "experiment_id": "base36_fragment_projected_pairs_matched_20261204",
-  "status": "failed_initialization_diagnosed_pending_restart",
+  "status": "running",
   "started_at_utc": "2026-12-04",
   "objective": "Controlled comparison of projected parent-edge supervision coverage while keeping the Base36 parent and cascade recipe matched to the annotation_pairs control.",
   "code_revision": "a409f924b13103ed9535a9271e01a79e8f2964f0",
@@ -54,12 +54,19 @@
     "allow_base_prior_mismatch": true
   },
   "launch": {
-    "detached_process_group_leader_pid": null,
+    "detached_process_group_leader_pid": 696381,
     "launcher_command": "CUDA_VISIBLE_DEVICES=0,1 torchrun --standalone --nproc_per_node=2 -m src.train --config <recorded-control-run_config.yaml> --train-annotations 'data/Processed data/NIST20_third_subset/annotation_data/train_annotation.jsonl.gz' --skip-validation --seed 42 --epochs 12 --batch-size 32 --loader-workers 4 --prior-workers 8 --ablation cascade_supervised --initialize-from-base <immutable-Base36-checkpoint> --use-base-encoder --allow-base-prior-mismatch --run-dir checkpoints/decoder/base36_fragment_projected_pairs_matched_20261204/training/seed42/cascade_supervised --set model.projected_edge_presence_loss_scope=projected_pairs",
     "stdout_stderr": "No persistent server logs; launch status and training progress will be recorded in experiment manifest and checkpoint metadata.",
     "server_logs_created": false,
     "run_directory": "checkpoints/decoder/base36_fragment_projected_pairs_matched_20261204/training/seed42/cascade_supervised",
-    "validation_samples_screen": "checkpoints/decoder/base36_fragment_projected_pairs_matched_20261204/validation_screen"
+    "validation_samples_screen": "checkpoints/decoder/base36_fragment_projected_pairs_matched_20261204/validation_screen",
+    "torchrun_pid": 696381,
+    "rank_pids": [
+      696398,
+      696399
+    ],
+    "verified_at_utc": "2026-12-04T04:08:35+08:00",
+    "startup_verification": "run_config.yaml written; two DDP ranks active; both requested GPUs allocated; CPU DataLoader workers active."
   },
   "prior_gate_screen": {
     "record": "experiment_records/time_gate_validation200_paired_20261204.json",
