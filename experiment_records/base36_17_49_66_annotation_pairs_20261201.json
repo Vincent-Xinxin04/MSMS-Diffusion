@@ -788,8 +788,10 @@
       "global_only": 0
     },
     "note": "Condition broadcast is deterministic and batch-independent in eval mode; no weights or candidate/ranking/score parameters changed. Verify full outputs and metrics before accepting comparison.",
-    "sampling_state": "running",
-    "both_arms_matched": true,
+    "sampling_state": "unknown_after_ssh_disconnect; last verified running at 2026-12-03 16:00:14 CST",
+    "comparison_protocol_matched": true,
+    "full_sampling_arms_completed": false,
+    "base36_reference_source": "Reuse the preserved full 885-spectrum Base36 evaluation (17/49/66); the duplicate Base36 sampler was stopped at 102/885 and its partial output archived. Only cascade_supervised is intended to finish the current full evaluation.",
     "condition_encoding_mode": "cached_single_condition_expanded",
     "latest_progress": {
       "test_metrics_available": false,
