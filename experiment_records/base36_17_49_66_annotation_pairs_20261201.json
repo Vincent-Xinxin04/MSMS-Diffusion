@@ -785,21 +785,21 @@
     "latest_progress": {
       "test_metrics_available": false,
       "shard1": {
-        "utilization_percent": 99,
+        "utilization_percent": 100,
         "pid": 450531,
         "gpu": 1,
-        "completed_spectra": 102,
-        "memory_gib": 10.7,
+        "completed_spectra": 129,
+        "memory_gib": 17.3,
         "total_spectra": 442
       },
-      "elapsed_since_sharding_seconds": 5205,
-      "estimated_remaining_hours": 4.8,
-      "observed_at_local": "2026-12-03 15:30:37 CST",
+      "elapsed_since_sharding_seconds": 6982,
+      "estimated_remaining_hours": 4.7,
+      "observed_at_local": "2026-12-03 16:00:14 CST",
       "shard0": {
         "utilization_percent": 100,
         "pid": 450530,
         "gpu": 0,
-        "completed_spectra": 102,
+        "completed_spectra": 145,
         "memory_gib": 11.0,
         "total_spectra": 443
       },
