@@ -43,7 +43,18 @@
     "recorded_test_hits_top1_top5_top10": [24, 52, 67],
     "recorded_checkpoint_sha256": "b12b67bfe79ffba4bc223cc72ca6d951b345f4994edc08654e0d57c640f717d2",
     "remote_artifact_status_checked_2026_12_04": "checkpoint, run_config, and both recorded candidate outputs are absent at the manifest paths; this historical score cannot currently be resumed or independently re-scored from those server artifacts",
-    "consequence": "Use the recorded score as historical evidence only; do not describe the current annotation-pairs checkpoint as a reproduction of projected_pairs_v4."
+    "recorded_training_profile": {
+      "epochs": 12,
+      "gpus": 8,
+      "batch_per_gpu": 8,
+      "effective_batch": 64,
+      "base_and_encoder_frozen": true,
+      "projection_scope": "projected_pairs",
+      "presence_weight": 0.5,
+      "type_weight": 0.5
+    },
+    "comparison_to_current_annotation_pairs_run": "Current run also used 12 epochs and effective batch 64, but used 2 GPUs x batch 32, annotation_pairs scope, and fragment_local_bond_checkpoint=true. The old exact run_config and parent Base36 checkpoint SHA are missing, so these differences cannot be isolated as the cause of score changes.",
+    "consequence": "Use 24/52/67 as historical evidence only; do not describe the current annotation-pairs checkpoint as a reproduction of projected_pairs_v4."
   },
   "decision_rule": "Keep the gate only if it reduces harmful flips at t=300 and t=20 without materially reducing helpful flips at t=100; any candidate-generation evaluation must be separately recorded before looking at test results.",
   "results": {
