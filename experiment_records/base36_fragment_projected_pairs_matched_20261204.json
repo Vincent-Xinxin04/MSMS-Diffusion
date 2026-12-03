@@ -73,7 +73,17 @@
     "verified_at_utc": "2026-12-04T04:08:35+08:00",
     "startup_verification": "run_config.yaml written; two DDP ranks active; both requested GPUs allocated; CPU DataLoader workers active.",
     "runtime_config_sha256": "6bf900ef9e0c63679e1538f373ca77a57491aead0dfacebc3600f8b22bcb8210",
-    "runtime_config_sha256_verified_at_utc": "2026-12-04T04:14:00+08:00"
+    "runtime_config_sha256_verified_at_utc": "2026-12-04T04:14:00+08:00",
+    "runtime_environment": {
+      "cuda_visible_devices": "0,1",
+      "omp_num_threads": 1,
+      "mkl_num_threads": 1,
+      "cpu_quota_cores": 16,
+      "visible_cpu_affinity": "0-63",
+      "loader_workers_per_rank": 4,
+      "prior_workers_configured": 8,
+      "verified_at_utc": "2026-12-03T21:44:48Z"
+    }
   },
   "prior_gate_screen": {
     "record": "experiment_records/time_gate_validation200_paired_20261204.json",
@@ -137,7 +147,7 @@
     ]
   },
   "progress": {
-    "status_as_of_utc": "2026-12-03T21:28:40Z",
+    "status_as_of_utc": "2026-12-03T21:44:48Z",
     "global_step": 300,
     "planned_optimizer_updates": 5424,
     "completed_fraction": 0.05530973451327434,
@@ -145,8 +155,30 @@
     "batch_in_epoch": 300,
     "measured_seconds_per_update_recent_100_steps": 15.910039999999999,
     "estimated_remaining_hours_at_recent_speed": 22.645290266666667,
-    "note": "Cursor and checkpoint hash verified directly from step-300 checkpoint. Remaining-time estimate extrapolates the 200-to-300 interval."
+    "note": "Cursor and checkpoint hash verified directly from step-300 checkpoint. Remaining-time estimate extrapolates the 200-to-300 interval. At 2026-12-03T21:44:48Z the training PIDs remained active and no step-400 checkpoint existed; stdout/stderr are /dev/null by design, so per-step progress is only observable from checkpoint metadata. A 20-sample nvidia-smi dmon window showed utilization varying substantially on both GPUs; no sustained single-GPU idle pattern was established."
   },
+  "resource_monitoring": [
+    {
+      "observed_at_utc": "2026-12-03T21:44:48Z",
+      "training_pids_active": [
+        696381,
+        696398,
+        696399
+      ],
+      "latest_checkpoint_step": 300,
+      "gpu_utilization_instant_percent": [
+        44,
+        25
+      ],
+      "cpu_quota_cores": 16,
+      "cpu_rank_process_percent_each": [
+        99.4,
+        99.5
+      ],
+      "loader_workers_per_rank": 4,
+      "decision": "Keep the active run unchanged. Short GPU samples ranged from 20% to 100% on both devices; loader workers were lightly loaded and no sustained data-loader bottleneck was established. Raising worker/thread counts requires a restart and has no demonstrated speedup for this run."
+    }
+  ],
   "progress_history": [
     {
       "global_step": 100,
