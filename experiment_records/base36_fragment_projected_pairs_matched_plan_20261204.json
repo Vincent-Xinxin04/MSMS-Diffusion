@@ -1,0 +1,72 @@
+{
+  "experiment_id": "base36_fragment_projected_pairs_matched_20261204",
+  "status": "planned_after_time_gate_validation_screen",
+  "objective": "Run a controlled fragment-supervision experiment from the immutable current Base36 checkpoint. Change the parent-edge supervision scope from annotation_pairs to projected_pairs while holding the current 12-epoch cascade recipe fixed.",
+  "do_not_start_until": "The paired time-gate validation sampling currently using both A800 GPUs has completed and its outputs and metrics are saved.",
+  "source": {
+    "base36_checkpoint": "checkpoints/archive/base36_17_49_66_immutable_20261130/joint36/checkpoint_epoch36.pt",
+    "base36_sha256": "25150b8a3dd90bcd6a9c2e81e3690268403dec42249d0966181a0d5f7f5e41f9",
+    "one_third_data_dir": "data/Processed data/NIST20_third_subset",
+    "training_annotations": "data/Processed data/NIST20_third_subset/annotation_data/train_annotation.jsonl.gz",
+    "validation_inputs": "data/Processed data/NIST20_third_subset/raw_data/validation_inputs.jsonl.gz",
+    "validation_references": "data/Processed data/NIST20_third_subset/annotation_data/validation_references.json.gz"
+  },
+  "control": {
+    "experiment": "base36_17_49_66_annotation_pairs_20261201",
+    "checkpoint": "checkpoints/decoder/base36_17_49_66_fragment_annotation_pairs_20261201/training/seed42/cascade_supervised/last_epoch.pt",
+    "checkpoint_sha256": "375022926ec3133398082b6f180d957b7f21d3c1b9fdc97dcc0bf2cf22c4e7fd",
+    "training_scope": "annotation_pairs",
+    "recorded_test_hits_top1_top5_top10": [13, 46, 59]
+  },
+  "treatment_training": {
+    "initialization": "same immutable Base36 checkpoint as the control",
+    "seed": 42,
+    "epochs": 12,
+    "gpus": [0, 1],
+    "microbatch_per_gpu": 32,
+    "effective_batch_size": 64,
+    "precision": "bfloat16",
+    "base_backbone_frozen": true,
+    "spectrum_encoder_frozen": true,
+    "optimizer": "fresh AdamW",
+    "learning_rate": 0.00002,
+    "warmup_steps": 1000,
+    "weight_decay": 0.0001,
+    "gradient_clip": 1.0,
+    "loader_workers_per_gpu": 4,
+    "prior_workers": 8,
+    "cascade_fragment_weight": 0.1,
+    "fragment_local_bond_checkpoint": true,
+    "fragment_peak_presence_loss_weight": 0.0,
+    "fragment_formula_loss_weight": 0.25,
+    "fragment_local_bond_loss_weight": 0.5,
+    "fragment_boundary_loss_weight": 0.5,
+    "fragment_relation_loss_weight": 0.2,
+    "confidence_loss_weight": 0.2,
+    "projected_edge_presence_loss_weight": 0.5,
+    "projected_edge_type_loss_weight": 0.5,
+    "projected_edge_presence_loss_scope": "projected_pairs",
+    "fragment_mapping_loss_weight": 0.0,
+    "projected_edge_ranking_loss_weight": 0.0,
+    "fragment_hypothesis_topk": 0,
+    "inference_time_gate": false,
+    "changed_training_variable": "Only projected_edge_presence_loss_scope changes from annotation_pairs to projected_pairs relative to the recorded current 12-epoch annotation-pairs experiment."
+  },
+  "evaluation": {
+    "initial_screen": "Use the same first 200 validation spectra (input indices 0-199), same seed 42, 100 candidates, 32 final-step attempts, connectivity required, formula repair off, and bond-presence bias 0. Pair against the already-running ungated annotation-pairs control output when completed.",
+    "all_registered_metrics": "Compute all metrics available in src/metrics/molecular_metrics.py for the promotion evaluation. MCES may be omitted only from the initial screen and must be explicitly marked skipped; if the candidate is promoted to the locked test evaluation, run the full registered metric set including MCES with CPU parallelism.",
+    "test_policy": "Do not tune this treatment against test results. After the validation comparison and settings are locked, evaluate one selected checkpoint on the full 885-spectrum third-subset test split; all test results remain internal because this split has prior use.",
+    "comparison": "Report candidate-pool coverage, paired per-spectrum Top-1/5/10 gains/losses, all evaluation metrics, validity, uniqueness, formula match, and hashes."
+  },
+  "artifact_policy": {
+    "experiment_dir": "checkpoints/decoder/base36_fragment_projected_pairs_matched_20261204/",
+    "checkpoint_layout": "Store the training checkpoint, generated candidates, manifests, paired reports, and hashes beneath this single experiment directory.",
+    "base36_preservation": "The immutable Base36 source and current annotation-pairs control remain untouched.",
+    "logs": "Do not create server logs; detach long jobs and redirect stdout/stderr to /dev/null."
+  },
+  "historical_context": {
+    "projected_pairs_v4_recorded_test_hits": [24, 52, 67],
+    "historical_checkpoint_and_exact_run_config": "Missing from the remote paths recorded in its manifest. Its result is a reference only, not a recoverable control or a guaranteed target.",
+    "current_annotation_pairs_validation_gate_screen": "Pending; this plan remains unstarted until the current paired sample run is complete."
+  }
+}
