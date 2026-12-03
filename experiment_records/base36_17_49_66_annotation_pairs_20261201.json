@@ -783,27 +783,26 @@
     "both_arms_matched": true,
     "condition_encoding_mode": "cached_single_condition_expanded",
     "latest_progress": {
-      "observed_seconds_per_spectrum_per_shard": 45.1,
+      "estimated_remaining_hours": 5.6,
+      "elapsed_since_sharding_seconds": 1303,
+      "note": "GPU utilization fluctuates between spectra while each worker remains active; no OOM.",
+      "observed_at_local": "2026-12-03 14:25:35 CST",
+      "test_metrics_available": false,
       "shard1": {
-        "gpu": 1,
-        "pid": 450531,
-        "completed_spectra": 15,
+        "completed_spectra": 32,
         "total_spectra": 442,
-        "utilization_percent": 98
+        "pid": 450531,
+        "utilization_percent": 25,
+        "gpu": 1
       },
-      "estimated_remaining_hours": 5.4,
-      "observed_at_local": "2026-12-03 14:15:08 CST",
       "shard0": {
-        "gpu": 0,
-        "pid": 450530,
-        "completed_spectra": 15,
+        "completed_spectra": 27,
         "total_spectra": 443,
-        "utilization_percent": 99
+        "pid": 450530,
+        "utilization_percent": 99,
+        "gpu": 0
       },
-      "status": "sampling_two_shards",
-      "elapsed_since_sharding_seconds": 676,
-      "total_candidates_expected": 88500,
-      "metrics_available": false
+      "status": "sampling_two_shards"
     }
   }
 }
