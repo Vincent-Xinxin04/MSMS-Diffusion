@@ -783,26 +783,28 @@
     "both_arms_matched": true,
     "condition_encoding_mode": "cached_single_condition_expanded",
     "latest_progress": {
-      "estimated_remaining_hours": 5.6,
-      "elapsed_since_sharding_seconds": 1303,
-      "note": "GPU utilization fluctuates between spectra while each worker remains active; no OOM.",
-      "observed_at_local": "2026-12-03 14:25:35 CST",
-      "test_metrics_available": false,
-      "shard1": {
-        "completed_spectra": 32,
-        "total_spectra": 442,
-        "pid": 450531,
-        "utilization_percent": 25,
-        "gpu": 1
-      },
       "shard0": {
-        "completed_spectra": 27,
-        "total_spectra": 443,
+        "completed_spectra": 54,
+        "gpu": 0,
+        "memory_gib": 11.0,
         "pid": 450530,
-        "utilization_percent": 99,
-        "gpu": 0
+        "total_spectra": 443,
+        "utilization_percent": 100
       },
-      "status": "sampling_two_shards"
+      "shard1": {
+        "completed_spectra": 48,
+        "gpu": 1,
+        "memory_gib": 10.7,
+        "pid": 450531,
+        "total_spectra": 442,
+        "utilization_percent": 24
+      },
+      "elapsed_since_sharding_seconds": 2613,
+      "status": "sampling_two_shards",
+      "note": "Per-spectrum runtime varies; both shard processes remain alive, no OOM.",
+      "estimated_remaining_hours": 6.0,
+      "test_metrics_available": false,
+      "observed_at_local": "2026-12-03 14:47:25 CST"
     }
   }
 }
