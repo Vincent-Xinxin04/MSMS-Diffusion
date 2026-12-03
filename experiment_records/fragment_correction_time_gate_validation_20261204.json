@@ -38,6 +38,13 @@
       "20": {"base_wrong": 24, "guided_wrong": 25, "changed": 1, "fixed": 0, "harmed": 1}
     }
   },
+  "historical_fragment_reference_audit": {
+    "record": "experiment_records/base36_projected_pairs_v4_seed42_manifest.json",
+    "recorded_test_hits_top1_top5_top10": [24, 52, 67],
+    "recorded_checkpoint_sha256": "b12b67bfe79ffba4bc223cc72ca6d951b345f4994edc08654e0d57c640f717d2",
+    "remote_artifact_status_checked_2026_12_04": "checkpoint, run_config, and both recorded candidate outputs are absent at the manifest paths; this historical score cannot currently be resumed or independently re-scored from those server artifacts",
+    "consequence": "Use the recorded score as historical evidence only; do not describe the current annotation-pairs checkpoint as a reproduction of projected_pairs_v4."
+  },
   "decision_rule": "Keep the gate only if it reduces harmful flips at t=300 and t=20 without materially reducing helpful flips at t=100; any candidate-generation evaluation must be separately recorded before looking at test results.",
   "results": {
     "status": "teacher-forced validation audit completed; no training and no test-set use",
