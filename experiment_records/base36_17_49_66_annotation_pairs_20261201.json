@@ -230,7 +230,7 @@
       },
       "candidate_draws_per_spectrum": 100,
       "seed": 42,
-      "merge": "After both shards complete, merge outputs by original input_index and recompute the full shared metrics across all 885 spectra.",
+      "merge": "After both shard JSON files and sidecars are complete, expose them in the cascade stage directory as test_samples_shard0.json and test_samples_shard1.json (symlinks are sufficient), then call src.continue_base_nist20._merge_shards(stage_dir, '', 2, prefix='test_samples'). This validates shard signatures/counts and reconstructs global input_index order into test_samples.json.progress.jsonl. Run src.sample with the same config/checkpoint/input/references/settings, --resume, and canonical test_samples.json output; because the merged progress is complete, it recomputes the full evaluator metrics from all 885 rows, including global uniqueness and MCES, without regenerating candidates. Require exactly indices 0..884, 100 candidates per spectrum, and 88,500 candidates total. Do not average shard metrics manually because uniqueness and other aggregate metrics are nonlinear.",
       "condition_encoding_mode": "cached_single_condition_expanded",
       "formula_repair": false,
       "shard0": {
