@@ -106,6 +106,18 @@
       "condition_encoding": "cached_single_condition_expanded",
       "metric_workers_per_run": 8,
       "mces": "skipped for this validation screen; other registered molecular metrics enabled"
+    },
+    "interim_snapshot": {
+      "artifact": "checkpoints/decoder/base36_17_49_66_fragment_annotation_pairs_20261201/training/seed42/cascade_supervised/diagnostics/time_gate_validation_200_20261204/end_to_end_pair_validation200_20261204/interim_pair_accuracy.json",
+      "status": "not final; first 48 paired validation spectra only, global indices 0-47",
+      "gated_top1_top5_top10_pool_hits": [0, 2, 4, 5],
+      "ungated_top1_top5_top10_pool_hits": [1, 2, 3, 4],
+      "paired_top1_top5_top10": {
+        "top1": {"both": 0, "gate_only": 0, "ungated_only": 1, "neither": 47},
+        "top5": {"both": 1, "gate_only": 1, "ungated_only": 1, "neither": 45},
+        "top10": {"both": 3, "gate_only": 1, "ungated_only": 0, "neither": 44}
+      },
+      "interpretation": "Very small, ordered-prefix interim sample; differences are unstable and cannot select the gate."
     }
   }
 }
