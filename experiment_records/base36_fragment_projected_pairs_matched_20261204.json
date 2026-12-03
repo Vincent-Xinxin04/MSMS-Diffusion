@@ -29,7 +29,7 @@
     "spectrum_encoder_frozen": true,
     "optimizer": "fresh AdamW initialized from immutable Base36 weights",
     "learning_rate": 2e-05,
-    "warmup_steps": 1000,
+    "warmup_steps": 271,
     "weight_decay": 0.0001,
     "gradient_clip": 1.0,
     "loader_workers_per_gpu": 4,
@@ -52,7 +52,11 @@
       "fragment_hypothesis_topk": 0
     },
     "controlled_difference_from_annotation_pairs": "Only projected_edge_presence_loss_scope changes from annotation_pairs to projected_pairs.",
-    "allow_base_prior_mismatch": true
+    "allow_base_prior_mismatch": true,
+    "configured_warmup_steps": 1000,
+    "warmup_note": "Effective schedule is capped to 5% of the planned 5,424 optimizer updates: min(1,000, round(452 batches/epoch * 12 epochs * 0.05)) = 271. Verified from the annotation_pairs control checkpoint checkpoint_epoch12.pt (global_step=5424, lr_policy.warmup_steps=271); same code/data/batch plan applies here.",
+    "planned_batches_per_epoch_per_rank": 452,
+    "planned_optimizer_updates": 5424
   },
   "launch": {
     "detached_process_group_leader_pid": 696381,
@@ -123,5 +127,13 @@
     "detached_process_group_leader_pid": 690567,
     "launcher_command": "CUDA_VISIBLE_DEVICES=0,1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 torchrun --standalone --nproc_per_node=2 -m src.train --config <recorded-control-run_config.yaml> --train-annotations 'data/Processed data/NIST20_third_subset/annotation_data/train_annotation.jsonl.gz' --skip-validation --seed 42 --epochs 12 --batch-size 32 --loader-workers 4 --prior-workers 8 --ablation cascade_supervised --initialize-from-base <immutable-Base36-checkpoint> --use-base-encoder --run-dir checkpoints/decoder/base36_fragment_projected_pairs_matched_20261204/training/seed42/cascade_supervised --set model.projected_edge_presence_loss_scope=projected_pairs",
     "outcome": "Exited during initialization; no run_config.yaml, epoch, or checkpoint; stdout/stderr went to /dev/null."
+  },
+  "control_reference": {
+    "checkpoint": "checkpoints/decoder/base36_17_49_66_fragment_annotation_pairs_20261201/training/seed42/cascade_supervised/checkpoint_epoch12.pt",
+    "global_step": 5424,
+    "effective_warmup_steps": 271,
+    "optimizer_lr": [
+      2e-05
+    ]
   }
 }
