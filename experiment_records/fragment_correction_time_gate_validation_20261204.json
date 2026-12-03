@@ -65,6 +65,7 @@
     "status": "running",
     "dataset": "NIST20 third-subset validation inputs and references",
     "spectra": 200,
+    "selection": "first 200 records in the saved validation input file (global input indices 0-199), same order in both paired runs",
     "samples_per_spectrum": 100,
     "final_step_attempts": 32,
     "require_connected": true,
