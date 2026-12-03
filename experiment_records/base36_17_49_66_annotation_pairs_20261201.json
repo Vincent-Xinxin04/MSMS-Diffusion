@@ -1,6 +1,6 @@
 {
   "protocol": "base36_current_annotation_pairs_projection_v1",
-  "status": "training_complete_evaluation_running",
+  "status": "evaluation_restarted_after_legacy_mode_oom",
   "created_date": "2026-12-01",
   "purpose": "Train explicit fragment projection supervision from the preserved current Base36 checkpoint, then assess the predeclared final checkpoint on the NIST20 one-third test split for internal exploratory comparison.",
   "source": {
@@ -135,7 +135,7 @@
     "test_policy": "Training uses only one-third train annotations. Test references are read only after training/checkpoint settings are fixed; they are never used for gradients, candidate filtering, ranker fitting, or training-time checkpoint selection. NIST20 test has already been repeatedly used and all results are internal."
   },
   "post_training_evaluation_dispatch": {
-    "status": "sampling_both_models",
+    "status": "sampling_cached_mode_after_legacy_oom",
     "dispatcher_module": "src.dispatch_post_training_eval",
     "dispatcher_status_file": "checkpoints/decoder/base36_17_49_66_fragment_annotation_pairs_20261201/training/post_training_evaluation_state.json",
     "training_launcher_pid_to_watch": 182358,
@@ -170,7 +170,14 @@
     ],
     "post_sampling_report": "python -m src.experiment_report_nist20 --run-dir <training-run-dir> --split test --seeds 42 --ablations global_only cascade_supervised",
     "notes": "Both direct src.sample jobs include --reference-file only for post-generation metrics, use --legacy-condition-batch-encoding, --bond-presence-logit-bias 0, --require-connected, --save-graphs, and do not pass --formula-guided-edge-repair or --skip-mces. Detached execution will discard stdout/stderr to /dev/null; the candidate JSON and progress JSONL files are evaluation artifacts, not server logs. The original Base36 checkpoint is read-only.",
-    "sampling_started_at_local": "2026-12-03 12:45 CST"
+    "sampling_started_at_local": "2026-12-03 12:45 CST",
+    "prior_attempt_failure": "The dispatcher legacy repeated candidate-batch sampler for cascade_supervised failed with torch.OutOfMemoryError in src/models/fragment_relation_encoder.py::_decode_factorized_local_bonds at GELU, attempting another 12.11 GiB after process allocation reached 71.73 GiB on an 80 GiB GPU. global_only legacy sampling was also stopped to keep both arms on matched inference settings.",
+    "recovery_strategy": "Preserved partial legacy-mode progress files in training/evaluation_partial_legacy_oom_20261203/. Restarted both full 885-spectrum samplers concurrently on GPUs 0 and 1 with unchanged checkpoint, seed 42, 100 candidates, 32 final-step attempts, connectivity filtering, no formula repair, bond bias 0; omitted --legacy-condition-batch-encoding so both use cached_single_condition_expanded. This encodes each deterministic spectrum/formula condition once and broadcasts it across candidate samples, avoiding 100-fold fragment-condition activation replication.",
+    "cached_mode_started_at_local": "2026-12-03 12:54:10 +0800",
+    "cached_mode_sampler_pids": {
+      "cascade_supervised": 433705,
+      "global_only": 433704
+    }
   },
   "launch": {
     "status": "completed_12_epochs_global_step_5424",
@@ -694,5 +701,16 @@
     "NIST20 test has been used repeatedly for internal model selection; final test results remain internal evidence.",
     "The measured throughput is CPU/synchronization bound in current snapshots (rank processes near one CPU core each and GPU utilization variable); the post-launch synchronization optimization is not included in this run."
   ],
-  "result": null
+  "result": null,
+  "evaluation_runtime_recovery": {
+    "partial_legacy_outputs_preserved": "checkpoints/decoder/base36_17_49_66_fragment_annotation_pairs_20261201/training/evaluation_partial_legacy_oom_20261203/",
+    "gpu_assignments": {
+      "cascade_supervised": 1,
+      "global_only": 0
+    },
+    "note": "Condition broadcast is deterministic and batch-independent in eval mode; no weights or candidate/ranking/score parameters changed. Verify full outputs and metrics before accepting comparison.",
+    "sampling_state": "running",
+    "both_arms_matched": true,
+    "condition_encoding_mode": "cached_single_condition_expanded"
+  }
 }
