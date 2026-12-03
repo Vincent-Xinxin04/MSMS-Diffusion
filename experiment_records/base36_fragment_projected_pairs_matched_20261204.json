@@ -147,17 +147,28 @@
     ]
   },
   "progress": {
-    "status_as_of_utc": "2026-12-03T22:10:10Z",
-    "global_step": 400,
+    "status_as_of_utc": "2026-12-03T22:21:38Z",
+    "global_step": 500,
     "planned_optimizer_updates": 5424,
-    "completed_fraction": 0.07374631268436578,
-    "epoch_index": 0,
-    "batch_in_epoch": 400,
-    "measured_seconds_per_update_recent_100_steps": 15.701958,
-    "estimated_remaining_hours_at_recent_speed": 21.913,
-    "note": "Cursor verified from step-400 checkpoint metadata. The 300-to-400 interval was 1,570.196 seconds; ETA extrapolates this interval across the remaining 5,024 updates. stdout/stderr are /dev/null by design, so per-step progress is observable only from checkpoint metadata. A prior perceived wall-clock jump was a terminal line-wrap misread; the server clock and process elapsed time advanced consistently. The step-400 checkpoint is about 926 process-seconds old, leaving roughly 644 seconds to step 500 at the recent interval. A 20-sample nvidia-smi dmon window showed utilization varying substantially on both GPUs; no sustained single-GPU idle pattern was established."
+    "completed_fraction": 0.09218289085545722,
+    "epoch_index": 1,
+    "batch_in_epoch": 48,
+    "measured_seconds_per_update_recent_100_steps": 15.985842082500458,
+    "estimated_remaining_hours_at_recent_speed": 21.86507955950896,
+    "note": "Cursor verified from step-500 checkpoint metadata (epoch_index=1, batch_in_epoch=48). The 400-to-500 checkpoint interval was 1,598.584 seconds; ETA extrapolates this interval across the remaining 4,924 updates. stdout/stderr are /dev/null by design, so per-step progress is observable only from checkpoint metadata. A prior perceived wall-clock jump was a terminal line-wrap misread and was corrected in the record."
   },
   "resource_monitoring": [
+    {
+      "observed_at_utc": "2026-12-03T22:21:38Z",
+      "training_pids_active": [
+        696381,
+        696398,
+        696399
+      ],
+      "latest_checkpoint_step": 500,
+      "process_elapsed_seconds": 8011,
+      "decision": "Both DDP ranks remain active; continue the controlled run unchanged."
+    },
     {
       "observed_at_utc": "2026-12-03T22:10:10Z",
       "training_pids_active": [
@@ -224,6 +235,14 @@
       "checkpoint": "checkpoints/decoder/base36_fragment_projected_pairs_matched_20261204/training/seed42/cascade_supervised/checkpoint_step_00000400.pt",
       "sha256": "7b856627ca66e9aa7ab15861f6042d7877c58363552d340a05121b9631627fc1",
       "written_at_utc": "2026-12-03T21:54:41Z"
+    },
+    {
+      "global_step": 500,
+      "epoch_index": 1,
+      "batch_in_epoch": 48,
+      "checkpoint": "checkpoints/decoder/base36_fragment_projected_pairs_matched_20261204/training/seed42/cascade_supervised/checkpoint_step_00000500.pt",
+      "sha256": "2f49f8b337e4a2d8d1375f4f1196f83b301c2bf6f94368c7f478d6195423693d",
+      "written_at_utc": "2026-12-03T22:21:20Z"
     }
   ]
 }
