@@ -55,7 +55,7 @@
     "interpretation": "Compared with ungated inference, the gate suppresses the small harmful correction activity at t=300 and t=20 while preserving the t=100 behavior (7 fixes, 2 harms). This is a promising mechanistic result, not evidence yet of better end-to-end molecular accuracy."
   },
   "end_to_end_validation_screen": {
-    "status": "planned",
+    "status": "running",
     "dataset": "NIST20 third-subset validation inputs and references",
     "spectra": 200,
     "samples_per_spectrum": 100,
@@ -71,6 +71,22 @@
     "metric_workers": 8,
     "skip_mces": true,
     "paired_ungated_baseline": "same checkpoint, same 200 spectra, same seed and protocol, gate disabled, sampled concurrently on GPU 1",
-    "purpose": "Estimate end-to-end accuracy and chemistry metrics on validation before any test-set comparison."
+    "purpose": "Estimate end-to-end accuracy and chemistry metrics on validation before any test-set comparison.",
+    "output_directory": "checkpoints/decoder/base36_17_49_66_fragment_annotation_pairs_20261201/training/seed42/cascade_supervised/diagnostics/time_gate_validation_200_20261204/end_to_end_pair_validation200_20261204/",
+    "processes": {"gated_gpu0": 615499, "ungated_gpu1": 615502},
+    "initial_progress_snapshot": {"gated_completed": 14, "ungated_completed": 14, "timestamp_note": "Verified live by ps and per-spectrum progress JSONL during the run; values are a snapshot, not final counts."},
+    "sampling_configuration": {
+      "config": "checkpoints/decoder/base36_17_49_66_fragment_annotation_pairs_20261201/training/seed42/cascade_supervised/run_config.yaml",
+      "checkpoint_sha256": "375022926ec3133398082b6f180d957b7f21d3c1b9fdc97dcc0bf2cf22c4e7fd",
+      "command_module": "src.sample",
+      "samples_per_input": 100,
+      "final_step_attempts": 32,
+      "connectivity_filter": true,
+      "formula_guided_edge_repair": false,
+      "bond_presence_logit_bias": 0.0,
+      "condition_encoding": "cached_single_condition_expanded",
+      "metric_workers_per_run": 8,
+      "mces": "skipped for this validation screen; other registered molecular metrics enabled"
+    }
   }
 }
