@@ -137,18 +137,32 @@
     ]
   },
   "progress": {
-    "status_as_of_utc": "2026-12-03T20:35:20Z",
-    "global_step": 100,
+    "status_as_of_utc": "2026-12-03T21:02:10Z",
+    "global_step": 200,
     "planned_optimizer_updates": 5424,
-    "completed_fraction": 0.018436578171091445,
+    "completed_fraction": 0.03687315634218289,
     "epoch_index": 0,
-    "batch_in_epoch": 100,
-    "checkpoint": "checkpoints/decoder/base36_fragment_projected_pairs_matched_20261204/training/seed42/cascade_supervised/checkpoint_step_00000100.pt",
-    "checkpoint_sha256": "d6eec4f1f7a26d9bb339c93af76eb9a5cfd791e15f639edc627764a097ef802a",
-    "checkpoint_written_at_utc": "2026-12-03T20:34:51Z",
-    "elapsed_from_run_config_creation_seconds": 1597,
-    "measured_seconds_per_update_first_100_steps": 15.97,
-    "estimated_remaining_hours_at_same_speed": 23.61,
-    "note": "Step and epoch cursor read directly from checkpoint; remaining-time estimate extrapolates first 100 updates and may change with later measurements."
-  }
+    "batch_in_epoch": 200,
+    "measured_seconds_per_update_recent_100_steps": 16.29314,
+    "estimated_remaining_hours_at_recent_speed": 23.643156488888895,
+    "note": "Cursor and checkpoint hash verified directly from the step-200 checkpoint. Remaining-time estimate uses the measured 100-to-200 checkpoint interval and may vary."
+  },
+  "progress_history": [
+    {
+      "global_step": 100,
+      "epoch_index": 0,
+      "batch_in_epoch": 100,
+      "checkpoint": "checkpoints/decoder/base36_fragment_projected_pairs_matched_20261204/training/seed42/cascade_supervised/checkpoint_step_00000100.pt",
+      "sha256": "d6eec4f1f7a26d9bb339c93af76eb9a5cfd791e15f639edc627764a097ef802a",
+      "written_at_utc": "2026-12-03T20:34:51Z"
+    },
+    {
+      "global_step": 200,
+      "epoch_index": 0,
+      "batch_in_epoch": 200,
+      "checkpoint": "checkpoints/decoder/base36_fragment_projected_pairs_matched_20261204/training/seed42/cascade_supervised/checkpoint_step_00000200.pt",
+      "sha256": "e3c314d8b63d6fdfc9f2fe7f5f888366ef61de40ab82bc6f8bd39da05ad266a0",
+      "written_at_utc": "2026-12-03T21:02:00Z"
+    }
+  ]
 }
