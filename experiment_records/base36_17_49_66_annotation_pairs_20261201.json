@@ -713,19 +713,25 @@
     "both_arms_matched": true,
     "condition_encoding_mode": "cached_single_condition_expanded",
     "latest_progress": {
-      "observed_cascade_seconds_per_spectrum": 45.24,
-      "total_spectra": 885,
-      "observed_at_local": "2026-12-03 13:06:59 CST",
+      "observed_global_only_seconds_per_spectrum": 33.9,
       "test_metrics_available": false,
-      "global_only_completed_spectra": 22,
+      "elapsed_since_restart_seconds": 1932,
+      "gpu_utilization_percent": {
+        "gpu0": 97,
+        "gpu1": 100
+      },
+      "global_only_completed_spectra": 57,
+      "observed_cascade_seconds_per_spectrum": 43.9,
+      "observed_at_local": "2026-12-03 13:26:22 CST",
+      "cascade_supervised_completed_spectra": 44,
+      "estimated_cascade_remaining_hours": 10.3,
       "sampler_pids": {
         "cascade_supervised": 433705,
         "global_only": 433704
       },
-      "estimated_global_only_remaining_hours": 8.39,
-      "estimated_cascade_remaining_hours": 10.91,
-      "observed_global_only_seconds_per_spectrum": 34.95,
-      "cascade_supervised_completed_spectra": 17
+      "ssh_reattached": true,
+      "total_spectra": 885,
+      "estimated_global_only_remaining_hours": 7.8
     }
   }
 }
