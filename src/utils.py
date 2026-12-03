@@ -214,6 +214,12 @@ def experiment_signature(cfg):
     selective = str(cfg.model.get("selective_fragment_guidance", "none"))
     if selective != "none":
         signature["selective_fragment_guidance"] = selective
+    if bool(cfg.model.get("correction_time_gate_enabled", False)):
+        signature["correction_time_gate"] = {
+            "type": "gaussian",
+            "center": float(cfg.model.get("correction_time_gate_center", 0.2)),
+            "width": float(cfg.model.get("correction_time_gate_width", 0.05)),
+        }
     projection_losses = {
         key: float(cfg.model.get(key, 0.0))
         for key in (

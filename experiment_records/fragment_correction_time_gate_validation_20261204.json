@@ -1,0 +1,42 @@
+{
+  "experiment_id": "fragment_correction_time_gate_validation_20261204",
+  "status": "planned",
+  "purpose": "Check on validation data whether a narrow Gaussian diffusion-time gate prevents the current fragment correction from harming edge predictions at early and late reverse-diffusion steps.",
+  "parent_experiment": "base36_17_49_66_annotation_pairs_20261201",
+  "checkpoint": "checkpoints/decoder/base36_17_49_66_fragment_annotation_pairs_20261201/training/seed42/cascade_supervised/last_epoch.pt",
+  "checkpoint_sha256": "375022926ec3133398082b6f180d957b7f21d3c1b9fdc97dcc0bf2cf22c4e7fd",
+  "code_change": {
+    "field": "model.correction_time_gate_enabled",
+    "enabled": true,
+    "type": "gaussian",
+    "center_normalized_t": 0.2,
+    "width_normalized_t": 0.05,
+    "weight_formula": "existing correction strength multiplied by exp(-0.5*((t-center)/width)^2)"
+  },
+  "protocol": {
+    "dataset": "NIST20 third-subset validation annotations",
+    "max_samples": 200,
+    "shards": 2,
+    "gpu_assignment": [0, 1],
+    "seed": 42,
+    "timesteps": [300, 100, 20],
+    "training": false,
+    "test_set_used": false,
+    "comparison": "same checkpoint and rows as ungated teacher-forced audit"
+  },
+  "resource_plan": {
+    "visible_gpus": 2,
+    "cpu_quota_cores": 16,
+    "cpu_threads_per_gpu_process": 8,
+    "cpu_workers_for_later_cpu_metrics": 16
+  },
+  "ungated_reference": {
+    "summary": "checkpoints/decoder/base36_17_49_66_fragment_annotation_pairs_20261201/training/diagnostics/teacher_forced_validation_200_20261204/summary.json",
+    "timesteps": {
+      "300": {"base_wrong": 3859, "guided_wrong": 3865, "changed": 22, "fixed": 7, "harmed": 13},
+      "100": {"base_wrong": 566, "guided_wrong": 561, "changed": 9, "fixed": 7, "harmed": 2},
+      "20": {"base_wrong": 24, "guided_wrong": 25, "changed": 1, "fixed": 0, "harmed": 1}
+    }
+  },
+  "decision_rule": "Keep the gate only if it reduces harmful flips at t=300 and t=20 without materially reducing helpful flips at t=100; any candidate-generation evaluation must be separately recorded before looking at test results."
+}

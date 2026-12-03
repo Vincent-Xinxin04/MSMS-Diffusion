@@ -364,6 +364,15 @@ class FEGDiffModel(nn.Module):
         strength = float(self.cfg.get("lambda0", 1.0)) * (1 - t.float()).clamp(0, 1).pow(
             float(self.cfg.get("gamma", 2.0))
         )
+        if bool(self.cfg.get("correction_time_gate_enabled", False)):
+            center = float(self.cfg.get("correction_time_gate_center", 0.2))
+            width = float(self.cfg.get("correction_time_gate_width", 0.05))
+            if not math.isfinite(center) or not 0.0 <= center <= 1.0:
+                raise ValueError("correction_time_gate_center 必须在 [0, 1] 内")
+            if not math.isfinite(width) or width <= 0.0:
+                raise ValueError("correction_time_gate_width 必须是有限正数")
+            time_gate = torch.exp(-0.5 * ((t.float() - center) / width).square())
+            strength = strength * time_gate
         if global_only:
             strength = torch.zeros_like(strength)
         fusion = str(self.cfg.get("correction_fusion", "logit"))

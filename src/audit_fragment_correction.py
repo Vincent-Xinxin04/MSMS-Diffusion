@@ -13,7 +13,7 @@ from src.datasets.fegdif_dataset import FEGDiffAnnotationDataset, collate_fegdif
 from src.diffusion.diffusion_utils import apply_noise
 from src.diffusion.noise_schedule import build_edge_transition
 from src.models.diffusion_model import FEGDiffModel
-from src.utils import load_checkpoint, load_config
+from src.utils import experiment_signature, load_checkpoint, load_config
 
 
 def _auc(scores: np.ndarray, labels: np.ndarray) -> float | None:
@@ -53,10 +53,12 @@ def main() -> None:
     parser.add_argument("--num-shards", type=int, required=True)
     parser.add_argument("--max-samples", type=int, default=200)
     parser.add_argument("--timesteps", type=int, nargs="+", default=[300, 100, 20])
+    parser.add_argument("--set", nargs="*", default=[],
+                        help="临时覆盖模型配置；例如 model.correction_time_gate_enabled=true")
     args = parser.parse_args()
     if not 0 <= args.shard_index < args.num_shards or args.max_samples < 1:
         parser.error("invalid shard or sample count")
-    cfg = load_config(str(args.config.parent), args.config.name)
+    cfg = load_config(str(args.config.parent), args.config.name, overrides=args.set)
     total_steps = int(cfg.model.timesteps)
     if any(not 1 <= step <= total_steps for step in args.timesteps):
         parser.error("timesteps must lie in [1, model.timesteps]")
@@ -151,6 +153,7 @@ def main() -> None:
         "protocol": "Teacher-forced noisy parent graphs; validation labels used only for post-forward audit; no annotation mappings passed to model inference.",
         "checkpoint": str(args.checkpoint), "max_samples": args.max_samples,
         "shard_index": args.shard_index, "num_shards": args.num_shards,
+        "experiment": experiment_signature(cfg),
         "timesteps": {str(step): dict(totals[step]) for step in args.timesteps},
     }
     args.output.parent.mkdir(parents=True, exist_ok=True)
