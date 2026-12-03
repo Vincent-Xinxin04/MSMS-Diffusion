@@ -137,15 +137,15 @@
     ]
   },
   "progress": {
-    "status_as_of_utc": "2026-12-03T21:02:10Z",
-    "global_step": 200,
+    "status_as_of_utc": "2026-12-03T21:28:40Z",
+    "global_step": 300,
     "planned_optimizer_updates": 5424,
-    "completed_fraction": 0.03687315634218289,
+    "completed_fraction": 0.05530973451327434,
     "epoch_index": 0,
-    "batch_in_epoch": 200,
-    "measured_seconds_per_update_recent_100_steps": 16.29314,
-    "estimated_remaining_hours_at_recent_speed": 23.643156488888895,
-    "note": "Cursor and checkpoint hash verified directly from the step-200 checkpoint. Remaining-time estimate uses the measured 100-to-200 checkpoint interval and may vary."
+    "batch_in_epoch": 300,
+    "measured_seconds_per_update_recent_100_steps": 15.910039999999999,
+    "estimated_remaining_hours_at_recent_speed": 22.645290266666667,
+    "note": "Cursor and checkpoint hash verified directly from step-300 checkpoint. Remaining-time estimate extrapolates the 200-to-300 interval."
   },
   "progress_history": [
     {
@@ -163,6 +163,14 @@
       "checkpoint": "checkpoints/decoder/base36_fragment_projected_pairs_matched_20261204/training/seed42/cascade_supervised/checkpoint_step_00000200.pt",
       "sha256": "e3c314d8b63d6fdfc9f2fe7f5f888366ef61de40ab82bc6f8bd39da05ad266a0",
       "written_at_utc": "2026-12-03T21:02:00Z"
+    },
+    {
+      "global_step": 300,
+      "epoch_index": 0,
+      "batch_in_epoch": 300,
+      "checkpoint": "checkpoints/decoder/base36_fragment_projected_pairs_matched_20261204/training/seed42/cascade_supervised/checkpoint_step_00000300.pt",
+      "sha256": "4ea652d729cc479fd399f497b3cc06db7f5fc912ca2e91c788a33fb2b5ac9495",
+      "written_at_utc": "2026-12-03T21:28:31Z"
     }
   ]
 }
