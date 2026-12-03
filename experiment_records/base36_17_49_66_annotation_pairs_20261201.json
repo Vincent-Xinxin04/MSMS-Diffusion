@@ -1,6 +1,6 @@
 {
   "protocol": "base36_current_annotation_pairs_projection_v1",
-  "status": "evaluation_restarted_after_legacy_mode_oom",
+  "status": "cascade_evaluation_restarted_two_gpu_shards",
   "created_date": "2026-12-01",
   "purpose": "Train explicit fragment projection supervision from the preserved current Base36 checkpoint, then assess the predeclared final checkpoint on the NIST20 one-third test split for internal exploratory comparison.",
   "source": {
@@ -135,7 +135,7 @@
     "test_policy": "Training uses only one-third train annotations. Test references are read only after training/checkpoint settings are fixed; they are never used for gradients, candidate filtering, ranker fitting, or training-time checkpoint selection. NIST20 test has already been repeatedly used and all results are internal."
   },
   "post_training_evaluation_dispatch": {
-    "status": "cascade_only_running_reusing_existing_base36_metrics",
+    "status": "sampling_cascade_two_gpu_shards",
     "dispatcher_module": "src.dispatch_post_training_eval",
     "dispatcher_status_file": "checkpoints/decoder/base36_17_49_66_fragment_annotation_pairs_20261201/training/post_training_evaluation_state.json",
     "training_launcher_pid_to_watch": 182358,
@@ -217,7 +217,37 @@
       }
     },
     "duplicate_base36_sampler_stopped_at_local": "2026-12-03 13:56 CST; 102/885 partial spectra archived at checkpoints/decoder/base36_17_49_66_fragment_annotation_pairs_20261201/training/evaluation_partial_cached_base36_duplicate_20261203/seed42/global_only/",
-    "base36_output_artifact_note": "The full test_top100.json is not currently present on HPC although its hash is recorded in the report; the full metrics are preserved in experiment_records/base36_rebuild_batch512_20261129.md, and the partial duplicate was archived."
+    "base36_output_artifact_note": "The full test_top100.json is not currently present on HPC although its hash is recorded in the report; the full metrics are preserved in experiment_records/base36_rebuild_batch512_20261129.md, and the partial duplicate was archived.",
+    "sharded_sampling": {
+      "require_connected": true,
+      "started_at_local": "2026-12-03 14:03:52 +0800",
+      "bond_presence_bias": 0,
+      "shard1": {
+        "gpu": 1,
+        "output": "checkpoints/decoder/base36_17_49_66_fragment_annotation_pairs_20261201/training/seed42/cascade_supervised/shards_20261203/shard1/test_samples.json",
+        "pid": 450531,
+        "expected_spectra": 442
+      },
+      "candidate_draws_per_spectrum": 100,
+      "seed": 42,
+      "merge": "After both shards complete, merge outputs by original input_index and recompute the full shared metrics across all 885 spectra.",
+      "condition_encoding_mode": "cached_single_condition_expanded",
+      "formula_repair": false,
+      "shard0": {
+        "gpu": 0,
+        "output": "checkpoints/decoder/base36_17_49_66_fragment_annotation_pairs_20261201/training/seed42/cascade_supervised/shards_20261203/shard0/test_samples.json",
+        "pid": 450530,
+        "expected_spectra": 443
+      },
+      "num_shards": 2,
+      "expected_total_candidates": 88500,
+      "final_step_attempts": 32
+    },
+    "prior_unsharded_partial_archive": {
+      "last_input_index": 83,
+      "completed_spectra": 84,
+      "path": "checkpoints/decoder/base36_17_49_66_fragment_annotation_pairs_20261201/training/evaluation_partial_cached_cascade_unsharded_20261203/"
+    }
   },
   "launch": {
     "status": "completed_12_epochs_global_step_5424",
@@ -753,17 +783,17 @@
     "both_arms_matched": true,
     "condition_encoding_mode": "cached_single_condition_expanded",
     "latest_progress": {
-      "cascade_supervised_completed_spectra": 77,
-      "estimated_cascade_remaining_hours": 10.94,
+      "observed_at_local": "2026-12-03 14:04:03 CST",
+      "shard0_pid": 450530,
+      "gpu0_utilization_percent": 98,
       "test_metrics_available": false,
-      "elapsed_since_cached_restart_seconds": 3755,
-      "observed_at_local": "2026-12-03 13:56:45 CST",
-      "base36_duplicate_completed_spectra": 102,
-      "total_spectra": 885,
-      "active_sampler_pid": 433705,
-      "observed_cascade_seconds_per_spectrum": 48.77,
-      "active_gpu": 1,
-      "base36_duplicate_status": "stopped; partial output preserved"
+      "expected_spectra_per_shard": [
+        443,
+        442
+      ],
+      "status": "startup_verified",
+      "gpu1_utilization_percent": 100,
+      "shard1_pid": 450531
     }
   }
 }
