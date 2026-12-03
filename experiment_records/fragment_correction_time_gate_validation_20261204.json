@@ -1,6 +1,6 @@
 {
   "experiment_id": "fragment_correction_time_gate_validation_20261204",
-  "status": "planned",
+  "status": "completed",
   "purpose": "Check on validation data whether a narrow Gaussian diffusion-time gate prevents the current fragment correction from harming edge predictions at early and late reverse-diffusion steps.",
   "parent_experiment": "base36_17_49_66_annotation_pairs_20261201",
   "checkpoint": "checkpoints/decoder/base36_17_49_66_fragment_annotation_pairs_20261201/training/seed42/cascade_supervised/last_epoch.pt",
@@ -38,5 +38,20 @@
       "20": {"base_wrong": 24, "guided_wrong": 25, "changed": 1, "fixed": 0, "harmed": 1}
     }
   },
-  "decision_rule": "Keep the gate only if it reduces harmful flips at t=300 and t=20 without materially reducing helpful flips at t=100; any candidate-generation evaluation must be separately recorded before looking at test results."
+  "decision_rule": "Keep the gate only if it reduces harmful flips at t=300 and t=20 without materially reducing helpful flips at t=100; any candidate-generation evaluation must be separately recorded before looking at test results.",
+  "results": {
+    "status": "teacher-forced validation audit completed; no training and no test-set use",
+    "shard_outputs": [
+      "checkpoints/decoder/base36_17_49_66_fragment_annotation_pairs_20261201/training/seed42/cascade_supervised/diagnostics/time_gate_validation_200_20261204/shard0.json",
+      "checkpoints/decoder/base36_17_49_66_fragment_annotation_pairs_20261201/training/seed42/cascade_supervised/diagnostics/time_gate_validation_200_20261204/shard1.json"
+    ],
+    "summary": "checkpoints/decoder/base36_17_49_66_fragment_annotation_pairs_20261201/training/seed42/cascade_supervised/diagnostics/time_gate_validation_200_20261204/summary.json",
+    "checkpoint_sha256": "375022926ec3133398082b6f180d957b7f21d3c1b9fdc97dcc0bf2cf22c4e7fd",
+    "timesteps": {
+      "300": {"samples": 200, "base_wrong": 3859, "guided_wrong": 3859, "changed": 0, "fixed": 0, "harmed": 0},
+      "100": {"samples": 200, "base_wrong": 566, "guided_wrong": 561, "changed": 9, "fixed": 7, "harmed": 2},
+      "20": {"samples": 200, "base_wrong": 24, "guided_wrong": 24, "changed": 0, "fixed": 0, "harmed": 0}
+    },
+    "interpretation": "Compared with ungated inference, the gate suppresses the small harmful correction activity at t=300 and t=20 while preserving the t=100 behavior (7 fixes, 2 harms). This is a promising mechanistic result, not evidence yet of better end-to-end molecular accuracy."
+  }
 }
