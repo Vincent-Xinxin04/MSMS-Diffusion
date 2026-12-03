@@ -147,7 +147,7 @@
     ]
   },
   "progress": {
-    "status_as_of_utc": "2026-12-03T21:54:41Z",
+    "status_as_of_utc": "2026-12-03T23:17:17Z",
     "global_step": 400,
     "planned_optimizer_updates": 5424,
     "completed_fraction": 0.07374631268436578,
@@ -155,9 +155,22 @@
     "batch_in_epoch": 400,
     "measured_seconds_per_update_recent_100_steps": 15.701958,
     "estimated_remaining_hours_at_recent_speed": 21.913,
-    "note": "Cursor verified from step-400 checkpoint metadata. The 300-to-400 interval was 1,570.196 seconds; ETA extrapolates this interval across the remaining 5,024 updates. stdout/stderr are /dev/null by design, so per-step progress is observable only from checkpoint metadata. A 20-sample nvidia-smi dmon window showed utilization varying substantially on both GPUs; no sustained single-GPU idle pattern was established."
+    "note": "Cursor verified from step-400 checkpoint metadata. The 300-to-400 interval was 1,570.196 seconds; ETA extrapolates this interval across the remaining 5,024 updates. stdout/stderr are /dev/null by design, so per-step progress is observable only from checkpoint metadata. Server wall clock jumped forward about 70 minutes between observations while process elapsed time advanced only 46 seconds; use process elapsed time, not wall-clock difference, for the current step-500 ETA. A 20-sample nvidia-smi dmon window showed utilization varying substantially on both GPUs; no sustained single-GPU idle pattern was established."
   },
   "resource_monitoring": [
+    {
+      "observed_at_utc": "2026-12-03T23:17:17Z",
+      "training_pids_active": [
+        696381,
+        696398,
+        696399
+      ],
+      "latest_checkpoint_step": 400,
+      "process_elapsed_seconds": 7152,
+      "previous_process_elapsed_seconds": 7106,
+      "wall_clock_advance_seconds": 4246,
+      "interpretation": "System wall clock advanced about 4,246 seconds while process elapsed advanced only 46 seconds, indicating an approximately 70-minute wall-clock jump. Training is active; apparent checkpoint delay from wall timestamps is not real."
+    },
     {
       "observed_at_utc": "2026-12-03T21:44:48Z",
       "training_pids_active": [
