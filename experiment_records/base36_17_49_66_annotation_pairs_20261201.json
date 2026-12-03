@@ -783,28 +783,28 @@
     "both_arms_matched": true,
     "condition_encoding_mode": "cached_single_condition_expanded",
     "latest_progress": {
-      "shard0": {
-        "completed_spectra": 54,
-        "gpu": 0,
-        "memory_gib": 11.0,
-        "pid": 450530,
-        "total_spectra": 443,
-        "utilization_percent": 100
-      },
       "shard1": {
-        "completed_spectra": 48,
-        "gpu": 1,
+        "completed_spectra": 58,
         "memory_gib": 10.7,
         "pid": 450531,
         "total_spectra": 442,
-        "utilization_percent": 24
+        "utilization_percent": 100,
+        "gpu": 1
       },
-      "elapsed_since_sharding_seconds": 2613,
-      "status": "sampling_two_shards",
-      "note": "Per-spectrum runtime varies; both shard processes remain alive, no OOM.",
-      "estimated_remaining_hours": 6.0,
+      "estimated_remaining_hours": 5.8,
       "test_metrics_available": false,
-      "observed_at_local": "2026-12-03 14:47:25 CST"
+      "elapsed_since_sharding_seconds": 3129,
+      "note": "Both samplers remain active; throughput varies by molecular size.",
+      "observed_at_local": "2026-12-03 14:56:01 CST",
+      "status": "sampling_two_shards",
+      "shard0": {
+        "completed_spectra": 64,
+        "memory_gib": 11.0,
+        "pid": 450530,
+        "total_spectra": 443,
+        "utilization_percent": 98,
+        "gpu": 0
+      }
     }
   }
 }
