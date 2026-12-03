@@ -713,25 +713,22 @@
     "both_arms_matched": true,
     "condition_encoding_mode": "cached_single_condition_expanded",
     "latest_progress": {
-      "observed_global_only_seconds_per_spectrum": 33.9,
-      "test_metrics_available": false,
-      "elapsed_since_restart_seconds": 1932,
-      "gpu_utilization_percent": {
-        "gpu0": 97,
-        "gpu1": 100
-      },
-      "global_only_completed_spectra": 57,
-      "observed_cascade_seconds_per_spectrum": 43.9,
-      "observed_at_local": "2026-12-03 13:26:22 CST",
-      "cascade_supervised_completed_spectra": 44,
-      "estimated_cascade_remaining_hours": 10.3,
+      "estimated_global_only_remaining_hours": 8.0,
+      "gpu_utilization": "Both samplers alive; high GPU utilization",
+      "observed_cascade_seconds_per_spectrum": 47.61,
+      "elapsed_since_restart_seconds": 2666,
+      "estimated_cascade_remaining_hours": 10.96,
+      "observed_at_local": "2026-12-03 13:38:36 CST",
       "sampler_pids": {
-        "cascade_supervised": 433705,
-        "global_only": 433704
+        "global_only": 433704,
+        "cascade_supervised": 433705
       },
-      "ssh_reattached": true,
       "total_spectra": 885,
-      "estimated_global_only_remaining_hours": 7.8
+      "cascade_supervised_completed_spectra": 56,
+      "test_metrics_available": false,
+      "progress_note": "Per-spectrum inference time varies substantially. Cascade progress unchanged over last short sample but process remained CPU/GPU active; not treated as stuck.",
+      "observed_global_only_seconds_per_spectrum": 35.55,
+      "global_only_completed_spectra": 75
     }
   }
 }
