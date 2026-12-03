@@ -135,7 +135,7 @@
     "test_policy": "Training uses only one-third train annotations. Test references are read only after training/checkpoint settings are fixed; they are never used for gradients, candidate filtering, ranker fitting, or training-time checkpoint selection. NIST20 test has already been repeatedly used and all results are internal."
   },
   "post_training_evaluation_dispatch": {
-    "status": "sampling_cached_mode_after_legacy_oom",
+    "status": "cascade_only_running_reusing_existing_base36_metrics",
     "dispatcher_module": "src.dispatch_post_training_eval",
     "dispatcher_status_file": "checkpoints/decoder/base36_17_49_66_fragment_annotation_pairs_20261201/training/post_training_evaluation_state.json",
     "training_launcher_pid_to_watch": 182358,
@@ -177,7 +177,47 @@
     "cached_mode_sampler_pids": {
       "cascade_supervised": 433705,
       "global_only": 433704
-    }
+    },
+    "saved_base36_reference": {
+      "formula_guided_repair": false,
+      "source": "experiment_records/base36_rebuild_batch512_20261129.md",
+      "final_step_attempts": 32,
+      "base_checkpoint_sha256": "25150b8a3dd90bcd6a9c2e81e3690268403dec42249d0966181a0d5f7f5e41f9",
+      "connected_only": true,
+      "mrr_at10": 0.033931,
+      "mces": "N/A: skipped",
+      "tanimoto": [
+        0.319436,
+        0.417585,
+        0.454215
+      ],
+      "fgsim": 0.642572,
+      "validity": 0.632079,
+      "formula_consistency": 0.925198,
+      "morgan_tanimoto": [
+        0.202737,
+        0.28611,
+        0.320453
+      ],
+      "bond_presence_logit_bias": 0,
+      "seed": 42,
+      "formula_match": 0.331898,
+      "uniqueness": 0.901387,
+      "test_samples": 885,
+      "candidates_per_spectrum": 100,
+      "hits": {
+        "top10": 66,
+        "top1": 17,
+        "top5": 49
+      },
+      "accuracy": {
+        "top10": 0.074576,
+        "top1": 0.019209,
+        "top5": 0.055367
+      }
+    },
+    "duplicate_base36_sampler_stopped_at_local": "2026-12-03 13:56 CST; 102/885 partial spectra archived at checkpoints/decoder/base36_17_49_66_fragment_annotation_pairs_20261201/training/evaluation_partial_cached_base36_duplicate_20261203/seed42/global_only/",
+    "base36_output_artifact_note": "The full test_top100.json is not currently present on HPC although its hash is recorded in the report; the full metrics are preserved in experiment_records/base36_rebuild_batch512_20261129.md, and the partial duplicate was archived."
   },
   "launch": {
     "status": "completed_12_epochs_global_step_5424",
@@ -713,22 +753,17 @@
     "both_arms_matched": true,
     "condition_encoding_mode": "cached_single_condition_expanded",
     "latest_progress": {
-      "estimated_global_only_remaining_hours": 8.0,
-      "gpu_utilization": "Both samplers alive; high GPU utilization",
-      "observed_cascade_seconds_per_spectrum": 47.61,
-      "elapsed_since_restart_seconds": 2666,
-      "estimated_cascade_remaining_hours": 10.96,
-      "observed_at_local": "2026-12-03 13:38:36 CST",
-      "sampler_pids": {
-        "global_only": 433704,
-        "cascade_supervised": 433705
-      },
-      "total_spectra": 885,
-      "cascade_supervised_completed_spectra": 56,
+      "cascade_supervised_completed_spectra": 77,
+      "estimated_cascade_remaining_hours": 10.94,
       "test_metrics_available": false,
-      "progress_note": "Per-spectrum inference time varies substantially. Cascade progress unchanged over last short sample but process remained CPU/GPU active; not treated as stuck.",
-      "observed_global_only_seconds_per_spectrum": 35.55,
-      "global_only_completed_spectra": 75
+      "elapsed_since_cached_restart_seconds": 3755,
+      "observed_at_local": "2026-12-03 13:56:45 CST",
+      "base36_duplicate_completed_spectra": 102,
+      "total_spectra": 885,
+      "active_sampler_pid": 433705,
+      "observed_cascade_seconds_per_spectrum": 48.77,
+      "active_gpu": 1,
+      "base36_duplicate_status": "stopped; partial output preserved"
     }
   }
 }
