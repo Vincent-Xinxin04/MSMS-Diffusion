@@ -35,9 +35,8 @@ from src.diffusion.diffusion_utils import (
 )
 from src.diffusion.noise_schedule import build_edge_transition
 from src.metrics.molecular_metrics import (
-    compute_exact_match,
-    compute_uniqueness,
-    compute_validity,
+    compute_group_exact_match_metrics,
+    compute_validity_and_uniqueness,
     smiles_inchikey,
 )
 from src.datasets.condition_vocab import collate_formula_features
@@ -690,6 +689,10 @@ def main():
         help="跳过可能耗时很长的精确 MCES 搜索；其余准确率与相似度指标照常计算",
     )
     parser.add_argument(
+        "--metric-workers", type=int, default=1,
+        help="分子指标计算使用的 CPU 进程数；不改变采样结果",
+    )
+    parser.add_argument(
         "--trace-steps", type=int, nargs="+", default=[],
         help="在指定反向扩散步保存采样键数、超价原子数和连通分量；例如 500 250 50 10 1",
     )
@@ -1212,33 +1215,17 @@ def main():
                     "ranking_score": row["ranking_score"],
                 })
     inference_seconds = inference_seconds_total / len(samples)
-    top1_smiles = [group[0] for group in ranked_groups]
-    reference_indices = [index for index, reference in enumerate(references) if reference]
-    evaluated_top1 = [top1_smiles[index] for index in reference_indices]
-    evaluated_references = [references[index] for index in reference_indices]
-    top1_exact_match = (
-        compute_exact_match(evaluated_top1, evaluated_references)
-        if evaluated_references else None
+    top1_exact_match, topk_exact_match, candidate_exact_match = compute_group_exact_match_metrics(
+        ranked_groups, references, workers=args.metric_workers,
+        candidate_budget=budget,
     )
-    topk_exact_match = None
-    candidate_exact_match = None
-    if reference_indices:
-        topk_hits = 0
-        candidate_hits = 0
-        for input_index in reference_indices:
-            reference = references[input_index]
-            hits = [
-                compute_exact_match([candidate], [reference]) == 1.0
-                for candidate in ranked_groups[input_index]
-            ]
-            candidate_hits += sum(hits)
-            topk_hits += int(any(hits))
-        topk_exact_match = topk_hits / len(reference_indices)
-        candidate_exact_match = candidate_hits / max(len(reference_indices) * budget, 1)
 
+    validity, uniqueness = compute_validity_and_uniqueness(
+        sampled_smiles, workers=args.metric_workers,
+    )
     metrics = {
-        "validity": compute_validity(sampled_smiles),
-        "uniqueness": compute_uniqueness(sampled_smiles),
+        "validity": validity,
+        "uniqueness": uniqueness,
         "formula_match": sum(formula_matches) / max(len(formula_matches), 1),
         "sampled_candidate_count": len(sampled_smiles),
         "final_step_attempts_per_candidate": args.final_step_attempts,
@@ -1259,9 +1246,11 @@ def main():
         ranked_groups, references, target_formulas, inference_seconds,
         show_progress=not args.no_progress,
         compute_mces=not args.skip_mces,
+        workers=args.metric_workers,
     ))
     metrics.update(raw_generation_metrics(
         raw_candidate_groups, references, target_formulas,
+        workers=args.metric_workers,
     ))
     if trace_steps:
         by_step = defaultdict(lambda: defaultdict(list))

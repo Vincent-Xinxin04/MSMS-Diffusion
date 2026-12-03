@@ -5,6 +5,9 @@ Accuracy、指纹相似度与 MCES 分别按命中、最大相似度和最小边
 """
 from __future__ import annotations
 
+import math
+import multiprocessing as mp
+from concurrent.futures import ProcessPoolExecutor
 from typing import Optional
 
 from rdkit import Chem
@@ -50,6 +53,40 @@ def compute_uniqueness(smiles_list: list[Optional[str]]) -> float:
     return len(set(keys)) / len(keys)
 
 
+def _candidate_stats_chunk(smiles_chunk):
+    valid = 0
+    keys = []
+    for smiles in smiles_chunk:
+        molecule = Chem.MolFromSmiles(smiles) if smiles else None
+        if molecule is None:
+            continue
+        valid += 1
+        key = molecule_inchikey(molecule)
+        if key is not None:
+            keys.append(key)
+    return valid, keys
+
+
+def compute_validity_and_uniqueness(smiles_list, workers=1):
+    """Compute candidate validity and global uniqueness, optionally using CPU workers."""
+    if not smiles_list:
+        return 0.0, 0.0
+    workers = max(1, int(workers))
+    chunk_size = max(1, math.ceil(len(smiles_list) / (workers * 4)))
+    chunks = [smiles_list[i:i + chunk_size] for i in range(0, len(smiles_list), chunk_size)]
+    if workers == 1:
+        stats = map(_candidate_stats_chunk, chunks)
+        results = list(stats)
+    else:
+        with ProcessPoolExecutor(
+            max_workers=workers, mp_context=mp.get_context("spawn")
+        ) as executor:
+            results = list(executor.map(_candidate_stats_chunk, chunks, chunksize=1))
+    valid_count = sum(valid for valid, _ in results)
+    keys = [key for _, chunk_keys in results for key in chunk_keys]
+    return valid_count / len(smiles_list), len(set(keys)) / len(keys) if keys else 0.0
+
+
 def compute_novelty(
     smiles_list: list[Optional[str]], train_smiles: set[str]
 ) -> float:
@@ -80,7 +117,55 @@ def compute_exact_match(
     return hits / len(smiles_list)
 
 
-def raw_generation_metrics(candidate_groups, references, formulas) -> dict[str, float | int | None]:
+def _group_exact_hits(task):
+    candidate_smiles, reference = task
+    if not reference:
+        return 0, 0, 0, False
+    reference_key = smiles_inchikey(reference)
+    hits = [
+        int(reference_key is not None and smiles_inchikey(smiles) == reference_key)
+        for smiles in candidate_smiles
+    ]
+    return int(bool(hits) and bool(hits[0])), int(any(hits)), sum(hits), True
+
+
+def compute_group_exact_match_metrics(candidate_groups, references, workers=1,
+                                      candidate_budget=None):
+    """Compute per-spectrum Top-K and candidate-pool exact hits using CPU workers."""
+    if len(candidate_groups) != len(references):
+        raise ValueError("候选组与参考结构数量必须一致")
+    tasks = [(group, reference) for group, reference in zip(candidate_groups, references)]
+    workers = max(1, int(workers))
+    if workers == 1:
+        results = list(map(_group_exact_hits, tasks))
+    else:
+        with ProcessPoolExecutor(
+            max_workers=workers, mp_context=mp.get_context("spawn")
+        ) as executor:
+            results = list(executor.map(_group_exact_hits, tasks, chunksize=1))
+    reference_count = sum(int(has_reference) for _, _, has_reference in results)
+    if not reference_count:
+        return None, None, None
+    top1_hits = sum(top1 for top1, _, _, _ in results)
+    topk_hits = sum(topk for _, topk, _, _ in results)
+    candidate_hits = sum(count for _, _, count, _ in results)
+    denominator = (
+        reference_count * int(candidate_budget) if candidate_budget is not None
+        else sum(len(group) for group, reference in zip(candidate_groups, references) if reference)
+    )
+    return (
+        top1_hits / reference_count,
+        topk_hits / reference_count,
+        candidate_hits / denominator if denominator else 0.0,
+    )
+
+
+def _raw_generation_metrics_chunk(task):
+    groups, references, formulas = task
+    return raw_generation_metrics(groups, references, formulas, workers=1)
+
+
+def raw_generation_metrics(candidate_groups, references, formulas, workers=1) -> dict[str, float | int | None]:
     """Evaluate all sampled candidates before the formula filter.
 
     Candidate dictionaries are ordered by the model's ranking score. Invalid
@@ -89,6 +174,35 @@ def raw_generation_metrics(candidate_groups, references, formulas) -> dict[str, 
     """
     if not (len(candidate_groups) == len(references) == len(formulas)):
         raise ValueError("原始候选组、参考结构和目标分子式数量必须一致")
+    workers = max(1, int(workers))
+    if workers > 1 and candidate_groups:
+        rows = list(zip(candidate_groups, references, formulas))
+        chunks = _chunks(rows, workers * 4)
+        tasks = [
+            ([row[0] for row in chunk], [row[1] for row in chunk],
+             [row[2] for row in chunk])
+            for chunk in chunks
+        ]
+        with ProcessPoolExecutor(
+            max_workers=workers, mp_context=mp.get_context("spawn")
+        ) as executor:
+            results = list(executor.map(_raw_generation_metrics_chunk, tasks, chunksize=1))
+        reference_count = sum(int(result["raw_reference_count"]) for result in results)
+        spectrum_count = len(candidate_groups)
+        merged = {}
+        for name in ("raw_morgan_top1", "raw_morgan_top5"):
+            merged[name] = (
+                sum(float(result[name]) * int(result["raw_reference_count"]) for result in results
+                    if result[name] is not None) / reference_count
+                if reference_count else None
+            )
+        for name in ("raw_connected_validity", "raw_connected_formula_at5"):
+            merged[name] = sum(
+                float(result[name]) * len(chunk)
+                for result, chunk in zip(results, chunks)
+            ) / spectrum_count
+        merged["raw_reference_count"] = reference_count
+        return merged
     from rdkit import DataStructs
     from rdkit.Chem import rdFingerprintGenerator
 
@@ -140,8 +254,57 @@ class MolecularMetrics(AbstractMetric):
         }
 
 
+def _ranked_metrics_chunk(task):
+    groups, references, formulas, compute_mces = task
+    return ranked_metrics(
+        groups, references, formulas, show_progress=False,
+        compute_mces=compute_mces, workers=1,
+    )
+
+
+def _chunks(items, count):
+    chunk_size = max(1, math.ceil(len(items) / count))
+    return [items[i:i + chunk_size] for i in range(0, len(items), chunk_size)]
+
+
+def _merge_metric_chunks(results, inference_seconds):
+    reference_count = sum(int(result["reference_count"]) for result in results)
+    spectrum_count = sum(int(result["spectrum_count"]) for result in results)
+    merged = {}
+    reference_weighted = (
+        [f"{name}@{k}" for name in ("Accuracy", "MCES", "Tanimoto", "Morgan Tanimoto")
+         for k in (1, 5, 10)]
+        + ["FGSim", "MRR@10"]
+    )
+    for name in reference_weighted:
+        values = [
+            (result[name], int(result["reference_count"]))
+            for result in results if int(result["reference_count"]) > 0
+        ]
+        merged[name] = (
+            None if not values or any(value is None for value, _ in values)
+            else sum(float(value) * weight for value, weight in values) / reference_count
+        )
+    formula_values = [
+        (result["Formula Consistency"], int(result["spectrum_count"]))
+        for result in results if int(result["spectrum_count"]) > 0
+    ]
+    merged["Formula Consistency"] = (
+        None if not formula_values or any(value is None for value, _ in formula_values)
+        else sum(float(value) * weight for value, weight in formula_values) / spectrum_count
+    )
+    merged.update({
+        "Inference Time": inference_seconds,
+        "MCES timeouts": sum(int(result["MCES timeouts"]) for result in results),
+        "MCES evaluation": results[0]["MCES evaluation"] if results else "computed",
+        "reference_count": reference_count,
+        "spectrum_count": spectrum_count,
+    })
+    return merged
+
+
 def ranked_metrics(candidate_groups, references, formulas, inference_seconds=None,
-                   show_progress=True, compute_mces=True):
+                   show_progress=True, compute_mces=True, workers=1):
     """Fixed ranked Top-10 protocol. Invalid ranks are retained as failures.
 
     MCES distance = |E_ref| + |E_pred| - 2 |E_MCES|. Invalid molecules receive
@@ -155,6 +318,24 @@ def ranked_metrics(candidate_groups, references, formulas, inference_seconds=Non
         from rdkit.Chem import rdRascalMCES
     if not (len(candidate_groups) == len(references) == len(formulas)):
         raise ValueError("候选组、参考结构和目标分子式数量必须一致")
+    workers = max(1, int(workers))
+    if workers > 1 and candidate_groups:
+        rows = list(zip(candidate_groups, references, formulas))
+        chunks = _chunks(rows, workers * 4)
+        tasks = [
+            ([row[0] for row in chunk], [row[1] for row in chunk],
+             [row[2] for row in chunk], compute_mces)
+            for chunk in chunks
+        ]
+        with ProcessPoolExecutor(
+            max_workers=workers, mp_context=mp.get_context("spawn")
+        ) as executor:
+            iterator = executor.map(_ranked_metrics_chunk, tasks, chunksize=1)
+            results = list(tqdm(
+                iterator, total=len(tasks), desc=f"Molecular metrics ({workers} CPU workers)",
+                unit="chunk", dynamic_ncols=True, disable=not show_progress,
+            ))
+        return _merge_metric_chunks(results, inference_seconds)
     fg = [getattr(Fragments, name) for name in sorted(dir(Fragments)) if name.startswith('fr_')]
     morgan = rdFingerprintGenerator.GetMorganGenerator(radius=2, fpSize=2048)
     options = None
