@@ -1,6 +1,6 @@
 {
   "protocol": "base36_current_annotation_pairs_projection_v1",
-  "status": "running",
+  "status": "training_complete_evaluation_running",
   "created_date": "2026-12-01",
   "purpose": "Train explicit fragment projection supervision from the preserved current Base36 checkpoint, then assess the predeclared final checkpoint on the NIST20 one-third test split for internal exploratory comparison.",
   "source": {
@@ -135,7 +135,7 @@
     "test_policy": "Training uses only one-third train annotations. Test references are read only after training/checkpoint settings are fixed; they are never used for gradients, candidate filtering, ranker fitting, or training-time checkpoint selection. NIST20 test has already been repeatedly used and all results are internal."
   },
   "post_training_evaluation_dispatch": {
-    "status": "waiting_for_tmux_training",
+    "status": "sampling_both_models",
     "dispatcher_module": "src.dispatch_post_training_eval",
     "dispatcher_status_file": "checkpoints/decoder/base36_17_49_66_fragment_annotation_pairs_20261201/training/post_training_evaluation_state.json",
     "training_launcher_pid_to_watch": 182358,
@@ -169,10 +169,11 @@
       "checkpoints/decoder/base36_17_49_66_fragment_annotation_pairs_20261201/training/reports/test/summary.json"
     ],
     "post_sampling_report": "python -m src.experiment_report_nist20 --run-dir <training-run-dir> --split test --seeds 42 --ablations global_only cascade_supervised",
-    "notes": "Both direct src.sample jobs include --reference-file only for post-generation metrics, use --legacy-condition-batch-encoding, --bond-presence-logit-bias 0, --require-connected, --save-graphs, and do not pass --formula-guided-edge-repair or --skip-mces. Detached execution will discard stdout/stderr to /dev/null; the candidate JSON and progress JSONL files are evaluation artifacts, not server logs. The original Base36 checkpoint is read-only."
+    "notes": "Both direct src.sample jobs include --reference-file only for post-generation metrics, use --legacy-condition-batch-encoding, --bond-presence-logit-bias 0, --require-connected, --save-graphs, and do not pass --formula-guided-edge-repair or --skip-mces. Detached execution will discard stdout/stderr to /dev/null; the candidate JSON and progress JSONL files are evaluation artifacts, not server logs. The original Base36 checkpoint is read-only.",
+    "sampling_started_at_local": "2026-12-03 12:45 CST"
   },
   "launch": {
-    "status": "running_tmux_resumed_after_step1600_restart",
+    "status": "completed_12_epochs_global_step_5424",
     "run_directory": "checkpoints/decoder/base36_17_49_66_fragment_annotation_pairs_20261201/training",
     "command": "python -m src.experiment_nist20 --phase train --gpus 0 1 --run-dir checkpoints/decoder/base36_17_49_66_fragment_annotation_pairs_20261201/training --base-checkpoint checkpoints/archive/base36_17_49_66_immutable_20261130/joint36/checkpoint_epoch36.pt --data-dir 'data/Processed data/NIST20_third_subset' --fraction 0.333333 --seeds 42 --ablations cascade_supervised --epochs 12 --batch-size 32 --loader-workers 4 --prior-workers 8 --set model.fragment_local_bond_checkpoint=true model.projected_edge_presence_loss_weight=0.5 model.projected_edge_type_loss_weight=0.5 model.projected_edge_presence_loss_scope=annotation_pairs model.fragment_mapping_loss_weight=0.0 model.projected_edge_ranking_loss_weight=0.0 model.fragment_hypothesis_topk=0",
     "detached": true,
@@ -185,13 +186,13 @@
     "torchrun_pid": 182358,
     "initial_state": "Original attempt stopped by server expiry at step550. Resumed after renewal; both DDP ranks 94046/94047 are active on physical GPUs 0/1 with about 35.3 GiB allocated each. Step600 was saved at 2026-12-02 14:13:45 CST.",
     "latest_progress": {
-      "global_step": 5400,
+      "global_step": 5424,
       "epoch_zero_based": 11,
-      "batch_in_epoch": 428,
-      "latest_checkpoint": "checkpoints/decoder/base36_17_49_66_fragment_annotation_pairs_20261201/training/seed42/cascade_supervised/checkpoint_step_00005400.pt",
-      "latest_checkpoint_sha256": "65b6476a7a19aa8e1351cd73ff8e69ef5a6f098b34ad12e217a6704134db7d63",
-      "latest_pt_sha256": "65b6476a7a19aa8e1351cd73ff8e69ef5a6f098b34ad12e217a6704134db7d63",
-      "checkpoint_mtime_local": "2026-12-03 12:37:57.820552998 +0800",
+      "batch_in_epoch": 452,
+      "latest_checkpoint": "checkpoints/decoder/base36_17_49_66_fragment_annotation_pairs_20261201/training/seed42/cascade_supervised/last_epoch.pt",
+      "latest_checkpoint_sha256": "375022926ec3133398082b6f180d957b7f21d3c1b9fdc97dcc0bf2cf22c4e7fd",
+      "latest_pt_sha256": "375022926ec3133398082b6f180d957b7f21d3c1b9fdc97dcc0bf2cf22c4e7fd",
+      "checkpoint_mtime_local": "2026-12-03 12:44:15 +0800",
       "checkpoint_step_450_to_500_elapsed_seconds": 689.19,
       "checkpoint_step_500_to_550_elapsed_seconds": 687.61,
       "resume_step_550_to_600_elapsed_seconds_including_batch_replay": 819.67,
@@ -486,7 +487,8 @@
       "step_5350_to_5400_elapsed_seconds": 772.44,
       "step_5350_to_5400_average_seconds_per_update": 15.4488,
       "estimated_remaining_hours_from_step5400_at_latest_rate": 0.103,
-      "post_step5400_observation": "checkpoint_step_00005400.pt saved at 2026-12-03 12:37:57.820552998 +0800; SHA-256 65b6476a7a19aa8e1351cd73ff8e69ef5a6f098b34ad12e217a6704134db7d63. Payload position derived from 452 updates/epoch: epoch index 11, batch 428, global_step 5400. Step5350-to-5400 interval 772.440 seconds (15.4488 s/update); 24 updates remain, estimated 6.2 minutes. At inspection 12:39 CST, launcher, both DDP ranks, and evaluation dispatcher remained alive; dispatcher remained waiting_for_training."
+      "post_step5400_observation": "checkpoint_step_00005400.pt saved at 2026-12-03 12:37:57.820552998 +0800; SHA-256 65b6476a7a19aa8e1351cd73ff8e69ef5a6f098b34ad12e217a6704134db7d63. Payload position derived from 452 updates/epoch: epoch index 11, batch 428, global_step 5400. Step5350-to-5400 interval 772.440 seconds (15.4488 s/update); 24 updates remain, estimated 6.2 minutes. At inspection 12:39 CST, launcher, both DDP ranks, and evaluation dispatcher remained alive; dispatcher remained waiting_for_training.",
+      "training_completion_observation": "Verified 2026-12-03 12:44 CST: torchrun launcher and DDP ranks exited; last_epoch.pt payload epoch=12, global_step=5424, best_epoch=12. SHA-256 375022926ec3133398082b6f180d957b7f21d3c1b9fdc97dcc0bf2cf22c4e7fd. Post-training dispatcher transitioned to sampling at 12:45 CST. No test metrics are available yet."
     },
     "runtime_performance_audit": {
       "post_step2350_observation": "checkpoint_step_00002350.pt and latest.pt saved at 2026-12-02 23:18:00.560 +0800; matching SHA-256 3fd0a3b7efbe016ae1655d0010d60ee35782090de5ec6b8c6bcfdaf9d66a41a5. Payload: epoch=5, batch_in_epoch=90, global_step=2350, best_epoch=5, best_val=inf, rng_checkpoint_scope=mid_epoch_rank0_without_all_rank_rng. Step2300-to-2350 took 811.606 seconds (16.23212 s/update). Both ranks and the dispatcher remained live.",
@@ -586,6 +588,15 @@
       "step_4050_to_4100_average_seconds_per_update": 15.68194,
       "estimated_remaining_hours_from_step4100_at_latest_rate": 5.768,
       "post_step4100_observation": "checkpoint_step_00004100.pt saved at 2026-12-03 06:56:24.845955008 +0800; SHA-256 975ed9c0fd0aa518c1f923f5df81c7249e9916e2dc4968b04572ce5193d9cabd. Payload position derived from 452 updates/epoch: epoch index 9, batch 32, global_step 4100. Step4050-to-4100 interval 784.097 seconds (15.68194 s/update). At inspection 06:57 CST, launcher, both DDP ranks and evaluation dispatcher remained alive; dispatcher remained waiting_for_training."
+    },
+    "completed_at_local": "2026-12-03 12:44 CST",
+    "final_checkpoint": "checkpoints/decoder/base36_17_49_66_fragment_annotation_pairs_20261201/training/seed42/cascade_supervised/last_epoch.pt",
+    "final_checkpoint_sha256": "375022926ec3133398082b6f180d957b7f21d3c1b9fdc97dcc0bf2cf22c4e7fd",
+    "final_checkpoint_payload": {
+      "batch_in_epoch": 0,
+      "epoch": 12,
+      "best_epoch": 12,
+      "global_step": 5424
     }
   },
   "recovery_after_server_expiry": {
