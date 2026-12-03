@@ -1,6 +1,6 @@
 {
   "experiment_id": "base36_fragment_projected_pairs_matched_20261204",
-  "status": "running_initialization",
+  "status": "failed_initialization_diagnosed_pending_restart",
   "started_at_utc": "2026-12-04",
   "objective": "Controlled comparison of projected parent-edge supervision coverage while keeping the Base36 parent and cascade recipe matched to the annotation_pairs control.",
   "code_revision": "a409f924b13103ed9535a9271e01a79e8f2964f0",
@@ -16,7 +16,10 @@
     "ablation": "cascade_supervised",
     "seed": 42,
     "epochs": 12,
-    "gpus": [0, 1],
+    "gpus": [
+      0,
+      1
+    ],
     "gpu_model": "NVIDIA A800-SXM4-80GB",
     "microbatch_per_gpu": 32,
     "effective_batch_size": 64,
@@ -24,7 +27,7 @@
     "base_backbone_frozen": true,
     "spectrum_encoder_frozen": true,
     "optimizer": "fresh AdamW initialized from immutable Base36 weights",
-    "learning_rate": 0.00002,
+    "learning_rate": 2e-05,
     "warmup_steps": 1000,
     "weight_decay": 0.0001,
     "gradient_clip": 1.0,
@@ -47,20 +50,29 @@
       "projected_edge_ranking_loss_weight": 0.0,
       "fragment_hypothesis_topk": 0
     },
-    "controlled_difference_from_annotation_pairs": "Only projected_edge_presence_loss_scope changes from annotation_pairs to projected_pairs."
+    "controlled_difference_from_annotation_pairs": "Only projected_edge_presence_loss_scope changes from annotation_pairs to projected_pairs.",
+    "allow_base_prior_mismatch": true
   },
   "launch": {
-    "detached_process_group_leader_pid": 690567,
-    "launcher_command": "CUDA_VISIBLE_DEVICES=0,1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 torchrun --standalone --nproc_per_node=2 -m src.train --config <recorded-control-run_config.yaml> --train-annotations 'data/Processed data/NIST20_third_subset/annotation_data/train_annotation.jsonl.gz' --skip-validation --seed 42 --epochs 12 --batch-size 32 --loader-workers 4 --prior-workers 8 --ablation cascade_supervised --initialize-from-base <immutable-Base36-checkpoint> --use-base-encoder --run-dir checkpoints/decoder/base36_fragment_projected_pairs_matched_20261204/training/seed42/cascade_supervised --set model.projected_edge_presence_loss_scope=projected_pairs",
-    "stdout_stderr": "/dev/null",
+    "detached_process_group_leader_pid": null,
+    "launcher_command": "CUDA_VISIBLE_DEVICES=0,1 torchrun --standalone --nproc_per_node=2 -m src.train --config <recorded-control-run_config.yaml> --train-annotations 'data/Processed data/NIST20_third_subset/annotation_data/train_annotation.jsonl.gz' --skip-validation --seed 42 --epochs 12 --batch-size 32 --loader-workers 4 --prior-workers 8 --ablation cascade_supervised --initialize-from-base <immutable-Base36-checkpoint> --use-base-encoder --allow-base-prior-mismatch --run-dir checkpoints/decoder/base36_fragment_projected_pairs_matched_20261204/training/seed42/cascade_supervised --set model.projected_edge_presence_loss_scope=projected_pairs",
+    "stdout_stderr": "No persistent server logs; launch status and training progress will be recorded in experiment manifest and checkpoint metadata.",
     "server_logs_created": false,
     "run_directory": "checkpoints/decoder/base36_fragment_projected_pairs_matched_20261204/training/seed42/cascade_supervised",
     "validation_samples_screen": "checkpoints/decoder/base36_fragment_projected_pairs_matched_20261204/validation_screen"
   },
   "prior_gate_screen": {
     "record": "experiment_records/time_gate_validation200_paired_20261204.json",
-    "ungated_accuracy_top1_top5_top10": [0.01, 0.05, 0.055],
-    "gated_accuracy_top1_top5_top10": [0.0, 0.045, 0.06],
+    "ungated_accuracy_top1_top5_top10": [
+      0.01,
+      0.05,
+      0.055
+    ],
+    "gated_accuracy_top1_top5_top10": [
+      0.0,
+      0.045,
+      0.06
+    ],
     "decision": "Retain ungated inference; the gate lowers Top1 and Top5 on this paired 200-spectrum screen."
   },
   "evaluation_plan": {
@@ -74,5 +86,32 @@
     "preserve_annotation_pairs_control": true,
     "do_not_create_logs": true,
     "keep_configs_hashes_progress_and_final_metrics": true
+  },
+  "startup_failure_diagnosis": {
+    "observed": "The first torchrun attempt exited before run_config.yaml was written; no epoch or checkpoint was produced.",
+    "cause": "The launch omitted --allow-base-prior-mismatch. The annotation-derived cached bond marginal differs from the immutable Base36 prior (max absolute difference 0.0006544589996337891), so src.train rejects the cascade initialization before writing run_config.yaml.",
+    "evidence": {
+      "immutable_base_prior": [
+        0.9221065044403076,
+        0.045459408313035965,
+        0.005967967212200165,
+        0.0001193023053992921,
+        0.02634679712355137
+      ],
+      "annotation_cache_prior": [
+        0.921454,
+        0.045687,
+        0.0060305,
+        0.00012059,
+        0.02671
+      ],
+      "annotation_pairs_epoch12_checkpoint_prior_matches_base": true
+    },
+    "remediation": "Pass --allow-base-prior-mismatch so the model uses the immutable Base36 prior, exactly matching the annotation_pairs control checkpoint. This preserves the controlled experiment and avoids using annotation-derived frequencies."
+  },
+  "failed_launch": {
+    "detached_process_group_leader_pid": 690567,
+    "launcher_command": "CUDA_VISIBLE_DEVICES=0,1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 torchrun --standalone --nproc_per_node=2 -m src.train --config <recorded-control-run_config.yaml> --train-annotations 'data/Processed data/NIST20_third_subset/annotation_data/train_annotation.jsonl.gz' --skip-validation --seed 42 --epochs 12 --batch-size 32 --loader-workers 4 --prior-workers 8 --ablation cascade_supervised --initialize-from-base <immutable-Base36-checkpoint> --use-base-encoder --run-dir checkpoints/decoder/base36_fragment_projected_pairs_matched_20261204/training/seed42/cascade_supervised --set model.projected_edge_presence_loss_scope=projected_pairs",
+    "outcome": "Exited during initialization; no run_config.yaml, epoch, or checkpoint; stdout/stderr went to /dev/null."
   }
 }
