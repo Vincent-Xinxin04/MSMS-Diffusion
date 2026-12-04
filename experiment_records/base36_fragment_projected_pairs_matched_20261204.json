@@ -105,9 +105,9 @@
     "mces": "May be skipped only in the initial screen and must be marked skipped.",
     "promotion": "If promoted, run one locked full 885-spectrum third-subset test evaluation with all registered metrics including MCES, preserving the current immutable Base36 and annotation_pairs control.",
     "reporting_additions": {
-      "report_code_commit": "3a3c547",
+      "report_code_commit": "0b77ab3",
       "full_metrics": "The complete metrics object from each src.sample output is retained verbatim in reports/test/summary.json.",
-      "candidate_pool": "For each spectrum, compare reference and every accepted ranked candidate by full Standard InChIKey; record coverage@100, valid candidate count, and unique candidate count, alongside the original ranked accuracy metrics.",
+      "candidate_pool": "For each spectrum, compare the reference against exact full Standard InChIKey values among raw valid generated structures and accepted/ranked candidates. Report raw-generation coverage separately from accepted-candidate Coverage@100, plus valid and unique candidate counts, so filtering losses are visible.",
       "metric_workers": "7 CPU metric workers per sampler, two concurrent samplers (14 total workers), leaving two cores for parent processes within the 16-core quota; metric values are unchanged by parallel computation."
     }
   },
@@ -876,8 +876,8 @@
     "server_logs_created": false,
     "code_revision": "713c208",
     "incident_and_fix": "The first dispatcher attempt terminated early because launcher_is_running recognized torch.distributed.run but the live process title used torchrun; it then rejected the stale epoch-3 checkpoint. The matcher was fixed locally, committed and pushed, pulled on the server, and the dispatcher relaunched. The current process was verified alive in waiting_for_training state. No training process or checkpoint was altered. Before evaluation started, inspection showed src.sample defaults --metric-workers to 1. The waiting-only evaluator was stopped and relaunched with 7 workers for each of the two concurrent GPU samplers (14 metric workers total under the 16-core cgroup quota). The previous evaluator had not started sampling, so no candidate outputs or training state were affected; the new PID 930216 is alive in waiting_for_training state.",
-    "last_verified_at_utc": "2026-12-04T05:33:15Z",
-    "report_code_revision": "3a3c547",
+    "last_verified_at_utc": "2026-12-04T05:40:22Z",
+    "report_code_revision": "0b77ab3",
     "metric_workers_per_sampler": 7,
     "total_metric_workers_across_two_samplers": 14,
     "cpu_quota_cores": 16
