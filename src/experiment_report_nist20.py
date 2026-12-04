@@ -46,6 +46,12 @@ def _per_molecule(rows: list[dict]) -> tuple[list[dict], Counter]:
                 smiles_inchikey(item.get("smiles")) for item in ranked_candidates
             ) if key is not None
         ]
+        raw_candidate_keys = [
+            key for key in (
+                smiles_inchikey(item.get("raw_smiles"))
+                for item in row.get("sampled_candidates", [])
+            ) if key is not None
+        ]
         similarities = [_similarity(reference, item.get("raw_smiles"), generator) for item in candidates]
         if not candidates:
             raise ValueError(f"谱图 {row['input_index']} 没有候选")
@@ -74,6 +80,12 @@ def _per_molecule(rows: list[dict]) -> tuple[list[dict], Counter]:
             "exact_inchikey_pool_hit": (
                 reference_key in set(candidate_keys) if reference_key is not None else None
             ),
+            "raw_exact_inchikey_generation_hit": (
+                reference_key in set(raw_candidate_keys)
+                if reference_key is not None else None
+            ),
+            "raw_valid_candidate_count": len(raw_candidate_keys),
+            "raw_unique_candidate_count": len(set(raw_candidate_keys)),
             "ranked_valid_candidate_count": len(candidate_keys),
             "ranked_unique_candidate_count": len(set(candidate_keys)),
             "raw_morgan_top1": similarities[0] if reference else None,
@@ -237,6 +249,11 @@ def report(run_dir: Path, split: str, seeds: list[int], ablations: list[str]) ->
             pool_rows = [row for row in molecules
                          if row["exact_inchikey_pool_hit"] is not None]
             pool_hits = sum(row["exact_inchikey_pool_hit"] for row in pool_rows)
+            raw_pool_rows = [row for row in molecules
+                             if row["raw_exact_inchikey_generation_hit"] is not None]
+            raw_pool_hits = sum(
+                row["raw_exact_inchikey_generation_hit"] for row in raw_pool_rows
+            )
             candidate_budget = payload.get("metrics", {}).get("samples_per_input")
             summaries.append({"seed": seed, "ablation": ablation, "spectra": len(molecules),
                 "raw_morgan_top5": _mean([row["raw_morgan_top5"] for row in molecules if row["raw_morgan_top5"] is not None]),
@@ -244,6 +261,11 @@ def report(run_dir: Path, split: str, seeds: list[int], ablations: list[str]) ->
                 "raw_validity": _mean([row["raw_validity"] for row in molecules]),
                 "candidate_pool": {
                     "candidate_budget_per_spectrum": candidate_budget,
+                    "raw_generation_exact_inchikey_hits": raw_pool_hits,
+                    "spectra_with_reference_for_raw_generation": len(raw_pool_rows),
+                    "raw_generation_exact_inchikey_coverage_fraction": (
+                        raw_pool_hits / len(raw_pool_rows) if raw_pool_rows else None
+                    ),
                     "exact_inchikey_hits": pool_hits,
                     "spectra_with_reference": len(pool_rows),
                     "exact_inchikey_coverage_fraction": (
@@ -258,6 +280,12 @@ def report(run_dir: Path, split: str, seeds: list[int], ablations: list[str]) ->
                     ]),
                     "mean_unique_candidates": _mean([
                         row["ranked_unique_candidate_count"] for row in molecules
+                    ]),
+                    "mean_raw_valid_candidates": _mean([
+                        row["raw_valid_candidate_count"] for row in molecules
+                    ]),
+                    "mean_raw_unique_candidates": _mean([
+                        row["raw_unique_candidate_count"] for row in molecules
                     ]),
                 },
                 # Preserve every metric emitted by the authoritative evaluator;
