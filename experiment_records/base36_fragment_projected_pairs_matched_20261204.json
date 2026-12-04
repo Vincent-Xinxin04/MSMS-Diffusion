@@ -474,6 +474,60 @@
       ],
       "loader_workers_per_rank": 4,
       "decision": "Four complete epochs are recorded. Both training ranks and the detached evaluator are alive; keep training unchanged."
+    },
+    {
+      "observed_at_utc": "2026-12-04T04:17:37Z",
+      "training_pids_active": [
+        696381,
+        696398,
+        696399
+      ],
+      "evaluation_dispatcher_pid_active": 900836,
+      "latest_checkpoint_step": 1808,
+      "gpu_utilization_10s_samples_percent": {
+        "gpu0": [
+          78,
+          45,
+          51,
+          100,
+          100,
+          100,
+          100,
+          100,
+          100,
+          100
+        ],
+        "gpu1": [
+          22,
+          75,
+          11,
+          98,
+          39,
+          100,
+          82,
+          93,
+          100,
+          56
+        ]
+      },
+      "gpu_utilization_10s_mean_percent": [
+        87.4,
+        67.6
+      ],
+      "gpu_memory_used_mib": [
+        36235,
+        36235
+      ],
+      "cpu_quota_cores": 16,
+      "cpu_rank_process_percent_each": [
+        99.5,
+        99.6
+      ],
+      "loader_worker_cpu_percent_each": [
+        0.6,
+        0.7
+      ],
+      "decision": "Ten-second GPU sampling shows bursty but high use, with both GPUs reaching 100%; rank processes are active and loader workers are mostly idle, so there is no sustained data-loading bottleneck. Do not restart or change the seeded run to raise workers."
     }
   ],
   "progress_history": [
@@ -669,6 +723,6 @@
     "server_logs_created": false,
     "code_revision": "afc0c36",
     "incident_and_fix": "The first dispatcher attempt terminated early because launcher_is_running recognized torch.distributed.run but the live process title used torchrun; it then rejected the stale epoch-3 checkpoint. The matcher was fixed locally, committed and pushed, pulled on the server, and the dispatcher relaunched. The current process was verified alive in waiting_for_training state. No training process or checkpoint was altered.",
-    "last_verified_at_utc": "2026-12-04T04:12:03Z"
+    "last_verified_at_utc": "2026-12-04T04:17:37Z"
   }
 }
