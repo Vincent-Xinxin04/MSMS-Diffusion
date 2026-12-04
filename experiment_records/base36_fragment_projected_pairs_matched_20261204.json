@@ -854,6 +854,28 @@
       ],
       "cpu_quota_cores": 16,
       "decision": "Step 2900 checkpoint and SHA-256 verified. Training and waiting evaluator are active. Continue without changing the seeded run; estimated remaining time about 11.23 hours from the latest 100-step interval."
+    },
+    {
+      "observed_at_utc": "2026-12-04T09:05:13Z",
+      "training_pids_active": [
+        696381,
+        696398,
+        696399
+      ],
+      "evaluation_dispatcher_pid_active": 990899,
+      "latest_checkpoint_step": 2900,
+      "cpu_quota_cores": 16,
+      "rank_runtime_threads": {
+        "MKL_NUM_THREADS": 1,
+        "OMP_NUM_THREADS": 1
+      },
+      "loader_workers_active": 8,
+      "rank_average_cpu_percent": [
+        99.6,
+        99.6
+      ],
+      "loader_worker_average_cpu_percent_below": 1,
+      "decision": "Read-only runtime audit confirms torch rank math is constrained to one OMP/MKL thread each while eight loader workers are mostly idle. Do not change the active seeded run; a thread-count speed comparison would require a separate controlled run and reproducibility check."
     }
   ],
   "progress_history": [
