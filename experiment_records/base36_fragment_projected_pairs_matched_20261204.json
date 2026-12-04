@@ -153,15 +153,15 @@
     ]
   },
   "progress": {
-    "status_as_of_utc": "2026-12-04T06:10:08Z",
-    "global_step": 2260,
+    "status_as_of_utc": "2026-12-04T06:18:09Z",
+    "global_step": 2300,
     "planned_optimizer_updates": 5424,
-    "completed_fraction": 0.4166666666666667,
-    "epoch_index": 4,
-    "batch_in_epoch": 0,
-    "measured_seconds_per_update_recent_100_steps": 15.975,
-    "estimated_remaining_hours_at_recent_speed": 14.04025,
-    "note": "Epoch 5 end checkpoint metadata and SHA-256 verified on server; latest.pt, last_epoch.pt, and best.pt are identical. Two DDP ranks and detached evaluator remain active."
+    "completed_fraction": 0.42404129793510326,
+    "epoch_index": 5,
+    "batch_in_epoch": 40,
+    "measured_seconds_per_update_recent_100_steps": 15.65,
+    "estimated_remaining_hours_at_recent_speed": 13.580722222222223,
+    "note": "Step-2300 checkpoint metadata and SHA-256 verified on the server. Training ranks and detached evaluator remain active."
   },
   "resource_monitoring": [
     {
@@ -705,6 +705,31 @@
       "latest_checkpoint_step": 2260,
       "cpu_quota_cores": 16,
       "evaluation_dispatcher_pid_active": 930216
+    },
+    {
+      "training_pids_active": [
+        696381,
+        696398,
+        696399
+      ],
+      "latest_checkpoint_step": 2300,
+      "observed_at_utc": "2026-12-04T06:18:09Z",
+      "gpu_utilization_instant_percent": [
+        74,
+        74
+      ],
+      "cpu_rank_process_percent_each": [
+        99.5,
+        99.6
+      ],
+      "evaluation_dispatcher_pid_active": 930216,
+      "gpu_memory_used_mib": [
+        36235,
+        36235
+      ],
+      "decision": "Step 2300 saved and verified; training and evaluator remain active. Continue the run unchanged.",
+      "loader_workers_per_rank": 4,
+      "cpu_quota_cores": 16
     }
   ],
   "progress_history": [
@@ -911,6 +936,15 @@
       "checkpoint_kind": "epoch_end",
       "global_step": 2260,
       "note": "latest.pt, last_epoch.pt, and best.pt have identical SHA-256; checkpoint metadata reports epoch=5 and batch_in_epoch=0."
+    },
+    {
+      "sha256": "820ebad1ac7f535806b45795e0af12b7f4a954d7771ee7938001c599c502f937",
+      "batch_in_epoch": 40,
+      "checkpoint_kind": "step",
+      "written_at_utc": "2026-12-04T06:15:55Z",
+      "epoch_index": 5,
+      "checkpoint": "checkpoints/decoder/base36_fragment_projected_pairs_matched_20261204/training/seed42/cascade_supervised/checkpoint_step_00002300.pt",
+      "global_step": 2300
     }
   ],
   "evaluation_dispatcher": {
@@ -948,7 +982,7 @@
     "server_logs_created": false,
     "code_revision": "713c208",
     "incident_and_fix": "The first dispatcher attempt terminated early because launcher_is_running recognized torch.distributed.run but the live process title used torchrun; it then rejected the stale epoch-3 checkpoint. The matcher was fixed locally, committed and pushed, pulled on the server, and the dispatcher relaunched. The current process was verified alive in waiting_for_training state. No training process or checkpoint was altered. Before evaluation started, inspection showed src.sample defaults --metric-workers to 1. The waiting-only evaluator was stopped and relaunched with 7 workers for each of the two concurrent GPU samplers (14 metric workers total under the 16-core cgroup quota). The previous evaluator had not started sampling, so no candidate outputs or training state were affected; the new PID 930216 is alive in waiting_for_training state.",
-    "last_verified_at_utc": "2026-12-04T06:10:08Z",
+    "last_verified_at_utc": "2026-12-04T06:18:09Z",
     "report_code_revision": "3cf72fc",
     "metric_workers_per_sampler": 7,
     "total_metric_workers_across_two_samplers": 14,
