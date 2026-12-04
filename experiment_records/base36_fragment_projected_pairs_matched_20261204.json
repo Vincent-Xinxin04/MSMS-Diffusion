@@ -1030,6 +1030,23 @@
     "report_code_revision": "17de38b",
     "metric_workers_per_sampler": 7,
     "total_metric_workers_across_two_samplers": 14,
-    "cpu_quota_cores": 16
+    "cpu_quota_cores": 16,
+    "control_artifact": {
+      "progress_records": 885,
+      "condition_encoding_mode": "cached_single_condition_expanded",
+      "checkpoint": "checkpoints/decoder/base36_17_49_66_fragment_annotation_pairs_20261201/training/seed42/cascade_supervised/last_epoch.pt",
+      "top1_top5_top10_hits": [
+        13,
+        46,
+        59
+      ],
+      "spectra": 885,
+      "reuse_completed": true,
+      "candidates": 88500,
+      "checkpoint_sha256": "375022926ec3133398082b6f180d957b7f21d3c1b9fdc97dcc0bf2cf22c4e7fd",
+      "sample_output": "checkpoints/decoder/base36_17_49_66_fragment_annotation_pairs_20261201/training/seed42/cascade_supervised/test_samples.json",
+      "sample_output_sha256": "ce63df44a915f7109a06615603eeda212b15827fd877661116bba941cc2d7558",
+      "name": "annotation_pairs_control"
+    }
   }
 }
