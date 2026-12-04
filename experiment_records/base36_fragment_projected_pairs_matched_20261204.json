@@ -147,15 +147,15 @@
     ]
   },
   "progress": {
-    "status_as_of_utc": "2026-12-04T03:38:05Z",
-    "global_step": 1700,
+    "status_as_of_utc": "2026-12-04T04:05:34Z",
+    "global_step": 1800,
     "planned_optimizer_updates": 5424,
-    "completed_fraction": 0.3134218289085546,
+    "completed_fraction": 0.33185840707964603,
     "epoch_index": 3,
-    "batch_in_epoch": 344,
-    "measured_seconds_per_update_recent_100_steps": 16.05,
-    "estimated_remaining_hours_at_recent_speed": 16.602833333333333,
-    "note": "Checkpoint metadata and SHA-256 verified on the server. Both torchrun ranks remain active; the run is continuing without server logs."
+    "batch_in_epoch": 444,
+    "measured_seconds_per_update_recent_100_steps": 16.08,
+    "estimated_remaining_hours_at_recent_speed": 16.187199999999997,
+    "note": "Checkpoint metadata and SHA-256 verified on the server. Two DDP ranks remain active; detached test evaluator waits for launcher completion."
   },
   "resource_monitoring": [
     {
@@ -423,6 +423,31 @@
       ],
       "loader_workers_per_rank": 4,
       "decision": "Keep the active run unchanged. Both GPUs are active; the CPU quota is 16 cores, while data-loader workers remain lightly loaded. No demonstrated CPU data-loading bottleneck warrants restarting the seeded run."
+    },
+    {
+      "observed_at_utc": "2026-12-04T04:05:34Z",
+      "training_pids_active": [
+        696381,
+        696398,
+        696399
+      ],
+      "evaluation_dispatcher_pid_active": 900836,
+      "latest_checkpoint_step": 1800,
+      "gpu_utilization_instant_percent": [
+        63,
+        56
+      ],
+      "gpu_memory_used_mib": [
+        36235,
+        36235
+      ],
+      "cpu_quota_cores": 16,
+      "cpu_rank_process_percent_each": [
+        99.6,
+        99.6
+      ],
+      "loader_workers_per_rank": 4,
+      "decision": "Training and the detached evaluator are healthy. The evaluator remains idle until the trainer exits. Keep the seeded training process unchanged."
     }
   ],
   "progress_history": [
@@ -561,6 +586,14 @@
       "checkpoint": "checkpoints/decoder/base36_fragment_projected_pairs_matched_20261204/training/seed42/cascade_supervised/checkpoint_step_00001700.pt",
       "sha256": "68e21bb603590579c2df7f840b22a14ca1e48d5d7f41021f7468129a746b7bdf",
       "written_at_utc": "2026-12-04T03:37:57Z"
+    },
+    {
+      "global_step": 1800,
+      "epoch_index": 3,
+      "batch_in_epoch": 444,
+      "checkpoint": "checkpoints/decoder/base36_fragment_projected_pairs_matched_20261204/training/seed42/cascade_supervised/checkpoint_step_00001800.pt",
+      "sha256": "0c8cc2ce0bbf5023214c90a0dc94a2882f7cc5dfe9c94796b30d2a14bc0e4448",
+      "written_at_utc": "2026-12-04T04:04:45Z"
     }
   ],
   "evaluation_dispatcher": {
@@ -597,6 +630,7 @@
     "detached": true,
     "server_logs_created": false,
     "code_revision": "afc0c36",
-    "incident_and_fix": "The first dispatcher attempt terminated early because launcher_is_running recognized torch.distributed.run but the live process title used torchrun; it then rejected the stale epoch-3 checkpoint. The matcher was fixed locally, committed and pushed, pulled on the server, and the dispatcher relaunched. The current process was verified alive in waiting_for_training state. No training process or checkpoint was altered."
+    "incident_and_fix": "The first dispatcher attempt terminated early because launcher_is_running recognized torch.distributed.run but the live process title used torchrun; it then rejected the stale epoch-3 checkpoint. The matcher was fixed locally, committed and pushed, pulled on the server, and the dispatcher relaunched. The current process was verified alive in waiting_for_training state. No training process or checkpoint was altered.",
+    "last_verified_at_utc": "2026-12-04T04:05:34Z"
   }
 }
