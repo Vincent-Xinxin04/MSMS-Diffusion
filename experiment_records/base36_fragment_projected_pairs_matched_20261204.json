@@ -1152,5 +1152,48 @@
         "interim_source": "recomputed with resilient reporter from preserved cached-mode control samples"
       }
     }
+  },
+  "candidate_ranker_follow_up": {
+    "status": "planned_after_current_fragment_evaluation",
+    "evidence": {
+      "historical_ranker_fragment_features": "All zero on Base36 global_only candidates; previous gains were driven mainly by frequency and original ranking.",
+      "historical_base36_top1_top5_top10": [
+        21,
+        52,
+        67
+      ],
+      "historical_portable_ranker_top1_top5_top10": [
+        19,
+        57,
+        69
+      ],
+      "current_annotation_pairs_control_top1_top5_top10": [
+        13,
+        46,
+        59
+      ],
+      "historical_base36_pool_exact_hits": 85,
+      "historical_ranker_pool_exact_hits": 85,
+      "current_annotation_pairs_control_pool_exact_hits": 80
+    },
+    "code_entry_points": [
+      "src/export_candidate_rank_features.py",
+      "src/fit_candidate_ranker.py",
+      "src/apply_candidate_ranker.py"
+    ],
+    "current_fragment_feature_fields": [
+      "fragment_support_mean",
+      "fragment_support_coverage",
+      "fragment_bond_type_logp"
+    ],
+    "data_protocol": {
+      "test": "Only after train/validation gate, apply the fixed ranker once to the preserved 885-spectrum candidate pool and calculate every registered metric including MCES.",
+      "train": "Generate candidate groups on a diverse subset of 1000 distinct third-subset train molecules, one spectrum per molecule; use candidate labels only from train.",
+      "selection": "Five-fold GroupKFold grouped by full reference InChIKey on train; choose ranker blend on grouped out-of-fold metrics, then evaluate the fixed choice on validation once. Never fit, choose features, or tune against test labels.",
+      "validation": "Generate candidate groups on the 876 third-subset validation spectra and use this split for one independent ranker screen.",
+      "candidate_generation": "Reuse the frozen selected fragment checkpoint; 100 candidates per spectrum, final-step attempts 32, connected-only, no formula-guided repair, bond-presence bias 0, same condition encoding as the paired test evaluation."
+    },
+    "promotion_gate": "Proceed only if candidate coverage is competitive with the historical 85/885 pool, fragment evidence features are nonzero and useful on train/validation, and validation shows a Top1 gain without material Top5/Top10 loss. Otherwise retain the unranked fragment model and improve candidate generation first.",
+    "limitations": "The old test reranking result is exploratory and cannot select the new ranker. The current annotation_pairs control is a different checkpoint and is not a surrogate for the projected_pairs treatment."
   }
 }
