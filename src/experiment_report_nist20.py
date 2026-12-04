@@ -148,6 +148,8 @@ def _plot_summary(output: Path, report_rows: list[dict], paired: list[dict]) -> 
 
 def _case_gallery(output: Path, paired: list[dict], datasets: dict) -> None:
     """Show predefined winners and failures; display selection uses references only after inference."""
+    if not any(item.get("ablation") == "cascade_supervised" for item in paired):
+        return
     from rdkit import Chem
     from rdkit.Chem import Draw
     for item in paired:
@@ -370,13 +372,32 @@ def report(
                "paired_cascade": direct,
                "failure_counts": failures}
     (output / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    visualization_warnings = []
     if summaries:
-        _plot_summary(output, summaries, paired)
-        _case_gallery(output, paired, datasets)
+        for name, render in (
+            ("summary plots", lambda: _plot_summary(output, summaries, paired)),
+            ("molecule gallery", lambda: _case_gallery(output, paired, datasets)),
+        ):
+            try:
+                render()
+            except Exception as exc:
+                warning = f"{name} skipped: {type(exc).__name__}: {exc}"
+                visualization_warnings.append(warning)
+                print(warning, flush=True)
         for seed in seeds:
             progress = run_dir / f"seed{seed}" / "cascade_supervised" / f"{split}_samples.json.progress.jsonl"
             if progress.is_file():
-                _invalid_graph_gallery(output, progress, seed)
+                try:
+                    _invalid_graph_gallery(output, progress, seed)
+                except Exception as exc:
+                    warning = f"invalid-graph gallery seed {seed} skipped: {type(exc).__name__}: {exc}"
+                    visualization_warnings.append(warning)
+                    print(warning, flush=True)
+    if visualization_warnings:
+        summary["visualization_warnings"] = visualization_warnings
+        (output / "summary.json").write_text(
+            json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
     print(f"实验汇总与图像: {output}", flush=True)
     return summary
 
