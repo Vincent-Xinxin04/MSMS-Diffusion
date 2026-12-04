@@ -144,6 +144,7 @@ def sample_command(
     seed: int,
     candidates: int,
     final_attempts: int,
+    metric_workers: int,
     resume: bool,
 ) -> list[str]:
     command = [
@@ -174,6 +175,8 @@ def sample_command(
         "--legacy-condition-batch-encoding",
         "--save-graphs",
         "--no-progress",
+        "--metric-workers",
+        str(metric_workers),
     ]
     if resume:
         command.append("--resume")
@@ -199,8 +202,14 @@ def main() -> int:
     parser.add_argument("--final-attempts", type=int, default=32)
     parser.add_argument("--base-gpu", type=int, default=0)
     parser.add_argument("--cascade-gpu", type=int, default=1)
+    parser.add_argument(
+        "--metric-workers", type=int, default=7,
+        help="CPU workers per parallel sampler; default 7 uses 14 workers across two GPUs",
+    )
     parser.add_argument("--poll-seconds", type=int, default=60)
     args = parser.parse_args()
+    if args.metric_workers < 1:
+        parser.error("--metric-workers must be positive")
 
     workspace = args.workspace.resolve()
     run_dir = args.run_dir.resolve()
@@ -244,6 +253,7 @@ def main() -> int:
             "bond_presence_logit_bias": 0.0,
             "condition_encoding_mode": "legacy_repeated_candidate_batch",
             "compute_mces": True,
+            "metric_workers_per_sampler": args.metric_workers,
         },
     )
     while launcher_is_running(args.launcher_pid):
@@ -343,6 +353,7 @@ def main() -> int:
             seed=args.seed,
             candidates=args.candidates,
             final_attempts=args.final_attempts,
+            metric_workers=args.metric_workers,
             resume=progress.is_file(),
         )
         stage["status"] = "launched"
