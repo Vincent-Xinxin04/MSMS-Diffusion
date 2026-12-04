@@ -153,15 +153,15 @@
     ]
   },
   "progress": {
-    "status_as_of_utc": "2026-12-04T07:12:57Z",
-    "global_step": 2500,
+    "status_as_of_utc": "2026-12-04T08:14:30Z",
+    "global_step": 2700,
     "planned_optimizer_updates": 5424,
-    "completed_fraction": 0.4609144542772861,
+    "completed_fraction": 0.497787610619469,
     "epoch_index": 5,
-    "batch_in_epoch": 240,
-    "measured_seconds_per_update_recent_100_steps": 15.94,
-    "estimated_remaining_hours_at_recent_speed": 12.946822222222222,
-    "note": "Step-2500 checkpoint metadata and SHA-256 verified on server. Steps 2400 and 2500 have been added to the history; the ranks and detached evaluator remain active."
+    "batch_in_epoch": 440,
+    "measured_seconds_per_update_recent_100_steps": 16.14,
+    "estimated_remaining_hours_at_recent_speed": 12.21,
+    "note": "Step-2700 checkpoint file verified present and training PID 696381 remains active. Evaluator PID 990899 remains alive in waiting_for_training. Current short GPU sample: 73% and 55%, both GPUs hold 36,235 MiB. ETA is approximate from 2600-to-2700 checkpoint timestamps."
   },
   "resource_monitoring": [
     {
@@ -1071,7 +1071,24 @@
       "checkpoint_sha256": "375022926ec3133398082b6f180d957b7f21d3c1b9fdc97dcc0bf2cf22c4e7fd",
       "sample_output": "checkpoints/decoder/base36_17_49_66_fragment_annotation_pairs_20261201/training/seed42/cascade_supervised/test_samples.json",
       "sample_output_sha256": "ce63df44a915f7109a06615603eeda212b15827fd877661116bba941cc2d7558",
-      "name": "annotation_pairs_control"
+      "name": "annotation_pairs_control",
+      "candidate_pool": {
+        "candidate_budget_per_spectrum": 100,
+        "raw_generation_exact_inchikey_hits": 80,
+        "accepted_exact_inchikey_hits": 80,
+        "spectra_denominator": 885,
+        "exact_inchikey_coverage_fraction": 0.0903954802259887,
+        "raw_generation_coverage_fraction": 0.0903954802259887,
+        "mean_raw_valid_candidates": 64.5209,
+        "mean_raw_unique_candidates": 57.6203,
+        "mean_accepted_valid_candidates": 24.5932,
+        "top1_top5_top10_hits": [
+          13,
+          46,
+          59
+        ],
+        "interim_source": "recomputed with resilient reporter from preserved cached-mode control samples"
+      }
     }
   }
 }
