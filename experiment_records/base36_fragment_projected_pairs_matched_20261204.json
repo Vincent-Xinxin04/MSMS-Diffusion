@@ -153,15 +153,15 @@
     ]
   },
   "progress": {
-    "status_as_of_utc": "2026-12-04T08:14:30Z",
-    "global_step": 2700,
+    "status_as_of_utc": "2026-12-04T08:39:56Z",
+    "global_step": 2800,
     "planned_optimizer_updates": 5424,
-    "completed_fraction": 0.497787610619469,
-    "epoch_index": 5,
-    "batch_in_epoch": 440,
-    "measured_seconds_per_update_recent_100_steps": 16.14,
-    "estimated_remaining_hours_at_recent_speed": 12.21,
-    "note": "Step-2700 checkpoint file verified present and training PID 696381 remains active. Evaluator PID 990899 remains alive in waiting_for_training. Current short GPU sample: 73% and 55%, both GPUs hold 36,235 MiB. ETA is approximate from 2600-to-2700 checkpoint timestamps."
+    "completed_fraction": 0.5162241887905604,
+    "epoch_index": 6,
+    "batch_in_epoch": 88,
+    "measured_seconds_per_update_recent_100_steps": 15.69,
+    "estimated_remaining_hours_at_recent_speed": 11.43,
+    "note": "Checkpoint step 2800 verified present (mtime 2026-12-04T08:29:12Z). Training PID 696381 and evaluator PID 990899 are alive. Evaluator state file says waiting_for_training. GPU snapshot: 100% and 64%, 36,235 MiB each. SHA-256 for step 2800 checkpoint is pending because hashing the shared-storage file stalled; no hash is claimed."
   },
   "resource_monitoring": [
     {
@@ -780,6 +780,26 @@
         696399
       ],
       "observed_at_utc": "2026-12-04T07:21:50Z"
+    },
+    {
+      "observed_at_utc": "2026-12-04T08:39:56Z",
+      "training_pids_active": [
+        696381,
+        696398,
+        696399
+      ],
+      "evaluation_dispatcher_pid_active": 990899,
+      "latest_checkpoint_step": 2800,
+      "gpu_utilization_instant_percent": [
+        100,
+        64
+      ],
+      "gpu_memory_used_mib": [
+        36235,
+        36235
+      ],
+      "cpu_quota_cores": 16,
+      "decision": "Training and evaluator are alive. Evaluator state is waiting_for_training. Keep run unchanged; approximate remaining time 11.4h from the recent 100-step interval."
     }
   ],
   "progress_history": [
@@ -1013,6 +1033,14 @@
       "sha256": "cc3e0c3e15529524da1713e02d56ed78b95bd31f548e8b442879be98485164ac",
       "checkpoint": "checkpoints/decoder/base36_fragment_projected_pairs_matched_20261204/training/seed42/cascade_supervised/checkpoint_step_00002500.pt",
       "global_step": 2500
+    },
+    {
+      "global_step": 2800,
+      "epoch_index": 6,
+      "batch_in_epoch": 88,
+      "checkpoint": "checkpoints/decoder/base36_fragment_projected_pairs_matched_20261204/training/seed42/cascade_supervised/checkpoint_step_00002800.pt",
+      "written_at_utc": "2026-12-04T08:29:12Z",
+      "sha256_status": "pending; remote shared-storage hash attempt interrupted after no output"
     }
   ],
   "evaluation_dispatcher": {
