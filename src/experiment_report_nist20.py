@@ -7,6 +7,8 @@ import random
 from collections import Counter
 from pathlib import Path
 
+from src.metrics.molecular_metrics import smiles_inchikey
+
 
 def _records(path: Path) -> list[dict]:
     with path.open("r", encoding="utf-8") as stream:
@@ -37,6 +39,13 @@ def _per_molecule(rows: list[dict]) -> tuple[list[dict], Counter]:
         candidates = sorted(row["sampled_candidates"],
                             key=lambda item: float(item.get("ranking_score") or 0), reverse=True)
         reference = row.get("reference")
+        reference_key = smiles_inchikey(reference)
+        ranked_candidates = row.get("ranked_candidates", [])
+        candidate_keys = [
+            key for key in (
+                smiles_inchikey(item.get("smiles")) for item in ranked_candidates
+            ) if key is not None
+        ]
         similarities = [_similarity(reference, item.get("raw_smiles"), generator) for item in candidates]
         if not candidates:
             raise ValueError(f"谱图 {row['input_index']} 没有候选")
@@ -62,6 +71,11 @@ def _per_molecule(rows: list[dict]) -> tuple[list[dict], Counter]:
             "input_index": int(row["input_index"]),
             "formula": row["formula"],
             "reference": reference,
+            "exact_inchikey_pool_hit": (
+                reference_key in set(candidate_keys) if reference_key is not None else None
+            ),
+            "ranked_valid_candidate_count": len(candidate_keys),
+            "ranked_unique_candidate_count": len(set(candidate_keys)),
             "raw_morgan_top1": similarities[0] if reference else None,
             "raw_morgan_top5": max(similarities[:5]) if reference else None,
             "connected_formula_at5": int(any(connected_formula[:5])),
@@ -220,13 +234,35 @@ def report(run_dir: Path, split: str, seeds: list[int], ablations: list[str]) ->
             molecules, failure_counts = _per_molecule(_records(progress_path))
             datasets[(seed, ablation)] = molecules
             failures[f"seed{seed}/{ablation}"] = dict(failure_counts)
+            pool_rows = [row for row in molecules
+                         if row["exact_inchikey_pool_hit"] is not None]
+            pool_hits = sum(row["exact_inchikey_pool_hit"] for row in pool_rows)
+            candidate_budget = payload.get("metrics", {}).get("samples_per_input")
             summaries.append({"seed": seed, "ablation": ablation, "spectra": len(molecules),
                 "raw_morgan_top5": _mean([row["raw_morgan_top5"] for row in molecules if row["raw_morgan_top5"] is not None]),
                 "connected_formula_at5": _mean([row["connected_formula_at5"] for row in molecules]),
                 "raw_validity": _mean([row["raw_validity"] for row in molecules]),
-                "Accuracy@5": payload["metrics"].get("Accuracy@5"),
-                "MCES@5": payload["metrics"].get("MCES@5"),
-                "Inference Time": payload["metrics"].get("Inference Time")})
+                "candidate_pool": {
+                    "candidate_budget_per_spectrum": candidate_budget,
+                    "exact_inchikey_hits": pool_hits,
+                    "spectra_with_reference": len(pool_rows),
+                    "exact_inchikey_coverage_fraction": (
+                        pool_hits / len(pool_rows) if pool_rows else None
+                    ),
+                    "exact_inchikey_coverage_at_100": (
+                        pool_hits / len(pool_rows)
+                        if pool_rows and candidate_budget == 100 else None
+                    ),
+                    "mean_valid_candidates": _mean([
+                        row["ranked_valid_candidate_count"] for row in molecules
+                    ]),
+                    "mean_unique_candidates": _mean([
+                        row["ranked_unique_candidate_count"] for row in molecules
+                    ]),
+                },
+                # Preserve every metric emitted by the authoritative evaluator;
+                # aliases alone can silently omit newly added metrics.
+                "all_evaluation_metrics": payload.get("metrics", {})})
             with (output / f"seed{seed}_{ablation}_per_molecule.jsonl").open("w", encoding="utf-8") as stream:
                 for row in molecules:
                     stream.write(json.dumps(row, ensure_ascii=False) + "\n")
