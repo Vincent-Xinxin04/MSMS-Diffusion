@@ -153,15 +153,15 @@
     ]
   },
   "progress": {
-    "status_as_of_utc": "2026-12-04T08:39:56Z",
-    "global_step": 2800,
+    "status_as_of_utc": "2026-12-04T08:57:52Z",
+    "global_step": 2900,
     "planned_optimizer_updates": 5424,
-    "completed_fraction": 0.5162241887905604,
+    "completed_fraction": 0.5346607669616519,
     "epoch_index": 6,
-    "batch_in_epoch": 88,
-    "measured_seconds_per_update_recent_100_steps": 15.69,
-    "estimated_remaining_hours_at_recent_speed": 11.43,
-    "note": "Checkpoint step 2800 verified present (mtime 2026-12-04T08:29:12Z). Training PID 696381 and evaluator PID 990899 are alive. Evaluator state file says waiting_for_training. GPU snapshot: 100% and 64%, 36,235 MiB each. SHA-256 for step 2800 checkpoint is pending because hashing the shared-storage file stalled; no hash is claimed."
+    "batch_in_epoch": 188,
+    "measured_seconds_per_update_recent_100_steps": 16.0185,
+    "estimated_remaining_hours_at_recent_speed": 11.23,
+    "note": "Step-2900 checkpoint written at 2026-12-04T08:55:54.715Z and SHA-256 verified. Training launcher/ranks and evaluator remain alive; evaluator state is waiting_for_training. Both GPUs hold 36,235 MiB. ETA uses the 2800-to-2900 checkpoint interval and is approximate."
   },
   "resource_monitoring": [
     {
@@ -834,6 +834,26 @@
         0.7
       ],
       "decision": "Utilization snapshots are bursty: GPUs were recently 100/100 then 46/39. Rank processes average about one CPU core each; loader workers average below 1% each. No live tuning or restart is justified mid-run; keep training unchanged and use configured metric workers at evaluation."
+    },
+    {
+      "observed_at_utc": "2026-12-04T08:57:52Z",
+      "training_pids_active": [
+        696381,
+        696398,
+        696399
+      ],
+      "evaluation_dispatcher_pid_active": 990899,
+      "latest_checkpoint_step": 2900,
+      "gpu_utilization_instant_percent": [
+        38,
+        70
+      ],
+      "gpu_memory_used_mib": [
+        36235,
+        36235
+      ],
+      "cpu_quota_cores": 16,
+      "decision": "Step 2900 checkpoint and SHA-256 verified. Training and waiting evaluator are active. Continue without changing the seeded run; estimated remaining time about 11.23 hours from the latest 100-step interval."
     }
   ],
   "progress_history": [
@@ -1074,7 +1094,15 @@
       "batch_in_epoch": 88,
       "checkpoint": "checkpoints/decoder/base36_fragment_projected_pairs_matched_20261204/training/seed42/cascade_supervised/checkpoint_step_00002800.pt",
       "written_at_utc": "2026-12-04T08:29:12Z",
-      "sha256_status": "pending; remote shared-storage hash attempt interrupted after no output"
+      "sha256": "cc93e5b01bef79c07afc6756ac658d7a5dec4deb5b5b1b48bb2d1bc884f6d4bc"
+    },
+    {
+      "global_step": 2900,
+      "epoch_index": 6,
+      "batch_in_epoch": 188,
+      "checkpoint": "checkpoints/decoder/base36_fragment_projected_pairs_matched_20261204/training/seed42/cascade_supervised/checkpoint_step_00002900.pt",
+      "sha256": "238fad393bc87a6304e5e785093847e6899ef19bed607b99f76a9787ba94a094",
+      "written_at_utc": "2026-12-04T08:55:54.715Z"
     }
   ],
   "evaluation_dispatcher": {
