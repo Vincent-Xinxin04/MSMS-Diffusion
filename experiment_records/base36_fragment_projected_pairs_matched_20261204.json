@@ -800,6 +800,40 @@
       ],
       "cpu_quota_cores": 16,
       "decision": "Training and evaluator are alive. Evaluator state is waiting_for_training. Keep run unchanged; approximate remaining time 11.4h from the recent 100-step interval."
+    },
+    {
+      "observed_at_utc": "2026-12-04T08:45:40Z",
+      "training_pids_active": [
+        696381,
+        696398,
+        696399
+      ],
+      "evaluation_dispatcher_pid_active": 990899,
+      "latest_checkpoint_step": 2800,
+      "gpu_utilization_instant_percent": [
+        46,
+        39
+      ],
+      "gpu_memory_used_mib": [
+        36235,
+        36235
+      ],
+      "cpu_quota_cores": 16,
+      "rank_average_cpu_percent": [
+        99.5,
+        99.6
+      ],
+      "data_loader_worker_average_cpu_percent": [
+        0.6,
+        0.7,
+        0.6,
+        0.7,
+        0.6,
+        0.7,
+        0.6,
+        0.7
+      ],
+      "decision": "Utilization snapshots are bursty: GPUs were recently 100/100 then 46/39. Rank processes average about one CPU core each; loader workers average below 1% each. No live tuning or restart is justified mid-run; keep training unchanged and use configured metric workers at evaluation."
     }
   ],
   "progress_history": [
