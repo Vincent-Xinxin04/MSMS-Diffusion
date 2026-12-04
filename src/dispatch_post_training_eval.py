@@ -57,7 +57,13 @@ def launcher_is_running(pid: int) -> bool:
         command = command_line.read_bytes().replace(b"\0", b" ")
     except OSError:
         return False
-    return b"torch.distributed.run" in command and b"src.train" in command
+    # torchrun's process title usually contains the wrapper executable name,
+    # not ``torch.distributed.run``.  Accept both spellings so a live DDP
+    # launcher is not mistaken for a completed training job.
+    is_distributed_launcher = (
+        b"torch.distributed.run" in command or b"torchrun" in command
+    )
+    return is_distributed_launcher and b"src.train" in command
 
 
 def checkpoint_payload(path: Path) -> dict[str, Any]:
