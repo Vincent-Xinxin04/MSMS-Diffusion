@@ -147,16 +147,15 @@
     ]
   },
   "progress": {
-    "status_as_of_utc": "2026-12-04T04:12:03Z",
-    "global_step": 1808,
+    "status_as_of_utc": "2026-12-04T04:32:30Z",
+    "global_step": 1900,
     "planned_optimizer_updates": 5424,
-    "completed_fraction": 0.3333333333333333,
+    "completed_fraction": 0.3502949852507375,
     "epoch_index": 4,
-    "epoch_number_completed": 4,
-    "batch_in_epoch": 0,
-    "measured_seconds_per_update_recent_100_steps": 16.08,
-    "estimated_remaining_hours_at_recent_speed": 16.151466666666664,
-    "note": "The epoch-end checkpoint was read directly and its SHA-256 verified. Four epochs are complete; the fifth epoch has started. The detached test evaluator remains alive and waits for the training launcher."
+    "batch_in_epoch": 92,
+    "measured_seconds_per_update_recent_100_steps": 15.545266045520039,
+    "estimated_remaining_hours_at_recent_speed": 15.217088206781282,
+    "note": "Step-1900 checkpoint metadata and SHA-256 verified on the server. The DDP ranks remain active; the detached evaluator waits for the launcher to finish."
   },
   "resource_monitoring": [
     {
@@ -528,6 +527,31 @@
         0.7
       ],
       "decision": "Ten-second GPU sampling shows bursty but high use, with both GPUs reaching 100%; rank processes are active and loader workers are mostly idle, so there is no sustained data-loading bottleneck. Do not restart or change the seeded run to raise workers."
+    },
+    {
+      "observed_at_utc": "2026-12-04T04:32:30Z",
+      "training_pids_active": [
+        696381,
+        696398,
+        696399
+      ],
+      "evaluation_dispatcher_pid_active": 900836,
+      "latest_checkpoint_step": 1900,
+      "gpu_utilization_instant_percent": [
+        23,
+        69
+      ],
+      "gpu_memory_used_mib": [
+        36235,
+        36235
+      ],
+      "cpu_quota_cores": 16,
+      "cpu_rank_process_percent_each": [
+        99.5,
+        99.6
+      ],
+      "loader_workers_per_rank": 4,
+      "decision": "Checkpoint 1900 saved and verified; both DDP ranks and the detached evaluator remain active. GPU utilization is bursty; preserve the current seeded run."
     }
   ],
   "progress_history": [
@@ -686,6 +710,15 @@
       "sha256": "c51d9095d8ef9d2e95a2d063d06656bac08ef9f7aed16cca0babcf3db9e9877c",
       "written_at_utc": "2026-12-04T04:06:28Z",
       "note": "Epoch-end checkpoint includes full per-rank RNG state. latest.pt, last_epoch.pt, and best.pt were SHA-256 identical at verification."
+    },
+    {
+      "global_step": 1900,
+      "epoch_index": 4,
+      "batch_in_epoch": 92,
+      "checkpoint_kind": "step",
+      "checkpoint": "checkpoints/decoder/base36_fragment_projected_pairs_matched_20261204/training/seed42/cascade_supervised/checkpoint_step_00001900.pt",
+      "sha256": "63c89f7e12efd898ff1c7051052ed8de284768b8fe39cc21f267187d79fc1ff9",
+      "written_at_utc": "2026-12-04T04:30:40Z"
     }
   ],
   "evaluation_dispatcher": {
@@ -723,6 +756,6 @@
     "server_logs_created": false,
     "code_revision": "afc0c36",
     "incident_and_fix": "The first dispatcher attempt terminated early because launcher_is_running recognized torch.distributed.run but the live process title used torchrun; it then rejected the stale epoch-3 checkpoint. The matcher was fixed locally, committed and pushed, pulled on the server, and the dispatcher relaunched. The current process was verified alive in waiting_for_training state. No training process or checkpoint was altered.",
-    "last_verified_at_utc": "2026-12-04T04:17:37Z"
+    "last_verified_at_utc": "2026-12-04T04:32:30Z"
   }
 }
