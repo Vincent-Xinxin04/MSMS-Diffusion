@@ -107,7 +107,8 @@
     "reporting_additions": {
       "report_code_commit": "3a3c547",
       "full_metrics": "The complete metrics object from each src.sample output is retained verbatim in reports/test/summary.json.",
-      "candidate_pool": "For each spectrum, compare reference and every accepted ranked candidate by full Standard InChIKey; record coverage@100, valid candidate count, and unique candidate count, alongside the original ranked accuracy metrics."
+      "candidate_pool": "For each spectrum, compare reference and every accepted ranked candidate by full Standard InChIKey; record coverage@100, valid candidate count, and unique candidate count, alongside the original ranked accuracy metrics.",
+      "metric_workers": "7 CPU metric workers per sampler, two concurrent samplers (14 total workers), leaving two cores for parent processes within the 16-core quota; metric values are unchanged by parallel computation."
     }
   },
   "artifact_retention": {
@@ -607,6 +608,27 @@
       ],
       "loader_workers_per_rank": 4,
       "decision": "Step 2000 checkpoint saved and verified; the training ranks and detached evaluator remain active. Keep the run unchanged."
+    },
+    {
+      "observed_at_utc": "2026-12-04T05:04:55Z",
+      "training_pids_active": [
+        696381,
+        696398,
+        696399
+      ],
+      "evaluation_dispatcher_pid_active": 930216,
+      "latest_checkpoint_step": 2000,
+      "gpu_utilization_instant_percent": [
+        31,
+        54
+      ],
+      "gpu_memory_used_mib": [
+        36235,
+        36235
+      ],
+      "cpu_quota_cores": 16,
+      "evaluation_metric_workers_total": 14,
+      "decision": "The evaluator was relaunched while still waiting, with CPU parallelism configured for the metric phase. Training ranks remain active; no training state or candidate outputs were changed."
     }
   ],
   "progress_history": [
@@ -788,7 +810,7 @@
   "evaluation_dispatcher": {
     "script": "src/dispatch_post_training_eval.py",
     "status": "waiting_for_training",
-    "dispatcher_pid": 900836,
+    "dispatcher_pid": 930216,
     "training_launcher_pid": 696381,
     "workspace": "/hpc2hdd/home/fye374/LDX/MSMS-Diffusion",
     "run_dir": "checkpoints/decoder/base36_fragment_projected_pairs_matched_20261204/training",
@@ -818,9 +840,12 @@
     },
     "detached": true,
     "server_logs_created": false,
-    "code_revision": "afc0c36",
-    "incident_and_fix": "The first dispatcher attempt terminated early because launcher_is_running recognized torch.distributed.run but the live process title used torchrun; it then rejected the stale epoch-3 checkpoint. The matcher was fixed locally, committed and pushed, pulled on the server, and the dispatcher relaunched. The current process was verified alive in waiting_for_training state. No training process or checkpoint was altered.",
-    "last_verified_at_utc": "2026-12-04T04:57:20Z",
-    "report_code_revision": "3a3c547"
+    "code_revision": "713c208",
+    "incident_and_fix": "The first dispatcher attempt terminated early because launcher_is_running recognized torch.distributed.run but the live process title used torchrun; it then rejected the stale epoch-3 checkpoint. The matcher was fixed locally, committed and pushed, pulled on the server, and the dispatcher relaunched. The current process was verified alive in waiting_for_training state. No training process or checkpoint was altered. Before evaluation started, inspection showed src.sample defaults --metric-workers to 1. The waiting-only evaluator was stopped and relaunched with 7 workers for each of the two concurrent GPU samplers (14 metric workers total under the 16-core cgroup quota). The previous evaluator had not started sampling, so no candidate outputs or training state were affected; the new PID 930216 is alive in waiting_for_training state.",
+    "last_verified_at_utc": "2026-12-04T05:04:55Z",
+    "report_code_revision": "3a3c547",
+    "metric_workers_per_sampler": 7,
+    "total_metric_workers_across_two_samplers": 14,
+    "cpu_quota_cores": 16
   }
 }
