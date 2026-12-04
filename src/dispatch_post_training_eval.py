@@ -3,7 +3,8 @@
 This dispatcher is intended to run detached beside a training job. It does not
 select checkpoints from validation or test metrics: it verifies the predeclared
 final epoch checkpoint, samples the immutable Base36 and final cascade models on
-separate GPUs, and writes structured state alongside the evaluation artifacts.
+separate GPUs, can include an already-completed matched cascade control, and
+writes structured state alongside the evaluation artifacts.
 """
 
 from __future__ import annotations
@@ -118,14 +119,14 @@ def completed_sample(
         and signature.get("bond_presence_logit_bias") == 0.0
         and signature.get("require_connected") is True
         and signature.get("formula_guided_edge_repair") is False
-        and signature.get("condition_encoding_mode") == "legacy_repeated_candidate_batch"
+        and signature.get("condition_encoding_mode") == "cached_single_condition_expanded"
     )
     metrics = payload.get("metrics", {})
     return (
         isinstance(payload.get("results"), list)
         and len(payload["results"]) == expected_candidates
         and isinstance(metrics, dict)
-        and payload.get("condition_encoding_mode") == "legacy_repeated_candidate_batch"
+        and payload.get("condition_encoding_mode") == "cached_single_condition_expanded"
         and metrics.get("samples_per_input") == candidates
         and metrics.get("final_step_attempts_per_candidate") == final_attempts
         and metrics.get("sampled_candidate_count") == expected_candidates
@@ -172,7 +173,6 @@ def sample_command(
         "--bond-presence-logit-bias",
         "0",
         "--require-connected",
-        "--legacy-condition-batch-encoding",
         "--save-graphs",
         "--no-progress",
         "--metric-workers",
@@ -191,6 +191,18 @@ def main() -> int:
     parser.add_argument("--base-checkpoint", type=Path, required=True)
     parser.add_argument("--base-config", type=Path, required=True)
     parser.add_argument("--cascade-stage", type=Path, required=True)
+    parser.add_argument(
+        "--annotation-pairs-control-checkpoint", type=Path,
+        help="Completed annotation_pairs control checkpoint for a matched report comparison.",
+    )
+    parser.add_argument(
+        "--annotation-pairs-control-output", type=Path,
+        help="Completed cached-mode sample JSON for the annotation_pairs control.",
+    )
+    parser.add_argument(
+        "--annotation-pairs-control-sha256",
+        help="Expected SHA-256 for the completed annotation_pairs control checkpoint.",
+    )
     parser.add_argument("--inputs", type=Path, required=True)
     parser.add_argument("--references", type=Path, required=True)
     parser.add_argument("--expected-base-sha256", required=True)
@@ -210,12 +222,27 @@ def main() -> int:
     args = parser.parse_args()
     if args.metric_workers < 1:
         parser.error("--metric-workers must be positive")
+    provided_control_args = (
+        args.annotation_pairs_control_checkpoint,
+        args.annotation_pairs_control_output,
+        args.annotation_pairs_control_sha256,
+    )
+    if any(provided_control_args) and not all(provided_control_args):
+        parser.error("all three annotation_pairs control arguments must be provided together")
 
     workspace = args.workspace.resolve()
     run_dir = args.run_dir.resolve()
     base_checkpoint = args.base_checkpoint.resolve()
     base_config = args.base_config.resolve()
     cascade_stage = args.cascade_stage.resolve()
+    control_checkpoint = (
+        args.annotation_pairs_control_checkpoint.resolve()
+        if args.annotation_pairs_control_checkpoint else None
+    )
+    control_output = (
+        args.annotation_pairs_control_output.resolve()
+        if args.annotation_pairs_control_output else None
+    )
     inputs = args.inputs.resolve()
     references = args.references.resolve()
     final_checkpoint = cascade_stage / "last_epoch.pt"
@@ -251,7 +278,7 @@ def main() -> int:
             "connected_only": True,
             "formula_guided_repair": False,
             "bond_presence_logit_bias": 0.0,
-            "condition_encoding_mode": "legacy_repeated_candidate_batch",
+            "condition_encoding_mode": "cached_single_condition_expanded",
             "compute_mces": True,
             "metric_workers_per_sampler": args.metric_workers,
         },
@@ -291,6 +318,48 @@ def main() -> int:
         )
         return 2
 
+    if control_checkpoint is not None and control_output is not None:
+        for required in (
+            control_checkpoint,
+            control_output,
+            Path(str(control_output) + ".state.json"),
+            Path(str(control_output) + ".progress.jsonl"),
+        ):
+            if not required.is_file():
+                write_state(
+                    state_path, "failed_missing_control_artifact",
+                    missing_path=str(required),
+                )
+                return 2
+        actual_control_sha256 = sha256(control_checkpoint)
+        if actual_control_sha256 != args.annotation_pairs_control_sha256:
+            write_state(
+                state_path,
+                "failed_control_checkpoint_integrity",
+                control_checkpoint=str(control_checkpoint),
+                expected_sha256=args.annotation_pairs_control_sha256,
+                actual_sha256=actual_control_sha256,
+            )
+            return 2
+        if not completed_sample(
+            control_output,
+            expected_candidates=args.spectra * args.candidates,
+            checkpoint=control_checkpoint,
+            inputs=inputs,
+            references=references,
+            seed=args.seed,
+            candidates=args.candidates,
+            final_attempts=args.final_attempts,
+        ):
+            write_state(
+                state_path,
+                "failed_control_protocol_mismatch",
+                control_checkpoint=str(control_checkpoint),
+                control_output=str(control_output),
+                expected_condition_encoding_mode="cached_single_condition_expanded",
+            )
+            return 2
+
     cascade_checkpoint_sha256 = sha256(final_checkpoint)
     expected_candidates = args.spectra * args.candidates
     stages = [
@@ -309,6 +378,15 @@ def main() -> int:
             "output": str(cascade_stage / "test_samples.json"),
         },
     ]
+    if control_checkpoint is not None and control_output is not None:
+        stages.append({
+            "name": "annotation_pairs_control",
+            "gpu": None,
+            "checkpoint": str(control_checkpoint),
+            "checkpoint_sha256": args.annotation_pairs_control_sha256,
+            "output": str(control_output),
+            "status": "reused_completed_cached_mode_evaluation",
+        })
     processes: list[tuple[dict[str, Any], subprocess.Popen]] = []
     environment = os.environ.copy()
     environment.setdefault("OMP_NUM_THREADS", "1")
@@ -425,6 +503,12 @@ def main() -> int:
         "global_only",
         "cascade_supervised",
     ]
+    if control_output is not None:
+        report_command.extend([
+            "annotation_pairs_control",
+            "--stage-path",
+            f"annotation_pairs_control={control_output.parent}",
+        ])
     report_environment = environment.copy()
     report_environment["CUDA_VISIBLE_DEVICES"] = ""
     report_process = subprocess.run(

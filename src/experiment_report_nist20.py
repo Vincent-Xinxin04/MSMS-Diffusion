@@ -227,7 +227,13 @@ def _invalid_graph_gallery(output: Path, progress: Path, seed: int) -> None:
     plt.close(fig)
 
 
-def report(run_dir: Path, split: str, seeds: list[int], ablations: list[str]) -> dict:
+def report(
+    run_dir: Path,
+    split: str,
+    seeds: list[int],
+    ablations: list[str],
+    stage_paths: dict[str, Path] | None = None,
+) -> dict:
     run_dir = Path(run_dir)
     output = run_dir / "reports" / split
     output.mkdir(parents=True, exist_ok=True)
@@ -236,7 +242,9 @@ def report(run_dir: Path, split: str, seeds: list[int], ablations: list[str]) ->
     failures = {}
     for seed in seeds:
         for ablation in ablations:
-            stage = run_dir / f"seed{seed}" / ablation
+            stage = (stage_paths or {}).get(
+                ablation, run_dir / f"seed{seed}" / ablation
+            )
             sample_path = stage / f"{split}_samples.json"
             progress_path = stage / f"{split}_samples.json.progress.jsonl"
             if not sample_path.is_file() or not progress_path.is_file():
@@ -378,11 +386,23 @@ def main() -> None:
     parser.add_argument("--run-dir", type=Path, required=True)
     parser.add_argument("--split", choices=("validation", "test"), default="validation")
     parser.add_argument("--seeds", nargs="+", type=int, default=[42])
+    parser.add_argument(
+        "--stage-path", action="append", default=[], metavar="NAME=PATH",
+        help="Read an ablation's samples from an existing stage directory outside run_dir.",
+    )
     parser.add_argument("--ablations", nargs="+", default=[
         "global_only", "global_only_extended", "cascade_masked", "cascade_unsupervised", "cascade_supervised",
     ])
     args = parser.parse_args()
-    report(args.run_dir, args.split, args.seeds, args.ablations)
+    stage_paths = {}
+    for value in args.stage_path:
+        if "=" not in value:
+            parser.error("--stage-path must have the form NAME=PATH")
+        name, path = value.split("=", 1)
+        if not name or not path or name in stage_paths:
+            parser.error("--stage-path names and paths must be nonempty and names unique")
+        stage_paths[name] = Path(path)
+    report(args.run_dir, args.split, args.seeds, args.ablations, stage_paths)
 
 
 if __name__ == "__main__":
