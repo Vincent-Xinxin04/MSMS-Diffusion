@@ -263,18 +263,23 @@ def report(run_dir: Path, split: str, seeds: list[int], ablations: list[str]) ->
                     "candidate_budget_per_spectrum": candidate_budget,
                     "raw_generation_exact_inchikey_hits": raw_pool_hits,
                     "spectra_with_reference_for_raw_generation": len(raw_pool_rows),
+                    "spectra_without_reference_for_raw_generation": (
+                        len(molecules) - len(raw_pool_rows)
+                    ),
                     "raw_generation_exact_inchikey_coverage_fraction": (
-                        raw_pool_hits / len(raw_pool_rows) if raw_pool_rows else None
+                        raw_pool_hits / len(molecules) if molecules else None
                     ),
                     "exact_inchikey_hits": pool_hits,
                     "spectra_with_reference": len(pool_rows),
+                    "spectra_without_reference": len(molecules) - len(pool_rows),
                     "exact_inchikey_coverage_fraction": (
-                        pool_hits / len(pool_rows) if pool_rows else None
+                        pool_hits / len(molecules) if molecules else None
                     ),
                     "exact_inchikey_coverage_at_100": (
-                        pool_hits / len(pool_rows)
-                        if pool_rows and candidate_budget == 100 else None
+                        pool_hits / len(molecules)
+                        if molecules and candidate_budget == 100 else None
                     ),
+                    "coverage_denominator_all_evaluated_spectra": len(molecules),
                     "mean_valid_candidates": _mean([
                         row["ranked_valid_candidate_count"] for row in molecules
                     ]),
