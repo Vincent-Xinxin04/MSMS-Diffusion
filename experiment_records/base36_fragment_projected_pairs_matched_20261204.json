@@ -105,9 +105,9 @@
     "mces": "May be skipped only in the initial screen and must be marked skipped.",
     "promotion": "If promoted, run one locked full 885-spectrum third-subset test evaluation with all registered metrics including MCES, preserving the current immutable Base36 and annotation_pairs control.",
     "reporting_additions": {
-      "report_code_commit": "3cf72fc",
+      "report_code_commit": "17de38b",
       "full_metrics": "The complete metrics object from each src.sample output is retained verbatim in reports/test/summary.json.",
-      "candidate_pool": "For each spectrum, compare the reference against full Standard InChIKeys among raw valid generated structures and accepted/ranked candidates. Report raw-generation coverage separately from accepted-candidate Coverage@100, explicitly using all evaluated spectra as the denominator and reporting missing-reference counts, plus valid and unique candidate counts.",
+      "candidate_pool": "For each spectrum, compare the reference against full Standard InChIKeys among raw valid generated structures and accepted/ranked candidates. Report raw-generation coverage separately from accepted-candidate Coverage@100, explicitly using all evaluated spectra as the denominator and reporting missing-reference counts, plus valid and unique candidate counts. The report also includes the existing cached-mode annotation_pairs control as a third arm.",
       "metric_workers": "7 CPU metric workers per sampler, two concurrent samplers (14 total workers), leaving two cores for parent processes within the 16-core quota; metric values are unchanged by parallel computation."
     }
   },
@@ -153,15 +153,15 @@
     ]
   },
   "progress": {
-    "status_as_of_utc": "2026-12-04T06:18:09Z",
-    "global_step": 2300,
+    "status_as_of_utc": "2026-12-04T07:12:57Z",
+    "global_step": 2500,
     "planned_optimizer_updates": 5424,
-    "completed_fraction": 0.42404129793510326,
+    "completed_fraction": 0.4609144542772861,
     "epoch_index": 5,
-    "batch_in_epoch": 40,
-    "measured_seconds_per_update_recent_100_steps": 15.65,
-    "estimated_remaining_hours_at_recent_speed": 13.580722222222223,
-    "note": "Step-2300 checkpoint metadata and SHA-256 verified on the server. Training ranks and detached evaluator remain active."
+    "batch_in_epoch": 240,
+    "measured_seconds_per_update_recent_100_steps": 15.94,
+    "estimated_remaining_hours_at_recent_speed": 12.946822222222222,
+    "note": "Step-2500 checkpoint metadata and SHA-256 verified on server. Steps 2400 and 2500 have been added to the history; the ranks and detached evaluator remain active."
   },
   "resource_monitoring": [
     {
@@ -730,6 +730,31 @@
       "decision": "Step 2300 saved and verified; training and evaluator remain active. Continue the run unchanged.",
       "loader_workers_per_rank": 4,
       "cpu_quota_cores": 16
+    },
+    {
+      "decision": "Step 2500 saved and verified; training and evaluator remain active. Continue the run unchanged.",
+      "gpu_memory_used_mib": [
+        36235,
+        36235
+      ],
+      "cpu_rank_process_percent_each": [
+        99.5,
+        99.6
+      ],
+      "gpu_utilization_instant_percent": [
+        25,
+        56
+      ],
+      "latest_checkpoint_step": 2500,
+      "observed_at_utc": "2026-12-04T07:12:57Z",
+      "evaluation_dispatcher_pid_active": 930216,
+      "loader_workers_per_rank": 4,
+      "training_pids_active": [
+        696381,
+        696398,
+        696399
+      ],
+      "cpu_quota_cores": 16
     }
   ],
   "progress_history": [
@@ -945,11 +970,29 @@
       "epoch_index": 5,
       "checkpoint": "checkpoints/decoder/base36_fragment_projected_pairs_matched_20261204/training/seed42/cascade_supervised/checkpoint_step_00002300.pt",
       "global_step": 2300
+    },
+    {
+      "written_at_utc": "2026-12-04T06:42:41Z",
+      "batch_in_epoch": 140,
+      "epoch_index": 5,
+      "checkpoint_kind": "step",
+      "sha256": "6de2d6a873aceadb25bed8a1bc790c22beaee21fa899aa8e0e0473fea9ab67ec",
+      "checkpoint": "checkpoints/decoder/base36_fragment_projected_pairs_matched_20261204/training/seed42/cascade_supervised/checkpoint_step_00002400.pt",
+      "global_step": 2400
+    },
+    {
+      "written_at_utc": "2026-12-04T07:09:15Z",
+      "batch_in_epoch": 240,
+      "epoch_index": 5,
+      "checkpoint_kind": "step",
+      "sha256": "cc3e0c3e15529524da1713e02d56ed78b95bd31f548e8b442879be98485164ac",
+      "checkpoint": "checkpoints/decoder/base36_fragment_projected_pairs_matched_20261204/training/seed42/cascade_supervised/checkpoint_step_00002500.pt",
+      "global_step": 2500
     }
   ],
   "evaluation_dispatcher": {
     "script": "src/dispatch_post_training_eval.py",
-    "status": "waiting_for_training",
+    "status": "waiting_for_training_relaunch_required",
     "dispatcher_pid": 930216,
     "training_launcher_pid": 696381,
     "workspace": "/hpc2hdd/home/fye374/LDX/MSMS-Diffusion",
@@ -968,7 +1011,7 @@
       "connected_only": true,
       "formula_guided_repair": false,
       "bond_presence_logit_bias": 0.0,
-      "legacy_condition_batch_encoding": true,
+      "legacy_condition_batch_encoding": false,
       "all_registered_metrics": true,
       "mces": true,
       "gpus": [
@@ -976,14 +1019,15 @@
         1
       ],
       "base_gpu": 0,
-      "cascade_gpu": 1
+      "cascade_gpu": 1,
+      "condition_encoding_mode": "cached_single_condition_expanded"
     },
     "detached": true,
     "server_logs_created": false,
-    "code_revision": "713c208",
-    "incident_and_fix": "The first dispatcher attempt terminated early because launcher_is_running recognized torch.distributed.run but the live process title used torchrun; it then rejected the stale epoch-3 checkpoint. The matcher was fixed locally, committed and pushed, pulled on the server, and the dispatcher relaunched. The current process was verified alive in waiting_for_training state. No training process or checkpoint was altered. Before evaluation started, inspection showed src.sample defaults --metric-workers to 1. The waiting-only evaluator was stopped and relaunched with 7 workers for each of the two concurrent GPU samplers (14 metric workers total under the 16-core cgroup quota). The previous evaluator had not started sampling, so no candidate outputs or training state were affected; the new PID 930216 is alive in waiting_for_training state.",
-    "last_verified_at_utc": "2026-12-04T06:18:09Z",
-    "report_code_revision": "3cf72fc",
+    "code_revision": "17de38b",
+    "incident_and_fix": "The first dispatcher attempt terminated early because launcher_is_running recognized torch.distributed.run but the live process title used torchrun; it then rejected the stale epoch-3 checkpoint. The matcher was fixed locally, committed and pushed, pulled on the server, and the dispatcher relaunched. The current process was verified alive in waiting_for_training state. No training process or checkpoint was altered. Before evaluation started, inspection showed src.sample defaults --metric-workers to 1. The waiting-only evaluator was stopped and relaunched with 7 workers for each of the two concurrent GPU samplers (14 metric workers total under the 16-core cgroup quota). The previous evaluator had not started sampling, so no candidate outputs or training state were affected; the new PID 930216 is alive in waiting_for_training state. During final audit, the previous legacy repeated-candidate-batch protocol was found to have OOMed for the annotation_pairs cascade in the same workspace. Its complete 885-spectrum cached-mode output and 885 progress records are preserved, with matching seed/candidate/final-attempt/connectivity/repair/bias settings and the final annotation_pairs checkpoint SHA recorded. The dispatcher is being changed to cached_single_condition_expanded for Base36 and projected_pairs, and will include this completed annotation_pairs output as a third arm after verifying its checkpoint SHA and sample signature. The old waiting dispatcher must be replaced before sampling starts.",
+    "last_verified_at_utc": "2026-12-04T07:12:57Z",
+    "report_code_revision": "17de38b",
     "metric_workers_per_sampler": 7,
     "total_metric_workers_across_two_samplers": 14,
     "cpu_quota_cores": 16
