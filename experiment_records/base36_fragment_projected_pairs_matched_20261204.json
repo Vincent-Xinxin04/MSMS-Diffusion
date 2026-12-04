@@ -562,5 +562,41 @@
       "sha256": "68e21bb603590579c2df7f840b22a14ca1e48d5d7f41021f7468129a746b7bdf",
       "written_at_utc": "2026-12-04T03:37:57Z"
     }
-  ]
+  ],
+  "evaluation_dispatcher": {
+    "script": "src/dispatch_post_training_eval.py",
+    "status": "waiting_for_training",
+    "dispatcher_pid": 900836,
+    "training_launcher_pid": 696381,
+    "workspace": "/hpc2hdd/home/fye374/LDX/MSMS-Diffusion",
+    "run_dir": "checkpoints/decoder/base36_fragment_projected_pairs_matched_20261204/training",
+    "cascade_stage": "checkpoints/decoder/base36_fragment_projected_pairs_matched_20261204/training/seed42/cascade_supervised",
+    "base_checkpoint": "checkpoints/archive/base36_17_49_66_immutable_20261130/joint36/checkpoint_epoch36.pt",
+    "base_checkpoint_sha256": "25150b8a3dd90bcd6a9c2e81e3690268403dec42249d0966181a0d5f7f5e41f9",
+    "base_config": "checkpoints/archive/base36_17_49_66_immutable_20261130/joint36/run_config.yaml",
+    "test_inputs": "data/Processed data/NIST20_third_subset/raw_data/test_inputs.jsonl.gz",
+    "test_references": "data/Processed data/NIST20_third_subset/annotation_data/test_references.json.gz",
+    "protocol": {
+      "spectra": 885,
+      "candidates_per_spectrum": 100,
+      "final_step_attempts": 32,
+      "seed": 42,
+      "connected_only": true,
+      "formula_guided_repair": false,
+      "bond_presence_logit_bias": 0.0,
+      "legacy_condition_batch_encoding": true,
+      "all_registered_metrics": true,
+      "mces": true,
+      "gpus": [
+        0,
+        1
+      ],
+      "base_gpu": 0,
+      "cascade_gpu": 1
+    },
+    "detached": true,
+    "server_logs_created": false,
+    "code_revision": "afc0c36",
+    "incident_and_fix": "The first dispatcher attempt terminated early because launcher_is_running recognized torch.distributed.run but the live process title used torchrun; it then rejected the stale epoch-3 checkpoint. The matcher was fixed locally, committed and pushed, pulled on the server, and the dispatcher relaunched. The current process was verified alive in waiting_for_training state. No training process or checkpoint was altered."
+  }
 }
