@@ -28,7 +28,7 @@
     "base_backbone_frozen": true,
     "spectrum_encoder_frozen": true,
     "optimizer": "fresh AdamW initialized from immutable Base36 weights",
-    "learning_rate": 2e-05,
+    "learning_rate": 2E-05,
     "warmup_steps": 271,
     "weight_decay": 0.0001,
     "gradient_clip": 1.0,
@@ -149,19 +149,19 @@
     "global_step": 5424,
     "effective_warmup_steps": 271,
     "optimizer_lr": [
-      2e-05
+      2E-05
     ]
   },
   "progress": {
-    "status_as_of_utc": "2026-12-04T04:57:20Z",
-    "global_step": 2000,
+    "status_as_of_utc": "2026-12-04T05:33:15Z",
+    "global_step": 2100,
     "planned_optimizer_updates": 5424,
-    "completed_fraction": 0.3687315634218289,
+    "completed_fraction": 0.38716814159292035,
     "epoch_index": 4,
-    "batch_in_epoch": 192,
-    "measured_seconds_per_update_recent_100_steps": 15.994019912689982,
-    "estimated_remaining_hours_at_recent_speed": 15.212090050291804,
-    "note": "Step-2000 checkpoint metadata and SHA-256 verified on the server. Both DDP ranks remain active and the detached evaluator waits for training completion."
+    "batch_in_epoch": 292,
+    "measured_seconds_per_update_recent_100_steps": 15.34,
+    "estimated_remaining_hours_at_recent_speed": 14.163933333333333,
+    "note": "Step-2100 checkpoint metadata and SHA-256 verified on the server. Both DDP ranks and GPUs remain active; detached evaluator remains waiting for training completion."
   },
   "resource_monitoring": [
     {
@@ -629,6 +629,31 @@
       "cpu_quota_cores": 16,
       "evaluation_metric_workers_total": 14,
       "decision": "The evaluator was relaunched while still waiting, with CPU parallelism configured for the metric phase. Training ranks remain active; no training state or candidate outputs were changed."
+    },
+    {
+      "gpu_utilization_instant_percent": [
+        53,
+        30
+      ],
+      "training_pids_active": [
+        696381,
+        696398,
+        696399
+      ],
+      "cpu_rank_process_percent_each": [
+        99.5,
+        99.6
+      ],
+      "observed_at_utc": "2026-12-04T05:33:15Z",
+      "cpu_quota_cores": 16,
+      "gpu_memory_used_mib": [
+        36235,
+        36235
+      ],
+      "evaluation_dispatcher_pid_active": 930216,
+      "decision": "Step 2100 saved and verified; training and evaluator remain active. Continue the run unchanged.",
+      "loader_workers_per_rank": 4,
+      "latest_checkpoint_step": 2100
     }
   ],
   "progress_history": [
@@ -805,6 +830,15 @@
       "checkpoint": "checkpoints/decoder/base36_fragment_projected_pairs_matched_20261204/training/seed42/cascade_supervised/checkpoint_step_00002000.pt",
       "sha256": "2d5be1609d1648f29f68d18e24650aba5888cf689b510ae41db73a74c27b2054",
       "written_at_utc": "2026-12-04T04:57:19Z"
+    },
+    {
+      "sha256": "6cf87876818604b67bd50902dcce41ae790dd0e2d43a7e20638736685fd5ce7d",
+      "checkpoint_kind": "step",
+      "checkpoint": "checkpoints/decoder/base36_fragment_projected_pairs_matched_20261204/training/seed42/cascade_supervised/checkpoint_step_00002100.pt",
+      "batch_in_epoch": 292,
+      "written_at_utc": "2026-12-04T05:22:53Z",
+      "global_step": 2100,
+      "epoch_index": 4
     }
   ],
   "evaluation_dispatcher": {
@@ -842,7 +876,7 @@
     "server_logs_created": false,
     "code_revision": "713c208",
     "incident_and_fix": "The first dispatcher attempt terminated early because launcher_is_running recognized torch.distributed.run but the live process title used torchrun; it then rejected the stale epoch-3 checkpoint. The matcher was fixed locally, committed and pushed, pulled on the server, and the dispatcher relaunched. The current process was verified alive in waiting_for_training state. No training process or checkpoint was altered. Before evaluation started, inspection showed src.sample defaults --metric-workers to 1. The waiting-only evaluator was stopped and relaunched with 7 workers for each of the two concurrent GPU samplers (14 metric workers total under the 16-core cgroup quota). The previous evaluator had not started sampling, so no candidate outputs or training state were affected; the new PID 930216 is alive in waiting_for_training state.",
-    "last_verified_at_utc": "2026-12-04T05:04:55Z",
+    "last_verified_at_utc": "2026-12-04T05:33:15Z",
     "report_code_revision": "3a3c547",
     "metric_workers_per_sampler": 7,
     "total_metric_workers_across_two_samplers": 14,
