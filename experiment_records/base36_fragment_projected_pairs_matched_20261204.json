@@ -1,6 +1,6 @@
 {
   "experiment_id": "base36_fragment_projected_pairs_matched_20261204",
-  "status": "running",
+  "status": "complete",
   "started_at_utc": "2026-12-04",
   "objective": "Controlled comparison of projected parent-edge supervision coverage while keeping the Base36 parent and cascade recipe matched to the annotation_pairs control.",
   "code_revision": "a409f924b13103ed9535a9271e01a79e8f2964f0",
@@ -28,7 +28,7 @@
     "base_backbone_frozen": true,
     "spectrum_encoder_frozen": true,
     "optimizer": "fresh AdamW initialized from immutable Base36 weights",
-    "learning_rate": 2E-05,
+    "learning_rate": 2e-05,
     "warmup_steps": 271,
     "weight_decay": 0.0001,
     "gradient_clip": 1.0,
@@ -149,19 +149,19 @@
     "global_step": 5424,
     "effective_warmup_steps": 271,
     "optimizer_lr": [
-      2E-05
+      2e-05
     ]
   },
   "progress": {
-    "status_as_of_utc": "2026-12-04T08:57:52Z",
-    "global_step": 2900,
+    "status_as_of_utc": "2026-12-05T17:48:34Z",
+    "global_step": 5424,
     "planned_optimizer_updates": 5424,
-    "completed_fraction": 0.5346607669616519,
-    "epoch_index": 6,
-    "batch_in_epoch": 188,
-    "measured_seconds_per_update_recent_100_steps": 16.0185,
-    "estimated_remaining_hours_at_recent_speed": 11.23,
-    "note": "Step-2900 checkpoint written at 2026-12-04T08:55:54.715Z and SHA-256 verified. Training launcher/ranks and evaluator remain alive; evaluator state is waiting_for_training. Both GPUs hold 36,235 MiB. ETA uses the 2800-to-2900 checkpoint interval and is approximate."
+    "completed_fraction": 1.0,
+    "epoch_index": 12,
+    "batch_in_epoch": 0,
+    "measured_seconds_per_update_recent_100_steps": null,
+    "estimated_remaining_hours_at_recent_speed": 0.0,
+    "note": "Training completed at epoch 12/global step 5424. Full 885-spectrum sampling and all requested metric processing completed; dispatcher status is complete. Exact InChIKey pool coverage and paired overlaps were recomputed from the saved outputs."
   },
   "resource_monitoring": [
     {
@@ -1129,7 +1129,7 @@
   ],
   "evaluation_dispatcher": {
     "script": "src/dispatch_post_training_eval.py",
-    "status": "waiting_for_training",
+    "status": "complete",
     "dispatcher_pid": 990899,
     "training_launcher_pid": 696381,
     "workspace": "/hpc2hdd/home/fye374/LDX/MSMS-Diffusion",
@@ -1201,10 +1201,18 @@
         ],
         "interim_source": "recomputed with resilient reporter from preserved cached-mode control samples"
       }
-    }
+    },
+    "completed_at_utc": "2026-12-05T17:48:34Z",
+    "sampled_spectra": 885,
+    "candidate_count": 88500,
+    "report_summary": "checkpoints/decoder/base36_fragment_projected_pairs_matched_20261204/training/reports/test/summary.json",
+    "report_summary_sha256": "98567b763b986415816bff94e79cfb3dd912cfe100603cf90fd8e2c61a681d8f",
+    "cascade_sample_output": "checkpoints/decoder/base36_fragment_projected_pairs_matched_20261204/training/seed42/cascade_supervised/test_samples.json",
+    "cascade_sample_output_sha256": "2fb032f2eb55ebbbc63af50074da4dee1ac5e13a03f7b1b9bda987748993a088",
+    "cascade_checkpoint_sha256": "48c2dd6fa6c20317c9b37333a555c2ef377c7f67ba08abb3bf512aa44098368c"
   },
   "candidate_ranker_follow_up": {
-    "status": "planned_after_current_fragment_evaluation",
+    "status": "deferred_pool_coverage_below_promotion_gate",
     "evidence": {
       "historical_ranker_fragment_features": "All zero on Base36 global_only candidates; previous gains were driven mainly by frequency and original ranking.",
       "historical_base36_top1_top5_top10": [
@@ -1244,6 +1252,91 @@
       "candidate_generation": "Reuse the frozen selected fragment checkpoint; 100 candidates per spectrum, final-step attempts 32, connected-only, no formula-guided repair, bond-presence bias 0, same condition encoding as the paired test evaluation."
     },
     "promotion_gate": "Proceed only if candidate coverage is competitive with the historical 85/885 pool, fragment evidence features are nonzero and useful on train/validation, and validation shows a Top1 gain without material Top5/Top10 loss. Otherwise retain the unranked fragment model and improve candidate generation first.",
-    "limitations": "The old test reranking result is exploratory and cannot select the new ranker. The current annotation_pairs control is a different checkpoint and is not a surrogate for the projected_pairs treatment."
+    "limitations": "The old test reranking result is exploratory and cannot select the new ranker. The current annotation_pairs control is a different checkpoint and is not a surrogate for the projected_pairs treatment.",
+    "latest_evidence": {
+      "projected_pairs_pool_exact_hits": 78,
+      "base36_pool_exact_hits": 85,
+      "projected_pairs_only_hits_vs_base36": 5,
+      "candidate_union_hits": 90,
+      "decision": "Do not promote or tune a new test-selected ranker from this result. Improve candidate generation first; train any future ranker on train labels, select with grouped train OOF and one validation screen, then apply once to test."
+    }
+  },
+  "completed_at_utc": "2026-12-05T17:48:34Z",
+  "evaluation_result": {
+    "protocol": "NIST20 third-subset test; denominator is all 885 spectra; 100 candidates per spectrum; full-InChIKey exact candidate-pool coverage; final-step attempts 32; seed 42; connected-only; no formula-guided repair; bond-presence bias 0.",
+    "report": "checkpoints/decoder/base36_fragment_projected_pairs_matched_20261204/training/reports/test/summary.json",
+    "report_sha256": "98567b763b986415816bff94e79cfb3dd912cfe100603cf90fd8e2c61a681d8f",
+    "models": {
+      "base36_global_only": {
+        "top1_top5_top10_hits": [
+          17,
+          49,
+          66
+        ],
+        "candidate_pool_exact_inchikey_hits": 85,
+        "candidate_pool_coverage": 0.096045197740113,
+        "validity": 0.6320790960451977,
+        "uniqueness": 0.901387299771167,
+        "formula_match": 0.33189830508474577,
+        "raw_morgan_top5": 0.20657398671718205,
+        "raw_connected_formula_at5": 0.5129943502824859,
+        "mean_raw_unique_candidates": 57.14576271186441,
+        "MCES_timeouts": 260,
+        "MCES_at_1_5_10": null
+      },
+      "projected_pairs_cascade": {
+        "top1_top5_top10_hits": [
+          14,
+          42,
+          56
+        ],
+        "candidate_pool_exact_inchikey_hits": 78,
+        "candidate_pool_coverage": 0.08813559322033898,
+        "validity": 0.6425649717514125,
+        "uniqueness": 0.8909365877677347,
+        "formula_match": 0.34306214689265535,
+        "raw_morgan_top5": 0.21460932435740177,
+        "raw_connected_formula_at5": 0.5661016949152542,
+        "mean_raw_unique_candidates": 57.43954802259887,
+        "MCES_timeouts": 272,
+        "MCES_at_1_5_10": null
+      },
+      "annotation_pairs_control": {
+        "top1_top5_top10_hits": [
+          13,
+          46,
+          59
+        ],
+        "candidate_pool_exact_inchikey_hits": 80,
+        "candidate_pool_coverage": 0.0903954802259887,
+        "validity": 0.6452203389830509,
+        "uniqueness": 0.8902120803488556,
+        "formula_match": 0.3467231638418079,
+        "raw_morgan_top5": 0.2151262868081377,
+        "raw_connected_formula_at5": 0.5774011299435028,
+        "mean_raw_unique_candidates": 57.62033898305085,
+        "MCES_timeouts": 260,
+        "MCES_at_1_5_10": null
+      }
+    },
+    "paired_candidate_pool_overlap": {
+      "base36_vs_projected_pairs": {
+        "both_hit": 73,
+        "base36_only": 12,
+        "projected_pairs_only": 5,
+        "union_hits": 90,
+        "union_coverage": 0.1016949152542373
+      },
+      "base36_vs_annotation_pairs_control": {
+        "both_hit": 76,
+        "base36_only": 9,
+        "annotation_pairs_only": 4,
+        "union_hits": 89,
+        "union_coverage": 0.10056497175141244
+      },
+      "three_model_union_hits": 90
+    },
+    "interpretation": "projected_pairs improves validity/formula/similarity measures but lowers standalone exact candidate-pool coverage by 7 spectra versus the paired Base36 control. Its candidates add 5 spectra not covered by Base36; the union reaches 90/885. MCES was attempted but MCES@1/5/10 are null because the aggregation contains timeouts.",
+    "candidate_identity_method": "RDKit parsing followed by the project's molecule_inchikey full Standard InChIKey helper."
   }
 }
