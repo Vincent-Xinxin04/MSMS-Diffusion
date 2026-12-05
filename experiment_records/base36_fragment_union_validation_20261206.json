@@ -44,14 +44,15 @@
     "cpu_quota_cores": 16
   },
   "execution": {
-    "mode": "Two detached src/sample.py processes; Base36 on physical GPU 0 and projected-pairs cascade on physical GPU 1.",
+    "mode": "Two detached `python -m src.sample` processes; Base36 on physical GPU 0 and projected-pairs cascade on physical GPU 1.",
     "persistent": true,
     "server_logs_created": false,
     "output_root": "checkpoints/decoder/base36_fragment_union_validation_20261206/validation",
     "outputs": {
       "base36": "checkpoints/decoder/base36_fragment_union_validation_20261206/validation/base36_validation.json",
       "projected_pairs_cascade": "checkpoints/decoder/base36_fragment_union_validation_20261206/validation/projected_pairs_validation.json"
-    }
+    },
+    "module_invocation": "Use `python -m src.sample` from the repository root so the project package is importable."
   },
   "analysis": {
     "primary": "Per-spectrum exact candidate-pool coverage using full Standard InChIKey.",
@@ -73,5 +74,16 @@
     "union_hits": 90,
     "denominator": 885,
     "use": "Historical internal evidence for prioritizing a validation union screen; not used to fit or select a reranker."
+  },
+  "smoke_check": {
+    "status": "passed",
+    "spectra": 1,
+    "candidates": 100,
+    "checkpoint": "checkpoints/archive/base36_17_49_66_immutable_20261130/joint36/checkpoint_epoch36.pt",
+    "output": "checkpoints/decoder/base36_fragment_union_validation_20261206/validation/command_check_one_spectrum.json",
+    "command": "CUDA_VISIBLE_DEVICES=0 python -m src.sample ... --max-samples 1 --samples-per-input 100 --final-step-attempts 32 --seed 42",
+    "logs_created": false,
+    "initial_launch_issue": "Direct `python src/sample.py` exited before sampling with ModuleNotFoundError: No module named src; both initial detached PIDs 2099343 and 2099345 exited and produced no candidate outputs.",
+    "resolution": "Use module invocation `python -m src.sample` from the repository root."
   }
 }
