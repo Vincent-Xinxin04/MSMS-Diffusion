@@ -1,0 +1,77 @@
+{
+  "experiment_id": "base36_fragment_union_validation_20261206",
+  "status": "prepared",
+  "created_at": "2026-12-06",
+  "objective": "Check whether combining candidates from the preserved Base36 model and the projected-pairs fragment cascade expands exact candidate-pool coverage on the one-third NIST20 validation split, before fitting any union-specific reranker.",
+  "hypothesis": "The test-set union covered 90/885 spectra versus 85/885 for Base36 alone, with 5 projected-pairs-only hits. This must be checked on validation; standalone fragment coverage being lower than Base36 does not rule out useful complementary candidates.",
+  "code_revision": "40ba58acac17039acf764e0a9736a37b6d27f75e",
+  "data": {
+    "split": "NIST20 third-subset validation",
+    "spectra": 876,
+    "inputs": "data/Processed data/NIST20_third_subset/raw_data/validation_inputs.jsonl.gz",
+    "inputs_sha256": "f37fd8bc103e86a4240fc049cf5ba7e5daa6f01f58e5409b1a8768fd3ea01994",
+    "references": "data/Processed data/NIST20_third_subset/annotation_data/validation_references.json.gz",
+    "references_sha256": "8523250c5257cc7b01fdbbe2043cc09d00f74d7f76e4ed952589bf0feb83fbe5",
+    "reference_use": "Scoring only after candidate generation; spectra, formula and reference identity are not used to guide sampling."
+  },
+  "models": {
+    "base36": {
+      "checkpoint": "checkpoints/archive/base36_17_49_66_immutable_20261130/joint36/checkpoint_epoch36.pt",
+      "checkpoint_sha256": "25150b8a3dd90bcd6a9c2e81e3690268403dec42249d0966181a0d5f7f5e41f9",
+      "config": "checkpoints/archive/base36_17_49_66_immutable_20261130/joint36/run_config.yaml",
+      "config_sha256": "55756a78eeb9a0a38ea38c2e2e9a64a142770b02b54b1eb236056cfc25b50c27"
+    },
+    "projected_pairs_cascade": {
+      "checkpoint": "checkpoints/decoder/base36_fragment_projected_pairs_matched_20261204/training/seed42/cascade_supervised/last_epoch.pt",
+      "checkpoint_sha256": "48c2dd6fa6c20317c9b37333a555c2ef377c7f67ba08abb3bf512aa44098368c",
+      "config": "checkpoints/decoder/base36_fragment_projected_pairs_matched_20261204/training/seed42/cascade_supervised/run_config.yaml",
+      "config_sha256": "6bf900ef9e0c63679e1538f373ca77a57491aead0dfacebc3600f8b22bcb8210"
+    }
+  },
+  "sampling_protocol": {
+    "seed": 42,
+    "candidates_per_spectrum": 100,
+    "final_step_attempts": 32,
+    "require_connected": true,
+    "formula_guided_edge_repair": false,
+    "bond_presence_logit_bias": 0.0,
+    "spectrum_condition_control": "normal",
+    "condition_encoding": "cached_single_condition_expanded",
+    "shards_per_model": 1,
+    "paired_rng": "Both samplers use the same ordered input, seed, one-shard indexing and code revision.",
+    "mces": "Skipped for this candidate-coverage screen and explicitly marked; run the full registered metric set only after a model/pool is selected.",
+    "metric_workers": 16,
+    "cpu_quota_cores": 16
+  },
+  "execution": {
+    "mode": "Two detached src/sample.py processes; Base36 on physical GPU 0 and projected-pairs cascade on physical GPU 1.",
+    "persistent": true,
+    "server_logs_created": false,
+    "output_root": "checkpoints/decoder/base36_fragment_union_validation_20261206/validation",
+    "outputs": {
+      "base36": "checkpoints/decoder/base36_fragment_union_validation_20261206/validation/base36_validation.json",
+      "projected_pairs_cascade": "checkpoints/decoder/base36_fragment_union_validation_20261206/validation/projected_pairs_validation.json"
+    }
+  },
+  "analysis": {
+    "primary": "Per-spectrum exact candidate-pool coverage using full Standard InChIKey.",
+    "report": [
+      "Base36-only, projected-pairs-only, both, either, and union coverage out of 876",
+      "paired model-only gains and losses",
+      "ranked Top-1/5/10 and all quick registered non-MCES metrics for context",
+      "unique accepted candidate count and duplicate overlap by source"
+    ],
+    "promotion_gate": "Proceed to a union-specific reranker only if validation union coverage exceeds Base36 alone and projected-pairs contributes unique exact hits. Fit only with train-split candidates/labels, group folds by full reference InChIKey, select on validation, and do not tune on test.",
+    "decision_policy": "Do not promote the projected-pairs model as a standalone generator based on its 78/885 test pool coverage; assess the paired candidate union as a separate generation strategy."
+  },
+  "historical_test_evidence": {
+    "base36_pool_exact_hits": 85,
+    "projected_pairs_pool_exact_hits": 78,
+    "both_hit": 73,
+    "base36_only": 12,
+    "projected_pairs_only": 5,
+    "union_hits": 90,
+    "denominator": 885,
+    "use": "Historical internal evidence for prioritizing a validation union screen; not used to fit or select a reranker."
+  }
+}
