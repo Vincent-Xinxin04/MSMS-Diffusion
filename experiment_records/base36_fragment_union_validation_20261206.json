@@ -105,5 +105,22 @@
       5925
     ],
     "note": "Initial post-launch check; Base36 progress file contained one completed record and projected-pairs progress file was empty. Both Python workers were alive."
+  },
+  "historical_base36_validation_candidate_budget_curve": {
+    "source_progress": "checkpoints/archive/base36_17_49_66_immutable_20261130/validation_diagnostic_new/validation_top100.json.progress.jsonl",
+    "source_progress_sha256": "06723178f5371af60aa7f6b56695b6dc182d97ab8db385e8f2037a0edd1dd6f2",
+    "source_checkpoint_sha256": "25150b8a3dd90bcd6a9c2e81e3690268403dec42249d0966181a0d5f7f5e41f9",
+    "split": "NIST20 third-subset validation, 876 spectra",
+    "method": "For each spectrum, scan the first N sampled_candidates in generation order; parse accepted_smiles and compare full Standard InChIKey with the reference. This is exact candidate-pool coverage, not ranked Top-N accuracy.",
+    "coverage_hits_by_draw_budget": {
+      "10": 24,
+      "20": 38,
+      "32": 44,
+      "50": 58,
+      "75": 69,
+      "100": 74
+    },
+    "mean_unique_accepted_structures_at_100_draws": 23.777397260273972,
+    "interpretation": "More draws increased pool coverage, with diminishing returns from 75 to 100 draws (+5 spectra). The curve supports measuring candidate recall separately from ranking; it does not estimate coverage beyond 100 draws."
   }
 }
