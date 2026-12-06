@@ -92,7 +92,10 @@ def main() -> None:
         "ranking": {"source_output": str(args.source_output), "ranker_dir": str(args.ranker_dir),
                     "selected_alpha": selected_alpha, "feature_extraction_seconds": extraction_seconds,
                     "ranker_seconds": ranker_seconds},
-        "results": results, "metrics": {"samples_per_input": budget},
+        "results": results,
+        # Preserve sampling-only diagnostics; evaluate_ranked_output replaces
+        # rank-dependent metrics after the new order has been applied.
+        "metrics": source.get("metrics", {"samples_per_input": budget}),
     }
     args.output.write_text(json.dumps(output, ensure_ascii=False) + "\n", encoding="utf-8")
     with Path(str(args.output) + ".progress.jsonl").open("w", encoding="utf-8") as stream:

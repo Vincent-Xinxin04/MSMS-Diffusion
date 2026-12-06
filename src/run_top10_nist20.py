@@ -26,6 +26,8 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--samples-per-input", type=int, default=None)
     parser.add_argument("--final-step-attempts", type=int, default=None)
+    parser.add_argument("--metric-workers", type=int, default=1,
+                        help="CPU workers for post-generation molecular metrics")
     parser.add_argument("--max-samples", type=int, default=None,
                         help="Apply the same first-N input cap before sharding both arms")
     parser.add_argument(
@@ -61,7 +63,7 @@ def main() -> None:
         if args.final_step_attempts is not None
         else default_attempts
     )
-    if candidate_budget < 1 or final_step_attempts < 1:
+    if candidate_budget < 1 or final_step_attempts < 1 or args.metric_workers < 1:
         parser.error("候选数和 final-step-attempts 必须为正数")
     if args.max_samples is not None and args.max_samples < 1:
         parser.error("--max-samples 必须为正数")
@@ -73,7 +75,8 @@ def main() -> None:
               "--samples", str(samples), "--reference-file", str(references),
               "--device", "cuda", "--seed", str(args.seed),
               "--samples-per-input", str(candidate_budget), "--final-step-attempts",
-              str(final_step_attempts), "--save-graphs"]
+              str(final_step_attempts), "--save-graphs",
+              "--metric-workers", str(args.metric_workers)]
     if args.set:
         common.extend(["--set", *args.set])
     if args.max_samples is not None:
