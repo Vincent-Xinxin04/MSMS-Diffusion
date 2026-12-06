@@ -17,6 +17,7 @@ mkdir -p "$run_dir"
 export OMP_NUM_THREADS=1
 export MKL_NUM_THREADS=1
 export PYTHONUNBUFFERED=1
+export PYTHONNOUSERSITE=1
 
 "$python_bin" - "$run_dir" "$checkpoint" "$config" "$annotations" <<'PY'
 import hashlib
@@ -47,6 +48,8 @@ manifest = {
     'shards': 2,
     'physical_gpus': [0, 1],
     'timesteps': [300, 100, 20],
+    'python_executable': sys.executable,
+    'python_user_site_disabled': True,
     'protocol': 'Teacher-forced noisy parent graphs. Validation structures construct E_t and are used for post-forward scoring only; mappings are not passed as model supervision. No sampling, training, or test labels.',
     'outputs': ['shard0.json', 'shard1.json', 'summary.json'],
     'launcher': 'experiment_records/launch_fragment_correction_audit_seed43.sh',
