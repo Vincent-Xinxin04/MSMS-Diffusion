@@ -21,6 +21,7 @@ export PYTHONNOUSERSITE=1
 
 "$python_bin" - "$run_dir" "$checkpoint" "$config" "$annotations" <<'PY'
 import hashlib
+import importlib.metadata
 import json
 import subprocess
 import sys
@@ -49,7 +50,12 @@ manifest = {
     'physical_gpus': [0, 1],
     'timesteps': [300, 100, 20],
     'python_executable': sys.executable,
+    'python_version': sys.version,
     'python_user_site_disabled': True,
+    'python_packages': {
+        name: importlib.metadata.version(name)
+        for name in ('numpy', 'scipy', 'sympy', 'mpmath', 'torch')
+    },
     'protocol': 'Teacher-forced noisy parent graphs. Validation structures construct E_t and are used for post-forward scoring only; mappings are not passed as model supervision. No sampling, training, or test labels.',
     'outputs': ['shard0.json', 'shard1.json', 'summary.json'],
     'launcher': 'experiment_records/launch_fragment_correction_audit_seed43.sh',
