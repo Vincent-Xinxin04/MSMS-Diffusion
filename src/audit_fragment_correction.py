@@ -78,6 +78,7 @@ def main() -> None:
         kekulize_aromatic_bonds=bool(cfg.dataset.get("kekulize_aromatic_bonds", False)),
     )
     totals = {step: defaultdict(float) for step in args.timesteps}
+    per_spectrum = []
     with torch.inference_mode():
         for index, sample in enumerate(dataset.iter_all()):
             if index >= args.max_samples:
@@ -142,19 +143,42 @@ def main() -> None:
                     row[f"support_bin_{bin_index}_new_bonds_correct"] += int((new_bond & (truth != 0)).sum())
                 row["base_false_negative"] += int(false_negative.sum())
                 row["supported_false_negative"] += int((false_negative & (support > 1e-6)).sum())
-                row["base_nll_sum"] += float(-base.gather(1, truth[:, None]).clamp_min(1e-8).log().sum())
-                row["guided_nll_sum"] += float(-guided.gather(1, truth[:, None]).clamp_min(1e-8).log().sum())
-                row["tv_sum"] += float((base - guided).abs().sum(-1).mul(0.5).sum())
+                base_nll = -base.gather(1, truth[:, None]).clamp_min(1e-8).log()
+                guided_nll = -guided.gather(1, truth[:, None]).clamp_min(1e-8).log()
+                tv = (base - guided).abs().sum(-1).mul(0.5)
+                row["base_nll_sum"] += float(base_nll.sum())
+                row["guided_nll_sum"] += float(guided_nll.sum())
+                row["tv_sum"] += float(tv.sum())
                 auc = _auc(support.cpu().numpy(), labels)
                 if auc is not None:
                     row["support_auc_sum"] += auc
                     row["support_auc_count"] += 1
+                per_spectrum.append({
+                    "input_index": index,
+                    "timestep": int(step),
+                    "pairs": int(len(truth)),
+                    "true_bonds": int((truth != 0).sum()),
+                    "base_wrong": int(base_wrong.sum()),
+                    "guided_wrong": int(guided_wrong.sum()),
+                    "changed": int(changed.sum()),
+                    "fixed": int((base_wrong & ~guided_wrong).sum()),
+                    "harmed": int((~base_wrong & guided_wrong).sum()),
+                    "base_false_negative": int(false_negative.sum()),
+                    "supported_false_negative": int((false_negative & (support > 1e-6)).sum()),
+                    "changed_on_supported_pair": int((changed & (support > 1e-6)).sum()),
+                    "changed_on_unsupported_pair": int((changed & (support <= 1e-6)).sum()),
+                    "base_nll_mean": float(base_nll.mean()),
+                    "guided_nll_mean": float(guided_nll.mean()),
+                    "tv_mean": float(tv.mean()),
+                    "support_auc": auc,
+                })
     output = {
         "protocol": "Teacher-forced noisy parent graphs; validation labels used only for post-forward audit; no annotation mappings passed to model inference.",
         "checkpoint": str(args.checkpoint), "max_samples": args.max_samples,
         "shard_index": args.shard_index, "num_shards": args.num_shards,
         "experiment": experiment_signature(cfg),
         "timesteps": {str(step): dict(totals[step]) for step in args.timesteps},
+        "per_spectrum": per_spectrum,
     }
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(output, indent=2) + "\n", encoding="utf-8")
