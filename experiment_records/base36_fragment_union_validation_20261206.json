@@ -1,6 +1,6 @@
 {
   "experiment_id": "base36_fragment_union_validation_20261206",
-  "status": "running",
+  "status": "completed",
   "created_at": "2026-12-06",
   "objective": "Check whether combining candidates from the preserved Base36 model and the projected-pairs fragment cascade expands exact candidate-pool coverage on the one-third NIST20 validation split, before fitting any union-specific reranker.",
   "hypothesis": "The test-set union covered 90/885 spectra versus 85/885 for Base36 alone, with 5 projected-pairs-only hits. This must be checked on validation; standalone fragment coverage being lower than Base36 does not rule out useful complementary candidates.",
@@ -122,5 +122,45 @@
     },
     "mean_unique_accepted_structures_at_100_draws": 23.777397260273972,
     "interpretation": "More draws increased pool coverage, with diminishing returns from 75 to 100 draws (+5 spectra). The curve supports measuring candidate recall separately from ranking; it does not estimate coverage beyond 100 draws."
+  },
+  "completion": {
+    "completed_at": "2026-12-06",
+    "authoritative_evidence": "Server validation outputs each contain 876 per-spectrum progress records and finalized JSON results; the server experiment_manifest.json records the full-spectrum seed42 pool analysis and completed seed43 analyses. The old process_state.json is stale and is not used as completion evidence.",
+    "seed42_validation": {
+      "spectra": 876,
+      "base36_top1_top5_top10": [4, 33, 54],
+      "projected_pairs_top1_top5_top10": [13, 31, 46],
+      "base36_pool_coverage": 74,
+      "projected_pairs_pool_coverage": 70,
+      "both_pool_hits": 61,
+      "base36_only_pool_hits": 13,
+      "projected_pairs_only_pool_hits": 9,
+      "union_pool_coverage": 83,
+      "union_gain_over_base36": 9,
+      "base36_output_sha256": "3738e54848ae170ecfe241fe14334e510001c0eb4c104a0e646c57ee49c49d6e",
+      "projected_pairs_output_sha256": "59f2fd5084628df6211d599f0c105448edc8c1d6ee16a8fc693f9460e88b6bc6"
+    },
+    "seed43_validation": {
+      "spectra": 876,
+      "base36_pool_coverage": 75,
+      "projected_pairs_pool_coverage": 82,
+      "both_pool_hits": 70,
+      "base36_only_pool_hits": 5,
+      "projected_pairs_only_pool_hits": 12,
+      "union_pool_coverage": 87,
+      "projected_pairs_top1_top5_top10": [16, 40, 59],
+      "rrf_k60_union_top1_top5_top10": [16, 43, 58],
+      "rrf_k10_union_top1_top5_top10": [15, 41, 60],
+      "frequency_only_top1_top5_top10": [14, 39, 62],
+      "fit_only_top1_top5_top10": [16, 40, 59],
+      "base36_output_sha256": "2d056c457807758c6a2aec6f2efad23158a41967a1f6e05edc4a98808e8619a1",
+      "projected_pairs_output_sha256": "790a2385a684363d34a19cd088e8315ebe2a16502463abe1368a162b0c02c5bd",
+      "union_output_sha256": "562dc35a5fdb0bde452785bc320c15d45eec032f9b296d1bc3fd77e7e19e829e",
+      "reranker_feature_screen_sha256": "6424d3b0be2429986342947395a777ba388e53be3928d10479c8ca2dac545e49",
+      "frequency_screen_sha256": "b152cb2be14cb4c448d5da514b7dd8f42e1c7c0a4c4b3af91c3c07d4c9c13f85",
+      "rrf_screen_sha256": "8aeeb172622d82cc75a6b23d5e02568a891af00997f88e52cae342219183bc75"
+    },
+    "interpretation": "Projected-pairs adds complementary exact candidates to Base36 on both full validation evaluations (+9/876 for seed42 and +12/876 for seed43). Union coverage is an oracle ceiling, not a learned-ranker score. The seed43 screens show simple support-only, frequency-only, and rank-fusion heuristics do not reliably turn that coverage into top-rank accuracy. The separate train-fitted HGB reranker refresh started 2026-12-07 and is tracked under ranker_seed42_train1000_valseed43_20261207; it is not part of this completed union-screen experiment.",
+    "metric_scope": "These screens skipped MCES by request; they report candidate-pool coverage and quick registered metrics. Run the full registered metric set only after selecting a model/pool, and do not use test results for further tuning."
   }
 }
