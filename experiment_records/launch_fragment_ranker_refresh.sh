@@ -24,9 +24,15 @@ cpu_count="$(nproc)"
 if [[ -r /sys/fs/cgroup/cpu.max ]]; then
   read -r cpu_quota cpu_period < /sys/fs/cgroup/cpu.max
   if [[ "$cpu_quota" != "max" && "$cpu_quota" =~ ^[0-9]+$ && "$cpu_period" =~ ^[0-9]+$ && "$cpu_period" -gt 0 ]]; then
-    quota_cores=$(((cpu_quota + cpu_period - 1) / cpu_period))
-    if [[ "$quota_cores" -gt 0 && "$quota_cores" -lt "$cpu_count" ]]; then
+    quota_cores=$((cpu_quota / cpu_period))
+    if [[ "$quota_cores" -gt 0 ]]; then
       cpu_count="$quota_cores"
+    fi
+    if [[ -r /sys/fs/cgroup/cpuset.cpus.effective ]]; then
+      cpuset_cores="$(awk -F, '{for (i=1;i<=NF;i++) {split($i,r,"-"); n += (r[2] ? r[2]-r[1]+1 : 1)}} END {print n+0}' /sys/fs/cgroup/cpuset.cpus.effective)"
+      if [[ "$cpuset_cores" -gt 0 && "$cpuset_cores" -lt "$cpu_count" ]]; then
+        cpu_count="$cpuset_cores"
+      fi
     fi
   fi
 fi
