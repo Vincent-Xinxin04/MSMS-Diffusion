@@ -32,6 +32,39 @@ source_flat="$run_root/train_source_flat"
 train_data="$run_root/train_data_seed42"
 train_output="$run_root/train_generation_seed42"
 ranker_root="$run_root/ranker"
+mkdir -p "$run_root"
+
+started_at="$(date -Is)"
+git_commit="$(git rev-parse HEAD)"
+checkpoint_sha256="$(sha256sum "$checkpoint" | awk '{print $1}')"
+config_sha256="$(sha256sum "$stage/run_config.yaml" | awk '{print $1}')"
+validation_sha256="$(sha256sum "$validation_output" | awk '{print $1}')"
+validation_progress_sha256="$(sha256sum "${validation_output}.progress.jsonl" | awk '{print $1}')"
+train_inputs_sha256="$(sha256sum "$data_dir/raw_data/train_inputs.jsonl.gz" | awk '{print $1}')"
+train_references_sha256="$(sha256sum "$data_dir/annotation_data/train_references.json.gz" | awk '{print $1}')"
+gpu_json="$(IFS=,; echo "${gpus[*]}")"
+status_path="$run_root/run_manifest.json"
+write_manifest() {
+  local status="$1" exit_code="$2" updated_at="$3"
+  local temporary="${status_path}.tmp"
+  printf '{"status":"%s","exit_code":%s,"started_at":"%s","updated_at":"%s","git_commit":"%s","stage":"%s","checkpoint":"%s","checkpoint_sha256":"%s","config_sha256":"%s","validation_output":"%s","validation_output_sha256":"%s","validation_progress_sha256":"%s","train_inputs_sha256":"%s","train_references_sha256":"%s","gpu_ids":[%s],"cpu_metric_workers_per_gpu":%s,"protocol":{"train_distinct_molecules":1000,"train_seed":42,"candidate_budget":100,"final_step_attempts":32,"validation_spectra":876,"validation_seed":43,"ranker":"HistGradientBoosting with 5-fold GroupKFold by full reference InChIKey","alpha_selection":"train OOF only","validation_use":"single held-out evaluation","test_used_for_fitting_or_selection":false,"validation_mces":"computed by unified evaluator"}}\n' \
+    "$status" "$exit_code" "$started_at" "$updated_at" "$git_commit" "$stage" "$checkpoint" \
+    "$checkpoint_sha256" "$config_sha256" "$validation_output" "$validation_sha256" \
+    "$validation_progress_sha256" "$train_inputs_sha256" "$train_references_sha256" \
+    "$gpu_json" "$metric_workers" > "$temporary"
+  mv "$temporary" "$status_path"
+}
+on_exit() {
+  local exit_code=$?
+  trap - EXIT
+  if [[ "$exit_code" -eq 0 ]]; then
+    write_manifest complete 0 "$(date -Is)"
+  else
+    write_manifest failed "$exit_code" "$(date -Is)"
+  fi
+  exit "$exit_code"
+}
+trap on_exit EXIT
 
 test -s "$stage/run_config.yaml"
 test -s "$checkpoint"
@@ -39,6 +72,7 @@ test -s "$validation_output"
 test -s "${validation_output}.progress.jsonl"
 test -s "$data_dir/raw_data/train_inputs.jsonl.gz"
 test -s "$data_dir/annotation_data/train_references.json.gz"
+write_manifest running null "$started_at"
 
 mkdir -p "$source_flat"
 for pair in \
