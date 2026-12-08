@@ -616,6 +616,37 @@ class StructuredDiffusionTests(unittest.TestCase):
             control=FEGDiffAnnotationDataset(str(path),list(self.cfg.dataset.atom_types),retain_unannotated=False)
             self.assertEqual(list(control.iter_all()),[])
 
+    def test_raw_split_uses_train_reference_for_parent_structure(self):
+        import gzip, json, tempfile
+        from pathlib import Path
+        from src.datasets.fegdif_dataset import FEGDiffAnnotationDataset
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            split = root / 'train.json'
+            split.write_text(json.dumps({
+                'TESTKEY': {
+                    'inchikey': 'TESTKEY',
+                    'formula': 'C2H6O',
+                    'spectra': [{'id': 's1', 'peaks': [[31.0, 1.0]]}],
+                }
+            }))
+            references = root / 'train_references.json.gz'
+            with gzip.open(references, 'wt', encoding='utf-8') as stream:
+                json.dump({
+                    'split': 'train',
+                    'structures': {
+                        'TESTKEY': {'smiles': 'CCO', 'formula': 'C2H6O'}
+                    },
+                }, stream)
+            dataset = FEGDiffAnnotationDataset(
+                str(split), list(self.cfg.dataset.atom_types),
+                reference_path=references,
+            )
+            rows = list(dataset.iter_all())
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(tuple(rows[0]['S'].shape), (1, 2))
+            self.assertEqual(tuple(rows[0]['A'].shape), (3, 3, 5))
+
     def test_condition_controls(self):
         b=collate_fegdif_batch([self.sample])
         for ablation in ('cascade_masked','cascade_unsupervised'):

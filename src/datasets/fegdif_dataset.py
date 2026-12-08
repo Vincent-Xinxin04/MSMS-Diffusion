@@ -818,10 +818,19 @@ class FEGDiffAnnotationDataset(IterableDataset):
         record = row.get("original_record") or {}
         if not isinstance(record, dict):
             return None
-        smiles = record.get("smiles") or row.get("smiles")
+        inchikey = str(record.get("inchikey") or row.get("inchikey") or "")
+        reference = self._reference_structures.get(inchikey)
+        if isinstance(reference, str):
+            reference_smiles, reference_formula = reference, ""
+        elif isinstance(reference, dict):
+            reference_smiles = reference.get("smiles")
+            reference_formula = reference.get("formula") or ""
+        else:
+            reference_smiles, reference_formula = None, ""
+        smiles = record.get("smiles") or row.get("smiles") or reference_smiles
         if not isinstance(smiles, str) or not smiles:
             return None
-        formula = record.get("formula") or row.get("formula")
+        formula = record.get("formula") or row.get("formula") or reference_formula
         graph = self._parent_graph(smiles, formula)
         if graph is None:
             return None
