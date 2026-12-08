@@ -3,7 +3,7 @@
   "status": "ready_to_launch",
   "created_date": "2026-12-09",
   "objective": "Improve true candidate coverage by learning when the existing projected-pairs fragment correction is reliable at each diffusion step, while preserving the immutable Base36 and fragment checkpoints.",
-  "code_revision": "ef9d749",
+  "code_revision": "d9d8d4f",
   "implementation": {
     "module": "optional FEGDiffModel.correction_trust_gate",
     "architecture": "8 -> 64 -> 32 -> 1 MLP; zero-initialized final layer; multiplier=1+tanh(logit), bounded to (0,2)",
@@ -46,8 +46,10 @@
     "precision": "bfloat16",
     "data": "data/Processed data/NIST20_third_subset/raw_data/train.json",
     "data_sha256": "702b450ee66fd08bb855326401cb7a0ca0a61507266d59fc0aec6dbe96d4cbf5",
+    "parent_structure_references": "data/Processed data/NIST20_third_subset/annotation_data/train_references.json.gz",
+    "parent_structure_references_sha256": "6007eb64de66806f2ab73085904245c0020c59052c0f3274ec725b567e6c6e19",
     "data_count": 28842,
-    "annotation_dependency": false,
+    "fragment_annotation_dependency": false,
     "batch_size_per_gpu": 32,
     "effective_batch_size": 64,
     "source_epoch": 12,
@@ -68,7 +70,7 @@
     "estimated_duration_hours": "about 4-5, estimated linearly from the preceding 12-epoch run"
   },
   "evaluation": {
-    "status": "not_started",
+    "status": "ready_to_launch",
     "split": "NIST20 third-subset test",
     "spectra": 885,
     "seed": 42,
@@ -93,11 +95,20 @@
     "verified_at": "2026-12-09",
     "checks": [
       "Targeted unit test passed: test_trust_gate_warm_start_is_identity_and_only_gate_trains.",
+      "Targeted raw-split unit test passed: test_raw_split_uses_train_reference_for_parent_structure.",
       "Actual epoch12 fragment checkpoint loaded with only the explicitly enabled gate keys missing.",
       "Resolved training config is cascade_supervised, gate enabled, 16 total epochs, LR 1e-4.",
       "Frozen-module audit found exactly 2,817 trainable parameters, all under correction_trust_gate.",
-      "Local Python syntax compilation and git diff --check passed."
-    ]
+      "Local Python syntax compilation and git diff --check passed.",
+      "Two-GPU startup smoke completed one training batch in each of four scheduled epochs using raw train.json plus the train-only reference lookup; no validation or test evaluation was run. These four updates are diagnostic only, not the experiment result."
+    ],
+    "failed_launch_diagnosis": {
+      "exit_code": 1,
+      "cause": "The first launch omitted the train-only reference table. The raw split contains InChIKeys and peaks but omits SMILES, so the loader filtered every parent structure.",
+      "remediation": "The dataset now resolves missing parent SMILES/formula from the explicitly supplied train_references.json.gz. The raw-split unit test and two-GPU startup smoke both passed.",
+      "no_optimizer_updates": true,
+      "no_checkpoints_created": true
+    }
   },
   "artifacts": {
     "preserve_base36": true,
