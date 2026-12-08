@@ -1,0 +1,97 @@
+# Base36、碎片分支与候选排序实验总账（截至 2026-12-09）
+
+本文汇总当前优化线的可复现实验、训练/推理策略、结果、产物位置和决策。旧实验的逐项参数仍以对应 manifest 和配置快照为准；这里不替代它们，也不把不同协议的数字拼成同一结论。NIST20 third-subset test 有多次历史使用，以下 test 数字仅作项目内部比较。
+
+## 评测口径与目标
+
+- 主评测集：NIST20 third-subset test，885 张谱图；命中数按完整 885 张作分母。
+- Base36 常规推理：每谱图 100 个候选、末步最多 32 次尝试、连通性筛选开启、分子式修复关闭、键存在偏置 0、seed 42。结果按 Top1/Top5/Top10 命中数报告。
+- 新的候选融合可能产生最多 200 个候选；必须把候选预算同时写在结果里，不能与 100 候选行直接视为相同预算。
+- 统一基线表中的 FRIGID-FT 为 85/107/119（885 张），当前 Base36 为 17/49/66。两者均按全体谱图计数；FRIGID-FT 有 499 张不支持谱图，已计作未命中。它是项目微调结果，不是未经微调的官方 FRIGID。比较时须保留支持率及方法训练来源说明。
+- 目标是超过 FRIGID-FT 的统一评测指标，不只是超过历史 Base36；当前证据尚未达到该目标。
+
+## 结果总表
+
+| 实验 | 训练/推理策略 | Test Top1/5/10 | 候选预算 | 结论/状态 |
+|---|---|---:|---:|---|
+| 历史最佳 Base36 | Base24 epoch24 → 门控逐峰注意力且冻结编码器至 epoch32 → epoch33–36 联合微调；seed42；连通性筛选 | 21/52/67 | 100 | 权重已删除，只保留历史记录；当前无法从 SHA 恢复权重 |
+| 当前重建 Base36 | 从头按记录链训练至 epoch36；固定归档及哈希 | 17/49/66 | 100 | 当前不可变对照；较历史最佳少 4/3/1 |
+| 历史普通碎片级联 | 冻结 Base36 主干训练碎片监督级联；完整策略见 `README.md` 与历史 manifest | 25/52/67 | 100 | 历史结果，权重未找到；仅 Top1 高于历史 Base36，Top5/10 持平 |
+| 历史 support 级联 | 历史碎片模型 + support 推理约束 | 22/55/70 | 100 | 权重未找到；历史 Top5/10 较高，不能当作当前模型结果 |
+| 历史 projected-pairs v4 | 冻结 Base36 的 projected-pairs 碎片监督；历史训练配置见 `base36_projected_pairs_v4_seed42_manifest.json` | 24/52/67 | 100 | 权重未找到；历史结果，不能与当前 projected-pairs checkpoint 混称 |
+| 当前 projected-pairs 碎片分支（无门控） | 12 epochs；seed42；A800 ×2；每卡 microbatch32、有效 batch64；BF16；冻结 Base36 backbone、谱图编码器；从 Base36 新建 AdamW；LR 2e-5、warmup271、WD1e-4、clip1；452 batches/epoch、5424 updates；关闭训练验证，预定 epoch12 | 14/42/56 | 100 | 训练完成；低于当前 Base36；candidate-pool exact hits 78，Base36 为85 |
+| 同一分支 time gate center=.2,width=.1 | 不再训练；对同一碎片模型的推理时间门控；seed43 验证筛选后在 seed42 test 固定全量评测 | 15/49/59 | 100 | 比无门控碎片分支 +1/+7/+3，但低于 Base36 的 17/49/66 |
+| 同一分支 time gate center=.2,width=.2 | 同上，仅门控宽度不同 | 15/44/57 | 100 | 比无门控碎片分支 +1/+2/+1；Top5/10 弱于 width=.1；低于 Base36 |
+| Base36 + epoch32 candidates 的 RRF-k60 | 确定性 Reciprocal Rank Fusion；去重按完整 Standard InChIKey；并列按 key；最多 200 候选 | 20/49/67 | 200 | 比 Base36 的 100 候选多候选预算；不代表单模型生成质量提升 |
+| Base36 + gate .1 的 RRF-k60 | Base36 与 gate .1 各 100 条，RRF 去重融合 | 15/46/61 | 200 | 低于 Base36+epoch32 RRF，也低于 Base36 单模型 |
+| Base36 + gate .2 的 RRF-k60 | Base36 与 gate .2 各 100 条，RRF 去重融合 | 15/45/63 | 200 | 同上；融合没有兑现候选池并集收益 |
+| Base36 + gate .1 oracle pool union | 只计算两模型候选池并集，不涉及排序器 | 最高 89 个真值 | 200 原始并集 | 两边共有79、Base36独有6、gate独有4；是 oracle 上界，不是可实现排序结果 |
+| Base36 + gate .2 oracle pool union | 同上 | 最高 91 个真值 | 200 原始并集 | 两边共有77、Base36独有8、gate独有6；并集较宽但 RRF 仍未学会排序 |
+| 历史 HGB fragment ranker screen | 历史候选池 + HGB 排序；按旧记录执行 | 验证 12/43/60（输入 16/40/59） | 依历史记录 | Top1 回退，未晋级；详见 `cascade_fragment_ranker_20261125.json` |
+
+## 关键实验的可复现记录
+
+### 当前 projected-pairs 训练
+
+完整参数、启动命令、代码提交、运行环境、warmup 推导、初始化差异诊断、进度和 checkpoint SHA 位于 `base36_fragment_projected_pairs_matched_20261204.json`。实验基于只读 Base36 归档：`checkpoints/archive/base36_17_49_66_immutable_20261130/`，主权重 SHA-256 `25150b8a3dd90bcd6a9c2e81e3690268403dec42249d0966181a0d5f7f5e41f9`。
+
+碎片训练的 loss 权重：cascade .1、fragment formula .25、local bond .5、boundary .5、relation .2、confidence .2、projected edge presence/type 各 .5（presence scope=`projected_pairs`）；mapping、ranking、peak presence 权重为0，hypothesis top-k=0。数据是 NIST20 third-subset train annotation。此分支与旧 annotation-pairs control 的唯一有意监督范围差异为 `projected_edge_presence_loss_scope`；但旧实验和新实验的初始化/先验登记需以各自 manifest 为准，不能把 checkpoint 互换。
+
+### 静态 time-gate 筛选
+
+完整 876 张 validation 和 885 张 test 输出、配对 Base36 审计及候选并集统计位于服务器：`checkpoints/decoder/base36_fragment_projected_pairs_matched_20261204/validation/`。推理基础参数为100候选、末步最多32次尝试、连通性约束、无分子式修复、键偏置0。筛选仅改变 Gaussian time gate，center=.2，width=.1 或 .2；此过程无训练。配对统计说明 gate .1 Top1 gains6/losses8、Top5 gains9/losses9、Top10 gains5/losses12；gate .2 Top1 gains6/losses8、Top5 gains8/losses13、Top10 gains4/losses13。MCES 数值为空（null），因 exact search 超时，不能解释成0或完整结果。
+
+### RRF 融合
+
+确定性实现及评测记录位于服务器 `checkpoints/decoder/base36_fragment_rrf_k60_20261209/test_seed42/run_manifest.json`。当前代码提交 `8ca31472e1c826ba8f1d58614f82762b21c8df8a`。RRF-k60 输出最多200候选；两个融合文件 SHA-256 分别为 gate .1 `c8298e2427a377dd24d008227619a4f7a974c60559a16eff7dd5ab8665c67ba25`、gate .2 `d1ff88250748191509684663ead3ec1d06af50018b81b5044c01cb8e25950391`。完整指标保存在该 manifest；MCES@1/5/10 为 null，分别有282、278个超时。没有创建 `.log`。
+
+## 已有基线与相似度指标
+
+统一比较总账位于 `experiment_records/experiment_history.md` 的“当前 Base36 默认基线与评测登记”段和 `README.md`。885 张上的命中数：Base36 17/49/66；MIST+Neuraldecipher 29/42/49；MIST+MSNovelist 25/50/53；MIST+MolForge 6/23/27；DiffMS-FT 7/21/28；FRIGID-FT 85/107/119。历史最佳 Base36 是21/52/67。
+
+当前 gate + RRF 的完整辅助指标也已写入 RRF run manifest。gate .1 RRF200：validity .6369、formula match .3367、Formula Consistency .9462、Tanimoto@10 .4532、Morgan@10 .3174、FGSim .6430、MRR@10 .0320。gate .2 RRF200：validity .6373、formula match .3370、Formula Consistency .9513、Tanimoto@10 .4559、Morgan@10 .3185、FGSim .6463、MRR@10 .0314。它们的 Top-k exact accuracy 仍低于 Base36；相似度略高不能代替命中率提升。MCES 因超时不纳入结论。
+
+## 结论：目前瓶颈在哪里
+
+1. 重复的全量评测确实消耗时间。静态 gate 扫描和 RRF 都没有改变模型参数；现在已经回答了“简单时间门控或朴素合并能否解决问题”，短期内不再做同类全量扫描。
+2. 碎片模型的 Top100 真值池为78，低于 Base36 的85；所以当前碎片分支首先没有提升候选召回。它不能仅靠更复杂的排序器弥补缺失候选。
+3. 两个 gate 与 Base36 的 oracle 并集为89/91，但 RRF 仅15/46/61、15/45/63，显示排序没有有效识别互补真候选。候选并集上界高于单池，但还不是实际模型结果。
+4. 目标 FRIGID-FT 为85/107/119，远高于当前 Base36、历史 Base36 和已测碎片分支。只追求相似度、重复扫描参数或把200候选与100候选混比，都不能证明超过 FRIGID。
+5. 最近运行的主要时间花在采样/指标汇总，而不是参数学习。下一步要把算力转给一个参数量小、冻结现有可靠权重、只训练碎片证据可信度的实验，并且只安排一次锁定的最终测试评测。
+
+## 下一步计划（尚未启动）
+
+### 实验 A：碎片证据可信度门控（优先）
+
+**假设：** 碎片监督并非在所有扩散时间步、边支持度和映射置信度下都可靠。静态时间门控只学习一个固定时间窗，不能判断单条候选边的证据质量。为逐边学习可信度，可减少碎片分支对错误证据的破坏，同时保留真证据带来的收益。
+
+**实现和训练设计：**
+
+1. 从当前 `projected_pairs_matched` checkpoint 初始化；不覆盖 Base36、当前碎片 checkpoint 或历史记录。
+2. 新增可选、零初始化输出的 per-edge trust gate。输入只使用训练时已有量：扩散时间步、edge support/presence、跨碎片边标记、edge evidence 的熵/最大置信度、基础键分布与证据冲突量、映射不确定度聚合。最终将门控系数乘到现有 correction delta；关闭 gate 时模型行为须与当前 checkpoint 完全一致。
+3. 冻结 Base36 backbone、谱图编码器、碎片编码器和已有 edge corrector，只训练新 gate；训练目标沿用当前扩散边分类/NLL，不引入测试标签或额外外部数据。AdamW、seed42、BF16、双卡、沿用当前有效 batch 与 loader 配置；训练前核对可训练参数列表及 checkpoint 兼容性。
+4. 为减少等待，固定短程 4 epochs，不在训练中跑全量验证/采样；保存 epoch 2、4 权重、配置、代码 SHA、初始化 SHA、训练数据哈希、loss 曲线及耗时。若 loss/梯度非有限或 gate 恒为零/饱和则立即停止并记录失败，不继续烧卡。
+5. 训练结束只做一次锁定的 885 张 test 评测，与 Base36、当前无门控碎片分支使用相同100候选/32末步尝试/connected-only 设置；同时报告 Top-k、候选池真值数、Formula Consistency、MRR、Tanimoto/Morgan/FGSim，并将 MCES 明确标为跳过或超时。只把该结果当内部比较。
+
+**资源与时间控制：** 双 GPU 只用于训练；评测用 CPU 并行按16核配额调度，8 worker；不再同时启动多个全量评测，不创建 `.log`。训练 4 epochs 预计约4–5小时（按此前12 epochs约13小时线性估算，实际受I/O和卡利用率影响）；唯一完整测试约数小时，训练中不重复采样。
+
+### 晋级/停止标准
+
+- 先看候选池是否超过 Base36 的85真值；若没有，排序器只能作为次要研究，优先需要提高候选生成/碎片纠错能力。
+- 与 Base36 比较，Top1/5/10 同时不退化且至少有实质提升（至少一个 cutoff 净增≥3个命中）才保留为候选；是否达到 FRIGID 另按相同全885分母单独比较。
+- 没有超过 Base36 时保留记录但不做第二轮同类全量测试；先按失败诊断调整下一次训练假设。
+- 只有当单模型候选池有可观增益后，再训练候选 reranker。训练排序器必须用 train 候选和训练真值分组，按 molecule/InChIKey 分组划分，不能用 test 标签调参；一次锁定评测，避免重复烧时间。
+
+## 复现入口与完整历史索引
+
+- 总览与当前默认权重：`README.md`。
+- 全项目叙述式实验历史：`experiment_records/experiment_history.md`。
+- 训练链及 Base36 复现参数：`base36_rebuild_batch512_20261129.md`、`base24_attention_freeze8_unfreeze4_seed42_manifest.json`、`base24_non_kekule_projection_seed42_test100_manifest.json`。
+- 当前 projected-pairs 实验及计划：`base36_fragment_projected_pairs_matched_20261204.json`、`base36_fragment_projected_pairs_matched_plan_20261204.json`。
+- 静态 time-gate、成对对照和选择记录：`fragment_correction_time_gate_validation_20261204.json`、`time_gate_validation200_paired_20261204.json`。
+- 候选并集审计：`base36_fragment_union_validation_20261206.json`。
+- RRF 当前结果和哈希：HPC `checkpoints/decoder/base36_fragment_rrf_k60_20261209/test_seed42/run_manifest.json`。
+- 历史候选排序失败/未晋级：`cascade_fragment_ranker_20261125.json`、`cascade_fragment_ranker_ablation_20261125.json`、`candidate_ranking_offline_audit.md`、`base36_candidate_ranker_plan_20261125.json`。
+- 其他结构/碎片诊断按主题查 `experiment_records/README.md` 的索引及上述 JSON manifests；每个历史实验的准确命令、代码 revision、配置和产物以其 manifest 为准。
+
+**记录边界：** 本文件截至 2026-12-09；下一步实验状态为“计划、未启动”。实验 A 只有在确认实现、配置与 checkpoint 冻结范围审计通过后才执行；本次没有启动训练或评测。

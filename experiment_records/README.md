@@ -1,5 +1,7 @@
 # Experiment records
 
+**Current optimization ledger (2026-12-09):** [`optimization_ledger_20261209.md`](optimization_ledger_20261209.md) consolidates the Base36/fragment/ranker results, records the latest gate and RRF protocols, compares them with FRIGID-FT, and lays out the next targeted training experiment. The next experiment is a plan only; no job was started while writing this ledger.
+
 This directory is the lightweight, version-controlled index for reusable experiment artifacts. Large checkpoints and full per-spectrum outputs stay on the HPC server; the records here preserve their paths, hashes, configs, protocols, and headline results so completed work is not repeated.
 
 ## Current Base36 comparison, unified 885-spectrum test scorer

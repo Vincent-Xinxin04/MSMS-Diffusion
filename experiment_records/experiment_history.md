@@ -252,3 +252,7 @@ DiffMS、FRIGID、MADGEN、MBGen 可通过比较流程选择。入口将同一�
 配置文件当前默认指向 Base36 最终联合阶段：seed42、global-only、门控逐峰注意力开启、编码器解冻、decoder/encoder LR `2e-5`/`2e-6`、BF16、双卡每卡batch16、有效batch32；推理为100候选、32次末步尝试、连通性筛选、无分子式修复、成键偏置0。全量分阶段训练必须使用 `src/reproduce_base36.py`，其中 Base24/attention/frozen/joint 阶段仍分别显式覆盖其参数。
 
 历史 `base36_annotation_pairs` 训练计划引用的旧21/52/67 checkpoint 已删除，服务器上没有该任务的有效模型产物或运行进程；原计划和旧运行登记已标记为过期/未启动，不能照旧执行。下一次碎片实验应从上述只读保存的当前 Base36 初始化，单独建立新清单和输出目录；不会改变或覆盖 Base36 默认权重。
+
+## Base36 碎片与候选排序优化进展（2026-12-09）
+
+当前 Base36、历史最佳、碎片监督、静态 time-gate、候选并集、RRF 融合和 reranker 的策略与完整结果统一整理于 [optimization_ledger_20261209.md](optimization_ledger_20261209.md)。最新结论：当前 projected-pairs 碎片分支为14/42/56，time-gate 两个宽度为15/49/59和15/44/57，均未超过 Base36 的17/49/66；Base36+epoch32 的 RRF-k60 为20/49/67（预算200），Base36+fragment gate 的 RRF 为15/46/61和15/45/63。朴素融合未兑现候选池并集收益。统一比较中 FRIGID-FT 为85/107/119（全885张，499张不支持计作未命中），仍明显高于当前结果。下一步计划转向冻结既有主模型、只训练逐边碎片证据可信度门控，并把完整测试评测压到训练完成后一次；该实验尚未启动。
