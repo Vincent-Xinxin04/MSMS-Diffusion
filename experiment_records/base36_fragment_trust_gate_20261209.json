@@ -1,0 +1,108 @@
+{
+  "experiment_id": "base36_fragment_trust_gate_20261209",
+  "status": "ready_to_launch",
+  "created_date": "2026-12-09",
+  "objective": "Improve true candidate coverage by learning when the existing projected-pairs fragment correction is reliable at each diffusion step, while preserving the immutable Base36 and fragment checkpoints.",
+  "code_revision": "ef9d749",
+  "implementation": {
+    "module": "optional FEGDiffModel.correction_trust_gate",
+    "architecture": "8 -> 64 -> 32 -> 1 MLP; zero-initialized final layer; multiplier=1+tanh(logit), bounded to (0,2)",
+    "features": [
+      "normalized diffusion time",
+      "log1p projected edge support",
+      "cross-fragment-boundary score",
+      "conditional fragment bond-type entropy and max confidence",
+      "base edge-distribution entropy",
+      "Jensen-Shannon divergence between Base and fragment edge distributions",
+      "mapping-weighted parent-atom mapping entropy aggregated to parent edges"
+    ],
+    "effect": "Scale the existing edge-corrector delta per edge and timestep before the configured diffusion correction strength is applied.",
+    "default_behavior": "disabled; existing Base36 and cascade checkpoints keep their original state-dict layout and inference behavior",
+    "training_guard": "When correction_trust_gate_train_only=true, startup fails unless the gate is enabled and every trainable parameter belongs to correction_trust_gate.",
+    "frozen_modules": [
+      "Base36 graph backbone",
+      "spectrum encoder",
+      "fragment relation encoder",
+      "existing edge_corrector"
+    ],
+    "loss": "Existing diffusion edge NLL on clean parent graphs; frozen fragment auxiliary loss is skipped because it cannot update the gate.",
+    "initialization_invariant": "Loading the existing fragment checkpoint leaves the new gate at an exact unit multiplier; tested against source output before training."
+  },
+  "source": {
+    "base36_checkpoint": "checkpoints/archive/base36_17_49_66_immutable_20261130/joint36/checkpoint_epoch36.pt",
+    "base36_sha256": "25150b8a3dd90bcd6a9c2e81e3690268403dec42249d0966181a0d5f7f5e41f9",
+    "fragment_checkpoint": "checkpoints/decoder/base36_fragment_projected_pairs_matched_20261204/training/seed42/cascade_supervised/best.pt",
+    "fragment_checkpoint_sha256": "48c2dd6fa6c20317c9b37333a555c2ef377c7f67ba08abb3bf512aa44098368c",
+    "fragment_checkpoint_epoch": 12,
+    "inherited_model_config": "checkpoints/decoder/base36_fragment_projected_pairs_matched_20261204/training/seed42/cascade_supervised/run_config.yaml",
+    "inherited_model_config_sha256": "6bf900ef9e0c63679e1538f373ca77a57491aead0dfacebc3600f8b22bcb8210",
+    "data_scope": "NIST20 third-subset only"
+  },
+  "training": {
+    "status": "not_started",
+    "seed": 42,
+    "gpus": [0, 1],
+    "gpu_model": "NVIDIA A800-SXM4-80GB",
+    "precision": "bfloat16",
+    "data": "data/Processed data/NIST20_third_subset/raw_data/train.json",
+    "data_sha256": "702b450ee66fd08bb855326401cb7a0ca0a61507266d59fc0aec6dbe96d4cbf5",
+    "data_count": 28842,
+    "annotation_dependency": false,
+    "batch_size_per_gpu": 32,
+    "effective_batch_size": 64,
+    "source_epoch": 12,
+    "target_epoch": 16,
+    "additional_epochs": 4,
+    "planned_updates_per_epoch": 451,
+    "planned_optimizer_updates": 1804,
+    "optimizer": "fresh AdamW (optimizer state reset)",
+    "learning_rate": 0.0001,
+    "warmup_steps": 90,
+    "weight_decay": 0.0001,
+    "gradient_clip": 1.0,
+    "loader_workers_per_gpu": 4,
+    "validation": "skipped; train only and one locked final test evaluation",
+    "step_checkpoint_interval": 100,
+    "run_directory": "checkpoints/decoder/base36_fragment_trust_gate_20261209/training/seed42/cascade_supervised",
+    "stdout_stderr": "redirect to /dev/null; no .log files",
+    "estimated_duration_hours": "about 4-5, estimated linearly from the preceding 12-epoch run"
+  },
+  "evaluation": {
+    "status": "not_started",
+    "split": "NIST20 third-subset test",
+    "spectra": 885,
+    "seed": 42,
+    "samples_per_spectrum": 100,
+    "final_step_attempts": 32,
+    "require_connected": true,
+    "formula_guided_edge_repair": false,
+    "bond_presence_logit_bias": 0.0,
+    "gpu_shards": 2,
+    "metric_workers_per_sampler": 8,
+    "all_registered_metrics": true,
+    "mces": "included; report null/timeouts if exact searches do not finish",
+    "comparison": [
+      "immutable Base36 17/49/66",
+      "projected-pairs cascade 14/42/56",
+      "FRIGID-FT 85/107/119 (full 885-spectrum denominator; 499 unsupported cases count as misses)"
+    ],
+    "promotion_gate": "First compare full candidate-pool exact coverage. Aim for at least 120/885 before starting a reranker; the existing Base36+fragment candidate unions cover only 89/91. Then compare all ranked metrics against Base36 and the registered baselines."
+  },
+  "startup_audit": {
+    "status": "passed",
+    "verified_at": "2026-12-09",
+    "checks": [
+      "Targeted unit test passed: test_trust_gate_warm_start_is_identity_and_only_gate_trains.",
+      "Actual epoch12 fragment checkpoint loaded with only the explicitly enabled gate keys missing.",
+      "Resolved training config is cascade_supervised, gate enabled, 16 total epochs, LR 1e-4.",
+      "Frozen-module audit found exactly 2,817 trainable parameters, all under correction_trust_gate.",
+      "Local Python syntax compilation and git diff --check passed."
+    ]
+  },
+  "artifacts": {
+    "preserve_base36": true,
+    "preserve_source_fragment_checkpoint": true,
+    "preserve_all_gate_checkpoints_and_test_outputs": true,
+    "do_not_create_logs": true
+  }
+}
