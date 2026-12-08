@@ -86,5 +86,9 @@ correction_fusion: logit  # logit | evidence; evidence blends bounded fragment p
 correction_time_gate_enabled: false  # Optional Gaussian time window for fragment corrections
 correction_time_gate_center: 0.2  # Normalized diffusion time t/T
 correction_time_gate_width: 0.05
+correction_trust_gate_enabled: false  # Learned per-edge trust for time-varying fragment evidence
+correction_trust_gate_train_only: false  # Fail unless only the trust gate remains trainable
+freeze_fragment_relation_encoder: false
+freeze_edge_corrector: false
 
 confidence_temperature: 1.0

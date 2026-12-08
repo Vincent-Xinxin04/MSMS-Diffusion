@@ -31,6 +31,77 @@ class StructuredDiffusionTests(unittest.TestCase):
         incomplete.pop(next(name for name in state if name.startswith('backbone.')))
         with self.assertRaises(ValueError):
             _load_initial_model_state(model, incomplete)
+
+    def test_trust_gate_warm_start_is_identity_and_only_gate_trains(self):
+        source_cfg = copy.deepcopy(self.cfg)
+        source_cfg.model.ablation = 'cascade_supervised'
+        source = FEGDiffModel(
+            source_cfg, torch.ones(5) / 5, torch.device('cpu')
+        ).eval()
+
+        gate_cfg = copy.deepcopy(self.cfg)
+        gate_cfg.model.ablation = 'cascade_supervised'
+        gate_cfg.model.correction_trust_gate_enabled = True
+        gate_cfg.model.correction_trust_gate_train_only = True
+        gate_cfg.model.freeze_spectrum_encoder = True
+        gate_cfg.model.freeze_fragment_relation_encoder = True
+        gate_cfg.model.freeze_edge_corrector = True
+        gate = FEGDiffModel(
+            gate_cfg, torch.ones(5) / 5, torch.device('cpu')
+        )
+        _load_initial_model_state(gate, source.state_dict())
+
+        batch = collate_fegdif_batch([self.sample])
+        t = torch.tensor([0.35])
+        with torch.no_grad():
+            source_out = source(
+                batch['X'], batch['A'], batch['S'], batch['peak_mask'],
+                batch['node_mask'], t, conditions=batch['conditions'],
+            )
+            gate.eval()
+            gate_out = gate(
+                batch['X'], batch['A'], batch['S'], batch['peak_mask'],
+                batch['node_mask'], t, conditions=batch['conditions'],
+            )
+        self.assertTrue(torch.equal(
+            gate_out['correction_trust_scale'],
+            torch.ones_like(gate_out['correction_trust_scale']),
+        ))
+        self.assertTrue(torch.allclose(
+            gate_out['guided_probs'], source_out['guided_probs'], atol=1e-7
+        ))
+
+        with torch.no_grad():
+            gate.edge_corrector[-1].weight.normal_(std=0.01)
+        gate.global_spectrum_encoder.requires_grad_(False)
+        gate.fragment_relation_encoder.requires_grad_(False)
+        gate.edge_corrector.requires_grad_(False)
+        gate.backbone.requires_grad_(False)
+        gate.train()
+        output = gate(
+            batch['X'], batch['A'], batch['S'], batch['peak_mask'],
+            batch['node_mask'], t, conditions=batch['conditions'],
+            supervision=batch,
+        )
+        loss, _ = compute_losses(output, batch, gate_cfg, training=True, t_normalized=t)
+        loss.backward()
+        trainable = [
+            name for name, parameter in gate.named_parameters()
+            if parameter.requires_grad
+        ]
+        self.assertTrue(trainable)
+        self.assertTrue(all(name.startswith('correction_trust_gate.') for name in trainable))
+        self.assertTrue(any(
+            parameter.grad is not None and torch.isfinite(parameter.grad).all()
+            and parameter.grad.abs().sum() > 0
+            for parameter in gate.correction_trust_gate.parameters()
+        ))
+        self.assertTrue(all(
+            parameter.grad is None
+            for module in (gate.global_spectrum_encoder, gate.fragment_relation_encoder,
+                           gate.edge_corrector, gate.backbone)
+            for parameter in module.parameters()
+        ))
     def forward(self,b,supervise=True):
         t=torch.full((b['X'].shape[0],),.5)
         return self.model(b['X'],b['A'],b['S'],b['peak_mask'],b['node_mask'],t,conditions=b['conditions'],supervision=b if supervise else None)

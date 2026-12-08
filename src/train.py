@@ -50,7 +50,7 @@ EPS = 1e-8
 
 
 def _load_initial_model_state(model, state) -> None:
-    """Require complete checkpoint weights, except new zero-gated peak attention."""
+    """Require complete weights, except explicitly enabled zero-init modules."""
     target = model.state_dict()
     missing = set(target) - set(state)
     unexpected = set(state) - set(target)
@@ -59,6 +59,8 @@ def _load_initial_model_state(model, state) -> None:
         allowed.update(name for name in target if (
             ".spectrum_cross_attention." in name or ".spectrum_peak_attention_gate" in name
         ))
+    if bool(model.cfg.get("correction_trust_gate_enabled", False)):
+        allowed.update(name for name in target if name.startswith("correction_trust_gate."))
     if unexpected or not missing.issubset(allowed):
         raise ValueError(
             "初始化权重差异超出已启用的可选模块: "
@@ -318,6 +320,15 @@ def compute_losses(
         "fragment_valid_confidence": fragment_confidence,
         "fragment_local_bond_probability": fragment_bond_probability,
         "fragment_support_per_pair": fragment_support,
+        "correction_trust_scale_mean": out[
+            "correction_trust_scale"
+        ].detach().float().mean(),
+        "correction_trust_scale_min": out[
+            "correction_trust_scale"
+        ].detach().float().amin(),
+        "correction_trust_scale_max": out[
+            "correction_trust_scale"
+        ].detach().float().amax(),
         "L_total": total.detach(),
     }
 
@@ -1232,6 +1243,10 @@ def main():
         _load_initial_model_state(model, warm_state)
     if bool(cfg.model.get("freeze_spectrum_encoder", False)):
         model.global_spectrum_encoder.requires_grad_(False)
+    if bool(cfg.model.get("freeze_fragment_relation_encoder", False)):
+        model.fragment_relation_encoder.requires_grad_(False)
+    if bool(cfg.model.get("freeze_edge_corrector", False)):
+        model.edge_corrector.requires_grad_(False)
     if str(cfg.model.ablation) == "global_only" and bool(cfg.model.get("freeze_unused_baseline", False)):
         model.fragment_relation_encoder.requires_grad_(False)
         model.edge_corrector.requires_grad_(False)
@@ -1239,6 +1254,19 @@ def main():
         model.backbone.requires_grad_(False)
         if str(cfg.model.ablation) == "cascade_masked":
             model.fragment_relation_encoder.requires_grad_(False)
+    if bool(cfg.model.get("correction_trust_gate_train_only", False)):
+        trainable_names = [
+            name for name, parameter in model.named_parameters()
+            if parameter.requires_grad
+        ]
+        if (not bool(cfg.model.get("correction_trust_gate_enabled", False))
+                or not trainable_names
+                or any(not name.startswith("correction_trust_gate.")
+                       for name in trainable_names)):
+            raise ValueError(
+                "correction_trust_gate_train_only 要求可信度门控开启，且仅门控参数可训练；"
+                f"实际可训练参数={trainable_names[:20]}"
+            )
     encoder_lr = cfg.train.get("encoder_lr")
     if encoder_lr is not None and not bool(cfg.model.get("freeze_spectrum_encoder", False)):
         encoder_lr = float(encoder_lr)

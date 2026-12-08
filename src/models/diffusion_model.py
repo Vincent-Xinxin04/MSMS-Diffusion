@@ -53,6 +53,15 @@ class FEGDiffModel(nn.Module):
             raise ValueError("selective_fragment_guidance 不支持该模式")
         if str(self.cfg.get("candidate_weights", "composite")) not in ("uniform", "mass", "composite"):
             raise ValueError("candidate_weights 必须为 uniform、mass 或 composite")
+        self.correction_trust_gate_enabled = bool(
+            self.cfg.get("correction_trust_gate_enabled", False)
+        )
+        if self.correction_trust_gate_enabled and self.ablation not in CASCADE_MODES:
+            raise ValueError("逐边碎片可信度门控只支持 cascade 消融模式")
+        if self.correction_trust_gate_enabled and str(
+            self.cfg.get("guidance", "structured")
+        ) != "structured":
+            raise ValueError("逐边碎片可信度门控要求 model.guidance=structured")
 
         finite_parameters = {
             "lambda0": (1.0, 0.0, True),
@@ -155,6 +164,18 @@ class FEGDiffModel(nn.Module):
             nn.Linear(correction_input, hidden), nn.GELU(), nn.LayerNorm(hidden),
             nn.Linear(hidden, hidden), nn.GELU(), nn.Linear(hidden, bond_dim),
         )
+        self.correction_trust_gate = None
+        if self.correction_trust_gate_enabled:
+            # Per-edge evidence trust conditioned on diffusion time, mapping
+            # uncertainty, support, and disagreement with the base prediction.
+            # A zero final layer makes 1+tanh(logit) exactly one at initialization,
+            # so loading a trained cascade starts with identical correction logits.
+            self.correction_trust_gate = nn.Sequential(
+                nn.Linear(8, 64), nn.GELU(), nn.LayerNorm(64),
+                nn.Linear(64, 32), nn.GELU(), nn.Linear(32, 1),
+            )
+            nn.init.zeros_(self.correction_trust_gate[-1].weight)
+            nn.init.zeros_(self.correction_trust_gate[-1].bias)
         if self.ablation in CASCADE_MODES:
             # The first corrected prediction must equal the loaded base head.
             nn.init.zeros_(self.edge_corrector[-1].weight)
@@ -178,6 +199,10 @@ class FEGDiffModel(nn.Module):
         super().train(mode)
         if self.cfg.get("freeze_spectrum_encoder", False):
             self.global_spectrum_encoder.eval()
+        if self.cfg.get("freeze_fragment_relation_encoder", False):
+            self.fragment_relation_encoder.eval()
+        if self.cfg.get("freeze_edge_corrector", False):
+            self.edge_corrector.eval()
         if self.ablation in CASCADE_MODES:
             self.backbone.eval()
         if self.ablation == "cascade_masked":
@@ -223,7 +248,7 @@ class FEGDiffModel(nn.Module):
         node_mask: torch.Tensor,
         t: torch.Tensor,
         fragment: dict[str, torch.Tensor],
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         batch, n, _, de = base_logits.shape
         base_log_probs = F.log_softmax(base_logits.float(), dim=-1)
         global_only = self.ablation == "global_only"
@@ -236,7 +261,10 @@ class FEGDiffModel(nn.Module):
                 or str(self.cfg.get("guidance", "structured")) == "none"):
             probabilities = base_log_probs.exp()
             zero = parent_nodes.sum() * 0.0
-            return base_logits, probabilities, zero, probabilities
+            return (
+                base_logits, probabilities, zero, probabilities,
+                probabilities.new_ones(batch, n, n),
+            )
 
         valid = node_mask[:, :, None] & node_mask[:, None, :]
         valid = valid & ~torch.eye(n, device=node_mask.device, dtype=torch.bool)
@@ -300,6 +328,7 @@ class FEGDiffModel(nn.Module):
                 base_probs,
                 parent_nodes.sum() * 0.0,
                 base_probs,
+                base_probs.new_ones(batch, n, n),
             )
 
         evidence = fragment["edge_evidence"].float()
@@ -327,6 +356,91 @@ class FEGDiffModel(nn.Module):
                 ], -1)
                 delta[:, start:stop] = self.edge_corrector(features)
         delta = (delta + delta.transpose(1, 2)) / 2
+        trust_scale = base_probs.new_ones(batch, n, n)
+        if self.correction_trust_gate is not None:
+            # Conditional bond-type distribution from the fragment projection.
+            bond_evidence = evidence[..., 1:].clamp_min(0)
+            bond_mass = bond_evidence.sum(-1, keepdim=True)
+            bond_types = bond_evidence / bond_mass.clamp_min(1e-8)
+            evidence_entropy = -(
+                bond_types * bond_types.clamp_min(1e-8).log()
+            ).sum(-1) / math.log(max(de - 1, 2))
+            evidence_entropy = torch.where(
+                bond_mass.squeeze(-1) > 0, evidence_entropy, torch.zeros_like(evidence_entropy)
+            ).clamp(0, 1)
+            evidence_max = bond_types.max(-1).values
+
+            # Parent-level uncertainty is the contribution-weighted entropy of
+            # each local atom's soft top-k mapping distribution.
+            mapping_weights = fragment.get("mapping_weights")
+            mapping_indices = fragment.get("mapping_indices")
+            local_active = fragment.get("local_active")
+            if (mapping_weights is not None and mapping_indices is not None
+                    and local_active is not None):
+                weights = mapping_weights.float().clamp_min(0)
+                topk = weights.shape[-1]
+                if topk > 1:
+                    local_entropy = -(
+                        weights * weights.clamp_min(1e-8).log()
+                    ).sum(-1) / math.log(topk)
+                else:
+                    local_entropy = weights.new_zeros(weights.shape[:-1])
+                peak_mask = fragment.get("peak_mask")
+                if peak_mask is None:
+                    peak_mask = torch.ones_like(fragment["choice"], dtype=torch.bool)
+                slot_weight = (
+                    fragment["choice"].float().exp()
+                    * fragment["confidence"].float()
+                    * peak_mask.unsqueeze(-1)
+                )
+                contribution = (
+                    slot_weight.unsqueeze(-1)
+                    * local_active.float()
+                ).unsqueeze(-1) * weights
+                flat_indices = mapping_indices.reshape(batch, -1)
+                parent_weight = weights.new_zeros(batch, n)
+                parent_entropy = weights.new_zeros(batch, n)
+                parent_weight.scatter_add_(1, flat_indices, contribution.reshape(batch, -1))
+                parent_entropy.scatter_add_(
+                    1, flat_indices,
+                    (contribution * local_entropy.unsqueeze(-1)).reshape(batch, -1),
+                )
+                parent_entropy = parent_entropy / parent_weight.clamp_min(1e-8)
+                mapping_uncertainty = 0.5 * (
+                    parent_entropy[:, :, None] + parent_entropy[:, None, :]
+                )
+            else:
+                mapping_uncertainty = base_probs.new_zeros(batch, n, n)
+
+            base_entropy = -(
+                base_probs.clamp_min(1e-8) * base_probs.clamp_min(1e-8).log()
+            ).sum(-1) / math.log(max(de, 2))
+            presence = (-torch.expm1(-fragment["edge_support"].float().clamp_min(0))).clamp(0, 1)
+            fragment_probs = torch.cat(
+                [(1 - presence), presence * bond_types], dim=-1
+            ).clamp_min(1e-8)
+            midpoint = 0.5 * (base_probs.clamp_min(1e-8) + fragment_probs)
+            js_divergence = 0.5 * (
+                base_probs.clamp_min(1e-8)
+                * (base_probs.clamp_min(1e-8).log() - midpoint.log())
+            ).sum(-1) + 0.5 * (
+                fragment_probs * (fragment_probs.log() - midpoint.log())
+            ).sum(-1)
+            js_divergence = (js_divergence / math.log(2.0)).clamp(0, 1)
+            gate_features = torch.stack((
+                t.float().view(batch, 1, 1).expand(-1, n, n),
+                support.squeeze(-1),
+                cross_boundary,
+                evidence_entropy,
+                evidence_max,
+                base_entropy,
+                js_divergence,
+                mapping_uncertainty,
+            ), dim=-1)
+            gate_logits = self.correction_trust_gate(gate_features).squeeze(-1)
+            gate_logits = 0.5 * (gate_logits + gate_logits.transpose(1, 2))
+            trust_scale = 1.0 + torch.tanh(gate_logits)
+            delta = delta * trust_scale.unsqueeze(-1)
         selective = "none" if global_only else str(
             self.cfg.get("selective_fragment_guidance", "none")
         )
@@ -446,6 +560,7 @@ class FEGDiffModel(nn.Module):
                 probabilities,
                 delta,
                 base_probs,
+                trust_scale,
             )
 
         # Couple edge marginals through iterative soft valence projection.
@@ -478,7 +593,7 @@ class FEGDiffModel(nn.Module):
             -1, keepdim=True
         ).clamp_min(1e-8)
         corrected_logits = probabilities.clamp_min(1e-8).log()
-        return corrected_logits, probabilities, delta, base_probs
+        return corrected_logits, probabilities, delta, base_probs, trust_scale
 
     def denoise(
         self,
@@ -554,6 +669,7 @@ class FEGDiffModel(nn.Module):
             guided_probs,
             correction,
             base_probs,
+            trust_scale,
         ) = self._correct_edge_distribution(
             base_logits, parent_nodes, node_mask, t, fragment
         )
@@ -563,6 +679,7 @@ class FEGDiffModel(nn.Module):
             "guided_logits": corrected_logits,
             "guided_probs": guided_probs,
             "edge_correction": correction,
+            "correction_trust_scale": trust_scale,
             "fragment_graph": fragment,
             "fragment_evidence": encoded["fragment_local"]["evidence"],
             "fragment_relations": encoded["fragment_local"]["relations"],
@@ -585,7 +702,8 @@ class FEGDiffModel(nn.Module):
         out = self.denoise(X, E, node_mask, t, encoded)
         relation_loss = out["base_logits"].sum() * 0.0
         if (supervision is not None
-                and self.ablation == "cascade_supervised"):
+                and self.ablation == "cascade_supervised"
+                and not bool(self.cfg.get("freeze_fragment_relation_encoder", False))):
             with torch.autocast(device_type=X.device.type, enabled=False):
                 relation_losses = fragment_relation_loss(
                     self.fragment_relation_encoder, out["fragment_graph"], supervision, self.cfg
