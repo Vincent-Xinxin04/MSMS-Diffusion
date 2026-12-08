@@ -96,4 +96,4 @@
 - 历史候选排序失败/未晋级：`cascade_fragment_ranker_20261125.json`、`cascade_fragment_ranker_ablation_20261125.json`、`candidate_ranking_offline_audit.md`、`base36_candidate_ranker_plan_20261125.json`。
 - 其他结构/碎片诊断按主题查 `experiment_records/README.md` 的索引及上述 JSON manifests；每个历史实验的准确命令、代码 revision、配置和产物以其 manifest 为准。
 
-**记录边界：** 本文件截至 2026-12-09。实验 A 已实现并审计，详细 source/data/config 哈希和冻结范围记录在 [`base36_fragment_trust_gate_20261209.json`](base36_fragment_trust_gate_20261209.json)。代码提交 `ef9d749` 已通过针对性门控单测；服务器真实 epoch12 源 checkpoint 加载审计通过，当前状态为“准备启动”，尚未开始训练或评测。
+**记录边界：** 本文件截至 2026-12-09。实验 A 已实现并审计，详细 source/data/config 哈希和冻结范围记录在 [`base36_fragment_trust_gate_20261209.json`](base36_fragment_trust_gate_20261209.json)。代码提交 `d9d8d4f` 已通过门控恒等初始化、冻结范围和 raw-split reference lookup 针对性测试；真实 epoch12 源 checkpoint 加载审计通过。双卡完整训练现已启动，评测排在训练后且只做一次。

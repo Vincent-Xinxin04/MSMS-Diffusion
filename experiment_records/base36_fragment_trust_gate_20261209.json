@@ -1,6 +1,6 @@
 {
   "experiment_id": "base36_fragment_trust_gate_20261209",
-  "status": "ready_to_launch",
+  "status": "running",
   "created_date": "2026-12-09",
   "objective": "Improve true candidate coverage by learning when the existing projected-pairs fragment correction is reliable at each diffusion step, while preserving the immutable Base36 and fragment checkpoints.",
   "code_revision": "d9d8d4f",
@@ -39,7 +39,7 @@
     "data_scope": "NIST20 third-subset only"
   },
   "training": {
-    "status": "not_started",
+    "status": "running",
     "seed": 42,
     "gpus": [0, 1],
     "gpu_model": "NVIDIA A800-SXM4-80GB",
@@ -67,10 +67,17 @@
     "step_checkpoint_interval": 100,
     "run_directory": "checkpoints/decoder/base36_fragment_trust_gate_20261209/training/seed42/cascade_supervised",
     "stdout_stderr": "redirect to /dev/null; no .log files",
-    "estimated_duration_hours": "about 4-5, estimated linearly from the preceding 12-epoch run"
+    "estimated_duration_hours": "about 4-5, estimated linearly from the preceding 12-epoch run",
+    "started_at_local": "2026-12-09T02:31:00+08:00",
+    "launcher_pid": 3968559,
+    "torchrun_pid": 3968841,
+    "rank_pids": [3968859, 3968860],
+    "runtime_config_sha256": "cb972d3873e9698088a99930678c087773c449a0e42097c40804345618036b74",
+    "launch_command": "CUDA_VISIBLE_DEVICES=0,1 torchrun --standalone --nproc_per_node=2 -m src.train --config <source-cascade-run_config.yaml> --train-data <third-subset/raw_data/train.json> --train-references <third-subset/annotation_data/train_references.json.gz> --skip-validation --seed 42 --batch-size 32 --loader-workers 4 --prior-workers 8 --initialize-from-checkpoint <source-cascade/best.pt> --run-dir <this-experiment/training/seed42/cascade_supervised> --set model.correction_trust_gate_enabled=true model.correction_trust_gate_train_only=true model.freeze_spectrum_encoder=true model.freeze_fragment_relation_encoder=true model.freeze_edge_corrector=true train.lr=0.0001 train.num_epochs=16 train.warmup_steps=90",
+    "exitcode_marker": "RUNNING"
   },
   "evaluation": {
-    "status": "ready_to_launch",
+    "status": "queued_after_training",
     "split": "NIST20 third-subset test",
     "spectra": 885,
     "seed": 42,
