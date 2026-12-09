@@ -329,7 +329,14 @@
       "chunked_pool": "20,000 assignments: serial 0.291s; 2/4/8 worker chunks took 0.310/0.302/0.302s; assignments identical.",
       "conclusion": "ThreadPool parallelization of these small SciPy assignments did not improve throughput (roughly 0.94-0.97x for chunked calls; per-call scheduling was slower). Do not apply this optimization. Synthetic matrix sizes approximate the code path but are not a full-batch profiler result."
     },
-    "next_diagnostic": "Use a low-overhead profiler or per-region timers on a representative training batch to separate Python/assignment time, tensor construction and CUDA synchronization, model forward/backward, and data wait. Current short dmon samples are insufficient to attribute the full 16s/update."
+    "next_diagnostic": "Use a low-overhead profiler or per-region timers on a representative training batch to separate Python/assignment time, tensor construction and CUDA synchronization, model forward/backward, and data wait. Current short dmon samples are insufficient to attribute the full 16s/update.",
+    "cpu_quota_audit": {
+      "observed_at_utc": "2026-12-09T04:26:41Z",
+      "cgroup_cpu_max": "1600000 100000",
+      "effective_cpu_quota_cores": 16,
+      "rank_thread_sample": "Rank 4172434 thread listing showed the Python main thread as the only appreciably active thread at that instant; CUDA/NCCL and other Python threads were near 0%.",
+      "interpretation": "The container has a 16-core CPU quota, but training does not currently show broad CPU parallelism. DataLoader threads appeared idle in prior sampling. Thread-pool assignment microbenchmark did not improve throughput. Exact dominant region remains unprofiled."
+    }
   },
   "preservation_audit": {
     "observed_at_utc": "2026-12-09T03:35:10Z",

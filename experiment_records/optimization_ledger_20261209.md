@@ -172,3 +172,8 @@ step300 checkpoint SHA-256：`f568db3d5e995caeb4e31bf5c0f840f8634650b123b6abad76
 训练仍在 `fragment_warmup`。step 300→400 用时1,554.54秒；step 200→400 共3,135.09秒，合并速度约3.83 updates/min。当前完成400/1,808 warmup updates（22.1%），全程400/5,424（7.37%）。按step200→400速度外推剩余5,024步约21.9小时，不含phase切换和评测，joint阶段速度未知。
 
 step400检查点SHA-256：`83bbe36fbf1ac4026a43c8a1abddcb098d7b9a0f7177b1f52bb0138f2680cc22`；latest.pt与其哈希一致。元数据为epoch0/batch400/global_step400，`cascade_supervised`，warmup90，LR `2e-5`、weight decay `1e-4`，optimizer state步数400，BF16失败计数0。进程仍存活、与SSH脱离；采样GPU利用率70%/100%，显存36,221/36,195 MiB，rank CPU约99.5%/99.6%。无模型评测结果。
+
+
+### CPU配额与训练线程核查（2026-12-09 04:26 UTC）
+
+容器 `cpu.max=1600000 100000`，有效CPU配额为16核。对rank 4172434的线程快照中，Python主线程是唯一明显活跃线程，CUDA/NCCL和其他Python线程当时接近空闲；此前DataLoader workers也主要处于等待状态。说明当前训练没有广泛利用容器CPU，但不能据此单独断定某一函数是瓶颈。SciPy assignment的线程池微基准不提速；仍需把主训练前向、碎片监督、反向/优化器及同步分段计时。
