@@ -148,3 +148,10 @@ MCES输出为null。相较Base36，gate仍低于3/6/12个Top-k命中；Base36候
 实验计划、来源checkpoint、完整loss权重、每阶段命令和门槛见 [`base36_fragment_correction_curriculum_20261209.json`](base36_fragment_correction_curriculum_20261209.json)；持久化编排脚本为 [`launch_base36_fragment_correction_curriculum_20261209.sh`](launch_base36_fragment_correction_curriculum_20261209.sh)。输出采用一个实验目录，内部只有 `fragment_warmup/`、`joint_correction/` 两阶段子目录和结构化 `launch_status.json`；不创建服务器 logs，不覆盖或删除旧权重。
 
 **记录边界：** 本文件截至 2026-12-09。trust-gate代码实现为 `d9d8d4f05ffc1e7887bbd0534b4c2f50c373bb74`；trust-gate训练、全量测试和全量validation教师强制审计已完成。其参数和模型评测见 [`base36_fragment_trust_gate_20261209.json`](base36_fragment_trust_gate_20261209.json)，逐边验证诊断见 [`base36_fragment_trust_gate_teacher_forced_audit_20261209.json`](base36_fragment_trust_gate_teacher_forced_audit_20261209.json)。两阶段课程训练已在服务器持久化启动，当前处于fragment_warmup，解析后配置和双卡利用率已核实；实时启动状态见该实验目录的 `launch_status.json`。服务器未生成 `.log` 文件。
+
+
+### 运行进度快照（2026-12-09 03:57 UTC）
+
+两阶段课程训练仍在 `fragment_warmup`，进程存活并与 SSH 会话脱离。已完成 300/1,808 warmup updates（全程 300/5,424，5.53%）。step 200→300 用时 1,580.43 秒（约 3.80 updates/min）；按这个区间线性估算，剩余 5,124 updates 约需 22.5 小时，未包括阶段切换和之后评测，且 joint 阶段速度可能不同。该估算仅作排期参考。
+
+step300 checkpoint SHA-256：`f568db3d5e995caeb4e31bf5c0f840f8634650b123b6abad76082c26d27078ea`。元数据核验：epoch 0 / batch 300 / global step 300，`cascade_supervised`，warmup 90 步，AdamW 当前 LR `2e-5`、weight decay `1e-4`，优化器 state step 均为300，BF16失败计数0。两 rank 各约99%单核CPU；GPU0/1利用率采样为21%/61%，显存36,221/36,195 MiB。尚无精度结果，训练代码保持不变。

@@ -145,11 +145,11 @@
     "launch_command": "setsid bash experiment_records/launch_base36_fragment_correction_curriculum_20261209.sh <project-root> checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42 checkpoints/archive/base36_17_49_66_immutable_20261130/joint36/checkpoint_epoch36.pt 'data/Processed data/NIST20_third_subset/annotation_data/train_annotation.jsonl.gz' checkpoints/decoder/base36_fragment_projected_pairs_matched_20261204/training/seed42/cascade_supervised/run_config.yaml"
   },
   "progress": {
-    "observed_at_utc": "2026-12-09T03:37:22Z",
+    "observed_at_utc": "2026-12-09T03:57:13Z",
     "phase": "fragment_warmup",
     "phase_status": "running",
-    "elapsed_minutes": 60,
-    "checkpoint_step": "200; step 300 not yet emitted",
+    "elapsed_minutes": 80,
+    "checkpoint_step": 300,
     "launcher_pid": 4172424,
     "torchrun_pid": 4172430,
     "rank_pids": [
@@ -161,12 +161,12 @@
       99
     ],
     "gpu_utilization_percent": [
-      61,
-      53
+      21,
+      61
     ],
     "gpu_memory_mib": [
       36221,
-      36185
+      36195
     ],
     "run_config_verified": true,
     "resolved_checks": {
@@ -214,12 +214,12 @@
     "since_step_100_seconds_lower_bound": 1232,
     "steps_per_minute_upper_bound_since_step_100": 4.87,
     "seconds_per_update_lower_bound_since_step_100": 12.32,
-    "updates_completed": 200,
+    "updates_completed": 300,
     "planned_total_updates": 5424,
-    "total_update_fraction": 0.0369,
-    "warmup_phase_updates_completed": 200,
+    "total_update_fraction": 0.0553,
+    "warmup_phase_updates_completed": 300,
     "warmup_phase_planned_updates": 1808,
-    "warmup_phase_fraction": 0.1106,
+    "warmup_phase_fraction": 0.1659,
     "second_checkpoint": {
       "path": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/fragment_warmup/checkpoint_step_00000200.pt",
       "sha256": "57b09925a4818a44ea032d6c73837124f305c3c6c9e7b8459154997d77f30d32",
@@ -239,7 +239,32 @@
     "measured_step_100_to_200_interval_seconds": 1616.23,
     "measured_updates_per_minute": 3.712,
     "naive_total_hours_at_measured_interval": 24.35,
-    "eta_note": "Naive scaling only: the 100-200 interval is ~16.16 seconds/update. Includes no phase transition/evaluation overhead; joint_correction may run at a different speed. Re-estimate at later checkpoints."
+    "eta_note": "At the measured step 200-300 rate (~3.8 updates/min), remaining 5,124 updates would take about 22.5 h. Estimate is rough; joint_correction may run at another rate, and phase-transition/checkpoint/evaluation overhead is excluded.",
+    "third_checkpoint": {
+      "path": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/fragment_warmup/checkpoint_step_00000300.pt",
+      "sha256": "f568db3d5e995caeb4e31bf5c0f840f8634650b123b6abad76082c26d27078ea",
+      "epoch_index": 0,
+      "batch_in_epoch": 300,
+      "global_step": 300,
+      "ablation_mode": "cascade_supervised",
+      "lr_policy_warmup_steps": 90,
+      "optimizer_lr": [
+        2e-05
+      ],
+      "weight_decay": [
+        0.0001
+      ],
+      "optimizer_state_step_range": [
+        300,
+        300
+      ],
+      "rng_scope": "mid_epoch_rank0_without_all_rank_rng",
+      "latest_pt_matches_step_checkpoint": true
+    },
+    "measured_step_200_to_300_interval_seconds": 1580.43,
+    "measured_updates_per_minute_step_200_to_300": 3.796,
+    "remaining_updates": 5124,
+    "naive_remaining_hours_at_step_200_to_300_rate": 22.49
   },
   "preservation": {
     "base36_immutable": true,
