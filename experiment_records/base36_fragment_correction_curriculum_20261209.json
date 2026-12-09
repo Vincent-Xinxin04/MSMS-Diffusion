@@ -145,10 +145,10 @@
     "launch_command": "setsid bash experiment_records/launch_base36_fragment_correction_curriculum_20261209.sh <project-root> checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42 checkpoints/archive/base36_17_49_66_immutable_20261130/joint36/checkpoint_epoch36.pt 'data/Processed data/NIST20_third_subset/annotation_data/train_annotation.jsonl.gz' checkpoints/decoder/base36_fragment_projected_pairs_matched_20261204/training/seed42/cascade_supervised/run_config.yaml"
   },
   "progress": {
-    "observed_at_utc": "2026-12-09T03:09:42Z",
+    "observed_at_utc": "2026-12-09T03:16:59Z",
     "phase": "fragment_warmup",
     "phase_status": "running",
-    "elapsed_minutes": 32,
+    "elapsed_minutes": 39,
     "checkpoint_step": "100; step 200 not yet emitted",
     "launcher_pid": 4172424,
     "torchrun_pid": 4172430,
@@ -161,8 +161,8 @@
       99
     ],
     "gpu_utilization_percent": [
-      100,
-      36
+      24,
+      74
     ],
     "gpu_memory_mib": [
       36221,
@@ -209,7 +209,8 @@
       "latest_pt_matches_step_checkpoint": true
     },
     "checkpoint_note": "The stage transition resumes only from fragment_warmup/last_epoch.pt; epoch-boundary checkpoints collect rng_state_by_rank. Mid-epoch checkpoints are recovery points and intentionally do not claim all-rank RNG capture.",
-    "disk_space_note": "Filesystem reports 99% allocation but 52 TB available; current checkpoints are ~68.7 MB each and there is ample free space."
+    "disk_space_note": "Filesystem reports 99% allocation but 52 TB available; current checkpoints are ~68.7 MB each and there is ample free space.",
+    "throughput_diagnostic": "Both training ranks use ~99% of one CPU core. All eight DataLoader workers are sleeping in do_poll at ~0.7-1.0% cumulative CPU each; observed samples indicate the input workers are not the active bottleneck. GPU utilization fluctuates, so profile the main-process CPU path before changing workers or thread counts. No in-flight changes made."
   },
   "preservation": {
     "base36_immutable": true,
