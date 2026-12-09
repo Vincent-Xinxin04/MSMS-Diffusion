@@ -210,22 +210,51 @@
       "global_step_behavior": "The checkpoint global_step (1808) is restored independently and remains the global update counter.",
       "lr_policy_behavior": "The phase-1 checkpoint lr_policy.warmup_steps=90 overrides phase-2 YAML warmup_steps=1000; because global_step is already 1808, the LR is at base train.lr=2e-5 from the first phase-2 optimizer update.",
       "runtime_cross_check_pending": "Verify first phase-2 checkpoint optimizer state step range against the number of phase-2 updates, expected near 92 at global_step 1900."
+    },
+    "phase2_first_checkpoint": {
+      "checkpoint": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/joint_correction/checkpoint_step_00001900.pt",
+      "latest_checkpoint": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/joint_correction/latest.pt",
+      "sha256": "9517bfef7f86e7a819f1d3632c21497ed7cc41074c1bfadd379b84e6c60d473f",
+      "latest_pt_matches_step_checkpoint": true,
+      "observed_at_utc": "2026-12-09T10:57:34Z",
+      "checkpoint_mtime_utc": "2026-12-09T10:57:29.379Z",
+      "epoch_index": 4,
+      "batch_in_epoch": 92,
+      "global_step": 1900,
+      "ablation_mode": "cascade_supervised",
+      "lr_policy_warmup_steps": 90,
+      "optimizer_param_groups": 1,
+      "optimizer_lr": [
+        2e-05
+      ],
+      "optimizer_state_entries": 48,
+      "optimizer_state_step_range": [
+        92,
+        92
+      ],
+      "optimizer_reset_verified": true,
+      "rng_scope": "mid_epoch_rank0_without_all_rank_rng",
+      "precision_state": {
+        "force_fp32": false,
+        "bf16_failure_count": 0
+      },
+      "resolved_run_config_sha256": "be400de573d723217e5a33d26861b430384eec66bd84251e26a62d5bdc5080b5"
     }
   },
   "progress": {
-    "observed_at_utc": "2026-12-09T10:42:16Z",
+    "observed_at_utc": "2026-12-09T10:57:34Z",
     "phase": "joint_correction",
     "phase_status": "running",
     "elapsed_minutes": 479,
-    "checkpoint_step": 1808,
-    "checkpoint_step_sha256": "57e2dc61f9b1c429b0bf8f1d69367f86e670a8d9bf1639f774f2a2e90f57175e",
+    "checkpoint_step": 1900,
+    "checkpoint_step_sha256": "9517bfef7f86e7a819f1d3632c21497ed7cc41074c1bfadd379b84e6c60d473f",
     "checkpoint_mtime_server_local": "2026-12-09 18:33:23.836647601 +0800",
     "planned_total_updates": 5424,
-    "total_update_fraction": 0.333333,
+    "total_update_fraction": 0.350295,
     "warmup_updates_completed": 1808,
     "warmup_updates_planned": 1808,
     "warmup_phase_fraction": 1.0,
-    "current_rate_note": "Phase-2 processes remain active. No phase-2 checkpoint has appeared yet; phase-2 throughput is not measured from checkpoint deltas.",
+    "current_rate_note": "First joint_correction checkpoint confirms 92 optimizer updates in 23m59s from phase start; projected remaining training time at this initial interval is approximate and excludes evaluation.",
     "launcher_pid": 4172424,
     "torchrun_pid": 153368,
     "rank_pids": [
@@ -277,7 +306,7 @@
     "throughput_diagnostic": "Step 700 to 800 took 1,595.2 seconds (3.76 updates/min), close to earlier 100-update intervals. At step 800 both GPUs were active; native CPU samples were collected separately and did not alter training.",
     "historical_step_100_to_200_seconds": 1616.23,
     "historical_step_100_to_200_updates_per_minute": 3.712,
-    "updates_completed": 1808,
+    "updates_completed": 1900,
     "warmup_phase_updates_completed": 1808,
     "warmup_phase_planned_updates": 1808,
     "second_checkpoint": {
@@ -376,29 +405,34 @@
     "measured_updates_per_minute_step_700_to_800": 3.765,
     "remaining_updates_at_step_800": 4624,
     "naive_remaining_hours_at_step_700_to_800_rate": 20.46,
-    "next_checkpoint_step": 1900,
-    "next_checkpoint_eta_utc_estimate": null,
-    "next_checkpoint_eta_basis": "Phase-2 throughput cannot be calculated until its first checkpoint interval is measured.",
+    "next_checkpoint_step": 2000,
+    "next_checkpoint_eta_utc_estimate": "2026-12-09T11:23:45Z",
+    "next_checkpoint_eta_basis": "Initial phase-2 throughput 3.83 updates/min; estimated only.",
     "latest_verified_snapshot": {
-      "observed_at_utc": "2026-12-09T10:36:17Z",
-      "phase": "fragment_warmup",
-      "status": "completed_boundary_source_for_joint_correction",
-      "checkpoint": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/fragment_warmup/last_epoch.pt",
-      "checkpoint_sha256": "57e2dc61f9b1c429b0bf8f1d69367f86e670a8d9bf1639f774f2a2e90f57175e",
+      "observed_at_utc": "2026-12-09T10:57:34Z",
+      "phase": "joint_correction",
+      "status": "running",
+      "checkpoint": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/joint_correction/checkpoint_step_00001900.pt",
+      "checkpoint_sha256": "9517bfef7f86e7a819f1d3632c21497ed7cc41074c1bfadd379b84e6c60d473f",
+      "checkpoint_mtime_utc": "2026-12-09T10:57:29.379Z",
       "epoch_index": 4,
-      "batch_in_epoch": 0,
-      "global_step": 1808,
-      "rng_scope": "after_epoch_validation",
-      "rng_state_by_rank_count": 2,
+      "batch_in_epoch": 92,
+      "global_step": 1900,
       "optimizer_state_step_range": [
-        1808,
-        1808
+        92,
+        92
+      ],
+      "optimizer_reset_verified": true,
+      "lr_policy_warmup_steps": 90,
+      "optimizer_lr": [
+        2e-05
       ],
       "precision_state": {
         "force_fp32": false,
         "bf16_failure_count": 0
       },
-      "role": "phase-1 epoch-boundary checkpoint resumed by the currently running phase-2 job"
+      "rng_scope": "mid_epoch_rank0_without_all_rank_rng",
+      "role": "first saved checkpoint after resuming phase-1 boundary with a fresh AdamW optimizer"
     },
     "measured_step_800_to_900_interval_seconds": 1577.28,
     "measured_updates_per_minute_step_800_to_900": 3.804,
@@ -442,19 +476,55 @@
     "phase2_updates_observed": null,
     "phase2_status_note": "At 10:42:16Z launcher, torchrun, both rank processes, and evaluation dispatcher were present. No joint_correction .pt checkpoint had been written yet. The current checkpoint remains the fragment_warmup epoch-4 boundary at global_step 1808.",
     "rank_cpu_percent_approx": [
-      96.6,
-      96.5
+      98.5,
+      98.5
     ],
     "gpu_utilization_percent": [
       23,
-      100
+      74
     ],
     "gpu_memory_mib": [
-      36165,
-      36161
+      36181,
+      36175
     ],
-    "resource_sample_time_note": "One instantaneous nvidia-smi / ps sample at 2026-12-09T10:42:16Z; utilization is variable.",
-    "checkpoint_step_semantics": "Latest saved and hash-verified checkpoint; not a live in-memory update counter."
+    "resource_sample_time_note": "Instantaneous ps/nvidia-smi sample at 2026-12-09T10:57:34Z; utilization fluctuates.",
+    "checkpoint_step_semantics": "Latest saved and hash-verified checkpoint; not a live in-memory update counter.",
+    "checkpoint_mtime_server_utc": "2026-12-09T10:57:29.379Z",
+    "phase2_updates_completed": 92,
+    "phase2_updates_planned": 3616,
+    "phase2_updates_remaining": 3524,
+    "phase2_first_checkpoint": {
+      "checkpoint": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/joint_correction/checkpoint_step_00001900.pt",
+      "latest_checkpoint": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/joint_correction/latest.pt",
+      "sha256": "9517bfef7f86e7a819f1d3632c21497ed7cc41074c1bfadd379b84e6c60d473f",
+      "latest_pt_matches_step_checkpoint": true,
+      "observed_at_utc": "2026-12-09T10:57:34Z",
+      "checkpoint_mtime_utc": "2026-12-09T10:57:29.379Z",
+      "epoch_index": 4,
+      "batch_in_epoch": 92,
+      "global_step": 1900,
+      "ablation_mode": "cascade_supervised",
+      "lr_policy_warmup_steps": 90,
+      "optimizer_param_groups": 1,
+      "optimizer_lr": [
+        2e-05
+      ],
+      "optimizer_state_entries": 48,
+      "optimizer_state_step_range": [
+        92,
+        92
+      ],
+      "optimizer_reset_verified": true,
+      "rng_scope": "mid_epoch_rank0_without_all_rank_rng",
+      "precision_state": {
+        "force_fp32": false,
+        "bf16_failure_count": 0
+      },
+      "resolved_run_config_sha256": "be400de573d723217e5a33d26861b430384eec66bd84251e26a62d5bdc5080b5"
+    },
+    "measured_phase2_start_to_step1900_seconds": 1439.4,
+    "measured_phase2_updates_per_minute": 3.835,
+    "phase2_remaining_hours_at_measured_rate": 15.32
   },
   "preservation": {
     "base36_immutable": true,
@@ -616,25 +686,30 @@
     }
   },
   "latest_verified_snapshot": {
-    "observed_at_utc": "2026-12-09T10:36:17Z",
-    "phase": "fragment_warmup",
-    "status": "completed_boundary_source_for_joint_correction",
-    "checkpoint": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/fragment_warmup/last_epoch.pt",
-    "checkpoint_sha256": "57e2dc61f9b1c429b0bf8f1d69367f86e670a8d9bf1639f774f2a2e90f57175e",
+    "observed_at_utc": "2026-12-09T10:57:34Z",
+    "phase": "joint_correction",
+    "status": "running",
+    "checkpoint": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/joint_correction/checkpoint_step_00001900.pt",
+    "checkpoint_sha256": "9517bfef7f86e7a819f1d3632c21497ed7cc41074c1bfadd379b84e6c60d473f",
+    "checkpoint_mtime_utc": "2026-12-09T10:57:29.379Z",
     "epoch_index": 4,
-    "batch_in_epoch": 0,
-    "global_step": 1808,
-    "rng_scope": "after_epoch_validation",
-    "rng_state_by_rank_count": 2,
+    "batch_in_epoch": 92,
+    "global_step": 1900,
     "optimizer_state_step_range": [
-      1808,
-      1808
+      92,
+      92
+    ],
+    "optimizer_reset_verified": true,
+    "lr_policy_warmup_steps": 90,
+    "optimizer_lr": [
+      2e-05
     ],
     "precision_state": {
       "force_fp32": false,
       "bf16_failure_count": 0
     },
-    "role": "phase-1 epoch-boundary checkpoint resumed by the currently running phase-2 job"
+    "rng_scope": "mid_epoch_rank0_without_all_rank_rng",
+    "role": "first saved checkpoint after resuming phase-1 boundary with a fresh AdamW optimizer"
   },
   "cleanup_audit": {
     "observed_at_utc": "2026-12-09T10:38:03Z",
