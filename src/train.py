@@ -490,6 +490,8 @@ def run_epoch(
     precision_state: dict | None = None,
     global_step_start: int = 0,
     warmup_steps: int = 0,
+    profile_steps: int = 0,
+    profile_trace_path: str | None = None,
 ):
     """Run one epoch with concise output and globally reduced loss summaries."""
     if max_batches is not None:
@@ -509,28 +511,45 @@ def run_epoch(
     amp_dtype_name = str(cfg.train.get("amp_dtype", "bfloat16")).lower()
     amp_dtype = torch.float16 if amp_dtype_name == "float16" else torch.bfloat16
     max_grad_norm = float(cfg.train.get("grad_clip", 1.0))
+    profiler = None
+    if training and profile_steps > 0:
+        activities = [torch.profiler.ProfilerActivity.CPU]
+        if device.type == "cuda":
+            activities.append(torch.profiler.ProfilerActivity.CUDA)
+        profiler = torch.profiler.profile(
+            activities=activities,
+            record_shapes=False,
+            profile_memory=False,
+            with_stack=False,
+        )
+        profiler.start()
+
+    def profile_region(name: str):
+        return torch.profiler.record_function(name) if profiler is not None else nullcontext()
 
     def process_batch(batch):
         nonlocal sample_count, batch_count, fp32_retries, fp32_batches
-        batch = {
-            key: value.to(device, non_blocking=True) if torch.is_tensor(value) else value
-            for key, value in batch.items()
-        }
-        batch["conditions"] = {k: v.to(device) for k, v in batch.get("conditions", {}).items()}
+        with profile_region("batch_to_device"):
+            batch = {
+                key: value.to(device, non_blocking=True) if torch.is_tensor(value) else value
+                for key, value in batch.items()
+            }
+            batch["conditions"] = {k: v.to(device) for k, v in batch.get("conditions", {}).items()}
 
-        if training:
-            permutation, new_to_old = random_atom_permutation(
-                batch["node_mask"], batch.get("num_atoms")
-            )
-            batch = apply_permutation(batch, permutation, new_to_old)
-            optimizer.zero_grad(set_to_none=True)
+        with profile_region("augment_and_noise"):
+            if training:
+                permutation, new_to_old = random_atom_permutation(
+                    batch["node_mask"], batch.get("num_atoms")
+                )
+                batch = apply_permutation(batch, permutation, new_to_old)
+                optimizer.zero_grad(set_to_none=True)
 
-        bs = batch["X"].shape[0]
-        T = int(cfg.model.timesteps)
-        t_int = torch.randint(1, T + 1, (bs,), device=device)  # 离散步 t ∈ [1, T]
-        t = t_int.float() / T  # 归一化时间，供模型 PE/λ 使用
-        alpha_bar_t = schedule.get_alpha_bar_int(t_int)
-        E_t = apply_noise(batch["A"], alpha_bar_t, transition, batch["node_mask"])
+            bs = batch["X"].shape[0]
+            T = int(cfg.model.timesteps)
+            t_int = torch.randint(1, T + 1, (bs,), device=device)  # 离散步 t ∈ [1, T]
+            t = t_int.float() / T  # 归一化时间，供模型 PE/λ 使用
+            alpha_bar_t = schedule.get_alpha_bar_int(t_int)
+            E_t = apply_noise(batch["A"], alpha_bar_t, transition, batch["node_mask"])
 
         def forward_loss(use_amp: bool):
             autocast = (
@@ -550,7 +569,8 @@ def run_epoch(
                 )
 
         use_amp = amp_enabled and not precision_state["force_fp32"]
-        loss, losses = forward_loss(use_amp)
+        with profile_region("model_forward_and_losses"):
+            loss, losses = forward_loss(use_amp)
         if training:
             if not use_amp and amp_enabled:
                 fp32_batches += 1
@@ -577,7 +597,8 @@ def run_epoch(
                     if attempt:
                         optimizer.zero_grad(set_to_none=True)
                         loss, losses = forward_loss(False)
-                    loss.backward()
+                    with profile_region("backward"):
+                        loss.backward()
                     named_grads = [
                         (name, param.grad) for name, param in model.named_parameters()
                         if param.grad is not None
@@ -609,7 +630,8 @@ def run_epoch(
                             )
                             for group in optimizer.param_groups:
                                 group["lr"] = lr * float(group.get("lr_scale", 1.0))
-                        optimizer.step()
+                        with profile_region("optimizer_step"):
+                            optimizer.step()
                         break
                     if attempt == 0 and use_amp:
                         fp32_retries += 1
@@ -676,11 +698,25 @@ def run_epoch(
         disable=rank != 0,
         leave=False,
     )
+    iterator = iter(loader)
+    batch_index = 0
     with join_context:
-        for batch_index, batch in enumerate(loader):
+        while True:
+            if profiler is not None:
+                with torch.profiler.record_function("dataloader_wait"):
+                    try:
+                        batch = next(iterator)
+                    except StopIteration:
+                        break
+            else:
+                try:
+                    batch = next(iterator)
+                except StopIteration:
+                    break
             if max_batches is not None and batch_index >= max_batches:
                 break
             if batch_index < initial_batch:
+                batch_index += 1
                 continue
             process_batch(batch)
             progress_bar.update(1)
@@ -697,6 +733,21 @@ def run_epoch(
                 )
             if training and step_callback is not None:
                 step_callback(batch_index + 1, batch_count)
+            if profiler is not None:
+                profiler.step()
+                if batch_count >= profile_steps:
+                    profiler.stop()
+                    if profile_trace_path:
+                        os.makedirs(os.path.dirname(os.path.abspath(profile_trace_path)), exist_ok=True)
+                        profiler.export_chrome_trace(profile_trace_path)
+                    profiler = None
+            batch_index += 1
+    if profiler is not None:
+        profiler.stop()
+        if profile_trace_path:
+            os.makedirs(os.path.dirname(os.path.abspath(profile_trace_path)), exist_ok=True)
+            profiler.export_chrome_trace(profile_trace_path)
+        profiler = None
     progress_bar.close()
 
     if training and uneven_inputs and distributed:
@@ -903,6 +954,10 @@ def main():
     )
     parser.add_argument("--max-train-batches", type=int, default=None)
     parser.add_argument("--max-val-batches", type=int, default=None)
+    parser.add_argument(
+        "--profile-steps", type=int, default=0,
+        help="可选：对训练开头的N个batch采集CPU/CUDA profiler trace，不改变默认训练行为",
+    )
     parser.add_argument("--outdir", type=str, default=None, help="覆盖训练产物根目录（默认 checkpoints）")
     parser.add_argument(
         "--run-dir", type=str, default=None,
@@ -944,6 +999,8 @@ def main():
         help="从检查点恢复权重与优化器，但从当前轮开头重新遍历数据",
     )
     args = parser.parse_args()
+    if args.profile_steps < 0:
+        parser.error("--profile-steps 不能小于 0")
     if args.resume_restart_epoch and not args.resume:
         parser.error("--resume-restart-epoch 必须与 --resume 一起使用")
     if args.resume_reset_optimizer and not args.resume:
@@ -1512,6 +1569,11 @@ def main():
             precision_state=precision_state,
             global_step_start=global_step,
             warmup_steps=warmup_steps,
+            profile_steps=args.profile_steps,
+            profile_trace_path=(
+                os.path.join(run_dir, f"train_profile_rank{rank}.json")
+                if args.profile_steps > 0 else None
+            ),
         )
         global_step += int(train_losses["n_batches"])
         resume_batch_in_epoch = 0
