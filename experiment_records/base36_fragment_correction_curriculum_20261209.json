@@ -158,19 +158,19 @@
     "launch_command": "setsid bash experiment_records/launch_base36_fragment_correction_curriculum_20261209.sh <project-root> checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42 checkpoints/archive/base36_17_49_66_immutable_20261130/joint36/checkpoint_epoch36.pt 'data/Processed data/NIST20_third_subset/annotation_data/train_annotation.jsonl.gz' checkpoints/decoder/base36_fragment_projected_pairs_matched_20261204/training/seed42/cascade_supervised/run_config.yaml"
   },
   "progress": {
-    "observed_at_utc": "2026-12-09T05:44:35Z",
+    "observed_at_utc": "2026-12-09T06:11:36Z",
     "phase": "fragment_warmup",
     "phase_status": "running",
-    "elapsed_minutes": 187,
-    "checkpoint_step": 700,
-    "checkpoint_step_sha256": "8cbb10532ade8da149a58ff41db564859da43be30cfee167fe579c505657b01b",
-    "checkpoint_mtime_server_local": "2026-12-09 13:43:53",
+    "elapsed_minutes": 214,
+    "checkpoint_step": 800,
+    "checkpoint_step_sha256": "0e3b3c1063b9ecc2e53f31ca2fbdbcc4c894d98d5af6a888f4be284c0ab221c7",
+    "checkpoint_mtime_server_local": "2026-12-09 14:10:28",
     "planned_total_updates": 5424,
-    "total_update_fraction": 0.1291,
-    "warmup_updates_completed": 700,
+    "total_update_fraction": 0.1475,
+    "warmup_updates_completed": 800,
     "warmup_updates_planned": 1808,
-    "warmup_phase_fraction": 0.3872,
-    "current_rate_note": "Step 600 to 700 took 1,615.4 seconds (3.72 updates/min). At 05:44:35Z both DDP ranks remained active and both GPUs sampled at 100% utilization.",
+    "warmup_phase_fraction": 0.4425,
+    "current_rate_note": "Step 700 to 800 took 1,595.2 seconds (3.76 updates/min). At 06:11:36Z both DDP ranks remained active and both GPUs were using memory; utilization was 53% and 45% in the latest sample.",
     "launcher_pid": 4172424,
     "torchrun_pid": 4172430,
     "rank_pids": [
@@ -182,12 +182,12 @@
       99.6
     ],
     "gpu_utilization_percent": [
-      100,
-      100
+      53,
+      45
     ],
     "gpu_memory_mib": [
       36221,
-      36201
+      36205
     ],
     "run_config_verified": true,
     "resolved_checks": {
@@ -231,15 +231,15 @@
     },
     "checkpoint_note": "The stage transition resumes only from fragment_warmup/last_epoch.pt; epoch-boundary checkpoints collect rng_state_by_rank. Mid-epoch checkpoints are recovery points and intentionally do not claim all-rank RNG capture.",
     "disk_space_note": "Filesystem reports 99% allocation but 52 TB available; current checkpoints are ~68.7 MB each and there is ample free space.",
-    "throughput_diagnostic": "Step 600 to 700 took 1,615.4 seconds (3.72 updates/min), close to earlier 100-update intervals. At step 700 both GPUs sampled at 100% utilization; native CPU samples were collected separately and did not alter training.",
+    "throughput_diagnostic": "Step 700 to 800 took 1,595.2 seconds (3.76 updates/min), close to earlier 100-update intervals. At step 800 both GPUs were active; native CPU samples were collected separately and did not alter training.",
     "historical_step_100_to_200_seconds": 1616.23,
     "historical_step_100_to_200_updates_per_minute": 3.712,
-    "updates_completed": 700,
+    "updates_completed": 800,
     "planned_total_updates": 5424,
-    "total_update_fraction": 0.1291,
-    "warmup_phase_updates_completed": 700,
+    "total_update_fraction": 0.1475,
+    "warmup_phase_updates_completed": 800,
     "warmup_phase_planned_updates": 1808,
-    "warmup_phase_fraction": 0.3872,
+    "warmup_phase_fraction": 0.4425,
     "second_checkpoint": {
       "path": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/fragment_warmup/checkpoint_step_00000200.pt",
       "sha256": "57b09925a4818a44ea032d6c73837124f305c3c6c9e7b8459154997d77f30d32",
@@ -329,21 +329,23 @@
     "measured_updates_per_minute_step_500_to_600": 3.853,
     "measured_step_600_to_700_interval_seconds": 1615.4,
     "measured_updates_per_minute_step_600_to_700": 3.715,
-    "remaining_updates_at_step_700": 4724,
-    "naive_remaining_hours_at_step_600_to_700_rate": 21.19,
-    "next_checkpoint_step": 800,
-    "next_checkpoint_eta_utc_estimate": "2026-12-09T06:10:48Z",
-    "next_checkpoint_eta_basis": "Step 600-to-700 interval 1,615.4 seconds per 100 updates; estimate only.",
+    "measured_step_700_to_800_interval_seconds": 1595.2,
+    "measured_updates_per_minute_step_700_to_800": 3.765,
+    "remaining_updates_at_step_800": 4624,
+    "naive_remaining_hours_at_step_700_to_800_rate": 20.46,
+    "next_checkpoint_step": 900,
+    "next_checkpoint_eta_utc_estimate": "2026-12-09T06:37:03Z",
+    "next_checkpoint_eta_basis": "Step 700-to-800 interval 1,595.2 seconds per 100 updates; estimate only.",
     "latest_verified_snapshot": {
-      "observed_at_utc": "2026-12-09T05:44:35Z",
+      "observed_at_utc": "2026-12-09T06:11:36Z",
       "phase": "fragment_warmup",
       "status": "running",
-      "elapsed_minutes": 187,
-      "checkpoint": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/fragment_warmup/checkpoint_step_00000700.pt",
-      "checkpoint_sha256": "8cbb10532ade8da149a58ff41db564859da43be30cfee167fe579c505657b01b",
+      "elapsed_minutes": 214,
+      "checkpoint": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/fragment_warmup/checkpoint_step_00000800.pt",
+      "checkpoint_sha256": "0e3b3c1063b9ecc2e53f31ca2fbdbcc4c894d98d5af6a888f4be284c0ab221c7",
       "epoch_index": 1,
-      "batch_in_epoch": 248,
-      "global_step": 700,
+      "batch_in_epoch": 348,
+      "global_step": 800,
       "ablation_mode": "cascade_supervised",
       "precision_state": {
         "force_fp32": false,
@@ -351,16 +353,16 @@
       },
       "rng_scope": "mid_epoch_rank0_without_all_rank_rng",
       "updates": {
-        "completed": 700,
+        "completed": 800,
         "planned": 5424,
-        "fraction": 0.1291,
-        "warmup_completed": 700,
+        "fraction": 0.1475,
+        "warmup_completed": 800,
         "warmup_planned": 1808,
-        "warmup_fraction": 0.3872
+        "warmup_fraction": 0.4425
       },
-      "remaining_updates": 4724,
-      "step_600_to_700_seconds": 1615,
-      "step_600_to_700_updates_per_minute": 3.715,
+      "remaining_updates": 4624,
+      "step_700_to_800_seconds": 1595,
+      "step_700_to_800_updates_per_minute": 3.765,
       "rank_pids": [
         4172433,
         4172434
@@ -370,12 +372,12 @@
         99.6
       ],
       "gpu_utilization_percent": [
-        100,
-        100
+        53,
+        45
       ],
       "gpu_memory_mib": [
         36221,
-        36201
+        36205
       ],
       "evaluation_dispatcher": "waiting_for_training; no evaluation has started"
     }
