@@ -127,6 +127,19 @@
     "locked_test": "After all method/configuration choices are frozen, run the 885-spectrum third-subset test once and report every registered metric plus unsupported/coverage details. Compare against Base36 17/49/66, historical Base36 21/52/67, historical cascade 25/52/67, and registered baselines. Internal comparison only because this test has been repeatedly used.",
     "long_term_target": "First exceed historical Base36/cascade without damaging auxiliary metrics; reach at least 30/51/54 to beat the strongest MIST result at each cutoff, and at least 86/108/120 to beat FRIGID-FT 85/107/119 on the full 885 denominator. A ranker is deferred until the candidate pool can support that target."
   },
+  "evaluation_dispatcher": {
+    "script": "experiment_records/dispatch_base36_fragment_curriculum_eval_20261209.py",
+    "script_sha256": "255668e4c3e854d9366dc54748c3c578b4f240d01d8cfc7b9e0f919f1ce5b6fe",
+    "starts_after": "launch_status.json reports joint_correction completed with exit_code 0 and the 5,424-update final checkpoint verifies",
+    "wait_behavior": "Detached dispatcher polls structured status only; it uses no GPU while training remains active.",
+    "gate_1": "876 validation spectra; teacher-forced t=300/100/20 on both GPUs. Require nonnegative aggregate net fixes at every timestep and guided-minus-base edge NLL <= 1e-4; report per-spectrum paired bootstrap intervals.",
+    "gate_2": "Paired first 200 ordered validation spectra; Base36 and curriculum run concurrently on one GPU each, seed42, 100 candidates, 32 final-step attempts, connected-only, cached condition encoding; MCES skipped for this screen. Require candidate-pool exact hits to increase and no more than 2 lost spectra at any Top-k cutoff.",
+    "gate_3": "Only after gate 2 passes, paired full 876 validation with the same generation protocol and all metrics including MCES. Require larger candidate-pool recall, no Top1/5/10 losses, and no more than 0.01 absolute regression in registered normalized auxiliary metrics.",
+    "locked_test": "Only after gate 3 passes, run the curriculum checkpoint once on all 885 test spectra with all registered metrics including MCES, then pair against the preserved current Base36 output with verified SHA-256.",
+    "runtime_outputs": "Structured JSON status, shard audit JSON, sampler candidate JSON/progress, and paired reports under this experiment directory; no .log files.",
+    "gpus": [0, 1],
+    "metric_workers_per_sampler": 7
+  },
   "launch": {
     "script": "experiment_records/launch_base36_fragment_correction_curriculum_20261209.sh",
     "launcher_sha256": "d3f79cdd452afdd3f763850e5d7c931940ebc36a22f28d4bd8cf4f082277dec0",
