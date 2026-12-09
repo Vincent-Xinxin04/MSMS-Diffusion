@@ -177,3 +177,8 @@ step400检查点SHA-256：`83bbe36fbf1ac4026a43c8a1abddcb098d7b9a0f7177b1f52bb01
 ### CPU配额与训练线程核查（2026-12-09 04:26 UTC）
 
 容器 `cpu.max=1600000 100000`，有效CPU配额为16核。对rank 4172434的线程快照中，Python主线程是唯一明显活跃线程，CUDA/NCCL和其他Python线程当时接近空闲；此前DataLoader workers也主要处于等待状态。说明当前训练没有广泛利用容器CPU，但不能据此单独断定某一函数是瓶颈。SciPy assignment的线程池微基准不提速；仍需把主训练前向、碎片监督、反向/优化器及同步分段计时。
+
+
+### 训练与推理调用路径核对（2026-12-09）
+
+源码检查：训练的一个optimizer update执行一次 `encode_condition`、一个随机t的 `denoise`，再执行碎片监督损失，不会运行完整500步反向链。推理 `sample_molecules` 则先对谱图/局部碎片编码一次，再循环调用500次 `denoise`；级联模式下每步都会根据当前parent节点重新执行 `map_to_parent` 和edge correction，局部碎片编码结果由 `encoded` 缓存。故少步采样/稀疏mapping纠错主要加速推理，并不能直接解释或解决当前每个训练update约16秒的问题。后续应分别优化训练的单步前向/损失/反向，以及推理链的重复parent映射；稀疏证据时序需作为单独accuracy-risk实验。

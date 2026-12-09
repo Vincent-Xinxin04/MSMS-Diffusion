@@ -336,6 +336,18 @@
       "effective_cpu_quota_cores": 16,
       "rank_thread_sample": "Rank 4172434 thread listing showed the Python main thread as the only appreciably active thread at that instant; CUDA/NCCL and other Python threads were near 0%.",
       "interpretation": "The container has a 16-core CPU quota, but training does not currently show broad CPU parallelism. DataLoader threads appeared idle in prior sampling. Thread-pool assignment microbenchmark did not improve throughput. Exact dominant region remains unprofiled."
+    },
+    "architecture_call_path_audit": {
+      "source_files": {
+        "training": "src/models/diffusion_model.py::forward",
+        "condition_encode": "src/models/diffusion_model.py::encode_condition",
+        "sampler": "src/sample.py::sample_molecules",
+        "parent_projection": "src/models/diffusion_model.py::denoise"
+      },
+      "training": "One optimizer update calls encode_condition and one denoise at a sampled noise timestep, then fragment_relation_loss; it does not execute the full 500-step reverse chain.",
+      "inference": "sample_molecules calls encode_condition once, then calls denoise for each of T=500 reverse steps. Each cascade denoise recomputes the parent-conditioned fragment map_to_parent and edge correction, while local fragment encoding is cached in encoded.",
+      "implication": "Reducing diffusion steps or sparsifying map/correction can speed inference, not directly the current optimizer-step runtime. Current training slowdown must be profiled in the single-step forward/loss/backward path.",
+      "candidate_architecture_experiment": "After the current branch is evaluated, test a timestep-sparse fragment correction schedule with exact same proposal/evaluation protocol; preserve the Base36 path and treat changed step count or evidence timing as accuracy-risking ablations."
     }
   },
   "preservation_audit": {
