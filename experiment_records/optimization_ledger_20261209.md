@@ -98,27 +98,34 @@
 
 ### 实验 A 执行结果：逐边碎片证据可信度门控
 
-实验 A 已按计划完成：从 projected-pairs cascade epoch12 初始化，只训练 2,817 个 gate 参数，双 A800、seed42、BF16、每卡 batch32、有效 batch64、fresh AdamW、LR 1e-4、warmup90，额外训练4轮至epoch16；跳过验证，全程 exit code 0。训练约33分钟。最终 best.pt 与 checkpoint_epoch16.pt 相同，SHA-256 为 `db76ead7e9f3277bebab3cb51baae72e4b39014ea6a1bd686db36a025562d540`。
+实验 A 从 projected-pairs cascade epoch12 初始化，只训练2,817个 gate 参数；Base36 主干、谱图编码器、碎片关系编码器和已有 edge corrector 冻结。seed42、双 A800、BF16、每卡 batch32、有效 batch64、fresh AdamW、LR 1e-4、warmup90，跳过训练验证，增加4轮到epoch16，共1804次更新，约33分钟，exit code 0。最终 best.pt 与 checkpoint_epoch16.pt 相同，SHA-256 为 `db76ead7e9f3277bebab3cb51baae72e4b39014ea6a1bd686db36a025562d540`。
 
-完整测试使用第三分之一测试集885张、每张100候选、末步最多32次、connected过滤、seed42、两卡分片、每分片8个指标 worker。旧的重复编码路径申请额外12.11 GiB时只剩5.95 GiB，触发OOM；随后两卡两谱图缓存路径冒烟通过，全量评测用 `cached_single_condition_expanded` 完成，exit code 0，耗时约6小时49分钟。输出及 SHA-256 记录在实验 manifest。
+全量测试为第三分之一 NIST20 的885张谱图，每张100候选、末步32次、connected过滤、seed42、双卡分片、每分片8个指标worker。重复编码路径曾因显存不足OOM；全量结果改用缓存条件路径。三份直接对照输出（Base36 global_only、source cascade、trust-gate）均记录 `cached_single_condition_expanded`，seed42、100候选、32末步尝试、885条参考，可用于同路径比较。旧的归档state未记录编码模式，而较早命令记录列有legacy flag；严格对照以这些带模式元数据的保存输出为准。
 
-| 指标 | 归档 Base36 | trust-gate | 变化 |
+| 计数指标（分母885） | Base36 global_only | source cascade，无gate | trust-gate |
 |---|---:|---:|---:|
-| Top1/5/10 | 17/49/66 | 14/43/54 | -3/-6/-12 |
-| Top100候选池真值谱图数 | 85/885 | 79/885 | -6 |
-| Validity | 0.6321 | 0.6429 | +0.0108 |
-| Uniqueness | 0.9014 | 0.8906 | -0.0108 |
-| Formula match | 0.3319 | 0.3437 | +0.0118 |
-| Formula Consistency | 0.9252 | 0.9285 | +0.0033 |
-| Tanimoto@10 | 0.4542 | 0.4486 | -0.0057 |
-| Morgan Tanimoto@10 | 0.3205 | 0.3120 | -0.0084 |
-| FGSim | 0.6426 | 0.6494 | +0.0068 |
-| MRR@10 | 0.0339 | 0.0281 | -0.0059 |
-| 平均推理秒/谱图 | 24.82 | 51.67 | +26.85 |
+| Top1 / Top5 / Top10 | 17 / 49 / 66 | 14 / 42 / 56 | 14 / 43 / 54 |
+| Top100候选池含真值 | 85 | 78 | 79 |
 
-配对真值分析：在885张上，两模型Top100均命中74张，Base36独有11张、trust-gate独有5张，oracle并集90/885。碎片模型带来少量互补召回，但净损失6张；即使理想排序也低于FRIGID Top10的119/885。
+与直接父 cascade 的逐谱图配对：Top1相同14张；Top5共同42张，gate另增1张；Top10共同53张，父模型独有3张、gate独有1张；Top100共同76张，父模型独有2张、gate独有3张，oracle并集81/885。gate相对父模型 Top1不变、Top5 +1、Top10 -2、候选池 +1，属于很小的混合变化，不足以晋级。
 
-结论：validity、formula match、FGSim略升，但目标准确率、Top100候选覆盖及多数相似度/排序指标下降。该门控不晋级，默认继续关闭；原始 Base36 和源 fragment checkpoint 均保留。候选池79/885低于先前设定的120/885门槛，因此暂不启动 reranker。MCES@1/5/10在本次输出中为 null，计有265次timeout；归档 Base36 将MCES跳过。历史 Base36评测命令记录带有legacy condition flag，而旧结果state未记录该字段；当前测试因OOM改用缓存条件路径，故此项accuracy差异还不能单独归因于门控权重。
+与Base36比较，Top1/5/10为14/43/54，候选池79/885。配对Top100共有74张，Base36独有11张、gate独有5张，并集90/885。说明碎片候选有少量互补召回，但候选并集仍低于FRIGID的Top10命中119/885，尚不适合启动reranker。
+
+| 辅助指标 | source cascade | trust-gate |
+|---|---:|---:|
+| Validity | 0.6426 | 0.6429 |
+| Uniqueness | 0.8909 | 0.8906 |
+| Formula match | 0.3431 | 0.3437 |
+| Formula Consistency | 0.9292 | 0.9285 |
+| Tanimoto@10 | 0.4507 | 0.4486 |
+| Morgan Tanimoto@10 | 0.3157 | 0.3120 |
+| FGSim | 0.6504 | 0.6494 |
+| MRR@10 | 0.0283 | 0.0281 |
+| Inference Time，秒/谱图 | 57.55 | 51.67 |
+| MCES@1/5/10 | null | null |
+| MCES timeouts | 272 | 265 |
+
+MCES输出为null。相较Base36，gate仍低于3/6/12个Top-k命中；Base36候选池85，gate为79。模型不晋级默认配置，权重作为小幅混合结果保留，gate保持关闭。当前Base36与gate的候选并集上界90/885低于FRIGID Top10 119/885，因此不启动reranker。全部指标、配对统计、权重和输出哈希见实验manifest。
 
 ## 下一步计划
 

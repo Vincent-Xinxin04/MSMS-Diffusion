@@ -159,7 +159,7 @@
       "cause": "OOM on the 100-candidate fragment model path: requested an additional 12.11 GiB while only 5.95 GiB was free on an 80 GiB A800",
       "recovery": "used the existing cached_single_condition_expanded path; verified with two-GPU two-spectrum 100-candidate smoke evaluation before full run"
     },
-    "historical_protocol_note": "The historical Base36 17/49/66 record lists legacy-condition-batch-encoding; the archived result state does not record the mode. This run used cached_single_condition_expanded after the legacy path OOM, so treat the score comparison as an internal result with an inference-path comparability caveat.",
+    "historical_protocol_note": "The archived Nov 30 state file omits condition_encoding_mode and the Dec 1 command record lists legacy-condition-batch-encoding. The directly saved Dec 4 Base36 global_only output and projected-pairs cascade source output both explicitly report cached_single_condition_expanded, seed42, 100 candidates, 32 final attempts, and 885 references. Use these matched-mode outputs for model comparisons; the cached Base36 has the same 17/49/66 counts.",
     "metrics": {
       "reference_count": 885,
       "spectrum_count": 885,
@@ -225,12 +225,14 @@
         -12
       ],
       "delta_candidate_pool_vs_base36": -6,
-      "baseline_other_metrics_source": "checkpoints/archive/base36_17_49_66_immutable_20261130/evaluation/test_top100.json"
+      "baseline_other_metrics_source": "checkpoints/decoder/base36_fragment_projected_pairs_matched_20261204/training/seed42/global_only/test_samples.json",
+      "condition_encoding_mode_matched": true,
+      "historical_archive_candidate_pool_hits_top100": 85
     },
-    "decision": "Not promoted: below historical Base36 on Top1/5/10 and Top100 candidate-pool recall. Keep this run and checkpoints as a negative result; leave the optional gate disabled by default. Do not start a reranker yet because exact candidate coverage 79/885 is below the documented 120/885 promotion threshold.",
+    "decision": "Not promoted as default. Against the direct projected-pairs cascade parent under the same inference path, the gate preserves Top1, adds one Top5 hit and one Top100 candidate-pool hit, but loses two Top10 hits; this is not a meaningful overall gain. Against Base36, it remains 14/43/54 with 79/885 candidate coverage. Keep the experiment/checkpoint as a small mixed result; leave the optional gate disabled. Do not start a reranker: the Base36+gate Top100 oracle union is 90/885, below FRIGID Top10 119/885.",
     "comparison_limitations": [
-      "Historical archive metrics report MCES skipped; this run reports MCES values null with 265 timeouts.",
-      "Historical run metadata does not capture condition encoding mode; its paired command record lists legacy-condition-batch-encoding, while this run used cached_single_condition_expanded after an OOM on the legacy path."
+      "The older Nov 30 archive state does not record condition_encoding_mode and the Dec 1 command record lists a legacy flag; for a strict same-path comparison use the Dec 4 saved Base36 and cascade outputs, both of which report cached_single_condition_expanded.",
+      "MCES values are null for all matched outputs; the evaluator reports 260 Base36, 272 parent-cascade, and 265 trust-gate timeouts."
     ],
     "paired_spectrum_breakdown": {
       "denominator": 885,
@@ -259,7 +261,116 @@
         "neither": 795,
         "union_hits": 90
       },
-      "interpretation": "Fragment model retrieves 5 complementary exact structures in the 100-candidate pool but loses 11 covered by Base36; their oracle union is 90/885 and remains below FRIGID Top10 119/885."
+      "interpretation": "Fragment model retrieves 5 complementary exact structures in the 100-candidate pool but loses 11 covered by Base36; their oracle union is 90/885 and remains below FRIGID Top10 119/885.",
+      "same_mode_base36_output": "checkpoints/decoder/base36_fragment_projected_pairs_matched_20261204/training/seed42/global_only/test_samples.json"
+    },
+    "same_path_baselines": {
+      "base36_global_only": {
+        "output": "checkpoints/decoder/base36_fragment_projected_pairs_matched_20261204/training/seed42/global_only/test_samples.json",
+        "sha256": "60a10ead19bb4df27e494a0ffd3a2edc41200582010fa8459b23fd1f2792d24f",
+        "condition_encoding_mode": "cached_single_condition_expanded",
+        "seed": 42,
+        "samples_per_spectrum": 100,
+        "final_step_attempts": 32,
+        "reference_count": 885,
+        "metrics": {
+          "hits_top1_top5_top10": [
+            17,
+            49,
+            66
+          ],
+          "top100_candidate_pool_hits": 85,
+          "validity": 0.6320790960451977,
+          "uniqueness": 0.901387299771167,
+          "formula_match": 0.33189830508474577,
+          "Formula Consistency": 0.9251977401129943,
+          "Tanimoto@10": 0.45421498070709454,
+          "Morgan Tanimoto@10": 0.3204534548051941,
+          "FGSim": 0.6425715447818933,
+          "MRR@10": 0.03393058918482648,
+          "Inference Time_seconds_per_spectrum": 43.33815878558125,
+          "MCES_timeouts": 260,
+          "MCES@1": null,
+          "MCES@5": null,
+          "MCES@10": null
+        }
+      },
+      "projected_pairs_cascade_source": {
+        "output": "checkpoints/decoder/base36_fragment_projected_pairs_matched_20261204/training/seed42/cascade_supervised/test_samples.json",
+        "sha256": "2fb032f2eb55ebbbc63af50074da4dee1ac5e13a03f7b1b9bda987748993a088",
+        "checkpoint": "checkpoints/decoder/base36_fragment_projected_pairs_matched_20261204/training/seed42/cascade_supervised/best.pt",
+        "condition_encoding_mode": "cached_single_condition_expanded",
+        "seed": 42,
+        "samples_per_spectrum": 100,
+        "final_step_attempts": 32,
+        "reference_count": 885,
+        "metrics": {
+          "hits_top1_top5_top10": [
+            14,
+            42,
+            56
+          ],
+          "top100_candidate_pool_hits": 78,
+          "validity": 0.6425649717514125,
+          "uniqueness": 0.8909365877677347,
+          "formula_match": 0.34306214689265535,
+          "Formula Consistency": 0.9291525423728815,
+          "Tanimoto@10": 0.45068130667819695,
+          "Morgan Tanimoto@10": 0.3156864348955704,
+          "FGSim": 0.6503569307274812,
+          "MRR@10": 0.02832346874719756,
+          "Inference Time_seconds_per_spectrum": 57.55498414741314,
+          "MCES_timeouts": 272,
+          "MCES@1": null,
+          "MCES@5": null,
+          "MCES@10": null
+        }
+      }
+    },
+    "paired_fragment_parent_comparison": {
+      "denominator": 885,
+      "parent_hits_top1_top5_top10": [
+        14,
+        42,
+        56
+      ],
+      "trust_gate_hits_top1_top5_top10": [
+        14,
+        43,
+        54
+      ],
+      "delta_top1_top5_top10": [
+        0,
+        1,
+        -2
+      ],
+      "parent_candidate_pool_hits": 78,
+      "trust_gate_candidate_pool_hits": 79,
+      "candidate_pool_delta": 1,
+      "paired_hits": {
+        "top1": {
+          "both": 14,
+          "parent_only": 0,
+          "gate_only": 0
+        },
+        "top5": {
+          "both": 42,
+          "parent_only": 0,
+          "gate_only": 1
+        },
+        "top10": {
+          "both": 53,
+          "parent_only": 3,
+          "gate_only": 1
+        },
+        "top100": {
+          "both": 76,
+          "parent_only": 2,
+          "gate_only": 3,
+          "union_hits": 81
+        }
+      },
+      "condition_encoding_mode_matched": true
     }
   },
   "startup_audit": {
