@@ -454,6 +454,38 @@
       "timing_summaries_written": false,
       "failure_message": "Generic status only; original launcher redirected stderr to /dev/null, so root cause is unavailable.",
       "rerun_deferred": "Do not contend with the live two-GPU training run; updated launcher preserves stderr in profile_status.json."
+    },
+    "step600_live_cpu_native_sample": {
+      "observed_at_utc": "2026-12-09T05:29Z",
+      "code_revision": "c6675b7692f053a285e07de7a003f99ce35cea48",
+      "last_saved_checkpoint": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/fragment_warmup/checkpoint_step_00000600.pt",
+      "checkpoint_sha256": "c2635da1af600bf09cff82abf30eada55e3dd593b79c10b8658b8dd8a52631c0",
+      "tool": "py-spy 0.4.4; temporary /tmp installation, removed after sampling; no Conda or repository code changes",
+      "sampling": "Two training ranks sampled separately with native stacks at 49 Hz for 3 seconds each; 0 sampling errors.",
+      "artifacts": {
+        "rank0_python": {
+          "path": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/profiling/step600_live/rank0.speedscope.json",
+          "sha256": "17064f86dd56473f466103b50b2f7fce6be572e41cd39ef654af52e037ef1da7"
+        },
+        "rank0_native": {
+          "path": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/profiling/step600_live/rank0-native.speedscope.json",
+          "sha256": "58b9459f155609f0b8081793d0a1613a196e902bbc124df8cfebce014bdfa4b5"
+        },
+        "rank1_native": {
+          "path": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/profiling/step600_live/rank1-native.speedscope.json",
+          "sha256": "b7ed1a71fdffce589f1069c21e8ec3185f6e4fe567c137080b9ad14346d0820b"
+        },
+        "summary": {
+          "path": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/profiling/step600_live/cpu_native_diagnostic.json",
+          "sha256": "18129d95461b69ed01ccccd2f756533833033cbab6431f7284119ff7c4036ea4"
+        }
+      },
+      "findings": {
+        "rank0": "Across 2.918 weighted sample-seconds, cumulative stacks include fragment_relation_loss 1.102s (37.8%), Tensor.to-copy dispatch 1.000s (34.3%), cudaLaunchKernel 0.918s (31.5%), and SciPy linear_sum_assignment 0.041s (1.4%). Self samples include sched_yield 0.592s (20.3%).",
+        "rank1": "Across 2.980 weighted sample-seconds, autograd index_put_impl_ appears in 50.7% of cumulative sample weight and Engine.evaluate_function in 91.1%.",
+        "interpretation": "Short-window cumulative stacks overlap and are not whole-step timing. The sample does not support the earlier guess that Hungarian matching dominates; it points toward CUDA transfer/dispatch and autograd indexing as profiling targets."
+      },
+      "action": "No active-run changes. After training, measure these paths on an isolated fixed batch and require assignment, loss, and gradient parity before adopting any speed optimization."
     }
   }
 }
