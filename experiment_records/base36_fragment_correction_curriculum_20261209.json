@@ -612,5 +612,25 @@
       "bf16_failure_count": 0
     },
     "role": "phase-1 epoch-boundary checkpoint resumed by the currently running phase-2 job"
+  },
+  "cleanup_audit": {
+    "observed_at_utc": "2026-12-09T10:38:03Z",
+    "removed_server_artifacts": [
+      {
+        "directory": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/profiling/step400_probe",
+        "files": [
+          "best.pt",
+          "checkpoint_epoch1.pt",
+          "last_epoch.pt",
+          "latest.pt",
+          "checkpoint_step_00000403.pt"
+        ],
+        "sha256_each": "31996bcb356c87eb1d82c2fcf6f1b4d8827d8d235a4dab74554795d2599616fa",
+        "bytes_each": 68688798,
+        "bytes_total": 343443990,
+        "reason": "Isolated 3-batch profiler probe, explicitly not a scientific experiment result; preserve its run_config.yaml, profile_status.json, eval_metrics.json, source checkpoint metadata and timing records. This directory is unrelated to the live curriculum training."
+      }
+    ],
+    "preserved_live_and_experiment_checkpoints": true
   }
 }
