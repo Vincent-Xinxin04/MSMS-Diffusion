@@ -16,7 +16,7 @@ import glob
 import json
 import os
 import time
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 import torch
@@ -491,7 +491,7 @@ def run_epoch(
     global_step_start: int = 0,
     warmup_steps: int = 0,
     profile_steps: int = 0,
-    profile_trace_path: str | None = None,
+    profile_summary_path: str | None = None,
 ):
     """Run one epoch with concise output and globally reduced loss summaries."""
     if max_batches is not None:
@@ -511,21 +511,55 @@ def run_epoch(
     amp_dtype_name = str(cfg.train.get("amp_dtype", "bfloat16")).lower()
     amp_dtype = torch.float16 if amp_dtype_name == "float16" else torch.bfloat16
     max_grad_norm = float(cfg.train.get("grad_clip", 1.0))
-    profiler = None
-    if training and profile_steps > 0:
-        activities = [torch.profiler.ProfilerActivity.CPU]
-        if device.type == "cuda":
-            activities.append(torch.profiler.ProfilerActivity.CUDA)
-        profiler = torch.profiler.profile(
-            activities=activities,
-            record_shapes=False,
-            profile_memory=False,
-            with_stack=False,
-        )
-        profiler.start()
+    profile_active = training and profile_steps > 0
+    profile_regions: dict[str, dict[str, float]] = {}
 
-    def profile_region(name: str):
-        return torch.profiler.record_function(name) if profiler is not None else nullcontext()
+    @contextmanager
+    def timed_profile_region(name: str, synchronize_cuda: bool = True):
+        use_cuda_timing = synchronize_cuda and device.type == "cuda"
+        if use_cuda_timing:
+            torch.cuda.synchronize(device)
+            event_start = torch.cuda.Event(enable_timing=True)
+            event_end = torch.cuda.Event(enable_timing=True)
+            event_start.record()
+        wall_start = time.perf_counter()
+        try:
+            yield
+        finally:
+            cuda_seconds = 0.0
+            if use_cuda_timing:
+                event_end.record()
+                torch.cuda.synchronize(device)
+                cuda_seconds = event_start.elapsed_time(event_end) / 1000.0
+            elapsed = time.perf_counter() - wall_start
+            totals = profile_regions.setdefault(
+                name, {"calls": 0.0, "wall_seconds": 0.0, "cuda_seconds": 0.0}
+            )
+            totals["calls"] += 1
+            totals["wall_seconds"] += elapsed
+            totals["cuda_seconds"] += cuda_seconds
+
+    def profile_region(name: str, synchronize_cuda: bool = True):
+        if not profile_active:
+            return nullcontext()
+        return timed_profile_region(name, synchronize_cuda)
+
+    def write_profile_summary() -> None:
+        if not profile_summary_path:
+            return
+        summary = {
+            "profile_steps_requested": profile_steps,
+            "profile_steps_completed": min(batch_count, profile_steps),
+            "rank": rank,
+            "device": str(device),
+            "regions": profile_regions,
+            "timing_note": "CUDA regions are synchronized for measurement; this diagnostic intentionally perturbs timing and is not a throughput benchmark.",
+        }
+        path = Path(profile_summary_path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(path.suffix + ".tmp")
+        tmp.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp, path)
 
     def process_batch(batch):
         nonlocal sample_count, batch_count, fp32_retries, fp32_batches
@@ -599,37 +633,39 @@ def run_epoch(
                         loss, losses = forward_loss(False)
                     with profile_region("backward"):
                         loss.backward()
-                    named_grads = [
-                        (name, param.grad) for name, param in model.named_parameters()
-                        if param.grad is not None
-                    ]
-                    if not named_grads:
-                        raise RuntimeError("当前训练批次没有任何可训练参数梯度")
-                    # DDP has reduced gradients by this point, so every active
-                    # rank makes the same retry decision and cannot deadlock.
-                    flat_grad = torch.cat([
-                        grad.detach().reshape(-1) for _, grad in named_grads
-                    ])
-                    gradients_finite = torch.isfinite(flat_grad).all()
-                    # Keep the same FP64 norm and finite checks, but combine
-                    # their scalar results so CUDA synchronizes only once.
-                    grad_norm = torch.linalg.vector_norm(flat_grad.double(), ord=2)
-                    checks_passed = torch.stack((
-                        torch.isfinite(loss.detach()),
-                        gradients_finite,
-                        torch.isfinite(grad_norm),
-                    )).all().item()
+                    with profile_region("gradient_check_and_clip"):
+                        named_grads = [
+                            (name, param.grad) for name, param in model.named_parameters()
+                            if param.grad is not None
+                        ]
+                        if not named_grads:
+                            raise RuntimeError("当前训练批次没有任何可训练参数梯度")
+                        # DDP has reduced gradients by this point, so every active
+                        # rank makes the same retry decision and cannot deadlock.
+                        flat_grad = torch.cat([
+                            grad.detach().reshape(-1) for _, grad in named_grads
+                        ])
+                        gradients_finite = torch.isfinite(flat_grad).all()
+                        # Keep the same FP64 norm and finite checks, but combine
+                        # their scalar results so CUDA synchronizes only once.
+                        grad_norm = torch.linalg.vector_norm(flat_grad.double(), ord=2)
+                        checks_passed = torch.stack((
+                            torch.isfinite(loss.detach()),
+                            gradients_finite,
+                            torch.isfinite(grad_norm),
+                        )).all().item()
+                        if checks_passed:
+                            clip_scale = (max_grad_norm / (grad_norm + 1e-6)).clamp(max=1.0)
+                            for _, grad in named_grads:
+                                grad.mul_(clip_scale.to(dtype=grad.dtype))
+                            if warmup_steps:
+                                lr = learning_rate_for_step(
+                                    float(cfg.train.lr), global_step_start + batch_count + 1,
+                                    warmup_steps,
+                                )
+                                for group in optimizer.param_groups:
+                                    group["lr"] = lr * float(group.get("lr_scale", 1.0))
                     if checks_passed:
-                        clip_scale = (max_grad_norm / (grad_norm + 1e-6)).clamp(max=1.0)
-                        for _, grad in named_grads:
-                            grad.mul_(clip_scale.to(dtype=grad.dtype))
-                        if warmup_steps:
-                            lr = learning_rate_for_step(
-                                float(cfg.train.lr), global_step_start + batch_count + 1,
-                                warmup_steps,
-                            )
-                            for group in optimizer.param_groups:
-                                group["lr"] = lr * float(group.get("lr_scale", 1.0))
                         with profile_region("optimizer_step"):
                             optimizer.step()
                         break
@@ -702,8 +738,8 @@ def run_epoch(
     batch_index = 0
     with join_context:
         while True:
-            if profiler is not None:
-                with torch.profiler.record_function("dataloader_wait"):
+            if profile_active:
+                with profile_region("dataloader_wait", synchronize_cuda=False):
                     try:
                         batch = next(iterator)
                     except StopIteration:
@@ -733,21 +769,13 @@ def run_epoch(
                 )
             if training and step_callback is not None:
                 step_callback(batch_index + 1, batch_count)
-            if profiler is not None:
-                profiler.step()
-                if batch_count >= profile_steps:
-                    profiler.stop()
-                    if profile_trace_path:
-                        os.makedirs(os.path.dirname(os.path.abspath(profile_trace_path)), exist_ok=True)
-                        profiler.export_chrome_trace(profile_trace_path)
-                    profiler = None
+            if profile_active and batch_count >= profile_steps:
+                profile_active = False
+                write_profile_summary()
             batch_index += 1
-    if profiler is not None:
-        profiler.stop()
-        if profile_trace_path:
-            os.makedirs(os.path.dirname(os.path.abspath(profile_trace_path)), exist_ok=True)
-            profiler.export_chrome_trace(profile_trace_path)
-        profiler = None
+    if profile_active:
+        profile_active = False
+        write_profile_summary()
     progress_bar.close()
 
     if training and uneven_inputs and distributed:
@@ -956,7 +984,7 @@ def main():
     parser.add_argument("--max-val-batches", type=int, default=None)
     parser.add_argument(
         "--profile-steps", type=int, default=0,
-        help="可选：对训练开头的N个batch采集CPU/CUDA profiler trace，不改变默认训练行为",
+        help="可选：对训练开头的N个batch记录分段CPU/CUDA计时JSON；默认关闭",
     )
     parser.add_argument("--outdir", type=str, default=None, help="覆盖训练产物根目录（默认 checkpoints）")
     parser.add_argument(
@@ -1570,7 +1598,7 @@ def main():
             global_step_start=global_step,
             warmup_steps=warmup_steps,
             profile_steps=args.profile_steps,
-            profile_trace_path=(
+            profile_summary_path=(
                 os.path.join(run_dir, f"train_profile_rank{rank}.json")
                 if args.profile_steps > 0 else None
             ),

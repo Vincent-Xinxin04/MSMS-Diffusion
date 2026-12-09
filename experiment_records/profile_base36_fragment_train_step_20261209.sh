@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ $# -ne 5 ]]; then
-  echo "usage: $0 PROJECT_ROOT PROFILE_DIR CHECKPOINT TRAIN_ANNOTATIONS SOURCE_CONFIG" >&2
+if [[ $# -lt 5 || $# -gt 6 ]]; then
+  echo "usage: $0 PROJECT_ROOT PROFILE_DIR CHECKPOINT TRAIN_ANNOTATIONS SOURCE_CONFIG [PROFILE_STEPS]" >&2
   exit 2
 fi
 
@@ -15,6 +15,11 @@ TRAIN_ANNOTATIONS=$4
 [[ "$TRAIN_ANNOTATIONS" = /* ]] || TRAIN_ANNOTATIONS="$PROJECT_ROOT/$TRAIN_ANNOTATIONS"
 SOURCE_CONFIG=$5
 [[ "$SOURCE_CONFIG" = /* ]] || SOURCE_CONFIG="$PROJECT_ROOT/$SOURCE_CONFIG"
+PROFILE_STEPS=${6:-1}
+if ! [[ "$PROFILE_STEPS" =~ ^[1-9][0-9]*$ ]]; then
+  echo "PROFILE_STEPS must be a positive integer" >&2
+  exit 2
+fi
 
 PYTHON=/hpc2hdd/home/fye374/.conda/envs/dexinliu_MSDiffusion/bin/python
 CONDA_BIN=/hpc2hdd/home/fye374/.conda/envs/dexinliu_MSDiffusion/bin
@@ -41,7 +46,7 @@ PY
 export PATH="$CONDA_BIN:$PATH"
 export OMP_NUM_THREADS=1
 export MKL_NUM_THREADS=1
-write_status running "" "Profiling 3 training batches from step400 into an isolated output directory."
+write_status running "" "Profiling $PROFILE_STEPS training batches into an isolated output directory."
 
 set +e
 CUDA_VISIBLE_DEVICES=0,1 torchrun --standalone --nproc_per_node=2 -m src.train \
@@ -50,7 +55,7 @@ CUDA_VISIBLE_DEVICES=0,1 torchrun --standalone --nproc_per_node=2 -m src.train \
   --skip-validation --seed 42 --epochs 1 --batch-size 32 \
   --loader-workers 4 --prior-workers 8 --ablation cascade_supervised \
   --resume "$CHECKPOINT" --resume-restart-epoch \
-  --max-train-batches 3 --profile-steps 3 --run-dir "$PROFILE_DIR" \
+  --max-train-batches "$PROFILE_STEPS" --profile-steps "$PROFILE_STEPS" --run-dir "$PROFILE_DIR" \
   --set model.freeze_spectrum_encoder=true model.freeze_fragment_relation_encoder=false \
         model.freeze_edge_corrector=true model.projected_edge_presence_loss_scope=projected_pairs \
         model.correction_trust_gate_enabled=false model.correction_time_gate_enabled=false \
@@ -60,7 +65,7 @@ rc=$?
 set -e
 
 if [[ $rc -eq 0 ]] && [[ -s "$PROFILE_DIR/train_profile_rank0.json" ]] && [[ -s "$PROFILE_DIR/train_profile_rank1.json" ]]; then
-  write_status completed 0 "Both rank traces were exported; source training checkpoint was not modified."
+  write_status completed 0 "Both compact rank timing summaries were exported; source training checkpoint was not modified."
 else
   failure_rc=$rc
   [[ $failure_rc -ne 0 ]] || failure_rc=1

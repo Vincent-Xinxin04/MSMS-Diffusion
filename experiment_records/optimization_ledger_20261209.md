@@ -187,3 +187,13 @@ step400检查点SHA-256：`83bbe36fbf1ac4026a43c8a1abddcb098d7b9a0f7177b1f52bb01
 ### 训练分段profiling准备（2026-12-09）
 
 新增默认关闭的 `--profile-steps N`，使用PyTorch CPU/CUDA profiler记录 `dataloader_wait`、batch传输、加噪/置换、模型前向与loss、反向和optimizer step，并分别写入每个rank的Chrome trace JSON。省略flag时不启动profiler。已添加可复用脚本 `experiment_records/profile_base36_fragment_train_step_20261209.sh`：从step400检查点恢复到独立 `profiling/step400_probe/`，epoch从头采3个batch，保留原优化器和训练超参；只用于诊断，不把probe权重作为实验结果，正式检查点不写入或覆盖。probe需与正式训练共用两卡，trace中的墙钟耗时受GPU竞争影响，只用来识别操作构成；后续吞吐确认应在主任务结束或空闲卡时测。脚本 stdout/stderr 丢弃，不生成`.log`。
+
+
+### step400训练profiling首轮（2026-12-09 04:43–04:47 UTC）
+
+从step400检查点在隔离目录 `profiling/step400_probe/` 恢复，单独执行3个batch；探针检查点global_step=403，原step400检查点未改动。`eval_metrics.json`明确没有validation/test（validation loss为null、metrics为空）。PyTorch Chrome trace过大：rank0 3,278,125,945字节、rank1 3,744,410,329字节；为避免占用数GB磁盘，已删除这两个trace文件，保留独立run_config、状态和probe检查点。该probe与正式训练共享两卡，且trace导出占时，不能用其总耗时推断训练速度。首轮未得到可用的热点排名；已将profiler改为低体积、分段同步计时JSON，再用于后续诊断。
+
+
+### Profiler改为紧凑计时并准备单batch复测
+
+Chrome trace过大后，训练代码改为可选分段同步计时：DataLoader等待、batch传输、加噪/置换、model forward/loss、backward、gradient检查/clip、optimizer step；每rank只保存小型JSON汇总。probe会显式同步CUDA，故它只用于分摊耗时，不作为吞吐率数据。脚本现在可指定采样步数；计划从step500检查点单独跑1 batch确认热点，仍与正式训练共用两卡。默认训练不启用此计时。

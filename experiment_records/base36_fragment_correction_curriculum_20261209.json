@@ -348,7 +348,8 @@
       "inference": "sample_molecules calls encode_condition once, then calls denoise for each of T=500 reverse steps. Each cascade denoise recomputes the parent-conditioned fragment map_to_parent and edge correction, while local fragment encoding is cached in encoded.",
       "implication": "Reducing diffusion steps or sparsifying map/correction can speed inference, not directly the current optimizer-step runtime. Current training slowdown must be profiled in the single-step forward/loss/backward path.",
       "candidate_architecture_experiment": "After the current branch is evaluated, test a timestep-sparse fragment correction schedule with exact same proposal/evaluation protocol; preserve the Base36 path and treat changed step count or evidence timing as accuracy-risking ablations."
-    }
+    },
+    "profile_probe_outcome": "The opt-in PyTorch Chrome trace completed 3 isolated optimizer steps (probe checkpoint global_step=403) but wrote ~7.02 GB across two rank traces. Those traces were deleted after recording sizes; probe weights and run_config remain isolated. No validation/test result was produced. The profiler is being changed to compact synchronized region summaries before reuse."
   },
   "preservation_audit": {
     "observed_at_utc": "2026-12-09T03:35:10Z",
@@ -374,14 +375,14 @@
     "verified_detached_from_ssh_session": true
   },
   "performance_profiling_plan": {
-    "status": "prepared_not_started",
-    "feature_commit": "afdb859",
+    "status": "first_probe_completed_oversized_trace_cleaned; compact_probe_ready",
+    "feature_commit": "pending_compact_timing_commit",
     "cli": "src.train --profile-steps N",
     "default_behavior": "disabled when omitted; intended to add profiling only, with no optimizer/model math or RNG changes",
-    "script": "experiment_records/profile_base36_fragment_train_step_20261209.sh",
-    "source_checkpoint": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/fragment_warmup/checkpoint_step_00000400.pt",
-    "source_checkpoint_sha256": "83bbe36fbf1ac4026a43c8a1abddcb098d7b9a0f7177b1f52bb0138f2680cc22",
-    "profile_batches": 3,
+    "script": "experiment_records/profile_base36_fragment_train_step_20261209.sh accepts optional profile step count (default 1).",
+    "source_checkpoint": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/fragment_warmup/checkpoint_step_00000500.pt",
+    "source_checkpoint_sha256": "a14116072ef8efee742408da7e547cb755478785ce0df2cf145a5ff15b998469",
+    "profile_batches": 1,
     "gpus": [
       0,
       1
@@ -394,9 +395,22 @@
       "backward",
       "optimizer_step"
     ],
-    "trace_format": "Chrome trace JSON per rank; stdout/stderr discarded; no .log files",
+    "trace_format": "Compact per-rank JSON timing aggregates (wall seconds and CUDA event seconds per named region); no Chrome trace.",
     "isolated_run_dir": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/profiling/step400_probe",
     "isolation": "Resume the step400 checkpoint into a separate output directory and restart the epoch at batch0; profile only three batches. Original curriculum checkpoints are read-only.",
-    "measurement_caveat": "The probe shares both GPUs with the live warmup run, so wall-clock operator timing may include contention; CPU/CUDA operator composition is diagnostic, not a clean throughput benchmark."
+    "measurement_caveat": "The probe shares both GPUs with the live warmup run, so wall-clock operator timing may include contention; CPU/CUDA operator composition is diagnostic, not a clean throughput benchmark.",
+    "first_probe": {
+      "started_at_utc": "2026-12-09T04:43:37Z",
+      "finished_at_utc": "2026-12-09T04:47:12Z",
+      "training_steps": 3,
+      "final_probe_global_step": 403,
+      "source_step400_checkpoint_unchanged": true,
+      "trace_rank0_bytes": 3278125945,
+      "trace_rank1_bytes": 3744410329,
+      "trace_files_removed_after_size_audit": true,
+      "eval_metrics": "No validation/test; eval_metrics.json has best_validation_loss=null, empty metrics, test_metrics=null.",
+      "concurrent_with_main_training": true,
+      "timing_interpretation": "No throughput conclusion: Chrome trace export dominated and the probe shared GPUs with the live run."
+    }
   }
 }
