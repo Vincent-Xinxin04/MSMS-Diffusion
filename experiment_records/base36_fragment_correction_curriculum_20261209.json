@@ -150,7 +150,7 @@
     "last_runtime_status": {
       "stage": "waiting_for_training",
       "status": "running",
-      "updated_at_utc": "2026-12-09T17:20:59Z",
+      "updated_at_utc": "2026-12-09T17:30:59Z",
       "training_stage": "joint_correction",
       "evaluation_started": false
     },
@@ -308,22 +308,50 @@
       },
       "rng_scope": "mid_epoch_rank0_without_all_rank_rng",
       "resolved_run_config_sha256": "be400de573d723217e5a33d26861b430384eec66bd84251e26a62d5bdc5080b5"
+    },
+    "phase2_checkpoint_step3400": {
+      "checkpoint": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/joint_correction/checkpoint_step_00003400.pt",
+      "latest_checkpoint": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/joint_correction/latest.pt",
+      "sha256": "084d2691c96eeedff437510e3a17edcccd5d0ddfcab74c383ab4e70f80d872ad",
+      "latest_pt_matches_step_checkpoint": true,
+      "observed_at_utc": "2026-12-09T17:34:04Z",
+      "checkpoint_mtime_utc": "2026-12-09T17:34:01.545Z",
+      "epoch_index": 7,
+      "batch_in_epoch": 236,
+      "global_step": 3400,
+      "ablation_mode": "cascade_supervised",
+      "lr_policy_warmup_steps": 90,
+      "optimizer_param_groups": 1,
+      "optimizer_lr": [
+        2e-05
+      ],
+      "optimizer_state_entries": 48,
+      "optimizer_state_step_range": [
+        1592,
+        1592
+      ],
+      "phase2_optimizer_steps_since_reset": 1592,
+      "precision_state": {
+        "force_fp32": false,
+        "bf16_failure_count": 0
+      },
+      "resolved_run_config_sha256": "be400de573d723217e5a33d26861b430384eec66bd84251e26a62d5bdc5080b5"
     }
   },
   "progress": {
-    "observed_at_utc": "2026-12-09T17:25:19Z",
+    "observed_at_utc": "2026-12-09T17:34:04Z",
     "phase": "joint_correction",
     "phase_status": "running",
-    "elapsed_minutes": 888,
-    "checkpoint_step": 3300,
-    "checkpoint_step_sha256": "7fa1c9576ddd4caaa9a82be4aecd4466b57983538d66db084015cf2a95486955",
+    "elapsed_minutes": 897,
+    "checkpoint_step": 3400,
+    "checkpoint_step_sha256": "084d2691c96eeedff437510e3a17edcccd5d0ddfcab74c383ab4e70f80d872ad",
     "checkpoint_mtime_server_local": "2026-12-09 18:33:23.836647601 +0800",
     "planned_total_updates": 5424,
-    "total_update_fraction": 0.608407,
+    "total_update_fraction": 0.626844,
     "warmup_updates_completed": 1808,
     "warmup_updates_planned": 1808,
     "warmup_phase_fraction": 1.0,
-    "current_rate_note": "Measured phase-2 rate from global step 1900 to 3300; remaining-hours projection excludes evaluation and may vary.",
+    "current_rate_note": "Latest 100-update phase-2 interval measured; remaining training estimate excludes evaluation.",
     "launcher_pid": 4172424,
     "torchrun_pid": 153368,
     "rank_pids": [
@@ -375,7 +403,7 @@
     "throughput_diagnostic": "Step 700 to 800 took 1,595.2 seconds (3.76 updates/min), close to earlier 100-update intervals. At step 800 both GPUs were active; native CPU samples were collected separately and did not alter training.",
     "historical_step_100_to_200_seconds": 1616.23,
     "historical_step_100_to_200_updates_per_minute": 3.712,
-    "updates_completed": 3300,
+    "updates_completed": 3400,
     "warmup_phase_updates_completed": 1808,
     "warmup_phase_planned_updates": 1808,
     "second_checkpoint": {
@@ -474,22 +502,22 @@
     "measured_updates_per_minute_step_700_to_800": 3.765,
     "remaining_updates_at_step_800": 4624,
     "naive_remaining_hours_at_step_700_to_800_rate": 20.46,
-    "next_checkpoint_step": 3400,
-    "next_checkpoint_eta_utc_estimate": "2026-12-09T17:33:50Z",
-    "next_checkpoint_eta_basis": "Average step1900-to3300 phase-2 rate; estimate only.",
+    "next_checkpoint_step": 3500,
+    "next_checkpoint_eta_utc_estimate": "2026-12-09T18:00:42Z",
+    "next_checkpoint_eta_basis": "Step3300-to3400 interval 1,598.5 seconds; estimate only.",
     "latest_verified_snapshot": {
-      "observed_at_utc": "2026-12-09T17:25:19Z",
+      "observed_at_utc": "2026-12-09T17:34:04Z",
       "phase": "joint_correction",
       "status": "running",
-      "checkpoint": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/joint_correction/checkpoint_step_00003300.pt",
-      "checkpoint_sha256": "7fa1c9576ddd4caaa9a82be4aecd4466b57983538d66db084015cf2a95486955",
-      "checkpoint_mtime_utc": "2026-12-09T17:07:23.062Z",
+      "checkpoint": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/joint_correction/checkpoint_step_00003400.pt",
+      "checkpoint_sha256": "084d2691c96eeedff437510e3a17edcccd5d0ddfcab74c383ab4e70f80d872ad",
+      "checkpoint_mtime_utc": "2026-12-09T17:34:01.545Z",
       "epoch_index": 7,
-      "batch_in_epoch": 136,
-      "global_step": 3300,
+      "batch_in_epoch": 236,
+      "global_step": 3400,
       "optimizer_state_step_range": [
-        1492,
-        1492
+        1592,
+        1592
       ],
       "optimizer_reset_verified": true,
       "lr_policy_warmup_steps": 90,
@@ -500,7 +528,6 @@
         "force_fp32": false,
         "bf16_failure_count": 0
       },
-      "rng_scope": "mid_epoch_rank0_without_all_rank_rng",
       "role": "latest verified in-progress joint correction checkpoint"
     },
     "measured_step_800_to_900_interval_seconds": 1577.28,
@@ -549,19 +576,19 @@
       99.5
     ],
     "gpu_utilization_percent": [
-      51,
-      74
+      44,
+      59
     ],
     "gpu_memory_mib": [
       36223,
       36227
     ],
-    "resource_sample_time_note": "Instantaneous ps/nvidia-smi sample at 2026-12-09T17:25:19Z.",
+    "resource_sample_time_note": "Instantaneous ps/nvidia-smi sample at 2026-12-09T17:34:04Z.",
     "checkpoint_step_semantics": "Latest saved and hash-verified checkpoint; live updates since it may be in progress.",
-    "checkpoint_mtime_server_utc": "2026-12-09T17:07:23.062Z",
-    "phase2_updates_completed": 1492,
+    "checkpoint_mtime_server_utc": "2026-12-09T17:34:01.545Z",
+    "phase2_updates_completed": 1592,
     "phase2_updates_planned": 3616,
-    "phase2_updates_remaining": 2124,
+    "phase2_updates_remaining": 2024,
     "phase2_first_checkpoint": {
       "checkpoint": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/joint_correction/checkpoint_step_00001900.pt",
       "latest_checkpoint": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/joint_correction/latest.pt",
@@ -630,10 +657,41 @@
     "evaluation_dispatcher_latest_runtime_status": {
       "stage": "waiting_for_training",
       "status": "running",
-      "updated_at_utc": "2026-12-09T17:20:59Z",
+      "updated_at_utc": "2026-12-09T17:30:59Z",
       "training_stage": "joint_correction",
       "evaluation_started": false
-    }
+    },
+    "phase2_checkpoint_step3400": {
+      "checkpoint": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/joint_correction/checkpoint_step_00003400.pt",
+      "latest_checkpoint": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/joint_correction/latest.pt",
+      "sha256": "084d2691c96eeedff437510e3a17edcccd5d0ddfcab74c383ab4e70f80d872ad",
+      "latest_pt_matches_step_checkpoint": true,
+      "observed_at_utc": "2026-12-09T17:34:04Z",
+      "checkpoint_mtime_utc": "2026-12-09T17:34:01.545Z",
+      "epoch_index": 7,
+      "batch_in_epoch": 236,
+      "global_step": 3400,
+      "ablation_mode": "cascade_supervised",
+      "lr_policy_warmup_steps": 90,
+      "optimizer_param_groups": 1,
+      "optimizer_lr": [
+        2e-05
+      ],
+      "optimizer_state_entries": 48,
+      "optimizer_state_step_range": [
+        1592,
+        1592
+      ],
+      "phase2_optimizer_steps_since_reset": 1592,
+      "precision_state": {
+        "force_fp32": false,
+        "bf16_failure_count": 0
+      },
+      "resolved_run_config_sha256": "be400de573d723217e5a33d26861b430384eec66bd84251e26a62d5bdc5080b5"
+    },
+    "measured_step3300_to3400_seconds": 1598.5,
+    "measured_step3300_to3400_updates_per_minute": 3.754,
+    "phase2_remaining_hours_at_latest_interval_rate": 8.99
   },
   "preservation": {
     "base36_immutable": true,
@@ -795,18 +853,18 @@
     }
   },
   "latest_verified_snapshot": {
-    "observed_at_utc": "2026-12-09T17:25:19Z",
+    "observed_at_utc": "2026-12-09T17:34:04Z",
     "phase": "joint_correction",
     "status": "running",
-    "checkpoint": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/joint_correction/checkpoint_step_00003300.pt",
-    "checkpoint_sha256": "7fa1c9576ddd4caaa9a82be4aecd4466b57983538d66db084015cf2a95486955",
-    "checkpoint_mtime_utc": "2026-12-09T17:07:23.062Z",
+    "checkpoint": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/joint_correction/checkpoint_step_00003400.pt",
+    "checkpoint_sha256": "084d2691c96eeedff437510e3a17edcccd5d0ddfcab74c383ab4e70f80d872ad",
+    "checkpoint_mtime_utc": "2026-12-09T17:34:01.545Z",
     "epoch_index": 7,
-    "batch_in_epoch": 136,
-    "global_step": 3300,
+    "batch_in_epoch": 236,
+    "global_step": 3400,
     "optimizer_state_step_range": [
-      1492,
-      1492
+      1592,
+      1592
     ],
     "optimizer_reset_verified": true,
     "lr_policy_warmup_steps": 90,
@@ -817,7 +875,6 @@
       "force_fp32": false,
       "bf16_failure_count": 0
     },
-    "rng_scope": "mid_epoch_rank0_without_all_rank_rng",
     "role": "latest verified in-progress joint correction checkpoint"
   },
   "cleanup_audit": {
