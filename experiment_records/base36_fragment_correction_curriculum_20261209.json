@@ -155,6 +155,24 @@
       "last_checkpoint": "",
       "last_training_status_update": "2026-12-09T10:33:30Z",
       "evaluation_started": false
+    },
+    "detachment_audit": {
+      "observed_at_utc": "2026-12-09T11:21Z",
+      "previous_pid": 48550,
+      "previous_pid_action": "Stopped while dispatcher was waiting_for_training; no evaluation had started.",
+      "current_pid": 165701,
+      "current_launch": "nohup setsid env OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 <conda-python> -u experiment_records/dispatch_base36_fragment_curriculum_eval_20261209.py --training-launcher-pid 4172424 --poll-seconds 300",
+      "poll_seconds": 300,
+      "session_id": 165701,
+      "sighup_ignored": true,
+      "stdin_stdout_stderr": "/dev/null",
+      "status_at_check": {
+        "stage": "waiting_for_training",
+        "status": "running",
+        "training_stage": "joint_correction",
+        "evaluation_started": false
+      },
+      "note": "A first relaunch attempt used the wrong module entrypoint and exited with code 2 before acquiring the dispatcher lock; it was replaced with the exact script path used by the original process. Only one dispatcher process was present at verification."
     }
   },
   "launch": {
@@ -248,6 +266,21 @@
         "bf16_failure_count": 0
       },
       "resolved_run_config_sha256": "be400de573d723217e5a33d26861b430384eec66bd84251e26a62d5bdc5080b5"
+    },
+    "persistence_audit_latest": {
+      "observed_at_utc": "2026-12-09T11:21Z",
+      "training_launcher_pid": 4172424,
+      "training_launcher_ppid": 1,
+      "training_torchrun_pid": 153368,
+      "training_rank_pids": [
+        153381,
+        153382
+      ],
+      "training_persistence": "launcher is reparented to PID 1; all launcher stdin/stdout/stderr point to /dev/null.",
+      "dispatcher_pid": 165701,
+      "dispatcher_separate_session": true,
+      "dispatcher_ignores_sighup": true,
+      "dispatcher_stdio": "/dev/null"
     }
   },
   "progress": {
