@@ -288,7 +288,10 @@
     "measured_updates_per_minute_step_300_to_400": 3.86,
     "measured_step_200_to_400_interval_seconds": 3135.09,
     "measured_updates_per_minute_step_200_to_400": 3.828,
-    "naive_remaining_hours_at_step_200_to_400_rate": 21.88
+    "naive_remaining_hours_at_step_200_to_400_rate": 21.88,
+    "next_checkpoint_step": 500,
+    "next_checkpoint_eta_utc_estimate": "2026-12-09T04:49:00Z",
+    "next_checkpoint_eta_basis": "Step 300-to-400 interval 1,554.54 seconds per 100 updates; estimate only."
   },
   "preservation": {
     "base36_immutable": true,
