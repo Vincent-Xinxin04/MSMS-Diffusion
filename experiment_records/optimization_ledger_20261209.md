@@ -197,3 +197,34 @@ step400检查点SHA-256：`83bbe36fbf1ac4026a43c8a1abddcb098d7b9a0f7177b1f52bb01
 ### Profiler改为紧凑计时并准备单batch复测
 
 Chrome trace过大后，训练代码改为可选分段同步计时：DataLoader等待、batch传输、加噪/置换、model forward/loss、backward、gradient检查/clip、optimizer step；每rank只保存小型JSON汇总。probe会显式同步CUDA，故它只用于分摊耗时，不作为吞吐率数据。脚本现在可指定采样步数；计划从step500检查点单独跑1 batch确认热点，仍与正式训练共用两卡。默认训练不启用此计时。
+
+
+### 历史碎片结果与当前低分的差异审计（2026-12-09）
+
+先区分“历史结果是否可直接复现”与“当前碎片支路是否真的优于当前 Base36”：
+
+| 对照 | 历史记录明确的信息 | 与当前复现的已知差别/缺失 | 可支持的结论 |
+|---|---|---|---|
+| 普通 cascade 25/52/67 | 885 test、旧输出100候选/32次末步尝试；统一评分只重算已保存候选。README及比较记录说明候选在投影反向端点修复前生成。 | `unified_fragment_comparison_20261124.json` 的 `code_commit=bb8094d` 是评分代码提交，不是生成训练提交；来源Base36权重哈希、碎片训练run config/data哈希和当时推理condition编码模式均未保存。 | 25/52/67是有效历史候选的复评分，不是当前固定Base36和当前修复代码下的受控复现结果。 |
+| Projected-pairs V4 24/52/67 | seed42、12 epochs、8卡×每卡batch8、BF16；投影presence/type各0.5、scope=`projected_pairs`；100候选/32末步尝试。manifest记录训练checkpoint SHA `b12b67...f717d2`。 | V4记录的训练提交为`85eaee3`（2026-11-24 00:00 +08）；反向端点修复`39bc774`（同日19:23 +08）在该提交之后。V4 manifest没有Base36父checkpoint SHA、训练数据哈希、完整run_config（只存一个现已不可用的路径和SHA）或推理编码模式。 | 与当前修复代码、当前Base36父模型之间不是完整的同条件对照；V4结果不能单独证明当前实现训练错误，也不能据此把旧bug恢复为默认。 |
+| 当前 projected-pairs 14/42/56 | 当前不可变Base36父权重SHA `25150b8a...f5e41f9`；12 epochs、2×A800、每卡batch32（有效batch64）、5424步、BF16、LR2e-5、warmup271；相同cached_single_condition_expanded评测协议。 | 训练在修复后的projection实现上；和历史V4相比卡数/每卡batch不同（有效batch相同），父Base36的已测结果是17/49/66而非历史21/52/67；旧父权重及run config无法核实。 | 这是目前可以严格配对的结果：Top-k低于当前Base36，候选池78低于85。配对池有73张共同命中、Base36独有12张、碎片分支独有5张，oracle并集90张。问题包括真值召回下降，不只是排序下降。 |
+
+**已确认的主要解释和实现风险：**
+
+1. `39bc774`修复了碎片投影反向端点的累积索引。旧实现把assignment轴转置当作父图反向端点；修复明确改为交换`src_i`/`dst_i`父原子索引。普通cascade和V4的候选是在修复前生成，所以它们的高分可能依赖旧投影行为；目前没有相同权重下的旧/新推理配对实验，不能断言影响幅度或方向。
+2. 历史V4声称以旧Base36的21/52/67作对照，而当前只读父模型是17/49/66；V4没有父checkpoint哈希。父模型差异、修复前后的projection、8卡vs2卡产生的不同数据分片/RNG轨迹、旧数据注释及采样路径缺失同时存在，故当前不能把分数落差归因于单一参数。相同seed不意味着不同world size/数据分片得到相同训练样本顺序和随机轨迹。
+3. 当前`projected_pairs` presence监督的掩码为`edge_support.detach()>1e-6`；低于阈值的pair（包括尚未产生投影证据的真键）不进入presence监督。type损失也只在已有支持的真实键上计算。这种自举掩码可能提升有效率/分子式匹配，却不给缺失投影边直接正监督，和当前“validity/formula较高、exact pool recall更低”的现象一致。需用训练/验证的projection覆盖率和按时间步校正收益验证，不能只从最终准确率推断。
+4. 当前curriculum是新的未验收方案：前4轮训练碎片relation encoder、冻结edge_corrector；后8轮解冻corrector。它不同于旧12轮整体训练。warmup期间fragment损失仍能训练局部表示，但冻结的zero-initialized corrector不能把`L_corr`梯度传回碎片表示；故warmup收益需看局部监督及随后联合阶段，不能假定优于V4。
+5. 当前碎片支路的目标仍需分开看：trust-gate是14/43/54，静态time-gate最多15/49/59，teacher-forced审计显示整体净纠错有限且配对区间包含零。简单叠门控目前没有解决候选召回问题。候选池80/78/79以及Base36+碎片union约89–91均不足FRIGID-FT Top10的119；任何reranker都不能越过候选池上限。
+
+**减成本而不盲目减卡/改指标的执行顺序：**
+
+1. 不干扰当前双卡课程训练；完成后先检查训练稳定性、各loss、projection-pair/annotation-pair覆盖率、BF16失败数及阶段checkpoint哈希。
+2. 严格按curriculum manifest先跑876张validation的teacher-forced t=300/100/20诊断，再跑锁定200张的配对生成筛选；候选池不增加或Top-k明显下降就停止，不烧完整885张test，也不开始reranker。
+3. 后续变体先做几十步的双卡管线/梯度screen，再用同一Base36父SHA、数据哈希、固定评测输入作短程训练及200张validation screen；只让有正向信号的变体进入完整训练。所有最终test保持锁定，避免每个变体都跑全量test。
+4. 旧/新projection影响应先通过同一checkpoint、同一seed和validation小屏做配对推理消融；历史父权重缺失，无法重建V4本身。任何旧算法兼容分支都必须隔离、默认关闭并在validation证实收益，不能覆盖修复实现。
+5. 速度方面，本轮已知每步约15–16秒，step200–400约3.83 updates/min；当前2卡全程5424步约需一天。CPU rank忙而loader worker多为等待，简单增加worker或线程池Hungarian没有收益。当前active run启用了`fragment_local_bond_checkpoint=true`（activation checkpoint会在反向重算局部bond decoder）；旧通用配置默认false。由于当前单卡显存约34.6/80GB，训练完成后优先用隔离单batch比较checkpoint on/off的loss/gradient数值和耗时，再决定后续是否关闭以提速；当前运行不改。推理500步内每步都根据变化的parent节点重新映射/修正，稀疏更新可降推理耗时但改变模型行为，单独用validation screen评估，不能作为无精度风险的优化承诺。
+
+**checkpoint清理记录：** 用户要求删除低于当前Base36的已完成projected-pairs模型。服务器只删除`checkpoints/decoder/base36_fragment_projected_pairs_matched_20261204/training/seed42/cascade_supervised/best.pt`（71,362,030 bytes，删除前SHA `48c2dd6fa6c20317c9b37333a555c2ef377c7f67ba08abb3bf512aa44098368c`）。已确认该文件不被活动进程使用；只读Base36和trust-gate权重仍在，配置、训练manifest、候选输出、报告和哈希记录保留。删除操作登记于`base36_fragment_projected_pairs_matched_20261204.json`。
+
+**课程训练实时状态（2026-12-09 05:01 UTC核查）：** launcher/torchrun/ranks仍存活并与SSH会话脱离；step500 checkpoint SHA `a14116072ef8efee742408da7e547cb755478785ce0df2cf145a5ff15b998469`，500/5424总步（9.22%）、500/1808 warmup步（27.65%）。两个rank各约99.5% CPU，两张A800显存约36.2GB、GPU采样负载波动；下一step600 checkpoint尚未落盘。step400→500区间和三步profiler probe重叠，不用于ETA。紧凑profiler上次退出码1且stderr未保存，已修改launcher记录错误摘要；为避免争用GPU，未重跑。正式模型尚无新分数。

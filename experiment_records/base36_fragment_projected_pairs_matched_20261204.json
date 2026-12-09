@@ -115,7 +115,15 @@
     "preserve_parent_checkpoint": true,
     "preserve_annotation_pairs_control": true,
     "do_not_create_logs": true,
-    "keep_configs_hashes_progress_and_final_metrics": true
+    "keep_configs_hashes_progress_and_final_metrics": true,
+    "pruned_checkpoint": {
+      "path": "checkpoints/decoder/base36_fragment_projected_pairs_matched_20261204/training/seed42/cascade_supervised/best.pt",
+      "sha256_before_deletion": "48c2dd6fa6c20317c9b37333a555c2ef377c7f67ba08abb3bf512aa44098368c",
+      "size_bytes": 71362030,
+      "deleted_at_utc": "2026-12-09",
+      "reason": "User requested removal of the completed projected-pairs model after its 14/42/56 test result fell below the immutable Base36 17/49/66; run config, manifest, sample output, and metrics are retained.",
+      "verified_not_in_use_by_active_process": true
+    }
   },
   "startup_failure_diagnosis": {
     "observed": "The first torchrun attempt exited before run_config.yaml was written; no epoch or checkpoint was produced.",
