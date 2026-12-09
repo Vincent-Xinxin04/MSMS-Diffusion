@@ -119,12 +119,17 @@
     "launch_command": "setsid bash experiment_records/launch_base36_fragment_correction_curriculum_20261209.sh <project-root> checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42 checkpoints/archive/base36_17_49_66_immutable_20261130/joint36/checkpoint_epoch36.pt 'data/Processed data/NIST20_third_subset/annotation_data/train_annotation.jsonl.gz' checkpoints/decoder/base36_fragment_projected_pairs_matched_20261204/training/seed42/cascade_supervised/run_config.yaml"
   },
   "progress": {
-    "observed_at_utc": "2026-12-09T02:37:52Z",
+    "observed_at_utc": "2026-12-09T02:46:34Z",
     "phase": "fragment_warmup",
     "phase_status": "running",
-    "checkpoint_step": "not yet emitted at startup check",
-    "gpu_utilization_percent": [100, 100],
-    "gpu_memory_mib": [36087, 34097],
+    "elapsed_minutes": 9,
+    "checkpoint_step": "no fixed-step checkpoint emitted yet; global_step is not currently observable without one",
+    "launcher_pid": 4172424,
+    "torchrun_pid": 4172430,
+    "rank_pids": [4172433, 4172434],
+    "rank_cpu_percent_approx": [99, 99],
+    "gpu_utilization_percent": [84, 89],
+    "gpu_memory_mib": [36143, 36169],
     "run_config_verified": true,
     "resolved_checks": {
       "freeze_spectrum_encoder": true,
