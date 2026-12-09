@@ -206,7 +206,7 @@
     ]
   },
   "progress": {
-    "observed_at_utc": "2026-12-09T10:38:03Z",
+    "observed_at_utc": "2026-12-09T10:41:01Z",
     "phase": "joint_correction",
     "phase_status": "running",
     "elapsed_minutes": 479,
@@ -218,7 +218,7 @@
     "warmup_updates_completed": 1808,
     "warmup_updates_planned": 1808,
     "warmup_phase_fraction": 1.0,
-    "current_rate_note": "Phase 2 active (rank processes verified); no phase-2 checkpoint has been saved yet, so its throughput and ETA are not yet measured.",
+    "current_rate_note": "Phase-2 processes remain active. No phase-2 checkpoint has appeared yet; phase-2 throughput is not measured from checkpoint deltas.",
     "launcher_pid": 4172424,
     "torchrun_pid": 153368,
     "rank_pids": [
@@ -431,7 +431,21 @@
     "naive_remaining_hours_at_step_1600_to_1700_rate": 16.33,
     "joint_correction_updates_completed": 0,
     "joint_correction_updates_planned": 3616,
-    "remaining_updates_at_step_1808": 3616
+    "remaining_updates_at_step_1808": 3616,
+    "phase2_updates_observed": null,
+    "phase2_status_note": "Phase-2 rank processes were alive at 10:38:03Z; no phase-2 checkpoint file existed at 10:41:01Z. The first checkpoint is due after the next 100 global updates.",
+    "rank_cpu_percent_approx": [
+      96.1,
+      96.0
+    ],
+    "gpu_utilization_percent": [
+      44,
+      67
+    ],
+    "gpu_memory_mib": [
+      36165,
+      36161
+    ]
   },
   "preservation": {
     "base36_immutable": true,
@@ -630,6 +644,7 @@
         "reason": "Isolated 3-batch profiler probe, explicitly not a scientific experiment result; preserve its run_config.yaml, profile_status.json, eval_metrics.json, source checkpoint metadata and timing records. This directory is unrelated to the live curriculum training."
       }
     ],
-    "preserved_live_and_experiment_checkpoints": true
+    "preserved_live_and_experiment_checkpoints": true,
+    "deleted_at_utc": "2026-12-09T10:40:00Z"
   }
 }
