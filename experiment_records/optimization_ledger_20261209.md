@@ -165,3 +165,10 @@ step300 checkpoint SHA-256：`f568db3d5e995caeb4e31bf5c0f840f8634650b123b6abad76
 ### SciPy assignment并行微基准（2026-12-09）
 
 服务器环境SciPy 1.9.3上比较32×24 float64成本矩阵的串行与线程池Hungarian assignment。4,000个矩阵：串行0.058秒，逐调用线程池2/4/8线程分别0.134/0.220/0.131秒，匹配完全一致。20,000个矩阵以分块方式提交：串行0.291秒，2/4/8 worker分别0.310/0.302/0.302秒，匹配完全一致。该微基准没有提速，线程池方案不采纳；矩阵为近似尺寸的合成输入，并不能替代整批训练profile。下一步应在代表性batch拆分计时assignment/Python与张量构造、CUDA同步、模型前后向和数据等待。训练进程未被修改。
+
+
+### 课程训练 step400 进度（2026-12-09 04:24 UTC）
+
+训练仍在 `fragment_warmup`。step 300→400 用时1,554.54秒；step 200→400 共3,135.09秒，合并速度约3.83 updates/min。当前完成400/1,808 warmup updates（22.1%），全程400/5,424（7.37%）。按step200→400速度外推剩余5,024步约21.9小时，不含phase切换和评测，joint阶段速度未知。
+
+step400检查点SHA-256：`83bbe36fbf1ac4026a43c8a1abddcb098d7b9a0f7177b1f52bb0138f2680cc22`；latest.pt与其哈希一致。元数据为epoch0/batch400/global_step400，`cascade_supervised`，warmup90，LR `2e-5`、weight decay `1e-4`，optimizer state步数400，BF16失败计数0。进程仍存活、与SSH脱离；采样GPU利用率70%/100%，显存36,221/36,195 MiB，rank CPU约99.5%/99.6%。无模型评测结果。
