@@ -146,7 +146,16 @@
       0,
       1
     ],
-    "metric_workers_per_sampler": 7
+    "metric_workers_per_sampler": 7,
+    "last_runtime_status": {
+      "stage": "waiting_for_training",
+      "status": "running",
+      "updated_at_utc": "2026-12-09T10:59:52Z",
+      "training_stage": "joint_correction",
+      "last_checkpoint": "",
+      "last_training_status_update": "2026-12-09T10:33:30Z",
+      "evaluation_started": false
+    }
   },
   "launch": {
     "script": "experiment_records/launch_base36_fragment_correction_curriculum_20261209.sh",
@@ -245,7 +254,7 @@
     "observed_at_utc": "2026-12-09T10:57:34Z",
     "phase": "joint_correction",
     "phase_status": "running",
-    "elapsed_minutes": 479,
+    "elapsed_minutes": 500,
     "checkpoint_step": 1900,
     "checkpoint_step_sha256": "9517bfef7f86e7a819f1d3632c21497ed7cc41074c1bfadd379b84e6c60d473f",
     "checkpoint_mtime_server_local": "2026-12-09 18:33:23.836647601 +0800",
@@ -524,7 +533,9 @@
     },
     "measured_phase2_start_to_step1900_seconds": 1439.4,
     "measured_phase2_updates_per_minute": 3.835,
-    "phase2_remaining_hours_at_measured_rate": 15.32
+    "phase2_remaining_hours_at_measured_rate": 15.32,
+    "evaluation_dispatcher_status_observed_at_utc": "2026-12-09T10:59:52Z",
+    "phase2_elapsed_minutes_at_checkpoint": 24.0
   },
   "preservation": {
     "base36_immutable": true,
