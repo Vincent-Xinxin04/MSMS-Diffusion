@@ -182,3 +182,8 @@ step400检查点SHA-256：`83bbe36fbf1ac4026a43c8a1abddcb098d7b9a0f7177b1f52bb01
 ### 训练与推理调用路径核对（2026-12-09）
 
 源码检查：训练的一个optimizer update执行一次 `encode_condition`、一个随机t的 `denoise`，再执行碎片监督损失，不会运行完整500步反向链。推理 `sample_molecules` 则先对谱图/局部碎片编码一次，再循环调用500次 `denoise`；级联模式下每步都会根据当前parent节点重新执行 `map_to_parent` 和edge correction，局部碎片编码结果由 `encoded` 缓存。故少步采样/稀疏mapping纠错主要加速推理，并不能直接解释或解决当前每个训练update约16秒的问题。后续应分别优化训练的单步前向/损失/反向，以及推理链的重复parent映射；稀疏证据时序需作为单独accuracy-risk实验。
+
+
+### 训练分段profiling准备（2026-12-09）
+
+新增默认关闭的 `--profile-steps N`，使用PyTorch CPU/CUDA profiler记录 `dataloader_wait`、batch传输、加噪/置换、模型前向与loss、反向和optimizer step，并分别写入每个rank的Chrome trace JSON。省略flag时不启动profiler。已添加可复用脚本 `experiment_records/profile_base36_fragment_train_step_20261209.sh`：从step400检查点恢复到独立 `profiling/step400_probe/`，epoch从头采3个batch，保留原优化器和训练超参；只用于诊断，不把probe权重作为实验结果，正式检查点不写入或覆盖。probe需与正式训练共用两卡，trace中的墙钟耗时受GPU竞争影响，只用来识别操作构成；后续吞吐确认应在主任务结束或空闲卡时测。脚本 stdout/stderr 丢弃，不生成`.log`。

@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ $# -ne 5 ]]; then
+  echo "usage: $0 PROJECT_ROOT PROFILE_DIR CHECKPOINT TRAIN_ANNOTATIONS SOURCE_CONFIG" >&2
+  exit 2
+fi
+
+PROJECT_ROOT=$(cd "$1" && pwd)
+PROFILE_DIR=$2
+[[ "$PROFILE_DIR" = /* ]] || PROFILE_DIR="$PROJECT_ROOT/$PROFILE_DIR"
+CHECKPOINT=$3
+[[ "$CHECKPOINT" = /* ]] || CHECKPOINT="$PROJECT_ROOT/$CHECKPOINT"
+TRAIN_ANNOTATIONS=$4
+[[ "$TRAIN_ANNOTATIONS" = /* ]] || TRAIN_ANNOTATIONS="$PROJECT_ROOT/$TRAIN_ANNOTATIONS"
+SOURCE_CONFIG=$5
+[[ "$SOURCE_CONFIG" = /* ]] || SOURCE_CONFIG="$PROJECT_ROOT/$SOURCE_CONFIG"
+
+PYTHON=/hpc2hdd/home/fye374/.conda/envs/dexinliu_MSDiffusion/bin/python
+CONDA_BIN=/hpc2hdd/home/fye374/.conda/envs/dexinliu_MSDiffusion/bin
+STATUS_FILE="$PROFILE_DIR/profile_status.json"
+mkdir -p "$PROFILE_DIR"
+cd "$PROJECT_ROOT"
+
+write_status() {
+  "$PYTHON" - "$STATUS_FILE" "$1" "${2:-}" "${3:-}" <<'PY'
+import datetime, json, os, pathlib, sys
+path = pathlib.Path(sys.argv[1])
+payload = {
+    "status": sys.argv[2],
+    "exit_code": int(sys.argv[3]) if sys.argv[3] else None,
+    "message": sys.argv[4] or None,
+    "updated_at_utc": datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
+}
+tmp = path.with_suffix(path.suffix + ".tmp")
+tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+os.replace(tmp, path)
+PY
+}
+
+export PATH="$CONDA_BIN:$PATH"
+export OMP_NUM_THREADS=1
+export MKL_NUM_THREADS=1
+write_status running "" "Profiling 3 training batches from step400 into an isolated output directory."
+
+set +e
+CUDA_VISIBLE_DEVICES=0,1 torchrun --standalone --nproc_per_node=2 -m src.train \
+  --config "$SOURCE_CONFIG" \
+  --train-annotations "$TRAIN_ANNOTATIONS" \
+  --skip-validation --seed 42 --epochs 1 --batch-size 32 \
+  --loader-workers 4 --prior-workers 8 --ablation cascade_supervised \
+  --resume "$CHECKPOINT" --resume-restart-epoch \
+  --max-train-batches 3 --profile-steps 3 --run-dir "$PROFILE_DIR" \
+  --set model.freeze_spectrum_encoder=true model.freeze_fragment_relation_encoder=false \
+        model.freeze_edge_corrector=true model.projected_edge_presence_loss_scope=projected_pairs \
+        model.correction_trust_gate_enabled=false model.correction_time_gate_enabled=false \
+        train.lr=0.00002 \
+  >/dev/null 2>&1
+rc=$?
+set -e
+
+if [[ $rc -eq 0 ]] && [[ -s "$PROFILE_DIR/train_profile_rank0.json" ]] && [[ -s "$PROFILE_DIR/train_profile_rank1.json" ]]; then
+  write_status completed 0 "Both rank traces were exported; source training checkpoint was not modified."
+else
+  failure_rc=$rc
+  [[ $failure_rc -ne 0 ]] || failure_rc=1
+  write_status failed "$failure_rc" "Profiler run failed or a rank trace is missing."
+  exit "$failure_rc"
+fi

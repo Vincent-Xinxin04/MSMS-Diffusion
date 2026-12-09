@@ -372,5 +372,31 @@
       4172434
     ],
     "verified_detached_from_ssh_session": true
+  },
+  "performance_profiling_plan": {
+    "status": "prepared_not_started",
+    "feature_commit": "afdb859",
+    "cli": "src.train --profile-steps N",
+    "default_behavior": "disabled when omitted; intended to add profiling only, with no optimizer/model math or RNG changes",
+    "script": "experiment_records/profile_base36_fragment_train_step_20261209.sh",
+    "source_checkpoint": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/fragment_warmup/checkpoint_step_00000400.pt",
+    "source_checkpoint_sha256": "83bbe36fbf1ac4026a43c8a1abddcb098d7b9a0f7177b1f52bb0138f2680cc22",
+    "profile_batches": 3,
+    "gpus": [
+      0,
+      1
+    ],
+    "trace_regions": [
+      "dataloader_wait",
+      "batch_to_device",
+      "augment_and_noise",
+      "model_forward_and_losses",
+      "backward",
+      "optimizer_step"
+    ],
+    "trace_format": "Chrome trace JSON per rank; stdout/stderr discarded; no .log files",
+    "isolated_run_dir": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/profiling/step400_probe",
+    "isolation": "Resume the step400 checkpoint into a separate output directory and restart the epoch at batch0; profile only three batches. Original curriculum checkpoints are read-only.",
+    "measurement_caveat": "The probe shares both GPUs with the live warmup run, so wall-clock operator timing may include contention; CPU/CUDA operator composition is diagnostic, not a clean throughput benchmark."
   }
 }
