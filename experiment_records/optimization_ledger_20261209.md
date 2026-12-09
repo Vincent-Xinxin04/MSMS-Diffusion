@@ -58,11 +58,11 @@
 3. 两个 gate 与 Base36 的 oracle 并集为89/91，但 RRF 仅15/46/61、15/45/63，显示排序没有有效识别互补真候选。候选并集上界高于单池，但还不是实际模型结果。
 4. 更关键的是，当前 Base36+gate 的 oracle 并集最多只覆盖89/91张真值谱图，低于 FRIGID-FT 的 Top5/Top10 命中107/119。**所以只在现有候选池上训练 reranker，理论上就无法超过 FRIGID 的 Top5/Top10。**必须先让生成模块增加真值候选覆盖，再谈重排序。
 5. 目标 FRIGID-FT 为85/107/119，远高于当前 Base36、历史 Base36 和已测碎片分支。只追求相似度、重复扫描参数或把200候选与100候选混比，都不能证明超过 FRIGID。
-6. 最近运行的主要时间花在采样/指标汇总，而不是参数学习。下一步要把算力转给一个会影响扩散候选生成的、参数量小的逐边证据可信度门控实验，并且只安排一次锁定的最终测试评测。
+6. 实验 A 的逐边证据可信度门控已完成。训练只用了约33分钟，但全量采样与指标汇总约6小时49分钟；最终 Top1/5/10 与 Top100 真值覆盖均低于归档 Base36，因此不晋级。后续应把算力用于能改善候选召回的训练假设，避免重复全量扫参。
 
-## 下一步计划（尚未启动）
+## 实验 A 执行前设计与晋级标准
 
-### 实验 A：碎片证据可信度门控（优先）
+### 实验 A 执行前方案（已完成）
 
 **假设：** 碎片监督并非在所有扩散时间步、边支持度和映射置信度下都可靠。静态时间门控只学习一个固定时间窗，不能判断单条候选边的证据质量。训练逐边可信度门控并让它参与扩散采样，有机会减少错误证据造成的候选损失，同时把真证据转化成新的真值候选；这是当前最直接能突破89/91候选并集上界的方向。
 
@@ -96,4 +96,30 @@
 - 历史候选排序失败/未晋级：`cascade_fragment_ranker_20261125.json`、`cascade_fragment_ranker_ablation_20261125.json`、`candidate_ranking_offline_audit.md`、`base36_candidate_ranker_plan_20261125.json`。
 - 其他结构/碎片诊断按主题查 `experiment_records/README.md` 的索引及上述 JSON manifests；每个历史实验的准确命令、代码 revision、配置和产物以其 manifest 为准。
 
-**记录边界：** 本文件截至 2026-12-09。实验 A 已实现并审计，详细 source/data/config 哈希和冻结范围记录在 [`base36_fragment_trust_gate_20261209.json`](base36_fragment_trust_gate_20261209.json)。代码提交 `d9d8d4f` 已通过门控恒等初始化、冻结范围和 raw-split reference lookup 针对性测试；真实 epoch12 源 checkpoint 加载审计通过。双卡完整训练现已启动，评测排在训练后且只做一次。
+### 实验 A 执行结果：逐边碎片证据可信度门控
+
+实验 A 已按计划完成：从 projected-pairs cascade epoch12 初始化，只训练 2,817 个 gate 参数，双 A800、seed42、BF16、每卡 batch32、有效 batch64、fresh AdamW、LR 1e-4、warmup90，额外训练4轮至epoch16；跳过验证，全程 exit code 0。训练约33分钟。最终 best.pt 与 checkpoint_epoch16.pt 相同，SHA-256 为 `db76ead7e9f3277bebab3cb51baae72e4b39014ea6a1bd686db36a025562d540`。
+
+完整测试使用第三分之一测试集885张、每张100候选、末步最多32次、connected过滤、seed42、两卡分片、每分片8个指标 worker。旧的重复编码路径申请额外12.11 GiB时只剩5.95 GiB，触发OOM；随后两卡两谱图缓存路径冒烟通过，全量评测用 `cached_single_condition_expanded` 完成，exit code 0，耗时约6小时49分钟。输出及 SHA-256 记录在实验 manifest。
+
+| 指标 | 归档 Base36 | trust-gate | 变化 |
+|---|---:|---:|---:|
+| Top1/5/10 | 17/49/66 | 14/43/54 | -3/-6/-12 |
+| Top100候选池真值谱图数 | 85/885 | 79/885 | -6 |
+| Validity | 0.6321 | 0.6429 | +0.0108 |
+| Uniqueness | 0.9014 | 0.8906 | -0.0108 |
+| Formula match | 0.3319 | 0.3437 | +0.0118 |
+| Formula Consistency | 0.9252 | 0.9285 | +0.0033 |
+| Tanimoto@10 | 0.4542 | 0.4486 | -0.0057 |
+| Morgan Tanimoto@10 | 0.3205 | 0.3120 | -0.0084 |
+| FGSim | 0.6426 | 0.6494 | +0.0068 |
+| MRR@10 | 0.0339 | 0.0281 | -0.0059 |
+| 平均推理秒/谱图 | 24.82 | 51.67 | +26.85 |
+
+结论：validity、formula match、FGSim略升，但目标准确率、Top100候选覆盖及多数相似度/排序指标下降。该门控不晋级，默认继续关闭；原始 Base36 和源 fragment checkpoint 均保留。候选池79/885低于先前设定的120/885门槛，因此暂不启动 reranker。MCES@1/5/10在本次输出中为 null，计有265次timeout；归档 Base36 将MCES跳过。历史 Base36评测命令记录带有legacy condition flag，而旧结果state未记录该字段；当前测试因OOM改用缓存条件路径，故此项accuracy差异还不能单独归因于门控权重。
+
+## 下一步计划
+
+先把这次负结果和所有checkpoint/output哈希保留下来。后续方案应优先提高真值候选池，而不是继续调排序：分析碎片证据在哪些反向扩散步、映射置信度、分子式/原子边界条件下丢失真值；再设计能改变候选生成的训练目标或分阶段证据课程。新试验保留当前 Base36与碎片模型作为只读父权重，每次只训练一个假设，训练后锁定一次885张测试评测；只有候选池达到至少120/885且Top1/5/10不退化，才进入reranker。
+
+**记录边界：** 本文件截至 2026-12-09。实验 A 实现代码为 `d9d8d4f05ffc1e7887bbd0534b4c2f50c373bb74`，服务器运行 HEAD 为 `5686e47ba1bc5a4d4b8965b4f7179252e6d58b21`。训练及全量测试已完成；逐项参数、输入/权重/输出 SHA-256、OOM与评测条件差异见 [`base36_fragment_trust_gate_20261209.json`](base36_fragment_trust_gate_20261209.json)。服务器未生成 `.log` 文件。
