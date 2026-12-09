@@ -282,7 +282,19 @@
     ],
     "likely_hot_path": "src/models/fragment_relation_encoder.py:fragment_relation_loss calls _candidate_local_bond_loss for each selected candidate mapping; that function loops over fragment slots and invokes scipy.optimize.linear_sum_assignment on CPU. The same assignment is required for the weighted local-bond supervision (weight 0.5), even though mapping_loss_weight is 0; only the mapping cross-entropy term itself is zero-weighted.",
     "safe_followup": "After this training run, profile assignment counts and CPU time. Consider parallelizing independent SciPy assignment calls while preserving each cost matrix, returned assignment, and deterministic reduction order; verify loss/gradient parity before adopting.",
-    "in_flight_change": "none; current run remains on the originally launched code revision."
+    "in_flight_change": "none; current run remains on the originally launched code revision.",
+    "last_runtime_sample": {
+      "observed_at_utc": "2026-12-09T04:05:45Z",
+      "rank_cpu_percent_approx": [
+        99.5,
+        99.6
+      ],
+      "gpu_sample_summary": "nvidia-smi dmon at 2s intervals for 10 samples: both GPUs alternated between roughly 24-100% SM utilization; memory-controller utilization also varied. No sustained idle GPU is established by this short sample.",
+      "profiler_tools": "py-spy and perf were not present on PATH; no profiler was attached.",
+      "checkpoint_step": 300,
+      "interpretation": "CPU saturation in each rank plus bursty GPU activity supports CPU-side synchronization/assignment as a plausible bottleneck, but does not identify a specific hot function. The SciPy Hungarian assignment path remains a static-code hypothesis until profiled.",
+      "in_flight_change": "none"
+    }
   },
   "preservation_audit": {
     "observed_at_utc": "2026-12-09T03:35:10Z",

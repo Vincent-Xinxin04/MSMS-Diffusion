@@ -155,3 +155,8 @@ MCES输出为null。相较Base36，gate仍低于3/6/12个Top-k命中；Base36候
 两阶段课程训练仍在 `fragment_warmup`，进程存活并与 SSH 会话脱离。已完成 300/1,808 warmup updates（全程 300/5,424，5.53%）。step 200→300 用时 1,580.43 秒（约 3.80 updates/min）；按这个区间线性估算，剩余 5,124 updates 约需 22.5 小时，未包括阶段切换和之后评测，且 joint 阶段速度可能不同。该估算仅作排期参考。
 
 step300 checkpoint SHA-256：`f568db3d5e995caeb4e31bf5c0f840f8634650b123b6abad76082c26d27078ea`。元数据核验：epoch 0 / batch 300 / global step 300，`cascade_supervised`，warmup 90 步，AdamW 当前 LR `2e-5`、weight decay `1e-4`，优化器 state step 均为300，BF16失败计数0。两 rank 各约99%单核CPU；GPU0/1利用率采样为21%/61%，显存36,221/36,195 MiB。尚无精度结果，训练代码保持不变。
+
+
+### 短时硬件采样与瓶颈边界（2026-12-09 04:05 UTC）
+
+训练仍在 step300，rank进程各约99.5%/99.6% CPU。`nvidia-smi dmon -s u -d 2 -c 10` 的短采样显示两卡SM利用率在约24%–100%间波动，而非持续满载或持续空闲。服务器PATH上没有 `py-spy`/`perf`，本次未附加采样型profiler。因此当前能确认rank CPU饱和、GPU阶段性忙闲；逐mapping/slot的SciPy Hungarian assignment是基于源码的候选热点，尚未被采样器确认。没有修改在跑进程。
