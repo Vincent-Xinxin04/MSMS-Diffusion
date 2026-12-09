@@ -145,11 +145,11 @@
     "launch_command": "setsid bash experiment_records/launch_base36_fragment_correction_curriculum_20261209.sh <project-root> checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42 checkpoints/archive/base36_17_49_66_immutable_20261130/joint36/checkpoint_epoch36.pt 'data/Processed data/NIST20_third_subset/annotation_data/train_annotation.jsonl.gz' checkpoints/decoder/base36_fragment_projected_pairs_matched_20261204/training/seed42/cascade_supervised/run_config.yaml"
   },
   "progress": {
-    "observed_at_utc": "2026-12-09T02:51:56Z",
+    "observed_at_utc": "2026-12-09T02:57:46Z",
     "phase": "fragment_warmup",
     "phase_status": "running",
-    "elapsed_minutes": 14,
-    "checkpoint_step": "no fixed-step checkpoint emitted yet after 14 minutes; both rank PIDs remain alive and actively compute",
+    "elapsed_minutes": 20,
+    "checkpoint_step": "no fixed-step checkpoint emitted after 20 minutes; global step is not observable yet",
     "launcher_pid": 4172424,
     "torchrun_pid": 4172430,
     "rank_pids": [
@@ -161,12 +161,12 @@
       99
     ],
     "gpu_utilization_percent": [
-      37,
-      44
+      74,
+      70
     ],
     "gpu_memory_mib": [
-      36189,
-      36169
+      36221,
+      36173
     ],
     "run_config_verified": true,
     "resolved_checks": {
@@ -186,7 +186,8 @@
       "expected_updates_per_epoch": 452,
       "expected_warmup_updates": 1808
     },
-    "step_count_audit": "28,842 records / (2 ranks x 4 rank shards) => 3,606 records/shard maximum; ceil(3,606/32)=113 batches/shard; 4 shards per rank => 452 synchronized updates/epoch. Thus the launcher’s 1,808-step warmup checkpoint expectation is consistent with the loader."
+    "step_count_audit": "28,842 records across 8 rank-worker shards; maximum 3,606 records/shard, 113 batches/shard at batch32; four shards/rank gives 452 synchronized updates per epoch and 1,808 in warmup.",
+    "gpu_sampling_note": "5-second dmon alternated between near-100% SM activity and 34-55% samples; compute ranks remain active."
   },
   "preservation": {
     "base36_immutable": true,
