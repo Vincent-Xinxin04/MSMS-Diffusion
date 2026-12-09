@@ -741,5 +741,29 @@
     ],
     "preserved_live_and_experiment_checkpoints": true,
     "deletion_window_utc": "after 2026-12-09T10:38:03Z and confirmed complete by 2026-12-09T10:41:01Z"
+  },
+  "checkpoint_tensor_integrity_audit": {
+    "observed_at_utc": "2026-12-09T11:10:18Z",
+    "comparison_checkpoints": {
+      "base36": "checkpoints/archive/base36_17_49_66_immutable_20261130/joint36/checkpoint_epoch36.pt",
+      "fragment_warmup_boundary": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/fragment_warmup/last_epoch.pt",
+      "joint_correction_step1900": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/joint_correction/checkpoint_step_00001900.pt"
+    },
+    "base36_ablation_mode": "global_only",
+    "spectrum_encoder_tensors": 83,
+    "spectrum_encoder_changed_base36_to_warmup": 0,
+    "spectrum_encoder_changed_warmup_to_step1900": 0,
+    "backbone_tensors": 198,
+    "backbone_changed_base36_to_warmup": 0,
+    "backbone_changed_warmup_to_step1900": 0,
+    "fragment_relation_encoder_tensors": 42,
+    "fragment_relation_encoder_changed_base36_to_warmup": 40,
+    "fragment_relation_encoder_changed_warmup_to_step1900": 40,
+    "edge_corrector_tensors": 8,
+    "edge_corrector_changed_base36_to_warmup": 2,
+    "edge_corrector_changed_warmup_to_step1900": 8,
+    "edge_corrector_difference_explanation": "The Base36 checkpoint is global_only, so the cascade corrector is unused there. During initialize-from-base, src/train.py loads the checkpoint then explicitly zeros edge_corrector[-1].weight and bias for cascade mode. Those are exactly the two Base36-to-warmup differences and are expected zero-residual initialization; the other six corrector tensors match. The step-1900 comparison shows all eight corrector tensors changed after it was unfrozen in phase 2.",
+    "conclusion": "Base36 spectrum encoder and graph backbone are bitwise unchanged through step 1900. Phase 1 trained the fragment relation encoder while preserving the zero-output correction head; phase 2 has updated the unfrozen corrector. No evidence of unintended Base36 backbone/encoder drift.",
+    "method": "CPU tensor-by-tensor exact equality; max absolute differences were also calculated for changed tensors."
   }
 }
