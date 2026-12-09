@@ -145,10 +145,10 @@
     "launch_command": "setsid bash experiment_records/launch_base36_fragment_correction_curriculum_20261209.sh <project-root> checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42 checkpoints/archive/base36_17_49_66_immutable_20261130/joint36/checkpoint_epoch36.pt 'data/Processed data/NIST20_third_subset/annotation_data/train_annotation.jsonl.gz' checkpoints/decoder/base36_fragment_projected_pairs_matched_20261204/training/seed42/cascade_supervised/run_config.yaml"
   },
   "progress": {
-    "observed_at_utc": "2026-12-09T03:24:25Z",
+    "observed_at_utc": "2026-12-09T03:29:33Z",
     "phase": "fragment_warmup",
     "phase_status": "running",
-    "elapsed_minutes": 47,
+    "elapsed_minutes": 52,
     "checkpoint_step": "100; step 200 not yet emitted",
     "launcher_pid": 4172424,
     "torchrun_pid": 4172430,
@@ -162,11 +162,11 @@
     ],
     "gpu_utilization_percent": [
       100,
-      100
+      95
     ],
     "gpu_memory_mib": [
       36221,
-      36173
+      36185
     ],
     "run_config_verified": true,
     "resolved_checks": {
@@ -221,5 +221,16 @@
     "trust_gate_checkpoint_immutable": true,
     "no_deletion": true,
     "no_server_logs": true
+  },
+  "performance_analysis": {
+    "status": "static-code hypothesis; not yet sampled with a Python profiler",
+    "observations": [
+      "Both training ranks consume about one CPU core each.",
+      "All eight DataLoader workers are mostly blocked in do_poll and consume under 1% CPU each.",
+      "GPU utilization fluctuates while the ranks remain CPU-active."
+    ],
+    "likely_hot_path": "src/models/fragment_relation_encoder.py:fragment_relation_loss calls _candidate_local_bond_loss for each selected candidate mapping; that function loops over fragment slots and invokes scipy.optimize.linear_sum_assignment on CPU. The same assignment is required for the weighted local-bond supervision (weight 0.5), even though mapping_loss_weight is 0; only the mapping cross-entropy term itself is zero-weighted.",
+    "safe_followup": "After this training run, profile assignment counts and CPU time. Consider parallelizing independent SciPy assignment calls while preserving each cost matrix, returned assignment, and deterministic reduction order; verify loss/gradient parity before adopting.",
+    "in_flight_change": "none; current run remains on the originally launched code revision."
   }
 }
