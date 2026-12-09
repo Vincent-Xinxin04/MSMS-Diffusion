@@ -294,7 +294,15 @@
       "checkpoint_step": 300,
       "interpretation": "CPU saturation in each rank plus bursty GPU activity supports CPU-side synchronization/assignment as a plausible bottleneck, but does not identify a specific hot function. The SciPy Hungarian assignment path remains a static-code hypothesis until profiled.",
       "in_flight_change": "none"
-    }
+    },
+    "assignment_microbenchmark": {
+      "environment": "server dexinliu_MSDiffusion; SciPy 1.9.3; concurrent benchmark while training ranks remained active",
+      "matrix_shape": "32x24 float64 cost matrices",
+      "per_call_pool": "4,000 assignments: serial 0.058s; ThreadPoolExecutor 2/4/8 workers took 0.134/0.220/0.131s; assignments identical.",
+      "chunked_pool": "20,000 assignments: serial 0.291s; 2/4/8 worker chunks took 0.310/0.302/0.302s; assignments identical.",
+      "conclusion": "ThreadPool parallelization of these small SciPy assignments did not improve throughput (roughly 0.94-0.97x for chunked calls; per-call scheduling was slower). Do not apply this optimization. Synthetic matrix sizes approximate the code path but are not a full-batch profiler result."
+    },
+    "next_diagnostic": "Use a low-overhead profiler or per-region timers on a representative training batch to separate Python/assignment time, tensor construction and CUDA synchronization, model forward/backward, and data wait. Current short dmon samples are insufficient to attribute the full 16s/update."
   },
   "preservation_audit": {
     "observed_at_utc": "2026-12-09T03:35:10Z",

@@ -160,3 +160,8 @@ step300 checkpoint SHA-256：`f568db3d5e995caeb4e31bf5c0f840f8634650b123b6abad76
 ### 短时硬件采样与瓶颈边界（2026-12-09 04:05 UTC）
 
 训练仍在 step300，rank进程各约99.5%/99.6% CPU。`nvidia-smi dmon -s u -d 2 -c 10` 的短采样显示两卡SM利用率在约24%–100%间波动，而非持续满载或持续空闲。服务器PATH上没有 `py-spy`/`perf`，本次未附加采样型profiler。因此当前能确认rank CPU饱和、GPU阶段性忙闲；逐mapping/slot的SciPy Hungarian assignment是基于源码的候选热点，尚未被采样器确认。没有修改在跑进程。
+
+
+### SciPy assignment并行微基准（2026-12-09）
+
+服务器环境SciPy 1.9.3上比较32×24 float64成本矩阵的串行与线程池Hungarian assignment。4,000个矩阵：串行0.058秒，逐调用线程池2/4/8线程分别0.134/0.220/0.131秒，匹配完全一致。20,000个矩阵以分块方式提交：串行0.291秒，2/4/8 worker分别0.310/0.302/0.302秒，匹配完全一致。该微基准没有提速，线程池方案不采纳；矩阵为近似尺寸的合成输入，并不能替代整批训练profile。下一步应在代表性batch拆分计时assignment/Python与张量构造、CUDA同步、模型前后向和数据等待。训练进程未被修改。
