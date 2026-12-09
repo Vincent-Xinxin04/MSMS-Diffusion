@@ -206,7 +206,7 @@
     ]
   },
   "progress": {
-    "observed_at_utc": "2026-12-09T10:41:01Z",
+    "observed_at_utc": "2026-12-09T10:42:16Z",
     "phase": "joint_correction",
     "phase_status": "running",
     "elapsed_minutes": 479,
@@ -371,7 +371,7 @@
     "naive_remaining_hours_at_step_700_to_800_rate": 20.46,
     "next_checkpoint_step": 1900,
     "next_checkpoint_eta_utc_estimate": null,
-    "next_checkpoint_eta_basis": "Phase 2 began at 10:33:30Z; its checkpoint interval has not yet been measured.",
+    "next_checkpoint_eta_basis": "Phase-2 throughput cannot be calculated until its first checkpoint interval is measured.",
     "latest_verified_snapshot": {
       "observed_at_utc": "2026-12-09T10:36:17Z",
       "phase": "fragment_warmup",
@@ -433,20 +433,21 @@
     "joint_correction_updates_planned": 3616,
     "remaining_updates_at_step_1808": 3616,
     "phase2_updates_observed": null,
-    "phase2_status_note": "Phase-2 rank processes were alive at 10:38:03Z; no phase-2 checkpoint file existed at 10:41:01Z. The first checkpoint is due after the next 100 global updates.",
+    "phase2_status_note": "At 10:42:16Z launcher, torchrun, both rank processes, and evaluation dispatcher were present. No joint_correction .pt checkpoint had been written yet. The current checkpoint remains the fragment_warmup epoch-4 boundary at global_step 1808.",
     "rank_cpu_percent_approx": [
-      96.1,
-      96.0
+      96.6,
+      96.5
     ],
     "gpu_utilization_percent": [
-      44,
-      67
+      23,
+      100
     ],
     "gpu_memory_mib": [
       36165,
       36161
     ],
-    "resource_sample_time_note": "CPU/GPU readings are instantaneous samples taken during the 10:38-10:41 UTC process checks; utilization fluctuates."
+    "resource_sample_time_note": "One instantaneous nvidia-smi / ps sample at 2026-12-09T10:42:16Z; utilization is variable.",
+    "checkpoint_step_semantics": "Latest saved and hash-verified checkpoint; not a live in-memory update counter."
   },
   "preservation": {
     "base36_immutable": true,
