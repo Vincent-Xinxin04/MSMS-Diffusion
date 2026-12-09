@@ -203,7 +203,14 @@
     "phase1_rank_pids": [
       4172433,
       4172434
-    ]
+    ],
+    "phase2_optimizer_reset_code_audit": {
+      "verified_in": "src/train.py",
+      "behavior": "AdamW is constructed fresh before resume handling; load_checkpoint receives optimizer=None when --resume-reset-optimizer is set, so model weights restore but AdamW moments and per-parameter step counters restart.",
+      "global_step_behavior": "The checkpoint global_step (1808) is restored independently and remains the global update counter.",
+      "lr_policy_behavior": "The phase-1 checkpoint lr_policy.warmup_steps=90 overrides phase-2 YAML warmup_steps=1000; because global_step is already 1808, the LR is at base train.lr=2e-5 from the first phase-2 optimizer update.",
+      "runtime_cross_check_pending": "Verify first phase-2 checkpoint optimizer state step range against the number of phase-2 updates, expected near 92 at global_step 1900."
+    }
   },
   "progress": {
     "observed_at_utc": "2026-12-09T10:42:16Z",
