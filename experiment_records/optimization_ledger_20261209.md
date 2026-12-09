@@ -129,6 +129,22 @@ MCES输出为null。相较Base36，gate仍低于3/6/12个Top-k命中；Base36候
 
 ## 下一步计划
 
-先把这次负结果和所有checkpoint/output哈希保留下来。后续方案应优先提高真值候选池，而不是继续调排序：分析碎片证据在哪些反向扩散步、映射置信度、分子式/原子边界条件下丢失真值；再设计能改变候选生成的训练目标或分阶段证据课程。新试验保留当前 Base36与碎片模型作为只读父权重，每次只训练一个假设，训练后锁定一次885张测试评测；只有候选池达到至少120/885且Top1/5/10不退化，才进入reranker。
+### 验证集教师强制纠错审计（2026-12-09）
 
-**记录边界：** 本文件截至 2026-12-09。实验 A 实现代码为 `d9d8d4f05ffc1e7887bbd0534b4c2f50c373bb74`，服务器运行 HEAD 为 `5686e47ba1bc5a4d4b8965b4f7179252e6d58b21`。训练及全量测试已完成；逐项参数、输入/权重/输出 SHA-256、OOM与评测条件差异见 [`base36_fragment_trust_gate_20261209.json`](base36_fragment_trust_gate_20261209.json)。服务器未生成 `.log` 文件。
+在完整876张 validation 上，以相同噪声随机种子比较 projected-pairs cascade epoch12 与 trust-gate epoch16；真值只在前向之后用于计算边修正诊断。t=300/100/20 时，父 cascade 分别 fixed/harmed 为58/57、24/16、1/3（净值 +1/+8/−2）；trust-gate 为67/60、21/14、1/2（净值 +7/+7/−1）。门控相对父模型合计只增加6条净修正边；按谱图配对 bootstrap 的总体95%区间为−0.00228至+0.01598条/谱图，包含0。base/guided edge NLL 变化很小，support AUROC相同。该审计解释了门控只改变少量边决策，没有证据支持继续调门控；trust-gate保持关闭。
+
+结果 JSON、逐谱图明细和哈希见 [`base36_fragment_trust_gate_teacher_forced_audit_20261209.json`](base36_fragment_trust_gate_teacher_forced_audit_20261209.json)。服务器输出保留在 `checkpoints/decoder/base36_fragment_trust_gate_20261209/validation_teacher_forced/`；未生成 `.log`。
+
+### 下一项训练：碎片监督预热后再启用母体边纠错
+
+现有级联从第一个更新开始同时训练碎片关系编码器和 edge corrector；后者以零残差开始，但碎片候选注释存在多解释、未验证及未标注峰。下一项只改变训练日程，测试一种最小的两阶段课程：
+
+1. 从不可变 Base36（SHA-256 `25150b8a…f5e41f9`）初始化；使用三分之一 train annotations、seed42、2张 A800、每卡 batch32、有效 batch64、BF16、AdamW LR `2e-5`，共12轮/5424更新。Base36 backbone、谱图编码器全程冻结；继续用已跑过的 `projected_pairs` 监督范围及同一组碎片损失权重。
+2. 第1–4轮冻结 edge corrector，只训练碎片关系编码器，让局部碎片/投影监督先拟合；保存阶段检查点、配置和哈希。零初始化的 correction residual 保持为零。
+3. 从第4轮完整模型与逐rank RNG状态续跑到第12轮，因新增可训练 edge-corrector 参数而重置 AdamW状态；训练碎片关系编码器与 edge corrector，Base36 backbone/谱图编码器仍冻结。总更新数仍为5424，不延长 Base36 到第36轮之后。
+4. 训练不加载validation，也不使用test。先在876 validation 做固定 t=300/100/20 的教师强制门；通过后只做预先固定的200谱图 generation screen。只有 candidate-pool recall 增长且Top-k无实质回退，才运行一次完整validation全指标评测并选择预定epoch。
+5. 配置锁定后才做一次885 test全指标评测。目标先超过历史Base36/级联；最终至少达到30/51/54以超过各Top-k最强MIST，且至少86/108/120以超过FRIGID-FT全885分母结果。当前池覆盖远低于后者，因此不训练reranker。
+
+实验计划、来源checkpoint、完整loss权重、每阶段命令和门槛见 [`base36_fragment_correction_curriculum_20261209.json`](base36_fragment_correction_curriculum_20261209.json)；持久化编排脚本为 [`launch_base36_fragment_correction_curriculum_20261209.sh`](launch_base36_fragment_correction_curriculum_20261209.sh)。输出采用一个实验目录，内部只有 `fragment_warmup/`、`joint_correction/` 两阶段子目录和结构化 `launch_status.json`；不创建服务器 logs，不覆盖或删除旧权重。
+
+**记录边界：** 本文件截至 2026-12-09。trust-gate代码实现为 `d9d8d4f05ffc1e7887bbd0534b4c2f50c373bb74`；trust-gate训练、全量测试和全量validation教师强制审计已完成。其参数和模型评测见 [`base36_fragment_trust_gate_20261209.json`](base36_fragment_trust_gate_20261209.json)，逐边验证诊断见 [`base36_fragment_trust_gate_teacher_forced_audit_20261209.json`](base36_fragment_trust_gate_teacher_forced_audit_20261209.json)。下一项课程训练仍为计划，尚未启动；服务器未生成 `.log` 文件。

@@ -1,0 +1,114 @@
+{
+  "experiment_id": "base36_fragment_correction_curriculum_20261209",
+  "status": "prepared_not_started",
+  "objective": "Improve fragment-driven exact candidate generation while keeping the immutable Base36 denoising backbone and spectrum encoder unchanged. Test whether explicit fragment evidence pretraining followed by delayed edge-corrector unfreezing is more stable than training both from the first update.",
+  "scope": "NIST20_third_subset only; no full-data run; no test-set tuning.",
+  "evidence_basis": {
+    "immutable_base36_checkpoint": "checkpoints/archive/base36_17_49_66_immutable_20261130/joint36/checkpoint_epoch36.pt",
+    "immutable_base36_sha256": "25150b8a3dd90bcd6a9c2e81e3690268403dec42249d0966181a0d5f7f5e41f9",
+    "historical_cascade_score": "25/52/67, candidate-pool 86/885; saved candidates were generated before the projection-endpoint bug fix and the corresponding checkpoint is not available. Treat as an internal historical target, not a directly reproducible control.",
+    "current_projected_pairs_cascade": {
+      "checkpoint": "checkpoints/decoder/base36_fragment_projected_pairs_matched_20261204/training/seed42/cascade_supervised/best.pt",
+      "sha256": "48c2dd6fa6c20317c9b37333a555c2ef377c7f67ba08abb3bf512aa44098368c",
+      "matched_cached_test_hits_top1_top5_top10": [14, 42, 56],
+      "candidate_pool_hits_top100": 78
+    },
+    "trust_gate_result": {
+      "checkpoint": "checkpoints/decoder/base36_fragment_trust_gate_20261209/training/seed42/cascade_supervised/best.pt",
+      "sha256": "db76ead7e9f3277bebab3cb51baae72e4b39014ea6a1bd686db36a025562d540",
+      "matched_cached_test_hits_top1_top5_top10": [14, 43, 54],
+      "candidate_pool_hits_top100": 79,
+      "decision": "Do not promote; its paired validation teacher-forced edge audit showed only a small, statistically inconclusive net change."
+    }
+  },
+  "data": {
+    "training_annotations": "data/Processed data/NIST20_third_subset/annotation_data/train_annotation.jsonl.gz",
+    "training_annotations_sha256": "1401d7c30f37c5c7aa618040047d83716e89b4c431a57431ee5e10f3ae93e581",
+    "training_records": 28842,
+    "validation_annotations": "data/Processed data/NIST20_third_subset/annotation_data/validation_annotation.jsonl.gz",
+    "validation_annotations_sha256": "acb0c30223c5ece5f161167201746ed5d59d0c21b8c12e317d9a00df6a6b53e8",
+    "validation_records": 876,
+    "validation_usage": "Teacher-forced diagnostics and one predeclared generation screen only; no gradient updates or test-based tuning."
+  },
+  "configuration_source": {
+    "path": "checkpoints/decoder/base36_fragment_projected_pairs_matched_20261204/training/seed42/cascade_supervised/run_config.yaml",
+    "sha256": "6bf900ef9e0c63679e1538f373ca77a57491aead0dfacebc3600f8b22bcb8210",
+    "code_revision_at_plan": "30af0244195333a6ea71c903ff507486d1c331c4"
+  },
+  "training_protocol": {
+    "seed": 42,
+    "gpus": [0, 1],
+    "gpu_model": "NVIDIA A800-SXM4-80GB",
+    "precision": "bfloat16",
+    "ablation": "cascade_supervised",
+    "microbatch_per_gpu": 32,
+    "effective_batch_size": 64,
+    "planned_batches_per_epoch": 452,
+    "total_epochs": 12,
+    "planned_optimizer_updates": 5424,
+    "optimizer": "AdamW; phase transition resets optimizer because the trainable parameter set adds edge_corrector; model/RNG/epoch/global_step resume from the phase-1 checkpoint.",
+    "learning_rate": 0.00002,
+    "weight_decay": 0.0001,
+    "gradient_clip": 1.0,
+    "loader_workers_per_gpu": 4,
+    "prior_workers": 8,
+    "omp_threads": 1,
+    "mkl_threads": 1,
+    "validation_during_training": false,
+    "base_backbone_frozen": true,
+    "spectrum_encoder_frozen": true,
+    "fragment_relation_encoder_trainable": true,
+    "fragment_supervision": {
+      "cascade_fragment_weight": 0.1,
+      "fragment_peak_presence_loss_weight": 0.0,
+      "fragment_formula_loss_weight": 0.25,
+      "fragment_local_bond_loss_weight": 0.5,
+      "fragment_boundary_loss_weight": 0.5,
+      "fragment_relation_loss_weight": 0.2,
+      "confidence_loss_weight": 0.2,
+      "projected_edge_presence_loss_weight": 0.5,
+      "projected_edge_type_loss_weight": 0.5,
+      "projected_edge_presence_loss_scope": "projected_pairs",
+      "fragment_mapping_loss_weight": 0.0,
+      "projected_edge_ranking_loss_weight": 0.0,
+      "fragment_hypothesis_topk": 0
+    },
+    "phases": [
+      {
+        "name": "fragment_warmup",
+        "epochs": 4,
+        "updates": 1808,
+        "trainable": ["fragment_relation_encoder"],
+        "frozen": ["Base36 backbone", "spectrum encoder", "edge_corrector"],
+        "initialization": "immutable Base36 checkpoint; the edge corrector retains the cascade-mode zero residual initialization",
+        "warmup_steps": 90,
+        "purpose": "Fit ambiguity-aware local fragment and projected-edge supervision before allowing it to perturb graph denoising."
+      },
+      {
+        "name": "joint_correction",
+        "epochs": "continue from epoch 4 to epoch 12",
+        "additional_updates": 3616,
+        "trainable": ["fragment_relation_encoder", "edge_corrector"],
+        "frozen": ["Base36 backbone", "spectrum encoder"],
+        "initialization": "resume model, per-rank RNG, epoch, and global_step from fragment_warmup/last_epoch.pt; reset AdamW moments for the expanded trainable parameter set",
+        "warmup_steps": "carry the saved 90-step policy; transition occurs after warmup",
+        "purpose": "Use parent-graph diffusion NLL to train evidence correction after fragment representations have been supervised."
+      }
+    ],
+    "tracked_outputs": "One experiment directory with fragment_warmup/ and joint_correction/ subdirectories; run configs, epoch checkpoints, state/exit status and hashes. No server logs or .log files."
+  },
+  "evaluation_gates": {
+    "gate_1": "Teacher-forced validation audit on all 876 spectra at t=300,100,20. Compare fixed/harmed edges and guided/base NLL against the saved source cascade. If correction is net harmful across timesteps or NLL materially regresses, stop before generation.",
+    "gate_2": "One paired validation generation screen on a predeclared 200-spectrum subset, seed42, 100 candidates, 32 final-step attempts, connected-only, cached_single_condition_expanded; report exact candidate-pool coverage and Top1/5/10. No test labels.",
+    "gate_3": "Only if gate_2 improves candidate recall and does not materially regress Top-k, run one full 876-spectrum validation evaluation with the complete registered metric set and select the predeclared epoch.",
+    "locked_test": "After all method/configuration choices are frozen, run the 885-spectrum third-subset test once and report every registered metric plus unsupported/coverage details. Compare against Base36 17/49/66, historical Base36 21/52/67, historical cascade 25/52/67, and registered baselines. Internal comparison only because this test has been repeatedly used.",
+    "long_term_target": "First exceed historical Base36/cascade without damaging auxiliary metrics; reach at least 30/51/54 to beat the strongest MIST result at each cutoff, and at least 86/108/120 to beat FRIGID-FT 85/107/119 on the full 885 denominator. A ranker is deferred until the candidate pool can support that target."
+  },
+  "preservation": {
+    "base36_immutable": true,
+    "parent_fragment_checkpoint_immutable": true,
+    "trust_gate_checkpoint_immutable": true,
+    "no_deletion": true,
+    "no_server_logs": true
+  }
+}

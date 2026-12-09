@@ -1,0 +1,73 @@
+{
+  "experiment_id": "base36_fragment_trust_gate_teacher_forced_audit_20261209",
+  "status": "completed",
+  "purpose": "On the full one-third validation annotations, determine at which diffusion noise levels projected fragment correction fixes or harms parent-edge predictions, comparing the available projected-pairs cascade checkpoint and its trained trust-gate checkpoint.",
+  "code_revision": "30af0244195333a6ea71c903ff507486d1c331c4",
+  "data": {
+    "split": "NIST20_third_subset validation",
+    "spectra": 876,
+    "annotations": "data/Processed data/NIST20_third_subset/annotation_data/validation_annotation.jsonl.gz",
+    "annotations_sha256": "acb0c30223c5ece5f161167201746ed5d59d0c21b8c12e317d9a00df6a6b53e8",
+    "annotation_usage": "Parent graph labels were used only after model forward to score edge correctness; no annotation mappings or reference identity were passed to inference. No training or test-set evaluation was performed."
+  },
+  "protocol": {
+    "tool": "src.audit_fragment_correction",
+    "max_samples": 876,
+    "timesteps": [300, 100, 20],
+    "seed_rule": "torch.manual_seed(42 + input_index * 503 + timestep)",
+    "metric_definitions": {
+      "fixed": "Parent edge was wrong under base_probs and correct under guided_probs.",
+      "harmed": "Parent edge was correct under base_probs and wrong under guided_probs.",
+      "net_fixes": "fixed minus harmed; aggregate over all unordered atom pairs.",
+      "nll": "Mean negative log-likelihood of the clean parent-edge class.",
+      "support_auc": "Per-spectrum AUROC of projected edge_support for true versus no-bond parent pairs, averaged over spectra."
+    },
+    "no_logs_created": true
+  },
+  "models": {
+    "projected_pairs_cascade": {
+      "checkpoint": "checkpoints/decoder/base36_fragment_projected_pairs_matched_20261204/training/seed42/cascade_supervised/best.pt",
+      "checkpoint_sha256": "48c2dd6fa6c20317c9b37333a555c2ef377c7f67ba08abb3bf512aa44098368c",
+      "config": "checkpoints/decoder/base36_fragment_projected_pairs_matched_20261204/training/seed42/cascade_supervised/run_config.yaml",
+      "output": "checkpoints/decoder/base36_fragment_trust_gate_20261209/validation_teacher_forced/projected_pairs_cascade_full_validation.json",
+      "output_sha256": "29053318b9479ccc5d52654a8d60e30b9f8d2bffc28224549b99203f010b6a6f",
+      "gpu": 0,
+      "summary": {
+        "300": {"pairs": 230245, "fixed": 58, "harmed": 57, "net_fixes": 1, "changed": 122, "base_nll": 0.2605312, "guided_nll": 0.2603413, "support_auc": 0.60761},
+        "100": {"pairs": 230245, "fixed": 24, "harmed": 16, "net_fixes": 8, "changed": 41, "base_nll": 0.0376319, "guided_nll": 0.0375171, "support_auc": 0.69577},
+        "20": {"pairs": 230245, "fixed": 1, "harmed": 3, "net_fixes": -2, "changed": 6, "base_nll": 0.0026411, "guided_nll": 0.0025393, "support_auc": 0.70631}
+      }
+    },
+    "trained_trust_gate": {
+      "checkpoint": "checkpoints/decoder/base36_fragment_trust_gate_20261209/training/seed42/cascade_supervised/best.pt",
+      "checkpoint_sha256": "db76ead7e9f3277bebab3cb51baae72e4b39014ea6a1bd686db36a025562d540",
+      "config": "checkpoints/decoder/base36_fragment_trust_gate_20261209/training/seed42/cascade_supervised/run_config.yaml",
+      "output": "checkpoints/decoder/base36_fragment_trust_gate_20261209/validation_teacher_forced/trust_gate_full_validation.json",
+      "output_sha256": "f6f7b753e0adb9f6fd62ecf915fdc79494bf8927b105c1994ad787034c7e6b8d",
+      "gpu": 1,
+      "summary": {
+        "300": {"pairs": 230245, "fixed": 67, "harmed": 60, "net_fixes": 7, "changed": 134, "base_nll": 0.2605312, "guided_nll": 0.2603678, "support_auc": 0.6076},
+        "100": {"pairs": 230245, "fixed": 21, "harmed": 14, "net_fixes": 7, "changed": 36, "base_nll": 0.0376319, "guided_nll": 0.0375188, "support_auc": 0.69577},
+        "20": {"pairs": 230245, "fixed": 1, "harmed": 2, "net_fixes": -1, "changed": 5, "base_nll": 0.0026411, "guided_nll": 0.002538, "support_auc": 0.70631}
+      }
+    }
+  },
+  "paired_analysis": {
+    "unit": "For each validation spectrum and timestep, calculate (gate_fixed - gate_harmed) - (parent_fixed - parent_harmed).",
+    "bootstrap": "10,000 paired spectrum-resampling replicates; percentile 95% interval; deterministic NumPy seeds 20261209+timestep, and seed42 for the aggregate across all three timesteps.",
+    "by_timestep": {
+      "300": {"gate_better_spectra": 9, "tie": 864, "gate_worse_spectra": 3, "mean_delta_net_fixes_per_spectrum": 0.00685, "bootstrap_95pct": [0.0, 0.01484]},
+      "100": {"gate_better_spectra": 2, "tie": 871, "gate_worse_spectra": 3, "mean_delta_net_fixes_per_spectrum": -0.00114, "bootstrap_95pct": [-0.00685, 0.00342]},
+      "20": {"gate_better_spectra": 1, "tie": 875, "gate_worse_spectra": 0, "mean_delta_net_fixes_per_spectrum": 0.00114, "bootstrap_95pct": [0.0, 0.00342]}
+    },
+    "all_timesteps": {"gate_better_spectra": 12, "tie": 858, "gate_worse_spectra": 6, "net_delta_total": 6, "mean_delta_net_fixes_per_spectrum": 0.00685, "bootstrap_95pct": [-0.00228, 0.01598]}
+  },
+  "execution": {
+    "completed": true,
+    "gpu_allocation": "Two A800 GPUs were used sequentially: projected-pairs cascade on GPU 0, trust-gate on GPU 1.",
+    "initial_detached_attempt": "PIDs 4164133 and 4164135 exited without output files; no exit status was captured. The full paired runs were relaunched in the attached persistent SSH shell and completed successfully.",
+    "outputs_preserved_on_hpc": true
+  },
+  "conclusion": "The trust gate shifts a few edge decisions and improves aggregate teacher-forced net fixes by 6 across 876 spectra x 3 timesteps, but the paired 95% interval across spectra includes zero. Its largest change is at t=300 (+6 net fixes versus parent); at t=100 it is essentially tied and at t=20 the difference is one net fix. Base and guided NLL changes are tiny, and support AUROC is unchanged by the gate. This small, inconclusive diagnostic does not explain or overcome the lower sampled exact-candidate coverage, so keep the gate disabled and do not train another gate variant.",
+  "next_step": "Run the separately registered staged fragment-supervision/corrector-unfreezing curriculum from the immutable Base36 checkpoint, preserving all existing checkpoints."
+}

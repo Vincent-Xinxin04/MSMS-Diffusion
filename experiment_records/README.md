@@ -38,6 +38,8 @@ The preserved final top-10 predictions were scored by `baseline/src/reproduction
 | MIST+MSNovelist | 25/50/53 | 38.7944 | 38.6017 | 38.5791 |
 | MIST+MolForge | 6/23/27 | 33.9085 | 33.1644 | 33.0345 |
 
+The historical Cascade 25/52/67 row is a rescoring of saved candidates generated before the projection-endpoint bug fix. Its training checkpoint is unavailable, so it is a historical target rather than a reproducible current control. Current fragment checkpoints and same-path comparisons are tracked in `optimization_ledger_20261209.md`.
+
 The previously scored non-MCES columns matched exactly after MCES was added. These historical project variants do not beat Neuraldecipher on Top-1. The test split has already been used for iteration, so these numbers are internal comparisons rather than an untouched holdout result.
 
 ## Existing completed records
