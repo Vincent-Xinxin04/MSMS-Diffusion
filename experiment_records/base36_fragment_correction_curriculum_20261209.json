@@ -346,7 +346,7 @@
     "remaining_updates_at_step_800": 4624,
     "naive_remaining_hours_at_step_700_to_800_rate": 20.46,
     "next_checkpoint_step": 1300,
-    "next_checkpoint_eta_utc_estimate": "2026-12-09T08:21:25Z",
+    "next_checkpoint_eta_utc_estimate": "2026-12-09T08:20:25Z",
     "next_checkpoint_eta_basis": "Step 1100-to-1200 checkpoint mtime interval 1,552.33 seconds per 100 updates; estimate only.",
     "latest_verified_snapshot": {
       "observed_at_utc": "2026-12-09T07:55:12Z",
