@@ -49,7 +49,7 @@ export MKL_NUM_THREADS=1
 write_status running "" "Profiling $PROFILE_STEPS training batches into an isolated output directory."
 
 set +e
-CUDA_VISIBLE_DEVICES=0,1 torchrun --standalone --nproc_per_node=2 -m src.train \
+profile_stderr=$(CUDA_VISIBLE_DEVICES=0,1 torchrun --standalone --nproc_per_node=2 -m src.train \
   --config "$SOURCE_CONFIG" \
   --train-annotations "$TRAIN_ANNOTATIONS" \
   --skip-validation --seed 42 --epochs 1 --batch-size 32 \
@@ -60,7 +60,7 @@ CUDA_VISIBLE_DEVICES=0,1 torchrun --standalone --nproc_per_node=2 -m src.train \
         model.freeze_edge_corrector=true model.projected_edge_presence_loss_scope=projected_pairs \
         model.correction_trust_gate_enabled=false model.correction_time_gate_enabled=false \
         train.lr=0.00002 \
-  >/dev/null 2>&1
+  2>&1 >/dev/null)
 rc=$?
 set -e
 
@@ -69,6 +69,8 @@ if [[ $rc -eq 0 ]] && [[ -s "$PROFILE_DIR/train_profile_rank0.json" ]] && [[ -s 
 else
   failure_rc=$rc
   [[ $failure_rc -ne 0 ]] || failure_rc=1
-  write_status failed "$failure_rc" "Profiler run failed or a rank trace is missing."
+  error_summary=$(printf '%s\n' "$profile_stderr" | tail -n 12 | tr '\n' ' ' | cut -c1-1200)
+  [[ -n "$error_summary" ]] || error_summary="Profiler exited successfully but one or both rank timing summaries are missing."
+  write_status failed "$failure_rc" "$error_summary"
   exit "$failure_rc"
 fi

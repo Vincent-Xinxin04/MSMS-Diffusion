@@ -145,11 +145,19 @@
     "launch_command": "setsid bash experiment_records/launch_base36_fragment_correction_curriculum_20261209.sh <project-root> checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42 checkpoints/archive/base36_17_49_66_immutable_20261130/joint36/checkpoint_epoch36.pt 'data/Processed data/NIST20_third_subset/annotation_data/train_annotation.jsonl.gz' checkpoints/decoder/base36_fragment_projected_pairs_matched_20261204/training/seed42/cascade_supervised/run_config.yaml"
   },
   "progress": {
-    "observed_at_utc": "2026-12-09T04:24:42Z",
+    "observed_at_utc": "2026-12-09T04:57:56Z",
     "phase": "fragment_warmup",
     "phase_status": "running",
-    "elapsed_minutes": 107,
-    "checkpoint_step": 400,
+    "elapsed_minutes": 140,
+    "checkpoint_step": 500,
+    "checkpoint_step_sha256": "a14116072ef8efee742408da7e547cb755478785ce0df2cf145a5ff15b998469",
+    "checkpoint_mtime_server_local": "2026-12-09 12:51:01",
+    "planned_total_updates": 5424,
+    "total_update_fraction": 0.0922,
+    "warmup_updates_completed": 500,
+    "warmup_updates_planned": 1808,
+    "warmup_phase_fraction": 0.2765,
+    "current_rate_note": "Step 400 to 500 took 1,677.2 seconds (3.58 updates/min); the interval overlapped the isolated three-step profiler probe, so it is not used as a clean ETA rate. At 04:57:56Z both ranks remained alive and both GPUs were active.",
     "launcher_pid": 4172424,
     "torchrun_pid": 4172430,
     "rank_pids": [
@@ -284,13 +292,29 @@
       "rng_scope": "mid_epoch_rank0_without_all_rank_rng",
       "latest_pt_matches_step_checkpoint": true
     },
+    "fifth_checkpoint": {
+      "path": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/fragment_warmup/checkpoint_step_00000500.pt",
+      "sha256": "a14116072ef8efee742408da7e547cb755478785ce0df2cf145a5ff15b998469",
+      "epoch_index": 1,
+      "batch_in_epoch": 48,
+      "global_step": 500,
+      "ablation_mode": "cascade_supervised",
+      "actual_lr": 2e-05,
+      "optimizer_state_step_range": [500, 500],
+      "bf16_failure_count": 0,
+      "rng_scope": "mid_epoch_rank0_without_all_rank_rng",
+      "latest_pt_matches_step_checkpoint": true
+    },
+    "measured_step_400_to_500_interval_seconds": 1677.2,
+    "measured_updates_per_minute_step_400_to_500": 3.58,
+    "step_400_to_500_interval_note": "Partially overlapped a concurrent isolated profiler run; do not use as a clean throughput estimate.",
     "measured_step_300_to_400_interval_seconds": 1554.54,
     "measured_updates_per_minute_step_300_to_400": 3.86,
     "measured_step_200_to_400_interval_seconds": 3135.09,
     "measured_updates_per_minute_step_200_to_400": 3.828,
     "naive_remaining_hours_at_step_200_to_400_rate": 21.88,
-    "next_checkpoint_step": 500,
-    "next_checkpoint_eta_utc_estimate": "2026-12-09T04:49:00Z",
+    "next_checkpoint_step": 600,
+    "next_checkpoint_eta_utc_estimate": "2026-12-09T05:24:00Z",
     "next_checkpoint_eta_basis": "Step 300-to-400 interval 1,554.54 seconds per 100 updates; estimate only."
   },
   "preservation": {
@@ -349,7 +373,7 @@
       "implication": "Reducing diffusion steps or sparsifying map/correction can speed inference, not directly the current optimizer-step runtime. Current training slowdown must be profiled in the single-step forward/loss/backward path.",
       "candidate_architecture_experiment": "After the current branch is evaluated, test a timestep-sparse fragment correction schedule with exact same proposal/evaluation protocol; preserve the Base36 path and treat changed step count or evidence timing as accuracy-risking ablations."
     },
-    "profile_probe_outcome": "The opt-in PyTorch Chrome trace completed 3 isolated optimizer steps (probe checkpoint global_step=403) but wrote ~7.02 GB across two rank traces. Those traces were deleted after recording sizes; probe weights and run_config remain isolated. No validation/test result was produced. The profiler is being changed to compact synchronized region summaries before reuse."
+    "profile_probe_outcome": "The opt-in PyTorch Chrome trace completed 3 isolated optimizer steps (probe checkpoint global_step=403) but wrote ~7.02 GB across two rank traces. Those traces were deleted after recording sizes; probe weights and run_config remain isolated. No validation/test result was produced. A compact one-batch probe then exited with code 1 before writing rank timing summaries; its launcher discarded stderr, so the cause is unknown. The launcher now stores the final stderr lines in profile_status.json; rerun is deferred to avoid competing with the active two-GPU training job."
   },
   "preservation_audit": {
     "observed_at_utc": "2026-12-09T03:35:10Z",
@@ -375,8 +399,8 @@
     "verified_detached_from_ssh_session": true
   },
   "performance_profiling_plan": {
-    "status": "first_probe_completed_oversized_trace_cleaned; compact_probe_ready",
-    "feature_commit": "pending_compact_timing_commit",
+    "status": "compact_probe_failed_before_timing_export; launcher_now_captures_stderr",
+    "feature_commit": "4e3b9193fd4d6f4de824c5a4f59ae23df1273074",
     "cli": "src.train --profile-steps N",
     "default_behavior": "disabled when omitted; intended to add profiling only, with no optimizer/model math or RNG changes",
     "script": "experiment_records/profile_base36_fragment_train_step_20261209.sh accepts optional profile step count (default 1).",
@@ -396,8 +420,8 @@
       "optimizer_step"
     ],
     "trace_format": "Compact per-rank JSON timing aggregates (wall seconds and CUDA event seconds per named region); no Chrome trace.",
-    "isolated_run_dir": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/profiling/step400_probe",
-    "isolation": "Resume the step400 checkpoint into a separate output directory and restart the epoch at batch0; profile only three batches. Original curriculum checkpoints are read-only.",
+    "isolated_run_dir": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/profiling/step500_compact_probe",
+    "isolation": "Resume the step500 checkpoint into a separate output directory and restart the epoch at batch0; profile one batch. Original curriculum checkpoints are read-only.",
     "measurement_caveat": "The probe shares both GPUs with the live warmup run, so wall-clock operator timing may include contention; CPU/CUDA operator composition is diagnostic, not a clean throughput benchmark.",
     "first_probe": {
       "started_at_utc": "2026-12-09T04:43:37Z",
@@ -411,6 +435,12 @@
       "eval_metrics": "No validation/test; eval_metrics.json has best_validation_loss=null, empty metrics, test_metrics=null.",
       "concurrent_with_main_training": true,
       "timing_interpretation": "No throughput conclusion: Chrome trace export dominated and the probe shared GPUs with the live run."
+    },
+    "compact_probe": {
+      "exit_code": 1,
+      "timing_summaries_written": false,
+      "failure_message": "Generic status only; original launcher redirected stderr to /dev/null, so root cause is unavailable.",
+      "rerun_deferred": "Do not contend with the live two-GPU training run; updated launcher preserves stderr in profile_status.json."
     }
   }
 }
