@@ -231,7 +231,36 @@
     "comparison_limitations": [
       "Historical archive metrics report MCES skipped; this run reports MCES values null with 265 timeouts.",
       "Historical run metadata does not capture condition encoding mode; its paired command record lists legacy-condition-batch-encoding, while this run used cached_single_condition_expanded after an OOM on the legacy path."
-    ]
+    ],
+    "paired_spectrum_breakdown": {
+      "denominator": 885,
+      "top1": {
+        "both": 9,
+        "base36_only": 8,
+        "trust_gate_only": 5,
+        "neither": 863
+      },
+      "top5": {
+        "both": 36,
+        "base36_only": 13,
+        "trust_gate_only": 7,
+        "neither": 829
+      },
+      "top10": {
+        "both": 51,
+        "base36_only": 15,
+        "trust_gate_only": 3,
+        "neither": 816
+      },
+      "top100_candidate_pool": {
+        "both": 74,
+        "base36_only": 11,
+        "trust_gate_only": 5,
+        "neither": 795,
+        "union_hits": 90
+      },
+      "interpretation": "Fragment model retrieves 5 complementary exact structures in the 100-candidate pool but loses 11 covered by Base36; their oracle union is 90/885 and remains below FRIGID Top10 119/885."
+    }
   },
   "startup_audit": {
     "status": "passed",

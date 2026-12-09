@@ -116,6 +116,8 @@
 | MRR@10 | 0.0339 | 0.0281 | -0.0059 |
 | 平均推理秒/谱图 | 24.82 | 51.67 | +26.85 |
 
+配对真值分析：在885张上，两模型Top100均命中74张，Base36独有11张、trust-gate独有5张，oracle并集90/885。碎片模型带来少量互补召回，但净损失6张；即使理想排序也低于FRIGID Top10的119/885。
+
 结论：validity、formula match、FGSim略升，但目标准确率、Top100候选覆盖及多数相似度/排序指标下降。该门控不晋级，默认继续关闭；原始 Base36 和源 fragment checkpoint 均保留。候选池79/885低于先前设定的120/885门槛，因此暂不启动 reranker。MCES@1/5/10在本次输出中为 null，计有265次timeout；归档 Base36 将MCES跳过。历史 Base36评测命令记录带有legacy condition flag，而旧结果state未记录该字段；当前测试因OOM改用缓存条件路径，故此项accuracy差异还不能单独归因于门控权重。
 
 ## 下一步计划
