@@ -145,10 +145,10 @@
     "launch_command": "setsid bash experiment_records/launch_base36_fragment_correction_curriculum_20261209.sh <project-root> checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42 checkpoints/archive/base36_17_49_66_immutable_20261130/joint36/checkpoint_epoch36.pt 'data/Processed data/NIST20_third_subset/annotation_data/train_annotation.jsonl.gz' checkpoints/decoder/base36_fragment_projected_pairs_matched_20261204/training/seed42/cascade_supervised/run_config.yaml"
   },
   "progress": {
-    "observed_at_utc": "2026-12-09T03:35:10Z",
+    "observed_at_utc": "2026-12-09T03:37:22Z",
     "phase": "fragment_warmup",
     "phase_status": "running",
-    "elapsed_minutes": 58,
+    "elapsed_minutes": 60,
     "checkpoint_step": "200; step 300 not yet emitted",
     "launcher_pid": 4172424,
     "torchrun_pid": 4172430,
@@ -267,5 +267,19 @@
     "immutable_base36_hash_matches_manifest": true,
     "train_annotation_sha256": "1401d7c30f37c5c7aa618040047d83716e89b4c431a57431ee5e10f3ae93e581",
     "train_annotation_hash_matches_manifest": true
+  },
+  "persistence_audit": {
+    "observed_at_utc": "2026-12-09T03:37:22Z",
+    "launcher_pid": 4172424,
+    "launcher_ppid": 1,
+    "launcher_sid": 4172424,
+    "launcher_pgid": 4172424,
+    "launcher_tty": null,
+    "torchrun_pid": 4172430,
+    "rank_pids": [
+      4172433,
+      4172434
+    ],
+    "verified_detached_from_ssh_session": true
   }
 }
