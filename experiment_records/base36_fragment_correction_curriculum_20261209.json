@@ -622,12 +622,11 @@
           "best.pt",
           "checkpoint_epoch1.pt",
           "last_epoch.pt",
-          "latest.pt",
-          "checkpoint_step_00000403.pt"
+          "latest.pt"
         ],
         "sha256_each": "31996bcb356c87eb1d82c2fcf6f1b4d8827d8d235a4dab74554795d2599616fa",
         "bytes_each": 68688798,
-        "bytes_total": 343443990,
+        "bytes_total": 274755192,
         "reason": "Isolated 3-batch profiler probe, explicitly not a scientific experiment result; preserve its run_config.yaml, profile_status.json, eval_metrics.json, source checkpoint metadata and timing records. This directory is unrelated to the live curriculum training."
       }
     ],
