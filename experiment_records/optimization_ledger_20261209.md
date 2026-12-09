@@ -135,7 +135,7 @@ MCES输出为null。相较Base36，gate仍低于3/6/12个Top-k命中；Base36候
 
 结果 JSON、逐谱图明细和哈希见 [`base36_fragment_trust_gate_teacher_forced_audit_20261209.json`](base36_fragment_trust_gate_teacher_forced_audit_20261209.json)。服务器输出保留在 `checkpoints/decoder/base36_fragment_trust_gate_20261209/validation_teacher_forced/`；未生成 `.log`。
 
-### 下一项训练：碎片监督预热后再启用母体边纠错
+### 当前训练：碎片监督预热后再启用母体边纠错
 
 现有级联从第一个更新开始同时训练碎片关系编码器和 edge corrector；后者以零残差开始，但碎片候选注释存在多解释、未验证及未标注峰。下一项只改变训练日程，测试一种最小的两阶段课程：
 
@@ -147,4 +147,4 @@ MCES输出为null。相较Base36，gate仍低于3/6/12个Top-k命中；Base36候
 
 实验计划、来源checkpoint、完整loss权重、每阶段命令和门槛见 [`base36_fragment_correction_curriculum_20261209.json`](base36_fragment_correction_curriculum_20261209.json)；持久化编排脚本为 [`launch_base36_fragment_correction_curriculum_20261209.sh`](launch_base36_fragment_correction_curriculum_20261209.sh)。输出采用一个实验目录，内部只有 `fragment_warmup/`、`joint_correction/` 两阶段子目录和结构化 `launch_status.json`；不创建服务器 logs，不覆盖或删除旧权重。
 
-**记录边界：** 本文件截至 2026-12-09。trust-gate代码实现为 `d9d8d4f05ffc1e7887bbd0534b4c2f50c373bb74`；trust-gate训练、全量测试和全量validation教师强制审计已完成。其参数和模型评测见 [`base36_fragment_trust_gate_20261209.json`](base36_fragment_trust_gate_20261209.json)，逐边验证诊断见 [`base36_fragment_trust_gate_teacher_forced_audit_20261209.json`](base36_fragment_trust_gate_teacher_forced_audit_20261209.json)。下一项课程训练仍为计划，尚未启动；服务器未生成 `.log` 文件。
+**记录边界：** 本文件截至 2026-12-09。trust-gate代码实现为 `d9d8d4f05ffc1e7887bbd0534b4c2f50c373bb74`；trust-gate训练、全量测试和全量validation教师强制审计已完成。其参数和模型评测见 [`base36_fragment_trust_gate_20261209.json`](base36_fragment_trust_gate_20261209.json)，逐边验证诊断见 [`base36_fragment_trust_gate_teacher_forced_audit_20261209.json`](base36_fragment_trust_gate_teacher_forced_audit_20261209.json)。两阶段课程训练已在服务器持久化启动，当前处于fragment_warmup，解析后配置和双卡利用率已核实；实时启动状态见该实验目录的 `launch_status.json`。服务器未生成 `.log` 文件。
