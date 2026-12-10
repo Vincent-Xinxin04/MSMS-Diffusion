@@ -113,10 +113,10 @@
         655620
       ],
       "detached_evaluation_dispatcher_pid": 694987,
-      "last_observed_at_utc": "2026-12-10T15:19:21Z",
+      "last_observed_at_utc": "2026-12-10T15:25:06Z",
       "training_processes_alive": true,
       "completed_epochs_at_observation": 1,
-      "completed_updates_at_observation": 471,
+      "completed_updates_at_observation": 503,
       "first_step_checkpoint_seen": true,
       "first_checkpoint": {
         "path": "checkpoints/decoder/base36_fragment_peak_async_20261210/seed42/joint_from_start/checkpoint_step_00000100.pt",
@@ -157,7 +157,8 @@
         "200": "0a38244e553bbd9b38b95774d50ca818cd8cd7a5ff472a3cbaf1f3161f3f361e",
         "300": "5f28541860a3b9dfa7782f9218b403325237a035dcab912bb293140b037cfcdd",
         "400": "6846004bba9168571336aea98b771423dda530111005068a762f84b46011e8ff",
-        "452": "f476cc4705e1419f2796e4a21a42a5b64533f97ac670b1db870bf1701e550923"
+        "452": "f476cc4705e1419f2796e4a21a42a5b64533f97ac670b1db870bf1701e550923",
+        "500": "b31df1cd15a6cac45f27d6aec220e8b891a90613cbc71e0067980feedb6e64f1"
       },
       "previous_verified_checkpoint": {
         "path": "checkpoints/decoder/base36_fragment_peak_async_20261210/seed42/joint_from_start/checkpoint_step_00000400.pt",
@@ -176,13 +177,13 @@
       "epoch_1_updates": 452,
       "epoch_1_mean_seconds_per_update": 10.4383,
       "mean_seconds_per_update_first_200": 10.6642,
-      "mean_global_samples_per_second_first_200": 6.00,
+      "mean_global_samples_per_second_first_200": 6.0,
       "mean_seconds_per_update_since_step_100": 10.4791,
       "mean_global_samples_per_second_since_step_100": 6.11,
       "mean_seconds_per_update_last_200": 10.2595,
       "mean_global_samples_per_second_last_200": 6.24,
-      "estimated_training_remaining_hours": 14.4,
-      "estimate_basis": "Resumed at epoch 2/global_step 452. Epoch 1 measured 4,718 seconds for 452 updates (~10.44 seconds/update); 4,953 updates remain, giving approximately 14.4 hours at the measured rate, excluding the final 885-spectrum evaluation.",
+      "estimated_training_remaining_hours": 15.0,
+      "estimate_basis": "At 2026-12-10T15:25:06Z, live progress was epoch 2 batch 51/452 (global_step 503). The 51 updates since resume at 15:15:47Z took about 559 seconds (~10.96 seconds/update); 4,921 updates remain, approximately 15.0 hours at this rate, excluding the 885-spectrum evaluation.",
       "gpu_utilization_sample": {
         "observed_at_utc": "2026-12-10T14:07:52Z",
         "method": "nvidia-smi dmon, utilization and memory-controller columns, 10 samples at 2-second intervals",
@@ -274,7 +275,20 @@
         "pid": 694987,
         "status": "waiting_for_training",
         "poll_seconds": 300,
-        "dispatch_condition": "Wait for launch_status.json status=completed, stage=joint_from_start, exit_code=0; verify epoch=12 and global_step=5424, then run the fixed 885-spectrum test."
+        "dispatch_condition": "Wait for launch_status.json status=completed, stage=joint_from_start, exit_code=0; verify epoch=12 and global_step=5424, then run the fixed 885-spectrum test.",
+        "last_verified_at_utc": "2026-12-10T15:25:06Z"
+      },
+      "latest_step_checkpoint": {
+        "path": "checkpoints/decoder/base36_fragment_peak_async_20261210/seed42/joint_from_start/checkpoint_step_00000500.pt",
+        "sha256": "b31df1cd15a6cac45f27d6aec220e8b891a90613cbc71e0067980feedb6e64f1",
+        "epoch_index": 1,
+        "batch_in_epoch": 48,
+        "global_step": 500,
+        "precision_state": {
+          "force_fp32": false,
+          "bf16_failure_count": 0
+        },
+        "verified_at_utc": "2026-12-10T15:25:06Z"
       }
     },
     "first_attempt_failure": {
