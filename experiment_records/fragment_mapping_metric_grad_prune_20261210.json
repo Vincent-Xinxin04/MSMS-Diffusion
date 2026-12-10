@@ -295,7 +295,7 @@
   "server_runtime_environment_check": {
     "conda_environment": "dexinliu_MSDiffusion",
     "python_import_paths": "With user-site packages enabled, ~/.local NumPy 2.2.6 shadows the Conda NumPy 1.23.0 and breaks the installed SciPy 1.9.3 import. Setting PYTHONNOUSERSITE=1 selects the compatible Conda packages.",
-    "launcher_path": "The interactive shell resolves torchrun to ~/.local/bin/torchrun, whose interpreter cannot import PyTorch. Prepending /hpc2hdd/home/fye374/.conda/envs/dexinliu_MSDiffusion/bin to PATH selects the working Conda torchrun. The existing profiling launcher already applies both environment settings.",
+    "launcher_path": "The interactive shell resolves torchrun to ~/.local/bin/torchrun, whose interpreter cannot import PyTorch. Prepending /hpc2hdd/home/fye374/.conda/envs/dexinliu_MSDiffusion/bin to PATH selects the working Conda torchrun. The profiling launcher already applies both environment settings; the main fragment curriculum launcher now also exports PYTHONNOUSERSITE=1 (commit 8cbfc34).",
     "cpu_limits": "Container cpuset is 0-63, but cgroup cpu.max is 1600000/100000, equivalent to a 16-CPU quota; nproc alone overstates usable CPU capacity.",
     "project_processes_after_profile": 0,
     "source_checkpoint_sha256_after_profile": "e3966aedb1f906b0dcf21ad91b7150efbebd0616f88a2d20635dd4e2c369e9fb"
