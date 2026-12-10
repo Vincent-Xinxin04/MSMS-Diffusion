@@ -489,5 +489,59 @@
       ],
       "action": "Training process group terminated; no model weights existed to delete. Metadata retained for audit."
     }
+  },
+  "followup_status_observation": {
+    "observed_at_utc": "2026-12-10T21:48:11Z",
+    "training_processes_alive": true,
+    "processes": {
+      "torchrun_pid": 694012,
+      "rank_pids": [694035, 694036],
+      "dispatcher_pid": 704931
+    },
+    "latest_verified_checkpoint": {
+      "path": "checkpoints/decoder/base36_fragment_peak_async_20261210/seed42/joint_from_start/checkpoint_step_00002700.pt",
+      "sha256": "40075d904811f5d4f36bccfc9dc6ad8bfd63278dee96cdb9222701273c32f829",
+      "epoch_index": 5,
+      "batch_in_epoch": 440,
+      "global_step": 2700,
+      "expected_updates": 5424,
+      "completed_fraction": 0.497787610619469,
+      "precision_state": {"force_fp32": false, "bf16_failure_count": 0}
+    },
+    "process_elapsed": "06:32:24",
+    "dispatcher": "alive; evaluation waiting for training completion",
+    "launch_status_file_caveat": "launch_status.json still reports the original resume point at step 452; the step-2700 checkpoint and live process inspection are authoritative.",
+    "estimated_remaining_training_hours": 7.8,
+    "estimate_basis": "Step 2600 to 2700 took about 17m12s from checkpoint modification times; 2724 updates remain. Linear estimate excludes paired evaluation."
+  },
+  "parallel_analysis_audit": {
+    "observed_at_utc": "2026-12-10T21:48:11Z",
+    "performed_during_training": true,
+    "gpus_used": false,
+    "findings": [
+      "The retained projected-pairs test report gives aggregate paired metrics and exact candidate-pool counts, but its per-spectrum cascade test_samples.json is absent; only the Base36 test_samples.json remains.",
+      "For the prior validation union screen, the Base36 per-candidate JSON remains, but projected_pairs_validation.json is absent; its manifest preserves aggregate coverage and ranked-hit counts.",
+      "Subgroup analysis of old Base36-only versus fragment-only cases by peak count, atom count, or annotation coverage cannot be reconstructed reliably from retained raw outputs.",
+      "The current paired evaluation is configured to write both Base36 and fragment candidate outputs; preserve both to support per-spectrum gains/losses and stratified analysis."
+    ],
+    "historical_test_counts": {
+      "denominator": 885,
+      "base36_pool_hits": 85,
+      "projected_pairs_pool_hits": 78,
+      "both_hit": 73,
+      "base36_only": 12,
+      "fragment_only": 5,
+      "union_hits": 90
+    },
+    "historical_validation_seed42_counts": {
+      "denominator": 876,
+      "base36_pool_hits": 74,
+      "projected_pairs_pool_hits": 70,
+      "both_hit": 61,
+      "base36_only": 13,
+      "fragment_only": 9,
+      "union_hits": 83
+    },
+    "interpretation": "Prior fragment evidence is complementary on some spectra but reduces standalone candidate coverage. Existing summaries quantify totals, not subgroup-level causes."
   }
 }
