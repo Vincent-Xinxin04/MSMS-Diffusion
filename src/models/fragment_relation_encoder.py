@@ -870,6 +870,16 @@ def fragment_relation_loss(module, prediction, batch, cfg):
         for k, candidate_groups in enumerate(peaks):
             if not candidate_groups:
                 continue
+            # These tensors are shared by every supervised mapping at this
+            # batch/peak. Prepare the views and clamps once instead of
+            # rebuilding the same autograd subgraphs for every mapping.
+            raw_pred_membership = prediction["membership"][b, k, :, :n].float()
+            pred_membership = raw_pred_membership.clamp(1e-6, 1 - 1e-6)
+            pred_boundary = prediction["boundary"][b, k, :, :n].float().clamp(
+                1e-6, 1 - 1e-6
+            )
+            descriptor_pred = prediction["slot_descriptor"][b, k].float()
+            formula_pred = prediction["fragment_formula_counts"][b, k].float()
             map_losses, map_priors, map_qualities = [], [], []
             for c, mappings in enumerate(candidate_groups):
                 meta = metadata[k][c] if k < len(metadata) and c < len(metadata[k]) else {}
@@ -898,14 +908,11 @@ def fragment_relation_loss(module, prediction, batch, cfg):
                         x, edges, ids, bond_dim, module.local_nodes
                     )
 
-                    raw_pred_membership = prediction["membership"][b, k, :, :n].float()
-                    pred_membership = raw_pred_membership.clamp(1e-6, 1 - 1e-6)
                     membership_loss = F.binary_cross_entropy(
                         pred_membership,
                         target_membership.view(1, -1).expand_as(pred_membership),
                         reduction="none",
                     ).mean(-1)
-                    pred_boundary = prediction["boundary"][b, k, :, :n].float().clamp(1e-6, 1 - 1e-6)
                     pos = target_boundary.sum()
                     neg = n - pos
                     pos_weight = (neg / pos.clamp_min(1)).clamp(max=50.0)
@@ -914,7 +921,6 @@ def fragment_relation_loss(module, prediction, batch, cfg):
                         + (1 - target_boundary) * torch.log1p(-pred_boundary)
                     )
                     boundary_loss = boundary_bce.mean(-1)
-                    descriptor_pred = prediction["slot_descriptor"][b, k].float()
                     descriptor_loss = F.smooth_l1_loss(
                         descriptor_pred,
                         target_descriptor.view(1, -1).expand_as(descriptor_pred),
@@ -922,7 +928,6 @@ def fragment_relation_loss(module, prediction, batch, cfg):
                     ).mean(-1)
                     formula_loss = torch.zeros_like(descriptor_loss)
                     if formula_target is not None and formula_target.numel() == prediction["fragment_formula_counts"].shape[-1]:
-                        formula_pred = prediction["fragment_formula_counts"][b, k].float()
                         formula_loss = F.smooth_l1_loss(
                             formula_pred,
                             formula_target.view(1, -1).expand_as(formula_pred),
