@@ -880,8 +880,7 @@ def fragment_relation_loss(module, prediction, batch, cfg):
             )
             descriptor_pred = prediction["slot_descriptor"][b, k].float()
             formula_pred = prediction["fragment_formula_counts"][b, k].float()
-            membership_targets, other_map_losses = [], []
-            map_priors, map_qualities = [], []
+            map_losses, map_priors, map_qualities = [], [], []
             for c, mappings in enumerate(candidate_groups):
                 meta = metadata[k][c] if k < len(metadata) and c < len(metadata[k]) else {}
                 if exclude_precursor and meta.get("candidate_role") == "precursor":
@@ -909,7 +908,11 @@ def fragment_relation_loss(module, prediction, batch, cfg):
                         x, edges, ids, bond_dim, module.local_nodes
                     )
 
-                    membership_targets.append(target_membership)
+                    membership_loss = F.binary_cross_entropy(
+                        pred_membership,
+                        target_membership.view(1, -1).expand_as(pred_membership),
+                        reduction="none",
+                    ).mean(-1)
                     pos = target_boundary.sum()
                     neg = n - pos
                     pos_weight = (neg / pos.clamp_min(1)).clamp(max=50.0)
@@ -936,8 +939,8 @@ def fragment_relation_loss(module, prediction, batch, cfg):
                         prediction, parent_edges_padded, ids, b, k, positive_bond_weight,
                         mapping_scores_cpu, activity_cpu, mapping, mapping_weight,
                     )
-                    other_map_losses.append(
-                        descriptor_loss + local_bond_weight * bond_loss
+                    map_losses.append(
+                        membership_loss + descriptor_loss + local_bond_weight * bond_loss
                         + mapping_weight * mapping_loss
                         + formula_weight * formula_loss + boundary_weight * boundary_loss
                     )
@@ -946,19 +949,9 @@ def fragment_relation_loss(module, prediction, batch, cfg):
                         math.log(quality) - math.log(max(len(selected_mapping_indices), 1))
                     )
                     map_qualities.append(quality)
-            if not other_map_losses:
+            if not map_losses:
                 continue
-            # Membership BCE is independent across candidate mappings. Batch
-            # the mapping axis so each peak launches one loss kernel instead
-            # of one kernel per valid mapping.
-            target_membership_batch = torch.stack(membership_targets)
-            mapping_count = target_membership_batch.shape[0]
-            membership_losses = F.binary_cross_entropy(
-                pred_membership.unsqueeze(0).expand(mapping_count, -1, -1),
-                target_membership_batch.unsqueeze(1).expand(-1, pred_membership.shape[0], -1),
-                reduction="none",
-            ).mean(-1)
-            losses = membership_losses + torch.stack(other_map_losses)
+            losses = torch.stack(map_losses)
             log_prior = x.new_tensor(map_priors).log_softmax(0)
             log_choice = prediction["choice"][b, k].float()
             joint = log_prior[:, None] + log_choice[None, :] - losses
