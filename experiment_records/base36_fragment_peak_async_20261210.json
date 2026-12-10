@@ -112,7 +112,7 @@
         655620
       ],
       "detached_evaluation_dispatcher_pid": 658155,
-      "last_observed_at_utc": "2026-12-10T14:04:55Z",
+      "last_observed_at_utc": "2026-12-10T14:07:52Z",
       "training_processes_alive": true,
       "completed_updates_at_observation": 100,
       "first_step_checkpoint_seen": true,
@@ -132,6 +132,45 @@
       "measured_global_samples_per_second": 5.99,
       "estimated_training_remaining_hours": 15.8,
       "estimate_basis": "First verified 100-update checkpoint saved 1,069 seconds after launcher start: 10.69 seconds/update, approximately 5.99 global samples/second at global batch 64. Remaining-time estimate extrapolates this short initial interval across the remaining 5,324 updates and may shift with later intervals.",
+      "gpu_utilization_sample": {
+        "observed_at_utc": "2026-12-10T14:07:52Z",
+        "method": "nvidia-smi dmon, utilization and memory-controller columns, 10 samples at 2-second intervals",
+        "sm_utilization_percent_samples": {
+          "gpu0": [
+            100,
+            57,
+            62,
+            74,
+            100,
+            19,
+            74,
+            80,
+            100,
+            100
+          ],
+          "gpu1": [
+            100,
+            16,
+            29,
+            49,
+            100,
+            51,
+            45,
+            100,
+            100,
+            100
+          ]
+        },
+        "mean_sm_utilization_percent": {
+          "gpu0": 76.6,
+          "gpu1": 69.0
+        },
+        "peak_sm_utilization_percent": {
+          "gpu0": 100,
+          "gpu1": 100
+        },
+        "interpretation": "Short sample confirms bursty utilization and repeated full-load intervals on both GPUs; insufficient by itself to attribute stalls or establish a persistent bottleneck. No training changes made."
+      },
       "evaluation": {
         "starts_after_verified_epoch12_checkpoint": true,
         "validation_skipped": true,
