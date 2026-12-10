@@ -648,7 +648,9 @@ class FEGDiffModel(nn.Module):
                 ).sum(-1, keepdim=True)
                 peak_features = torch.cat((
                     encoded["h_k"].float(),
-                    t.float().view(batch, 1, 1).expand(-1, local["relations"].shape[1], 1),
+                    t.float().view(encoded["h_k"].shape[0], 1, 1).expand(
+                        -1, local["relations"].shape[1], 1
+                    ),
                     peak_confidence,
                 ), dim=-1)
                 peak_evidence_weight = 2.0 * torch.sigmoid(

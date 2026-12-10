@@ -1,6 +1,6 @@
 {
   "experiment_id": "base36_fragment_peak_async_20261210",
-  "status": "launching",
+  "status": "code_fix_ready",
   "date": "2026-12-10",
   "objective": "Improve fragment-conditioned candidate generation through timestep-dependent routing of individual peak evidence while preserving the frozen Base36 denoiser and spectrum encoder.",
   "motivation": {
@@ -84,10 +84,9 @@
     "output_directory": "checkpoints/decoder/base36_fragment_peak_async_20261210/seed42/"
   },
   "evaluation_gates": {
-    "gate_1": "Full 876-spectrum teacher-forced audit at normalized t=0.6, 0.2, 0.04. Compare base/guided edge NLL, fixed/harmed edges and paired intervals. Stop if correction has material net harm.",
-    "gate_2": "Paired 200-spectrum validation generation screen using the locked 100-candidate, 32-final-attempt, connected-only protocol; no test labels or test-based selection.",
-    "gate_3": "Only if gate_2 increases candidate-pool exact recall and does not materially regress Top1/5/10, run full 876-spectrum validation with all registered evaluator metrics; MCES is included unless the user explicitly skips it.",
-    "test": "Do not use the 885-spectrum test to select this architecture or checkpoint. Compare on test only after all design choices are frozen."
+    "checkpoint": "Use the predeclared final epoch-12 checkpoint after the 5,424 update training finishes; no validation checkpoint selection.",
+    "locked_test": "After training completes, run the fixed 885-spectrum test protocol once with all registered metrics; compare with immutable Base36 17/49/66 and historical scores. This is an internal comparison on a repeatedly used test set.",
+    "test_selection": "No test-based tuning; report the final predeclared checkpoint only."
   },
   "preservation": {
     "base36_checkpoint_read_only": true,
@@ -106,7 +105,7 @@
     "config": "experiment_records/config_snapshots/base36_fragment_peak_async_20261210.yaml",
     "config_sha256": "0a6aba27955c58e4c5d6ae1a49cd08a772ae5c03d657f0226c22b11f80e33830",
     "launcher": "experiment_records/launch_base36_fragment_peak_async_20261210.sh",
-    "run_directory": "checkpoints/decoder/base36_fragment_peak_async_20261210/seed42",
+    "run_directory": "checkpoints/decoder/base36_fragment_peak_async_20261210/seed42/retry_after_batch_scope_fix",
     "persistent_detached": true,
     "stdout_stderr": "discarded to /dev/null; no server log files",
     "gpus": [
@@ -114,6 +113,15 @@
       1
     ],
     "expected_global_updates": 5424,
-    "status": "launching"
+    "status": "code_fix_ready",
+    "first_attempt_failure": {
+      "status": "failed_before_first_optimizer_update",
+      "exit_code": 1,
+      "cause": "UnboundLocalError: local variable batch referenced before assignment in the new gate input construction in FEGDiffModel.denoise",
+      "checkpoint_written": false,
+      "base36_checkpoint_modified": false,
+      "detached_parent_pid": 632789,
+      "diagnostic_output": "No .log files were written; stack trace was observed in the interactive terminal."
+    }
   }
 }
