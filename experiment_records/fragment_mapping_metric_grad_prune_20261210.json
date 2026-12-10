@@ -256,6 +256,50 @@
       "decision": "Removed the heavy torch.profiler entry point and replaced it with one-batch cProfile summaries."
     }
   },
+  "slot_assignment_transfer_batching": {
+    "patch_commit": "e19f377",
+    "change": "Solve the same Hungarian assignment per slot on CPU, stack all slot row/parent-index pairs, copy that compact array to the GPU once per candidate mapping, and build shared triangle indices once. The per-slot bond and mapping loss calculation order is unchanged.",
+    "correctness_check": {
+      "method": "Compared the 80f1459 helper against the patched helper on deterministic synthetic inputs on CPU and CUDA: 12 slots, multiple candidate parent atoms, bond classes, and gradients for both mapping loss weights.",
+      "devices": ["cpu", "cuda:0"],
+      "mapping_loss_weights": [0.0, 0.5],
+      "max_loss_abs_difference": 0.0,
+      "max_gradient_abs_difference": 0.0,
+      "result": "PASS"
+    },
+    "paired_throughput": {
+      "method": "Sequential, unprofiled two-GPU torchrun jobs; same seed 42, epoch-12 checkpoint, data, config, batch size 32/GPU, optimizer reset, four loader workers/GPU, and five training batches (320 samples total). Only source revision differed.",
+      "baseline_commit": "80f1459",
+      "patched_commit": "e19f377",
+      "baseline_directory": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/profiling/throughput_slotbatch_base5_20261210",
+      "patched_directory": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/profiling/throughput_slotbatch_patch5_20261210",
+      "source_checkpoint_sha256": "e3966aedb1f906b0dcf21ad91b7150efbebd0616f88a2d20635dd4e2c369e9fb",
+      "baseline": {
+        "samples_per_second": 4.1965,
+        "loss_total": 0.4712,
+        "peak_memory_gb": 29.8968,
+        "exit_code": 0
+      },
+      "patched": {
+        "samples_per_second": 4.4053,
+        "loss_total": 0.4709,
+        "peak_memory_gb": 29.8968,
+        "exit_code": 0
+      },
+      "throughput_change_fraction": 0.0498,
+      "interpretation": "About 5.0% higher throughput in this five-batch paired run, with identical displayed peak memory and close aggregate loss. The exact helper-level loss and gradient parity check is stronger evidence that the objective is unchanged; five batches are still too short to promise a sustained gain or identical final model metrics.",
+      "temporary_weights_removed": true,
+      "logs_created": false
+    }
+  },
+  "server_runtime_environment_check": {
+    "conda_environment": "dexinliu_MSDiffusion",
+    "python_import_paths": "With user-site packages enabled, ~/.local NumPy 2.2.6 shadows the Conda NumPy 1.23.0 and breaks the installed SciPy 1.9.3 import. Setting PYTHONNOUSERSITE=1 selects the compatible Conda packages.",
+    "launcher_path": "The interactive shell resolves torchrun to ~/.local/bin/torchrun, whose interpreter cannot import PyTorch. Prepending /hpc2hdd/home/fye374/.conda/envs/dexinliu_MSDiffusion/bin to PATH selects the working Conda torchrun. The existing profiling launcher already applies both environment settings.",
+    "cpu_limits": "Container cpuset is 0-63, but cgroup cpu.max is 1600000/100000, equivalent to a 16-CPU quota; nproc alone overstates usable CPU capacity.",
+    "project_processes_after_profile": 0,
+    "source_checkpoint_sha256_after_profile": "e3966aedb1f906b0dcf21ad91b7150efbebd0616f88a2d20635dd4e2c369e9fb"
+  },
   "remaining_hotspots": [
     "fragment_relation_loss still has nested per-sample, per-peak, per-candidate, and per-mapping loops.",
     "The loss still copies the complete detached mapping_scores tensor from GPU to CPU before Hungarian matching.",
@@ -280,5 +324,5 @@
       "decision": "Reverted the source change in commit 38474a6; do not use this optimization."
     }
   },
-  "next_step": "Reduce per-slot CPU-to-GPU index and row-weight transfers inside _candidate_local_bond_loss, using existing CPU Hungarian indices and detached local_active values while preserving exact loss and gradient values. Verify the reduction with deterministic parity checks and a paired two-GPU throughput run. The cProfile summaries show this is a concrete high-call-count target."
+  "next_step": "Keep the exact-parity transfer reduction. The next measured opportunity is uneven fragment-supervision work across ranks (627 versus 1120 candidate-local helper calls in one sampled batch). Analyze cost-aware shard assignment offline before changing training order; do not alter sample composition or batching without an end-to-end quality comparison. Also make every launch use PYTHONNOUSERSITE=1 and the Conda bin directory first in PATH."
 }
