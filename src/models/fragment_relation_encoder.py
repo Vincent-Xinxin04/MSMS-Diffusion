@@ -745,18 +745,30 @@ def _candidate_local_bond_loss(
         return zero, mapping_zero
     slot_losses = []
     mapping_losses = []
+    assignment_rows = []
+    assignment_parent_ids = []
+    candidate_indices_array = np.asarray(candidate_indices, dtype=np.int64)
     for slot_id in range(slot_logits.shape[0]):
         scores = (mapping_scores_cpu[b, k, slot_id][:, candidate_indices]
                   + np.log(np.clip(activity_cpu[b, k, slot_id], 1e-8, 1))[:, None])
         local_rows_cpu, candidate_columns = linear_sum_assignment(-scores)
-        candidate_atom_ids = np.asarray(candidate_indices, dtype=np.int64)[candidate_columns]
-        assignment_indices = torch.as_tensor(
-            np.stack((local_rows_cpu, candidate_atom_ids), axis=0),
-            device=slot_logits.device,
-            dtype=torch.long,
-        )
-        local_rows, parent_ids = assignment_indices[0], assignment_indices[1]
-        left, right = torch.triu_indices(local_rows.numel(), local_rows.numel(), 1, device=slot_logits.device)
+        assignment_rows.append(local_rows_cpu)
+        assignment_parent_ids.append(candidate_indices_array[candidate_columns])
+
+    # The Hungarian assignments are independent of the model graph. Transfer
+    # every slot's compact index pair together instead of issuing one tiny
+    # host-to-device copy per slot.
+    assignment_indices = torch.as_tensor(
+        np.stack((np.stack(assignment_rows), np.stack(assignment_parent_ids)), axis=1),
+        device=slot_logits.device,
+        dtype=torch.long,
+    )
+    pair_count = assignment_indices.shape[-1]
+    left, right = torch.triu_indices(
+        pair_count, pair_count, 1, device=slot_logits.device
+    )
+    for slot_id in range(slot_logits.shape[0]):
+        local_rows, parent_ids = assignment_indices[slot_id]
         labels = parent_edges[parent_ids[left], parent_ids[right]].argmax(-1)
         pair_logits = slot_logits[slot_id, local_rows[left], local_rows[right]]
         pair_losses = F.cross_entropy(pair_logits, labels, reduction="none")

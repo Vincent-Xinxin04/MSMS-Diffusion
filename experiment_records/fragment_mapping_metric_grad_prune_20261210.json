@@ -209,6 +209,53 @@
     },
     "decision": "Rolled back because the short paired measurement showed no speed gain. The exact synthetic parity result is retained in this record; no optimization claim is made."
   },
+  "fragment_loss_cpu_profile": {
+    "profiler_entry_commit": "d8b399b",
+    "method": "Two-GPU run resumed from the same epoch-12 fragment checkpoint with the same dataset/config; one warm-up batch followed by one cProfile-sampled training batch per rank. No checkpoint from this diagnostic was retained.",
+    "directory": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/profiling/python_profile_fragmentloss1_20261210",
+    "source_checkpoint_sha256": "e3966aedb1f906b0dcf21ad91b7150efbebd0616f88a2d20635dd4e2c369e9fb",
+    "rank0": {
+      "process_batch_cumulative_seconds": 16.326,
+      "fragment_relation_loss_cumulative_seconds": 5.069,
+      "fragment_relation_loss_self_seconds": 1.117,
+      "candidate_local_bond_loss_calls": 627,
+      "candidate_local_bond_loss_cumulative_seconds": 2.651,
+      "candidate_local_bond_loss_self_seconds": 0.838,
+      "torch_as_tensor_calls": 7524,
+      "torch_as_tensor_self_seconds": 1.013,
+      "tensor_item_calls": 83,
+      "tensor_item_self_seconds": 7.403,
+      "source_graph_descriptor_calls": 627,
+      "source_graph_descriptor_cumulative_seconds": 0.334
+    },
+    "rank1": {
+      "process_batch_cumulative_seconds": 16.270,
+      "fragment_relation_loss_cumulative_seconds": 9.547,
+      "fragment_relation_loss_self_seconds": 2.056,
+      "candidate_local_bond_loss_calls": 1120,
+      "candidate_local_bond_loss_cumulative_seconds": 5.064,
+      "candidate_local_bond_loss_self_seconds": 1.529,
+      "torch_as_tensor_calls": 13440,
+      "torch_as_tensor_self_seconds": 2.098,
+      "tensor_item_calls": 83,
+      "tensor_item_self_seconds": 1.079,
+      "source_graph_descriptor_calls": 1120,
+      "source_graph_descriptor_cumulative_seconds": 0.607
+    },
+    "conclusions": [
+      "The number of supervised mapping/slot calls varies sharply by rank: 1120 versus 627 helper calls in the sampled batch, about a 1.79x imbalance. This makes fragment loss a DDP straggler even though both ranks process the same molecule batch size.",
+      "Thousands of per-slot torch.as_tensor calls and repeated CPU-to-GPU index/weight transfers are concrete targets for a parity-preserving reduction.",
+      "Tensor.item() calls synchronize GPU work; rank0 spent 7.403 seconds in item() over the sampled step, so its cumulative CPU time includes waits and is not pure Python compute.",
+      "The source graph descriptor loop is measurable but materially smaller than local-bond/mapping assignment and tensor conversion overhead in this profile."
+    ],
+    "torch_profiler_attempt": {
+      "commit_added": "12ac312",
+      "revert_commit": "5c29040",
+      "attempt": "Two-GPU run with one warm-up and two PyTorch CPU/CUDA profiler batches.",
+      "outcome": "After more than seven minutes the rank processes remained CPU-saturated and no profiler summary had been written. The diagnostic was terminated; only run_config.yaml remained and temporary weights were absent.",
+      "decision": "Removed the heavy torch.profiler entry point and replaced it with one-batch cProfile summaries."
+    }
+  },
   "remaining_hotspots": [
     "fragment_relation_loss still has nested per-sample, per-peak, per-candidate, and per-mapping loops.",
     "The loss still copies the complete detached mapping_scores tensor from GPU to CPU before Hungarian matching.",
@@ -233,5 +280,5 @@
       "decision": "Reverted the source change in commit 38474a6; do not use this optimization."
     }
   },
-  "next_step": "Add narrowly scoped timing around fragment_relation_loss subregions to isolate descriptor/target construction, Hungarian assignment, bond and mapping losses, and backward costs. Do not continue micro-optimizing without region-level evidence. Keep activation checkpointing enabled at per-GPU batch 32."
+  "next_step": "Reduce per-slot CPU-to-GPU index and row-weight transfers inside _candidate_local_bond_loss, using existing CPU Hungarian indices and detached local_active values while preserving exact loss and gradient values. Verify the reduction with deterministic parity checks and a paired two-GPU throughput run. The cProfile summaries show this is a concrete high-call-count target."
 }
