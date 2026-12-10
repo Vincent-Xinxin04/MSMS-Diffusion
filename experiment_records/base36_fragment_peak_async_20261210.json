@@ -81,7 +81,7 @@
       }
     ],
     "validation_during_training": false,
-    "output_directory": "checkpoints/decoder/base36_fragment_peak_async_20261210/seed42/"
+    "output_directory": "checkpoints/decoder/base36_fragment_peak_async_20261210/seed42/retry_after_batch_scope_fix/"
   },
   "evaluation_gates": {
     "checkpoint": "Use the predeclared final epoch-12 checkpoint after the 5,424 update training finishes; no validation checkpoint selection.",
