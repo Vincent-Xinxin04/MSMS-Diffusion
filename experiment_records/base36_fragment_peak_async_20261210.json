@@ -570,6 +570,18 @@
       "projected_pairs_top1_top5_top10_and_pool": [14, 42, 56, 78],
       "interpretation": "annotation_pairs had slightly higher pool coverage than projected_pairs, but both fragment variants remained below Base36. Scope change alone is not evidence of a sufficient fix; it must be paired with coverage and loss diagnostics."
     },
+    "mapping_alignment_audit": {
+      "current_fragment_mapping_loss_weight": 0.0,
+      "implementation": "The code computes a cross-entropy from matched local fragment slots to their annotated parent atom indices. When this weight is zero, mapping logits are detached and this loss contributes no gradient.",
+      "implication": "Local fragment atom and bond labels train the fragment's internal structure, but the current experiment has no direct annotation loss requiring each local slot to align to its parent atom. Parent mapping is learned indirectly through projection and denoising objectives; the active projected_pairs scope then masks out unsupported parent pairs.",
+      "historical_configs": "The recorded 2026-12-01 annotation_pairs control and 2026-12-04 projected_pairs run both set fragment_mapping_loss_weight to 0.0. The available historical high-scoring V4 manifest does not preserve this field, so its setting is unknown.",
+      "followup_hypothesis": "If post-run diagnostics show plausible local fragment structures but poor parent-edge support recall, a separate architecture-objective ablation can enable explicit local-slot-to-parent alignment supervision. It must preserve the immutable Base36 and report mapping accuracy/support recall; do not modify the active run.",
+      "evidence_paths": [
+        "src/models/fragment_relation_encoder.py::_candidate_local_bond_loss",
+        "src/models/fragment_relation_encoder.py::fragment_relation_loss",
+        "experiment_records/config_snapshots/base36_fragment_peak_async_20261210.yaml"
+      ]
+    },
     "decision": "Do not alter the active run. If its locked result indicates a candidate-recall problem, prioritize a controlled annotation_pairs follow-up and report annotation-pair coverage, positive/negative supervised counts, projection support recall, and supported-edge type accuracy before any full test run."
   }
 }
