@@ -11,10 +11,12 @@ from __future__ import annotations
 
 import argparse
 import copy
+import cProfile
 import datetime
 import glob
 import json
 import os
+import pstats
 import time
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
@@ -492,6 +494,8 @@ def run_epoch(
     warmup_steps: int = 0,
     profile_steps: int = 0,
     profile_summary_path: str | None = None,
+    python_profile_steps: int = 0,
+    python_profile_summary_path: str | None = None,
 ):
     """Run one epoch with concise output and globally reduced loss summaries."""
     if max_batches is not None:
@@ -513,6 +517,8 @@ def run_epoch(
     max_grad_norm = float(cfg.train.get("grad_clip", 1.0))
     profile_active = training and profile_steps > 0
     profile_regions: dict[str, dict[str, float]] = {}
+    python_profiler = cProfile.Profile() if training and python_profile_steps > 0 else None
+    python_profile_completed = 0
 
     @contextmanager
     def timed_profile_region(name: str, synchronize_cuda: bool = True):
@@ -754,7 +760,16 @@ def run_epoch(
             if batch_index < initial_batch:
                 batch_index += 1
                 continue
-            process_batch(batch)
+            if (python_profiler is not None and batch_count > 0
+                    and python_profile_completed < python_profile_steps):
+                python_profiler.enable()
+                try:
+                    process_batch(batch)
+                finally:
+                    python_profiler.disable()
+                python_profile_completed += 1
+            else:
+                process_batch(batch)
             progress_bar.update(1)
             # Formatting CUDA losses for tqdm calls .item(), which synchronizes
             # the device. Progress is display-only, so update it less often and
@@ -777,6 +792,40 @@ def run_epoch(
         profile_active = False
         write_profile_summary()
     progress_bar.close()
+
+    if python_profiler is not None and python_profile_summary_path:
+        stats = pstats.Stats(python_profiler)
+        entries = list(stats.stats.items())
+
+        def python_profile_rows(sort_index: int) -> list[dict]:
+            selected = sorted(entries, key=lambda item: item[1][sort_index], reverse=True)[:50]
+            return [
+                {
+                    "file": key[0],
+                    "line": key[1],
+                    "function": key[2],
+                    "calls": int(value[1]),
+                    "primitive_calls": int(value[0]),
+                    "self_seconds": float(value[2]),
+                    "cumulative_seconds": float(value[3]),
+                }
+                for key, value in selected
+            ]
+
+        summary = {
+            "profile_steps_requested": python_profile_steps,
+            "profile_steps_completed": python_profile_completed,
+            "rank": rank,
+            "device": str(device),
+            "top_self_cpu": python_profile_rows(2),
+            "top_cumulative_cpu": python_profile_rows(3),
+            "note": "cProfile reports Python-side elapsed time, including waits at synchronizing calls; it does not report CUDA kernel time.",
+        }
+        path = Path(python_profile_summary_path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(path.suffix + ".tmp")
+        tmp.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp, path)
 
     if training and uneven_inputs and distributed:
         _sync_joined_optimizer_state(optimizer, device, batch_count)
@@ -986,6 +1035,10 @@ def main():
         "--profile-steps", type=int, default=0,
         help="可选：对训练开头的N个batch记录分段CPU/CUDA计时JSON；默认关闭",
     )
+    parser.add_argument(
+        "--python-profile-steps", type=int, default=0,
+        help="可选：跳过首个batch后对N个训练batch生成Python函数耗时汇总JSON；默认关闭",
+    )
     parser.add_argument("--outdir", type=str, default=None, help="覆盖训练产物根目录（默认 checkpoints）")
     parser.add_argument(
         "--run-dir", type=str, default=None,
@@ -1029,6 +1082,8 @@ def main():
     args = parser.parse_args()
     if args.profile_steps < 0:
         parser.error("--profile-steps 不能小于 0")
+    if args.python_profile_steps < 0:
+        parser.error("--python-profile-steps 不能小于 0")
     if args.resume_restart_epoch and not args.resume:
         parser.error("--resume-restart-epoch 必须与 --resume 一起使用")
     if args.resume_reset_optimizer and not args.resume:
@@ -1601,6 +1656,11 @@ def main():
             profile_summary_path=(
                 os.path.join(run_dir, f"train_profile_rank{rank}.json")
                 if args.profile_steps > 0 else None
+            ),
+            python_profile_steps=args.python_profile_steps,
+            python_profile_summary_path=(
+                os.path.join(run_dir, f"python_profile_rank{rank}.json")
+                if args.python_profile_steps > 0 else None
             ),
         )
         global_step += int(train_losses["n_batches"])
