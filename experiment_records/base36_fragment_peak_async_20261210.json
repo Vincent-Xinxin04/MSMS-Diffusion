@@ -1,17 +1,33 @@
 {
   "experiment_id": "base36_fragment_peak_async_20261210",
-  "status": "implementation_prepared_not_started",
+  "status": "launching",
   "date": "2026-12-10",
   "objective": "Improve fragment-conditioned candidate generation through timestep-dependent routing of individual peak evidence while preserving the frozen Base36 denoiser and spectrum encoder.",
   "motivation": {
-    "base36_test_hits_top1_top5_top10": [17, 49, 66],
-    "previous_curriculum_hits_top1_top5_top10": [13, 47, 61],
-    "candidate_pool_oracle_base36_fragment_union": [85, 86, 95],
+    "base36_test_hits_top1_top5_top10": [
+      17,
+      49,
+      66
+    ],
+    "previous_curriculum_hits_top1_top5_top10": [
+      13,
+      47,
+      61
+    ],
+    "candidate_pool_oracle_base36_fragment_union": [
+      85,
+      86,
+      95
+    ],
     "finding": "Fragment predictions add complementary correct structures but the current edge corrector applies a pooled evidence map at every diffusion step and the prior curriculum did not convert that complementarity into better candidate rankings. The model's raw validity is not the same as exact candidate coverage."
   },
   "architecture_change": {
     "name": "per_peak_timestep_conditioned_evidence_router",
-    "files": ["src/models/diffusion_model.py", "src/models/fragment_relation_encoder.py", "src/train.py"],
+    "files": [
+      "src/models/diffusion_model.py",
+      "src/models/fragment_relation_encoder.py",
+      "src/train.py"
+    ],
     "description": "A learned gate reads each spectrum peak token, its predicted fragment confidence, and current normalized diffusion time at every reverse step. It scales that peak's fragment-hypothesis contribution before parent-node and edge evidence are aggregated, allowing useful peaks to change with denoising stage instead of using one time-invariant pooled evidence map.",
     "initialization": "Final gate layer is zero initialized and its scale is 2*sigmoid(logit), so every peak initially has multiplier exactly 1. The edge corrector retains its zero-residual initialization; Base36 output therefore remains the initial function.",
     "training_signal": "Existing diffusion denoising objective backpropagates through the time-varying gate and edge corrector; existing fragment annotation losses continue to supervise local evidence.",
@@ -22,20 +38,47 @@
   "training_protocol": {
     "dataset": "NIST20 third subset only",
     "seed": 42,
-    "gpus": [0, 1],
+    "gpus": [
+      0,
+      1
+    ],
     "batch_per_gpu": 32,
     "global_batch": 64,
     "total_epochs": 12,
     "optimizer": "AdamW; reset when initializing from Base36 and when the trainable set expands at phase transition",
-    "learning_rate": 0.00002,
+    "learning_rate": 2E-05,
     "weight_decay": 0.0001,
     "warmup_steps": 90,
     "precision": "BF16",
     "loader_workers_per_gpu": 4,
     "prior_workers": 8,
     "phases": [
-      {"name": "fragment_warmup", "epochs": 4, "trainable": ["fragment_relation_encoder"], "frozen": ["Base36 backbone", "spectrum encoder", "edge corrector", "peak_time_gate"]},
-      {"name": "joint_correction", "epochs": 8, "trainable": ["fragment_relation_encoder", "peak_time_gate", "edge_corrector"], "frozen": ["Base36 backbone", "spectrum encoder"]}
+      {
+        "name": "fragment_warmup",
+        "epochs": 4,
+        "trainable": [
+          "fragment_relation_encoder"
+        ],
+        "frozen": [
+          "Base36 backbone",
+          "spectrum encoder",
+          "edge corrector",
+          "peak_time_gate"
+        ]
+      },
+      {
+        "name": "joint_correction",
+        "epochs": 8,
+        "trainable": [
+          "fragment_relation_encoder",
+          "peak_time_gate",
+          "edge_corrector"
+        ],
+        "frozen": [
+          "Base36 backbone",
+          "spectrum encoder"
+        ]
+      }
     ],
     "validation_during_training": false,
     "output_directory": "checkpoints/decoder/base36_fragment_peak_async_20261210/seed42/"
@@ -52,7 +95,25 @@
     "separate_experiment_directory": true,
     "server_log_files_created": false,
     "all_configs_and_hashes_to_be_recorded": true
+  },
+  "launch": {
+    "git_commit": "00ca259",
+    "server_pull_verified": true,
+    "source_checkpoint": "checkpoints/archive/base36_17_49_66_immutable_20261130/joint36/checkpoint_epoch36.pt",
+    "source_checkpoint_sha256": "25150b8a3dd90bcd6a9c2e81e3690268403dec42249d0966181a0d5f7f5e41f9",
+    "train_annotations": "data/Processed data/NIST20_third_subset/annotation_data/train_annotation.jsonl.gz",
+    "train_annotations_sha256": "1401d7c30f37c5c7aa618040047d83716e89b4c431a57431ee5e10f3ae93e581",
+    "config": "experiment_records/config_snapshots/base36_fragment_peak_async_20261210.yaml",
+    "config_sha256": "0a6aba27955c58e4c5d6ae1a49cd08a772ae5c03d657f0226c22b11f80e33830",
+    "launcher": "experiment_records/launch_base36_fragment_peak_async_20261210.sh",
+    "run_directory": "checkpoints/decoder/base36_fragment_peak_async_20261210/seed42",
+    "persistent_detached": true,
+    "stdout_stderr": "discarded to /dev/null; no server log files",
+    "gpus": [
+      0,
+      1
+    ],
+    "expected_global_updates": 5424,
+    "status": "launching"
   }
 }
-
-
