@@ -112,11 +112,11 @@
         655619,
         655620
       ],
-      "detached_evaluation_dispatcher_pid": 658155,
-      "last_observed_at_utc": "2026-12-10T15:05:55Z",
+      "detached_evaluation_dispatcher_pid": 694987,
+      "last_observed_at_utc": "2026-12-10T15:19:21Z",
       "training_processes_alive": true,
       "completed_epochs_at_observation": 1,
-      "completed_updates_at_observation": 452,
+      "completed_updates_at_observation": 471,
       "first_step_checkpoint_seen": true,
       "first_checkpoint": {
         "path": "checkpoints/decoder/base36_fragment_peak_async_20261210/seed42/joint_from_start/checkpoint_step_00000100.pt",
@@ -182,7 +182,7 @@
       "mean_seconds_per_update_last_200": 10.2595,
       "mean_global_samples_per_second_last_200": 6.24,
       "estimated_training_remaining_hours": 14.4,
-      "estimate_basis": "Epoch 1 completed at global_step 452 in approximately 4,718.1 seconds from launcher start (452 updates; 10.4383 seconds/update). With 11 epochs remaining and 452 updates per epoch, the epoch-based estimate is about 14.4 hours from the first-epoch checkpoint; later epochs may shift this estimate.",
+      "estimate_basis": "Resumed at epoch 2/global_step 452. Epoch 1 measured 4,718 seconds for 452 updates (~10.44 seconds/update); 4,953 updates remain, giving approximately 14.4 hours at the measured rate, excluding the final 885-spectrum evaluation.",
       "gpu_utilization_sample": {
         "observed_at_utc": "2026-12-10T14:07:52Z",
         "method": "nvidia-smi dmon, utilization and memory-controller columns, 10 samples at 2-second intervals",
@@ -245,6 +245,36 @@
         "metric_workers": 15,
         "all_metrics_including_mces": true,
         "status_path": "checkpoints/decoder/base36_fragment_peak_async_20261210/seed42/joint_from_start/evaluation/test885_seed42_100cand32/dispatcher_status.json"
+      },
+      "resumption": {
+        "resume_started_at_utc": "2026-12-10T15:15:47Z",
+        "persistent_session": "tmux:base36_fragment_resume_20261210",
+        "launcher_pid": 694004,
+        "torchrun_pid": 694012,
+        "ddp_rank_pids_at_observation": [
+          694035,
+          694036
+        ],
+        "resumed_from_checkpoint": "checkpoints/decoder/base36_fragment_peak_async_20261210/seed42/joint_from_start/last_epoch.pt",
+        "resumed_from_epoch": 1,
+        "resumed_from_global_step": 452,
+        "resume_checkpoint_sha256": "f476cc4705e1419f2796e4a21a42a5b64533f97ac670b1db870bf1701e550923",
+        "optimizer_state_restored": true,
+        "per_rank_rng_state_restored": true,
+        "resume_output_observed": "Train 2/12: 19/452; both DDP ranks alive; GPUs 0 and 1 each at 100% utilization and 36135 MiB used.",
+        "previous_process_failure": {
+          "exit_code": 1,
+          "last_complete_checkpoint_epoch": 1,
+          "last_complete_checkpoint_global_step": 452,
+          "cause": "Unknown. The first runner discarded stdout/stderr and generated no log files; observed cgroup memory event counters showed no OOM or OOM-kill.",
+          "recovery": "Resumed from the epoch-boundary checkpoint with optimizer state and per-rank RNG restored; no checkpoint or Base36 source was deleted or modified."
+        }
+      },
+      "evaluation_dispatcher": {
+        "pid": 694987,
+        "status": "waiting_for_training",
+        "poll_seconds": 300,
+        "dispatch_condition": "Wait for launch_status.json status=completed, stage=joint_from_start, exit_code=0; verify epoch=12 and global_step=5424, then run the fixed 885-spectrum test."
       }
     },
     "first_attempt_failure": {
