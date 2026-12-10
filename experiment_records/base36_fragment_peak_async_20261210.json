@@ -1,6 +1,6 @@
 {
   "experiment_id": "base36_fragment_peak_async_20261210",
-  "status": "retry_ready",
+  "status": "launch_ready",
   "date": "2026-12-10",
   "objective": "Improve fragment-conditioned candidate generation through timestep-dependent routing of individual peak evidence while preserving the frozen Base36 denoiser and spectrum encoder.",
   "motivation": {
@@ -96,7 +96,7 @@
     "all_configs_and_hashes_to_be_recorded": true
   },
   "launch": {
-    "git_commit": "4ddab7e",
+    "git_commit": "a531f05",
     "server_pull_verified": true,
     "source_checkpoint": "checkpoints/archive/base36_17_49_66_immutable_20261130/joint36/checkpoint_epoch36.pt",
     "source_checkpoint_sha256": "25150b8a3dd90bcd6a9c2e81e3690268403dec42249d0966181a0d5f7f5e41f9",
@@ -113,7 +113,7 @@
       1
     ],
     "expected_global_updates": 5424,
-    "status": "retry_ready",
+    "status": "launch_ready",
     "first_attempt_failure": {
       "status": "failed_before_first_optimizer_update",
       "exit_code": 1,
@@ -123,6 +123,22 @@
       "detached_parent_pid": 632789,
       "diagnostic_output": "No .log files were written; stack trace was observed in the interactive terminal.",
       "correction": "Read batch dimension from encoded peak tensor in FEGDiffModel.denoise; committed as 4ddab7e."
+    },
+    "code_fix_smoke_check": {
+      "status": "passed",
+      "protocol": "two-GPU one-batch smoke from immutable Base36; no validation/test",
+      "batch_size_per_gpu": 32,
+      "world_size": 2,
+      "global_samples": 64,
+      "elapsed_seconds": 13.29,
+      "samples_per_second": 4.8122,
+      "peak_memory_gb": 29.8777,
+      "loss_total": 1.463,
+      "bf16_fallbacks": 0,
+      "checkpoint_sha256": "c73e372d4e5ce2f660aa83e65f91b2eb2e8c554693090f5e499d848f7f5c3bfe",
+      "temporary_checkpoint_to_be_removed": true,
+      "logs_created": false,
+      "source_base36_sha256_after": "25150b8a3dd90bcd6a9c2e81e3690268403dec42249d0966181a0d5f7f5e41f9"
     }
   }
 }
