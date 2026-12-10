@@ -1,6 +1,6 @@
 {
   "experiment_id": "base36_fragment_peak_async_20261210",
-  "status": "running_fragment_warmup",
+  "status": "prepared_waiting_user_instruction",
   "date": "2026-12-10",
   "objective": "Improve fragment-conditioned candidate generation through timestep-dependent routing of individual peak evidence while preserving the frozen Base36 denoiser and spectrum encoder.",
   "motivation": {
@@ -45,43 +45,32 @@
     "batch_per_gpu": 32,
     "global_batch": 64,
     "total_epochs": 12,
-    "optimizer": "AdamW; reset when initializing from Base36 and when the trainable set expands at phase transition",
-    "learning_rate": 2E-05,
+    "optimizer": "fresh AdamW initialized from the immutable Base36 model; no phase transition or mid-run optimizer reset",
+    "learning_rate": 2e-05,
     "weight_decay": 0.0001,
-    "warmup_steps": 90,
     "precision": "BF16",
     "loader_workers_per_gpu": 4,
     "prior_workers": 8,
     "phases": [
       {
-        "name": "fragment_warmup",
-        "epochs": 4,
-        "trainable": [
-          "fragment_relation_encoder"
-        ],
-        "frozen": [
-          "Base36 backbone",
-          "spectrum encoder",
-          "edge corrector",
-          "peak_time_gate"
-        ]
-      },
-      {
-        "name": "joint_correction",
-        "epochs": 8,
-        "trainable": [
+        "name": "joint_from_start",
+        "epochs": 12,
+        "trainable_from_update_1": [
           "fragment_relation_encoder",
           "peak_time_gate",
           "edge_corrector"
         ],
-        "frozen": [
+        "frozen_for_all_12_epochs": [
           "Base36 backbone",
           "spectrum encoder"
-        ]
+        ],
+        "optimizer_state": "fresh AdamW initialized once from Base36; continuous through all 12 epochs"
       }
     ],
     "validation_during_training": false,
-    "output_directory": "checkpoints/decoder/base36_fragment_peak_async_20261210/seed42/retry_after_batch_scope_fix/"
+    "output_directory": "checkpoints/decoder/base36_fragment_peak_async_20261210/seed42/joint_from_start",
+    "warmup_steps_requested": 1000,
+    "warmup_steps_effective": 271
   },
   "evaluation_gates": {
     "checkpoint": "Use the predeclared final epoch-12 checkpoint after the 5,424 update training finishes; no validation checkpoint selection.",
@@ -105,7 +94,7 @@
     "config": "experiment_records/config_snapshots/base36_fragment_peak_async_20261210.yaml",
     "config_sha256": "0a6aba27955c58e4c5d6ae1a49cd08a772ae5c03d657f0226c22b11f80e33830",
     "launcher": "experiment_records/launch_base36_fragment_peak_async_20261210.sh",
-    "run_directory": "checkpoints/decoder/base36_fragment_peak_async_20261210/seed42/retry_after_batch_scope_fix",
+    "run_directory": "checkpoints/decoder/base36_fragment_peak_async_20261210/seed42/joint_from_start",
     "persistent_detached": true,
     "stdout_stderr": "discarded to /dev/null; no server log files",
     "gpus": [
@@ -113,7 +102,7 @@
       1
     ],
     "expected_global_updates": 5424,
-    "status": "running",
+    "status": "not_started_waiting_user_instruction",
     "first_attempt_failure": {
       "status": "failed_before_first_optimizer_update",
       "exit_code": 1,
@@ -140,16 +129,18 @@
       "logs_created": false,
       "source_base36_sha256_after": "25150b8a3dd90bcd6a9c2e81e3690268403dec42249d0966181a0d5f7f5e41f9"
     },
-    "active_processes": {
-      "launcher_pid": 637883,
-      "torchrun_pid": 637888,
-      "rank_pids": [
-        637914,
-        637915
-      ],
-      "detached_session_id": 637883,
+    "code_change_summary": "Replace 4-epoch fragment-only warmup plus 8-epoch joint phase with one 12-epoch joint run from update 1. Keep Base36 backbone and spectrum encoder frozen; train fragment relation encoder, peak-time gate, and edge corrector together.",
+    "superseded_attempt": {
+      "run_directory": "checkpoints/decoder/base36_fragment_peak_async_20261210/seed42/retry_after_batch_scope_fix",
+      "status": "stopped_by_user_direction_before_checkpoint",
       "started_at_utc": "2026-12-10T13:06:32Z",
-      "status_source": "launch_status.json plus ps; launcher PPID=1, no TTY"
+      "observed_runtime_minutes": 8,
+      "checkpoint_files_found": 0,
+      "remaining_files": [
+        "fragment_warmup/run_config.yaml",
+        "launch_status.json"
+      ],
+      "action": "Training process group terminated; no model weights existed to delete. Metadata retained for audit."
     }
   }
 }
