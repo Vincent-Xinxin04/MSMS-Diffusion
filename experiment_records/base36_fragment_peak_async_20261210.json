@@ -33,7 +33,13 @@
     "training_signal": "Existing diffusion denoising objective backpropagates through the time-varying gate and edge corrector; existing fragment annotation losses continue to supervise local evidence.",
     "new_hyperparameter_search": false,
     "base36_backbone_and_spectrum_encoder_frozen": true,
-    "source_base36_sha256": "25150b8a3dd90bcd6a9c2e81e3690268403dec42249d0966181a0d5f7f5e41f9"
+    "source_base36_sha256": "25150b8a3dd90bcd6a9c2e81e3690268403dec42249d0966181a0d5f7f5e41f9",
+    "implementation_semantics": {
+      "edge_evidence": "The gate scales per-peak slot weights before parent edge evidence and support are accumulated. Edge evidence is then normalized by support, so a gate shared by the sole contributing peak cancels from the normalized edge-type vector; it still changes total support. With multiple contributing peaks it changes their relative mixture.",
+      "node_evidence": "Parent node evidence is normalized by accumulated gated weights. A single contributing peak’s scalar gate therefore cancels from its normalized node feature; the gate changes competition when multiple peaks map evidence to the same parent atom.",
+      "membership_boundary": "Parent membership and boundary are aggregated with the gated peak/explanation weight, so the gate also changes these channels.",
+      "interpretation": "This implementation learns timestep-dependent relative routing and evidence support, not a uniform amplitude rescaling of every evidence channel. The gate has no direct timing label; its learned behavior is driven through diffusion denoising loss."
+    }
   },
   "training_protocol": {
     "dataset": "NIST20 third subset only",
