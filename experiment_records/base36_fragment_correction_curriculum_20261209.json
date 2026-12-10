@@ -339,15 +339,15 @@
     }
   },
   "progress": {
-    "observed_at_utc": "2026-12-10T00:08:17Z",
+    "observed_at_utc": "2026-12-10T00:33:57Z",
     "phase": "joint_correction",
     "phase_status": "running",
-    "elapsed_minutes": 1290,
-    "checkpoint_step": 4900,
-    "checkpoint_step_sha256": "3fb3be91e9b4749b897f41a462ec8a3b84261c1099b09afb1c563f2d274b9c99",
-    "checkpoint_mtime_server_local": "2026-12-10 08:06:37.731141 +0800",
+    "elapsed_minutes": 1316,
+    "checkpoint_step": 5000,
+    "checkpoint_step_sha256": "f33837ebc2549c5fb48d8d7ded665a626722013973bc8b56a5740724e007097e",
+    "checkpoint_mtime_server_local": "2026-12-10 08:32:55.771645 +0800",
     "planned_total_updates": 5424,
-    "total_update_fraction": 0.903392,
+    "total_update_fraction": 0.921829,
     "warmup_updates_completed": 1808,
     "warmup_updates_planned": 1808,
     "warmup_phase_fraction": 1.0,
@@ -502,22 +502,22 @@
     "measured_updates_per_minute_step_700_to_800": 3.765,
     "remaining_updates_at_step_800": 4624,
     "naive_remaining_hours_at_step_700_to_800_rate": 20.46,
-    "next_checkpoint_step": 5000,
-    "next_checkpoint_eta_utc_estimate": "2026-12-10T00:32:44Z",
-    "next_checkpoint_eta_basis": "Step4800-to4900 interval 1,567.131 seconds; estimate only.",
+    "next_checkpoint_step": 5100,
+    "next_checkpoint_eta_utc_estimate": "2026-12-10T00:59:13Z",
+    "next_checkpoint_eta_basis": "Step4900-to5000 interval 1,578.041 seconds; estimate only.",
     "latest_verified_snapshot": {
-      "observed_at_utc": "2026-12-10T00:08:17Z",
+      "observed_at_utc": "2026-12-10T00:33:57Z",
       "phase": "joint_correction",
       "status": "running",
-      "checkpoint": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/joint_correction/checkpoint_step_00004900.pt",
-      "checkpoint_sha256": "3fb3be91e9b4749b897f41a462ec8a3b84261c1099b09afb1c563f2d274b9c99",
-      "checkpoint_mtime_utc": "2026-12-10T00:06:37.731Z",
+      "checkpoint": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/joint_correction/checkpoint_step_00005000.pt",
+      "checkpoint_sha256": "f33837ebc2549c5fb48d8d7ded665a626722013973bc8b56a5740724e007097e",
+      "checkpoint_mtime_utc": "2026-12-10T00:32:55.772Z",
       "epoch_index": 10,
-      "batch_in_epoch": 380,
-      "global_step": 4900,
+      "batch_in_epoch": 28,
+      "global_step": 5000,
       "optimizer_state_step_range": [
-        3092,
-        3092
+        3192,
+        3192
       ],
       "optimizer_reset_verified": true,
       "lr_policy_warmup_steps": 90,
@@ -657,7 +657,7 @@
     "evaluation_dispatcher_latest_runtime_status": {
       "stage": "waiting_for_training",
       "status": "running",
-      "updated_at_utc": "2026-12-10T00:06:04Z",
+      "updated_at_utc": "2026-12-10T00:31:05Z",
       "training_stage": "joint_correction",
       "evaluation_started": false
     },
@@ -1155,7 +1155,38 @@
     },
     "measured_step4800_to4900_seconds": 1567.131,
     "measured_step4800_to4900_updates_per_minute": 3.829,
-    "phase2_remaining_hours_at_latest_interval_rate": 2.281
+    "phase2_remaining_hours_at_step4900_rate": 2.281,
+    "phase2_checkpoint_step5000": {
+      "checkpoint": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/joint_correction/checkpoint_step_00005000.pt",
+      "latest_checkpoint": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/joint_correction/latest.pt",
+      "sha256": "f33837ebc2549c5fb48d8d7ded665a626722013973bc8b56a5740724e007097e",
+      "latest_pt_matches_step_checkpoint": true,
+      "observed_at_utc": "2026-12-10T00:33:57Z",
+      "checkpoint_mtime_utc": "2026-12-10T00:32:55.772Z",
+      "epoch_index": 11,
+      "batch_in_epoch": 28,
+      "global_step": 5000,
+      "ablation_mode": "cascade_supervised",
+      "lr_policy_warmup_steps": 90,
+      "optimizer_param_groups": 1,
+      "optimizer_lr": [
+        2e-05
+      ],
+      "optimizer_state_entries": 48,
+      "optimizer_state_step_range": [
+        3192,
+        3192
+      ],
+      "phase2_optimizer_steps_since_reset": 3192,
+      "precision_state": {
+        "force_fp32": false,
+        "bf16_failure_count": 0
+      },
+      "resolved_run_config_sha256": "be400de573d723217e5a33d26861b430384eec66bd84251e26a62d5bdc5080b5"
+    },
+    "measured_step4900_to5000_seconds": 1578.041,
+    "measured_step4900_to5000_updates_per_minute": 3.802,
+    "phase2_remaining_hours_at_latest_interval_rate": 1.859
   },
   "preservation": {
     "base36_immutable": true,
@@ -1317,18 +1348,18 @@
     }
   },
   "latest_verified_snapshot": {
-    "observed_at_utc": "2026-12-10T00:08:17Z",
+    "observed_at_utc": "2026-12-10T00:33:57Z",
     "phase": "joint_correction",
     "status": "running",
-    "checkpoint": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/joint_correction/checkpoint_step_00004900.pt",
-    "checkpoint_sha256": "3fb3be91e9b4749b897f41a462ec8a3b84261c1099b09afb1c563f2d274b9c99",
-    "checkpoint_mtime_utc": "2026-12-10T00:06:37.731Z",
-    "epoch_index": 10,
-    "batch_in_epoch": 380,
-    "global_step": 4900,
+    "checkpoint": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/joint_correction/checkpoint_step_00005000.pt",
+    "checkpoint_sha256": "f33837ebc2549c5fb48d8d7ded665a626722013973bc8b56a5740724e007097e",
+    "checkpoint_mtime_utc": "2026-12-10T00:32:55.772Z",
+    "epoch_index": 11,
+    "batch_in_epoch": 28,
+    "global_step": 5000,
     "optimizer_state_step_range": [
-      3092,
-      3092
+      3192,
+      3192
     ],
     "optimizer_reset_verified": true,
     "lr_policy_warmup_steps": 90,
