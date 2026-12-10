@@ -653,6 +653,37 @@
         "experiment_records/config_snapshots/base36_fragment_peak_async_20261210.yaml"
       ]
     },
+    "evaluation_protocol_audit": {
+      "observed_at_utc": "2026-12-11T06:06:00Z",
+      "performed_during_training": true,
+      "gpus_used_for_audit": false,
+      "source_files": [
+        "src/dispatch_post_training_eval.py",
+        "src/sample.py",
+        "src/metrics/molecular_metrics.py",
+        "src/experiment_report_nist20.py"
+      ],
+      "locked_comparison": "The dispatcher evaluates the immutable Base36 checkpoint and the final fragment checkpoint on the same ordered 885-spectrum test input, seed 42, 100 candidates per spectrum, up to 32 terminal attempts per candidate, connected-only filtering, bond-presence bias 0, and paired global_only vs cascade_supervised report. It checks the expected 88,500 candidate rows, checkpoint/input/reference hashes and sampling settings before accepting outputs.",
+      "mces": "Enabled by default: the dispatcher does not pass --skip-mces. RAScal MCES uses a 10-second per-pair timeout; timeouts are counted and unresolved values remain null rather than being treated as exact distances.",
+      "reported_ranked_metrics": [
+        "Accuracy@1", "Accuracy@5", "Accuracy@10",
+        "MCES@1", "MCES@5", "MCES@10",
+        "Tanimoto@1", "Tanimoto@5", "Tanimoto@10",
+        "Morgan Tanimoto@1", "Morgan Tanimoto@5", "Morgan Tanimoto@10",
+        "FGSim", "MRR@10", "Formula Consistency", "Inference Time",
+        "MCES timeouts", "MCES evaluation", "reference_count", "spectrum_count"
+      ],
+      "reported_generation_metrics": [
+        "validity", "uniqueness", "formula_match", "initial_validity",
+        "initial_formula_match", "initial_decode_failure_counts",
+        "decode_failure_counts", "detailed_failure_graphs_saved",
+        "raw_morgan_top1", "raw_morgan_top5", "raw_connected_validity",
+        "raw_connected_formula_at5", "candidate_exact_match",
+        "topk_exact_match", "sampled_candidate_count"
+      ],
+      "report_retention": "experiment_report_nist20.py copies the full evaluator metrics dictionary into each stage summary, so newly added evaluator fields are retained rather than reduced to a fixed subset of aliases.",
+      "evidence": "Static source audit confirms sample.py calls ranked_metrics with compute_mces=not args.skip_mces; dispatch_post_training_eval.py sets paired GPU sampling and then runs the report on CPU. This verifies intended protocol, not yet the runtime completion or success of the post-training evaluation."
+    },
     "decision": "Do not alter the active run. If its locked result indicates a candidate-recall problem, prioritize a controlled annotation_pairs follow-up and report annotation-pair coverage, positive/negative supervised counts, projection support recall, and supported-edge type accuracy before any full test run."
   }
 }
