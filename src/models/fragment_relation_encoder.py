@@ -848,8 +848,12 @@ def fragment_relation_loss(module, prediction, batch, cfg):
     )
     # One host transfer per batch avoids a GPU synchronization for every
     # candidate and slot in the non-differentiable assignment step.
-    mapping_scores_cpu = prediction["mapping_scores"].float().cpu().numpy()
-    activity_cpu = prediction["local_active"].detach().float().cpu().numpy()
+    # Keep the model's low-precision dtype during device-to-host transfer, then
+    # promote on CPU for NumPy/Hungarian arithmetic. Half and bfloat16 values
+    # convert exactly to float32, while this avoids a GPU cast and halves copy
+    # volume when autocast produced low-precision scores.
+    mapping_scores_cpu = prediction["mapping_scores"].detach().cpu().float().numpy()
+    activity_cpu = prediction["local_active"].detach().cpu().float().numpy()
 
     # Validate once per batch. Checking every candidate mapping below forces a
     # CUDA-to-host synchronization for each Python boolean conversion.
