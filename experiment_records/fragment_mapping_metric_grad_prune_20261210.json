@@ -243,7 +243,7 @@
       "source_graph_descriptor_cumulative_seconds": 0.607
     },
     "conclusions": [
-      "The number of supervised mapping/slot calls varies sharply by rank: 1120 versus 627 helper calls in the sampled batch, about a 1.79x imbalance. This makes fragment loss a DDP straggler even though both ranks process the same molecule batch size.",
+      "One sampled batch had 1120 versus 627 candidate-local helper calls across ranks (1.79x), showing high per-step work variance. A separate full-dataset estimate found only 2.08% static rank imbalance across the current shards, so the one-batch observation does not establish persistent shard skew.",
       "Thousands of per-slot torch.as_tensor calls and repeated CPU-to-GPU index/weight transfers are concrete targets for a parity-preserving reduction.",
       "Tensor.item() calls synchronize GPU work; rank0 spent 7.403 seconds in item() over the sampled step, so its cumulative CPU time includes waits and is not pure Python compute.",
       "The source graph descriptor loop is measurable but materially smaller than local-bond/mapping assignment and tensor conversion overhead in this profile."
@@ -292,6 +292,72 @@
       "logs_created": false
     }
   },
+  "slot_loss_vectorization": {
+    "patch_commit": "2eb70af",
+    "change": "Vectorize local-bond and parent-mapping cross-entropy across all local slots while retaining the same slot-wise loss reductions and output order.",
+    "correctness_check": {
+      "method": "Compared the e19f377 slot loop with the vectorized helper on deterministic synthetic inputs with 12 slots, several mapped parent atoms, five bond classes, and gradients.",
+      "devices": ["cpu", "cuda:0"],
+      "mapping_loss_weights": [0.0, 0.5],
+      "max_loss_abs_difference": 0.0,
+      "max_gradient_abs_difference": 0.0,
+      "result": "PASS"
+    },
+    "paired_throughput": {
+      "method": "Sequential, unprofiled two-GPU torchrun jobs; same seed 42, epoch-12 checkpoint, data, config, batch size 32/GPU, optimizer reset, four loader workers/GPU, and five batches (320 samples). Only source revision differed.",
+      "baseline_commit": "e19f377",
+      "patched_commit": "2eb70af",
+      "baseline_directory": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/profiling/throughput_slotbatch_patch5_20261210",
+      "patched_directory": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/profiling/throughput_slotvector_patch5_20261210",
+      "source_checkpoint_sha256": "e3966aedb1f906b0dcf21ad91b7150efbebd0616f88a2d20635dd4e2c369e9fb",
+      "baseline_samples_per_second": 4.4053,
+      "patched_samples_per_second": 5.5348,
+      "throughput_change_fraction": 0.2564,
+      "baseline_and_patched_loss_total": 0.4709,
+      "baseline_and_patched_peak_memory_gb": 29.8968,
+      "temporary_weights_removed": true,
+      "logs_created": false,
+      "decision": "Keep. Exact CPU/CUDA loss and gradient parity plus a 25.6% five-batch throughput gain support the change. Long-run throughput and final evaluation still need confirmation."
+    }
+  },
+  "relation_mask_sync_removal": {
+    "patch_commit": "ed8eac6",
+    "change": "Compute whether any relation observation is known from its existing CPU-side target rows, instead of converting target[5] from a GPU tensor to a Python bool twice per relation pair.",
+    "correctness_check": {
+      "method": "Compared the old mean-target GPU boolean with the new any-observation CPU boolean over 250 synthetic target sets per device.",
+      "devices": ["cpu", "cuda:0"],
+      "max_mask_difference": 0,
+      "result": "PASS"
+    },
+    "paired_throughput": {
+      "method": "Same five-batch, two-GPU profile settings and checkpoint as the preceding slot-vectorization comparison.",
+      "baseline_commit": "2eb70af",
+      "patched_commit": "ed8eac6",
+      "baseline_samples_per_second": 5.5348,
+      "patched_samples_per_second": 5.6528,
+      "throughput_change_fraction": 0.0213,
+      "baseline_loss_total": 0.4709,
+      "patched_loss_total": 0.4713,
+      "peak_memory_gb": 29.8968,
+      "temporary_weights_removed": true,
+      "logs_created": false,
+      "interpretation": "About 2.1% higher throughput in this short run. The relation-mask decision is exactly equivalent because each observation's known flag is 0 or 1; the aggregate loss difference is not a function-level parity measure and may reflect distributed stochastic execution."
+    }
+  },
+  "dataset_shard_cost_audit": {
+    "method": "Read-only pass over all train annotation JSONL records. Estimated helper-call load as the sum, per selected peak and candidate, of up to four distinct atom mappings, capped at 64 peaks and 16 candidates. This proxy does not reproduce random candidate subsampling or graph-validity filtering.",
+    "records": 28842,
+    "estimated_candidate_local_calls": 854190,
+    "current_round_robin_shard_count": 8,
+    "current_shards_per_rank": 4,
+    "current_shard_estimated_calls": [106697, 111321, 108601, 104867, 105352, 104502, 105949, 106901],
+    "current_rank_estimated_calls": [431486, 422704],
+    "current_rank_load_ratio": 1.0208,
+    "simulated_lpt_shard_estimated_calls": [106774, 106774, 106774, 106774, 106774, 106774, 106773, 106773],
+    "simulated_lpt_rank_estimated_calls": [427096, 427094],
+    "simulated_lpt_rank_load_ratio": 1.000005,
+    "decision": "Do not change static data sharding: its estimated full-epoch imbalance is small and improving it has a negligible throughput ceiling. The large difference in one sampled batch is per-step complexity variance, not a persistent rank partition problem."
+  },
   "server_runtime_environment_check": {
     "conda_environment": "dexinliu_MSDiffusion",
     "python_import_paths": "With user-site packages enabled, ~/.local NumPy 2.2.6 shadows the Conda NumPy 1.23.0 and breaks the installed SciPy 1.9.3 import. Setting PYTHONNOUSERSITE=1 selects the compatible Conda packages.",
@@ -301,9 +367,9 @@
     "source_checkpoint_sha256_after_profile": "e3966aedb1f906b0dcf21ad91b7150efbebd0616f88a2d20635dd4e2c369e9fb"
   },
   "remaining_hotspots": [
-    "fragment_relation_loss still has nested per-sample, per-peak, per-candidate, and per-mapping loops.",
-    "The loss still copies the complete detached mapping_scores tensor from GPU to CPU before Hungarian matching.",
-    "Existing short native samples point to tensor copy and CUDA dispatch/autograd scatter activity; the Hungarian solver itself was not the dominant measured cost."
+    "fragment_relation_loss still has nested per-sample, per-peak, per-candidate, and per-mapping loops outside the vectorized slot-local bond/mapping losses.",
+    "The loss still copies the detached mapping_scores tensor from GPU to CPU once per batch for Hungarian matching.",
+    "The relation-known target synchronization was removed, but other tensor-to-Python checks can still synchronize CUDA."
   ],
   "followup_cpu_cast_probe": {
     "hypothesis": "Casting detached mapping scores after device-to-host transfer could reduce GPU work and transfer bytes when BF16 autocast produced low-precision scores.",
@@ -324,5 +390,5 @@
       "decision": "Reverted the source change in commit 38474a6; do not use this optimization."
     }
   },
-  "next_step": "Keep the exact-parity transfer reduction. The next measured opportunity is uneven fragment-supervision work across ranks (627 versus 1120 candidate-local helper calls in one sampled batch). Analyze cost-aware shard assignment offline before changing training order; do not alter sample composition or batching without an end-to-end quality comparison. Also make every launch use PYTHONNOUSERSITE=1 and the Conda bin directory first in PATH."
+  "next_step": "Keep the exact-parity transfer, slot-vectorization, and relation-mask changes. Static sharding is already balanced enough. Before a long continuation, run a longer throughput window and then compare the planned fragment checkpoint against the saved 17/49/66 baseline using the complete evaluator. No training or inference is active now."
 }
