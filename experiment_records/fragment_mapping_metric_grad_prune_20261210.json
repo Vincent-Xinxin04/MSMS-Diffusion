@@ -88,7 +88,7 @@
         "augment_and_noise": 0.175,
         "model_forward_and_losses": 27.765,
         "backward": 24.001,
-        "gradient_check_and_clip": 0.070,
+        "gradient_check_and_clip": 0.07,
         "optimizer_step": 0.031,
         "sum": 54.721
       }
@@ -118,7 +118,7 @@
       "peak_memory_gb": 29.8968,
       "exit_code": 0
     },
-    "throughput_change_fraction": 0.0600,
+    "throughput_change_fraction": 0.06,
     "interpretation": "Observed about 6.0% higher throughput over five batches. Loss scalars are close but training samples differ due to distributed sampling; objective/gradient parity is established separately by the deterministic function check. Treat 6% as a short-run indication, not a long-run guarantee.",
     "temporary_weights_removed": true
   },
@@ -149,7 +149,7 @@
       "patched_samples_per_second": 3.6251,
       "throughput_change_fraction": 0.0385,
       "baseline_and_patched_peak_memory_gb": 29.8907,
-      "baseline_and_patched_loss_total": 0.4820,
+      "baseline_and_patched_loss_total": 0.482,
       "interpretation": "Short-run result suggests about 3.9% higher throughput with identical displayed training loss and peak memory. Three batches are too few to claim a sustained gain; keep the patch because the computation and gradients are exactly equal and the change removes repeated tensor/autograd setup.",
       "temporary_weights_removed": true
     }
@@ -161,8 +161,8 @@
     "correctness_check": {
       "outputs": "All reported loss and metric values matched exactly on deterministic synthetic inputs for mapping loss weights 0 and 0.5.",
       "gradient_max_abs_difference": {
-        "mapping_loss_weight_0": 1.676380634430786e-8,
-        "mapping_loss_weight_0_5": 3.725290298461914e-8
+        "mapping_loss_weight_0": 1.676380634430786E-08,
+        "mapping_loss_weight_0_5": 3.725290298461914E-08
       },
       "interpretation": "The small differences are FP32 reduction-order rounding, but gradients are not bitwise identical."
     },
@@ -174,7 +174,7 @@
       "candidate_directory": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/profiling/throughput_membership_patch3_20261210",
       "baseline_samples_per_second": 3.6251,
       "candidate_samples_per_second": 3.6614,
-      "throughput_change_fraction": 0.0100,
+      "throughput_change_fraction": 0.01,
       "peak_memory_gb": 29.8907,
       "temporary_weights_removed": true
     },
@@ -229,7 +229,7 @@
       "source_graph_descriptor_cumulative_seconds": 0.334
     },
     "rank1": {
-      "process_batch_cumulative_seconds": 16.270,
+      "process_batch_cumulative_seconds": 16.27,
       "fragment_relation_loss_cumulative_seconds": 9.547,
       "fragment_relation_loss_self_seconds": 2.056,
       "candidate_local_bond_loss_calls": 1120,
@@ -261,8 +261,14 @@
     "change": "Solve the same Hungarian assignment per slot on CPU, stack all slot row/parent-index pairs, copy that compact array to the GPU once per candidate mapping, and build shared triangle indices once. The per-slot bond and mapping loss calculation order is unchanged.",
     "correctness_check": {
       "method": "Compared the 80f1459 helper against the patched helper on deterministic synthetic inputs on CPU and CUDA: 12 slots, multiple candidate parent atoms, bond classes, and gradients for both mapping loss weights.",
-      "devices": ["cpu", "cuda:0"],
-      "mapping_loss_weights": [0.0, 0.5],
+      "devices": [
+        "cpu",
+        "cuda:0"
+      ],
+      "mapping_loss_weights": [
+        0.0,
+        0.5
+      ],
       "max_loss_abs_difference": 0.0,
       "max_gradient_abs_difference": 0.0,
       "result": "PASS"
@@ -297,8 +303,14 @@
     "change": "Vectorize local-bond and parent-mapping cross-entropy across all local slots while retaining the same slot-wise loss reductions and output order.",
     "correctness_check": {
       "method": "Compared the e19f377 slot loop with the vectorized helper on deterministic synthetic inputs with 12 slots, several mapped parent atoms, five bond classes, and gradients.",
-      "devices": ["cpu", "cuda:0"],
-      "mapping_loss_weights": [0.0, 0.5],
+      "devices": [
+        "cpu",
+        "cuda:0"
+      ],
+      "mapping_loss_weights": [
+        0.0,
+        0.5
+      ],
       "max_loss_abs_difference": 0.0,
       "max_gradient_abs_difference": 0.0,
       "result": "PASS"
@@ -325,7 +337,10 @@
     "change": "Compute whether any relation observation is known from its existing CPU-side target rows, instead of converting target[5] from a GPU tensor to a Python bool twice per relation pair.",
     "correctness_check": {
       "method": "Compared the old mean-target GPU boolean with the new any-observation CPU boolean over 250 synthetic target sets per device.",
-      "devices": ["cpu", "cuda:0"],
+      "devices": [
+        "cpu",
+        "cuda:0"
+      ],
       "max_mask_difference": 0,
       "result": "PASS"
     },
@@ -350,11 +365,35 @@
     "estimated_candidate_local_calls": 854190,
     "current_round_robin_shard_count": 8,
     "current_shards_per_rank": 4,
-    "current_shard_estimated_calls": [106697, 111321, 108601, 104867, 105352, 104502, 105949, 106901],
-    "current_rank_estimated_calls": [431486, 422704],
+    "current_shard_estimated_calls": [
+      106697,
+      111321,
+      108601,
+      104867,
+      105352,
+      104502,
+      105949,
+      106901
+    ],
+    "current_rank_estimated_calls": [
+      431486,
+      422704
+    ],
     "current_rank_load_ratio": 1.0208,
-    "simulated_lpt_shard_estimated_calls": [106774, 106774, 106774, 106774, 106774, 106774, 106773, 106773],
-    "simulated_lpt_rank_estimated_calls": [427096, 427094],
+    "simulated_lpt_shard_estimated_calls": [
+      106774,
+      106774,
+      106774,
+      106774,
+      106774,
+      106774,
+      106773,
+      106773
+    ],
+    "simulated_lpt_rank_estimated_calls": [
+      427096,
+      427094
+    ],
     "simulated_lpt_rank_load_ratio": 1.000005,
     "decision": "Do not change static data sharding: its estimated full-epoch imbalance is small and improving it has a negligible throughput ceiling. The large difference in one sampled batch is per-step complexity variance, not a persistent rank partition problem."
   },
@@ -378,7 +417,7 @@
     "paired_profile_direct_comparison": {
       "reference_directory": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/profiling/paired_patch_epoch13_20261210",
       "candidate_directory": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/profiling/paired_cpu_cast_epoch13_20261210",
-      "candidate_rank0_forward_seconds": 30.210,
+      "candidate_rank0_forward_seconds": 30.21,
       "reference_rank0_forward_seconds": 28.822,
       "candidate_rank0_backward_seconds": 22.054,
       "reference_rank0_backward_seconds": 21.961,
@@ -390,5 +429,20 @@
       "decision": "Reverted the source change in commit 38474a6; do not use this optimization."
     }
   },
-  "next_step": "Keep the exact-parity transfer, slot-vectorization, and relation-mask changes. Static sharding is already balanced enough. Before a long continuation, run a longer throughput window and then compare the planned fragment checkpoint against the saved 17/49/66 baseline using the complete evaluator. No training or inference is active now."
+  "next_step": "The longer paired run confirms slot vectorization as the measured throughput gain; relation-mask removal is semantics-preserving but throughput-neutral. The curriculum checkpoint failed teacher-forced gate 1 and its locked test was already completed: 13/47/61 versus immutable Base36 17/49/66. Preserve the candidate and reports for audit, but do not continue this correction branch. Next diagnose proposal support/connected filtering and candidate-rank behavior using the paired cached outputs, then design a distinct validation-gated fragment-fusion experiment without test-driven selection.",
+  "longer_window_verification": {
+    "method": "Sequential paired unprofiled two-GPU torchrun jobs; same seed 42, epoch-12 checkpoint, 32 samples/GPU, optimizer reset, same config/data, 10 batches (640 samples).",
+    "baseline_commit": "2eb70af",
+    "candidate_commit": "ed8eac6 (tree head 0bf3c3f; only experiment-record changes afterward)",
+    "baseline_samples_per_second": 6.1759,
+    "candidate_samples_per_second": 6.1981,
+    "throughput_change_fraction": 0.0036,
+    "baseline_loss_total": 0.466,
+    "candidate_loss_total": 0.4657,
+    "peak_memory_gb": 29.8968,
+    "source_checkpoint_sha256": "e3966aedb1f906b0dcf21ad91b7150efbebd0616f88a2d20635dd4e2c369e9fb",
+    "temporary_weights_removed": true,
+    "logs_created": false,
+    "interpretation": "The relation-mask branch showed a neutral 0.36% change across ten batches, within run noise. Keep for exact semantic equivalence/readability; do not claim sustained speedup."
+  }
 }

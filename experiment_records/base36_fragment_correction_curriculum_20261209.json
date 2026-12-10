@@ -1,6 +1,6 @@
 {
   "experiment_id": "base36_fragment_correction_curriculum_20261209",
-  "status": "evaluation_running_gate_1_teacher_forced",
+  "status": "completed_gate_1_failed_locked_test_completed",
   "objective": "Improve fragment-driven exact candidate generation while keeping the immutable Base36 denoising backbone and spectrum encoder unchanged. Test whether explicit fragment evidence pretraining followed by delayed edge-corrector unfreezing is more stable than training both from the first update.",
   "scope": "NIST20_third_subset only; no full-data run; no test-set tuning.",
   "evidence_basis": {
@@ -58,7 +58,7 @@
     "total_epochs": 12,
     "planned_optimizer_updates": 5424,
     "optimizer": "AdamW; phase transition resets optimizer because the trainable parameter set adds edge_corrector; model/RNG/epoch/global_step resume from the phase-1 checkpoint.",
-    "learning_rate": 2e-05,
+    "learning_rate": 2E-05,
     "weight_decay": 0.0001,
     "gradient_clip": 1.0,
     "loader_workers_per_gpu": 4,
@@ -148,19 +148,23 @@
     ],
     "metric_workers_per_sampler": 7,
     "last_runtime_status": {
-      "stage": "gate_1_teacher_forced",
-      "status": "running",
-      "updated_at_utc": "2026-12-10T02:26:07Z",
+      "stage": "locked_test885",
+      "status": "completed",
+      "updated_at_utc": "2026-12-10T10:11:00Z",
       "training_stage": "completed",
       "evaluation_started": true,
       "checkpoint": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/joint_correction/last_epoch.pt",
       "checkpoint_sha256": "e3966aedb1f906b0dcf21ad91b7150efbebd0616f88a2d20635dd4e2c369e9fb",
-      "spectra": 876,
-      "timesteps": [
-        300,
-        100,
-        20
-      ]
+      "spectra": 885,
+      "result": "fragment_curriculum/merged_metrics_885_seed42.json",
+      "accuracy_hits": {
+        "top1": 13,
+        "top5": 47,
+        "top10": 61
+      },
+      "denominator": 885,
+      "gate_1_pass": false,
+      "note": "Teacher-forced gate_1 failed. Final test had already completed; retained as exploratory internal evidence; no later gate authorized."
     },
     "detachment_audit": {
       "observed_at_utc": "2026-12-09T11:21Z",
@@ -187,6 +191,13 @@
       "gpu1_utilization_percent": 93,
       "gpu0_memory_mib": 3253,
       "gpu1_memory_mib": 3253
+    },
+    "detachment_reconciliation": {
+      "observed": "2026-12-10",
+      "stale_pid": 165701,
+      "actual_process": "absent",
+      "evaluation_status": "completed",
+      "source": "merged_metrics_885_seed42.status.json and metrics JSON"
     }
   },
   "launch": {
@@ -266,7 +277,7 @@
       "lr_policy_warmup_steps": 90,
       "optimizer_param_groups": 1,
       "optimizer_lr": [
-        2e-05
+        2E-05
       ],
       "optimizer_state_entries": 48,
       "optimizer_state_step_range": [
@@ -310,7 +321,7 @@
       "lr_policy_warmup_steps": 90,
       "optimizer_param_groups": 1,
       "optimizer_lr": [
-        2e-05
+        2E-05
       ],
       "optimizer_state_entries": 48,
       "optimizer_state_step_range": [
@@ -339,7 +350,7 @@
       "lr_policy_warmup_steps": 90,
       "optimizer_param_groups": 1,
       "optimizer_lr": [
-        2e-05
+        2E-05
       ],
       "optimizer_state_entries": 48,
       "optimizer_state_step_range": [
@@ -384,7 +395,7 @@
       "time_gate_enabled": false,
       "epochs": 4,
       "batch_size_per_gpu": 32,
-      "learning_rate": 2e-05,
+      "learning_rate": 2E-05,
       "loader_workers_per_gpu": 4,
       "rank_shards": 8,
       "records_per_shard_ceiling": 3606,
@@ -392,7 +403,7 @@
       "expected_updates_per_epoch": 452,
       "expected_warmup_updates": 1808,
       "actual_warmup_steps": 90,
-      "actual_learning_rate_at_step_100": 2e-05,
+      "actual_learning_rate_at_step_100": 2E-05,
       "optimizer_state_step_min_max": [
         100,
         100
@@ -430,7 +441,7 @@
       "global_step": 200,
       "ablation_mode": "cascade_supervised",
       "warmup_steps": 90,
-      "actual_lr": 2e-05,
+      "actual_lr": 2E-05,
       "optimizer_state_step_range": [
         200,
         200
@@ -451,7 +462,7 @@
       "ablation_mode": "cascade_supervised",
       "lr_policy_warmup_steps": 90,
       "optimizer_lr": [
-        2e-05
+        2E-05
       ],
       "weight_decay": [
         0.0001
@@ -476,7 +487,7 @@
       "ablation_mode": "cascade_supervised",
       "lr_policy_warmup_steps": 90,
       "optimizer_lr": [
-        2e-05
+        2E-05
       ],
       "optimizer_state_step_range": [
         400,
@@ -493,7 +504,7 @@
       "batch_in_epoch": 48,
       "global_step": 500,
       "ablation_mode": "cascade_supervised",
-      "actual_lr": 2e-05,
+      "actual_lr": 2E-05,
       "optimizer_state_step_range": [
         500,
         500
@@ -538,7 +549,7 @@
       "optimizer_reset_verified": true,
       "lr_policy_warmup_steps": 90,
       "optimizer_lr": [
-        2e-05
+        2E-05
       ],
       "precision_state": {
         "force_fp32": false,
@@ -619,7 +630,7 @@
       "lr_policy_warmup_steps": 90,
       "optimizer_param_groups": 1,
       "optimizer_lr": [
-        2e-05
+        2E-05
       ],
       "optimizer_state_entries": 48,
       "optimizer_state_step_range": [
@@ -653,7 +664,7 @@
       "lr_policy_warmup_steps": 90,
       "optimizer_param_groups": 1,
       "optimizer_lr": [
-        2e-05
+        2E-05
       ],
       "optimizer_state_entries": 48,
       "optimizer_state_step_range": [
@@ -691,7 +702,7 @@
       "lr_policy_warmup_steps": 90,
       "optimizer_param_groups": 1,
       "optimizer_lr": [
-        2e-05
+        2E-05
       ],
       "optimizer_state_entries": 48,
       "optimizer_state_step_range": [
@@ -722,7 +733,7 @@
       "lr_policy_warmup_steps": 90,
       "optimizer_param_groups": 1,
       "optimizer_lr": [
-        2e-05
+        2E-05
       ],
       "optimizer_state_entries": 48,
       "optimizer_state_step_range": [
@@ -753,7 +764,7 @@
       "lr_policy_warmup_steps": 90,
       "optimizer_param_groups": 1,
       "optimizer_lr": [
-        2e-05
+        2E-05
       ],
       "optimizer_state_entries": 48,
       "optimizer_state_step_range": [
@@ -784,7 +795,7 @@
       "lr_policy_warmup_steps": 90,
       "optimizer_param_groups": 1,
       "optimizer_lr": [
-        2e-05
+        2E-05
       ],
       "optimizer_state_entries": 48,
       "optimizer_state_step_range": [
@@ -815,7 +826,7 @@
       "lr_policy_warmup_steps": 90,
       "optimizer_param_groups": 1,
       "optimizer_lr": [
-        2e-05
+        2E-05
       ],
       "optimizer_state_entries": 48,
       "optimizer_state_step_range": [
@@ -846,7 +857,7 @@
       "lr_policy_warmup_steps": 90,
       "optimizer_param_groups": 1,
       "optimizer_lr": [
-        2e-05
+        2E-05
       ],
       "optimizer_state_entries": 48,
       "optimizer_state_step_range": [
@@ -877,7 +888,7 @@
       "lr_policy_warmup_steps": 90,
       "optimizer_param_groups": 1,
       "optimizer_lr": [
-        2e-05
+        2E-05
       ],
       "optimizer_state_entries": 48,
       "optimizer_state_step_range": [
@@ -907,7 +918,7 @@
       "lr_policy_warmup_steps": 90,
       "optimizer_param_groups": 1,
       "optimizer_lr": [
-        2e-05
+        2E-05
       ],
       "optimizer_state_entries": 48,
       "optimizer_state_step_range": [
@@ -938,7 +949,7 @@
       "lr_policy_warmup_steps": 90,
       "optimizer_param_groups": 1,
       "optimizer_lr": [
-        2e-05
+        2E-05
       ],
       "optimizer_state_entries": 48,
       "optimizer_state_step_range": [
@@ -969,7 +980,7 @@
       "lr_policy_warmup_steps": 90,
       "optimizer_param_groups": 1,
       "optimizer_lr": [
-        2e-05
+        2E-05
       ],
       "optimizer_state_entries": 48,
       "optimizer_state_step_range": [
@@ -1000,7 +1011,7 @@
       "lr_policy_warmup_steps": 90,
       "optimizer_param_groups": 1,
       "optimizer_lr": [
-        2e-05
+        2E-05
       ],
       "optimizer_state_entries": 48,
       "optimizer_state_step_range": [
@@ -1031,7 +1042,7 @@
       "lr_policy_warmup_steps": 90,
       "optimizer_param_groups": 1,
       "optimizer_lr": [
-        2e-05
+        2E-05
       ],
       "optimizer_state_entries": 48,
       "optimizer_state_step_range": [
@@ -1062,7 +1073,7 @@
       "lr_policy_warmup_steps": 90,
       "optimizer_param_groups": 1,
       "optimizer_lr": [
-        2e-05
+        2E-05
       ],
       "optimizer_state_entries": 48,
       "optimizer_state_step_range": [
@@ -1093,7 +1104,7 @@
       "lr_policy_warmup_steps": 90,
       "optimizer_param_groups": 1,
       "optimizer_lr": [
-        2e-05
+        2E-05
       ],
       "optimizer_state_entries": 48,
       "optimizer_state_step_range": [
@@ -1116,7 +1127,7 @@
       "sha256": "aa8cda96d97d7cfc2450e8f67ed9028e5fb6005c65b1d1114b24c52a61ba1ede",
       "latest_pt_matches_step_checkpoint": true,
       "observed_at_utc": "2026-12-09T23:41:35Z",
-      "checkpoint_mtime_utc": "2026-12-09T23:40:30.600Z",
+      "checkpoint_mtime_utc": "2026-12-09T23:40:30.6Z",
       "epoch_index": 10,
       "batch_in_epoch": 280,
       "global_step": 4800,
@@ -1124,7 +1135,7 @@
       "lr_policy_warmup_steps": 90,
       "optimizer_param_groups": 1,
       "optimizer_lr": [
-        2e-05
+        2E-05
       ],
       "optimizer_state_entries": 48,
       "optimizer_state_step_range": [
@@ -1155,7 +1166,7 @@
       "lr_policy_warmup_steps": 90,
       "optimizer_param_groups": 1,
       "optimizer_lr": [
-        2e-05
+        2E-05
       ],
       "optimizer_state_entries": 48,
       "optimizer_state_step_range": [
@@ -1186,7 +1197,7 @@
       "lr_policy_warmup_steps": 90,
       "optimizer_param_groups": 1,
       "optimizer_lr": [
-        2e-05
+        2E-05
       ],
       "optimizer_state_entries": 48,
       "optimizer_state_step_range": [
@@ -1219,7 +1230,7 @@
       "lr_policy_warmup_steps": 90,
       "optimizer_param_groups": 1,
       "optimizer_lr": [
-        2e-05
+        2E-05
       ],
       "optimizer_state_entries": 48,
       "optimizer_state_step_range": [
@@ -1250,7 +1261,7 @@
       "lr_policy_warmup_steps": 90,
       "optimizer_param_groups": 1,
       "optimizer_lr": [
-        2e-05
+        2E-05
       ],
       "optimizer_state_entries": 48,
       "optimizer_state_step_range": [
@@ -1292,7 +1303,7 @@
       "lr_policy_warmup_steps": 90,
       "optimizer_param_groups": 1,
       "optimizer_lr": [
-        2e-05
+        2E-05
       ],
       "optimizer_state_entries": 48,
       "optimizer_state_step_range": [
@@ -1334,7 +1345,7 @@
       "lr_policy_warmup_steps": 90,
       "optimizer_param_groups": 1,
       "optimizer_lr": [
-        2e-05
+        2E-05
       ],
       "optimizer_state_entries": 48,
       "optimizer_state_step_range": [
@@ -1378,7 +1389,7 @@
       "lr_policy_warmup_steps": 90,
       "optimizer_param_groups": 1,
       "optimizer_lr": [
-        2e-05
+        2E-05
       ],
       "optimizer_state_entries": 48,
       "optimizer_state_step_range": [
@@ -1577,7 +1588,7 @@
     "optimizer_reset_verified": true,
     "lr_policy_warmup_steps": 90,
     "optimizer_lr": [
-      2e-05
+      2E-05
     ],
     "precision_state": {
       "force_fp32": false,
