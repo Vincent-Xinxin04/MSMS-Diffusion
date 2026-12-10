@@ -574,6 +574,26 @@
     },
     "interpretation_and_limit": "Base36 exact coverage collapses for formulas above 20 heavy atoms (1/357 pool hits) and for source lists above 40 peaks (2/233). These are candidate-generation associations, not causal evidence; peak bins use the stored input list length, before any model-side filtering/selection. Recompute identical bins for the active fragment output before deciding whether it helps the hard cases."
   },
+  "latest_progress_observation": {
+    "observed_at_utc": "2026-12-10T22:02:02Z",
+    "training_processes_alive": true,
+    "processes": {"torchrun_pid": 694012, "rank_pids": [694035, 694036], "dispatcher_pid": 704931},
+    "checkpoint": {
+      "path": "checkpoints/decoder/base36_fragment_peak_async_20261210/seed42/joint_from_start/checkpoint_step_00002800.pt",
+      "sha256": "8f8209f078b40c9a0e9e75028289aa7764b563e79b8be99398989fcddce18e1a",
+      "epoch": 6,
+      "batch_in_epoch": 88,
+      "global_step": 2800,
+      "expected_updates": 5424,
+      "completed_fraction": 0.5162241887905605,
+      "lr_policy": {"warmup_steps": 271},
+      "precision_state": {"force_fp32": false, "bf16_failure_count": 0}
+    },
+    "estimated_remaining_training_hours": 7.3,
+    "estimate_basis": "Step 2700 to 2800 took about 16m37s from checkpoint modification times; 2624 updates remain. Linear estimate excludes paired evaluation.",
+    "evaluation_dispatcher_status": "alive; waiting for training completion",
+    "repository_sync": "Experiment record was pulled from origin/main at commit bc2a7a3; server working tree clean."
+  },
   "supervision_scope_audit": {
     "observed_at_utc": "2026-12-10T21:50:52Z",
     "performed_during_training": true,
