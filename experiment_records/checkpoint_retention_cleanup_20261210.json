@@ -116,7 +116,7 @@
     "server_log_files_created": false
   },
   "decoder_output_cleanup": {
-    "status": "prepared_for_cleanup",
+    "status": "completed",
     "scope": "Generated evaluation artifacts under checkpoints/decoder only; no model weights, configs, manifests, compact reports, or experiment_records are targeted.",
     "remove": [
       {
@@ -148,6 +148,17 @@
       "all files under experiment_records"
     ],
     "expected_removed_count": 59,
-    "expected_removed_bytes": 2661386415
+    "expected_removed_bytes": 2661386415,
+    "result": {
+      "deleted_file_count": 59,
+      "deleted_bytes": 2661386415,
+      "progress_streams_remaining": 0,
+      "raw_candidate_result_json_remaining_outside_preserved_base36_set": 0,
+      "preserved_base36_candidate_files": 6,
+      "preserved_base36_candidate_bytes": 178950798,
+      "decoder_directory_remaining_bytes": 209044103,
+      "model_weight_files_in_decoder": 0,
+      "configs_manifests_compact_reports_and_experiment_records_retained": true
+    }
   }
 }
