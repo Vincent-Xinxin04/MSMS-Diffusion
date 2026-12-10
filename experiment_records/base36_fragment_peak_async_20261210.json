@@ -113,9 +113,9 @@
         655620
       ],
       "detached_evaluation_dispatcher_pid": 658155,
-      "last_observed_at_utc": "2026-12-10T14:07:52Z",
+      "last_observed_at_utc": "2026-12-10T14:24:16Z",
       "training_processes_alive": true,
-      "completed_updates_at_observation": 100,
+      "completed_updates_at_observation": 200,
       "first_step_checkpoint_seen": true,
       "first_checkpoint": {
         "path": "checkpoints/decoder/base36_fragment_peak_async_20261210/seed42/joint_from_start/checkpoint_step_00000100.pt",
@@ -131,8 +131,22 @@
       "measured_checkpoint_elapsed_seconds": 1069,
       "measured_seconds_per_update": 10.69,
       "measured_global_samples_per_second": 5.99,
-      "estimated_training_remaining_hours": 15.8,
-      "estimate_basis": "First verified 100-update checkpoint saved 1,069 seconds after launcher start: 10.69 seconds/update, approximately 5.99 global samples/second at global batch 64. Remaining-time estimate extrapolates this short initial interval across the remaining 5,324 updates and may shift with later intervals.",
+      "latest_verified_checkpoint": {
+        "path": "checkpoints/decoder/base36_fragment_peak_async_20261210/seed42/joint_from_start/checkpoint_step_00000200.pt",
+        "sha256": "0a38244e553bbd9b38b95774d50ca818cd8cd7a5ff472a3cbaf1f3161f3f361e",
+        "epoch_index": 0,
+        "batch_in_epoch": 200,
+        "global_step": 200,
+        "precision_state": {
+          "force_fp32": false,
+          "bf16_failure_count": 0
+        }
+      },
+      "checkpoint_100_to_200_elapsed_seconds": 1063.341,
+      "mean_seconds_per_update_first_200": 10.6642,
+      "mean_global_samples_per_second_first_200": 6.00,
+      "estimated_training_remaining_hours": 15.4,
+      "estimate_basis": "The verified step-100 to step-200 checkpoint interval was 1,063.341 seconds, or 10.6334 seconds/update (about 6.02 global samples/second at global batch 64). Estimated remaining time applies this latest interval rate to the remaining 5,224 updates and subtracts elapsed time since step 200; later intervals may shift the estimate.",
       "gpu_utilization_sample": {
         "observed_at_utc": "2026-12-10T14:07:52Z",
         "method": "nvidia-smi dmon, utilization and memory-controller columns, 10 samples at 2-second intervals",
