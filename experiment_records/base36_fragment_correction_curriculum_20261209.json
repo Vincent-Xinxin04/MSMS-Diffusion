@@ -1,6 +1,6 @@
 {
   "experiment_id": "base36_fragment_correction_curriculum_20261209",
-  "status": "training_completed_evaluation_pending",
+  "status": "evaluation_running_gate_1_teacher_forced",
   "objective": "Improve fragment-driven exact candidate generation while keeping the immutable Base36 denoising backbone and spectrum encoder unchanged. Test whether explicit fragment evidence pretraining followed by delayed edge-corrector unfreezing is more stable than training both from the first update.",
   "scope": "NIST20_third_subset only; no full-data run; no test-set tuning.",
   "evidence_basis": {
@@ -148,11 +148,19 @@
     ],
     "metric_workers_per_sampler": 7,
     "last_runtime_status": {
-      "stage": "waiting_for_training",
+      "stage": "gate_1_teacher_forced",
       "status": "running",
-      "updated_at_utc": "2026-12-10T02:21:06Z",
-      "training_stage": "joint_correction",
-      "evaluation_started": false
+      "updated_at_utc": "2026-12-10T02:26:07Z",
+      "training_stage": "completed",
+      "evaluation_started": true,
+      "checkpoint": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/joint_correction/last_epoch.pt",
+      "checkpoint_sha256": "e3966aedb1f906b0dcf21ad91b7150efbebd0616f88a2d20635dd4e2c369e9fb",
+      "spectra": 876,
+      "timesteps": [
+        300,
+        100,
+        20
+      ]
     },
     "detachment_audit": {
       "observed_at_utc": "2026-12-09T11:21Z",
@@ -171,6 +179,14 @@
         "evaluation_started": false
       },
       "note": "A first relaunch attempt used the wrong module entrypoint and exited with code 2 before acquiring the dispatcher lock; it was replaced with the exact script path used by the original process. Only one dispatcher process was present at verification."
+    },
+    "progress_sample": {
+      "observed_at_utc": "2026-12-10T02:27:04Z",
+      "stage": "gate_1_teacher_forced",
+      "gpu0_utilization_percent": 87,
+      "gpu1_utilization_percent": 93,
+      "gpu0_memory_mib": 3253,
+      "gpu1_memory_mib": 3253
     }
   },
   "launch": {
