@@ -114,5 +114,40 @@
     "preserved_baseline_and_base36_weights_verified": true,
     "all_experiment_records_configs_and_evaluation_artifacts_retained": true,
     "server_log_files_created": false
+  },
+  "decoder_output_cleanup": {
+    "status": "prepared_for_cleanup",
+    "scope": "Generated evaluation artifacts under checkpoints/decoder only; no model weights, configs, manifests, compact reports, or experiment_records are targeted.",
+    "remove": [
+      {
+        "kind": "per-spectrum progress streams (*.progress.jsonl)",
+        "count": 34,
+        "bytes": 2125907619,
+        "handling": "Remove intermediate append-only candidate streams; completed merged outputs are kept for direct Base36 checkpoints, while incomplete streams belong to failed/aborted attempts documented in experiment_records."
+      },
+      {
+        "kind": "raw candidate result JSON from failed fragment, gate, correction, and ranking experiments",
+        "count": 25,
+        "bytes": 535478796,
+        "handling": "Remove JSON payloads whose top-level results array contains raw generated candidates. Their experiment outcomes and registered metrics remain in experiment_records."
+      }
+    ],
+    "preserve_direct_base36_candidate_results": [
+      "checkpoints/decoder/base36_epoch30_32_screen_20261207/epoch30/test_top100.json",
+      "checkpoints/decoder/base36_epoch30_32_screen_20261207/epoch32/test_top100.json",
+      "checkpoints/decoder/base36_fragment_projected_pairs_matched_20261204/training/seed42/global_only/test_samples.json",
+      "checkpoints/decoder/base36_fragment_union_validation_20261206/validation/base36_seed43_validation.json",
+      "checkpoints/decoder/base36_fragment_union_validation_20261206/validation/base36_validation.json",
+      "checkpoints/decoder/base36_fragment_union_validation_20261206/validation/base36_validation_with_mces.json"
+    ],
+    "keep": [
+      "all run configs and YAML files",
+      "experiment manifests and status records",
+      "compact metric and paired-comparison reports",
+      "per-molecule diagnostic reports",
+      "all files under experiment_records"
+    ],
+    "expected_removed_count": 59,
+    "expected_removed_bytes": 2661386415
   }
 }
