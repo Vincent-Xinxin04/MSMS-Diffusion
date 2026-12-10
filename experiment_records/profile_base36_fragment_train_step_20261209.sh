@@ -44,17 +44,26 @@ PY
 }
 
 export PATH="$CONDA_BIN:$PATH"
+export PYTHONNOUSERSITE=1
 export OMP_NUM_THREADS=1
 export MKL_NUM_THREADS=1
+PROFILE_EPOCHS=$("$PYTHON" - "$CHECKPOINT" <<'PY'
+import sys
+import torch
+
+checkpoint = torch.load(sys.argv[1], map_location="cpu", weights_only=False)
+print(int(checkpoint.get("epoch", 0)) + 1)
+PY
+)
 write_status running "" "Profiling $PROFILE_STEPS training batches into an isolated output directory."
 
 set +e
 profile_stderr=$(CUDA_VISIBLE_DEVICES=0,1 torchrun --standalone --nproc_per_node=2 -m src.train \
   --config "$SOURCE_CONFIG" \
   --train-annotations "$TRAIN_ANNOTATIONS" \
-  --skip-validation --seed 42 --epochs 1 --batch-size 32 \
+  --skip-validation --seed 42 --epochs "$PROFILE_EPOCHS" --batch-size 32 \
   --loader-workers 4 --prior-workers 8 --ablation cascade_supervised \
-  --resume "$CHECKPOINT" --resume-restart-epoch \
+  --resume "$CHECKPOINT" --resume-restart-epoch --resume-reset-optimizer \
   --max-train-batches "$PROFILE_STEPS" --profile-steps "$PROFILE_STEPS" --run-dir "$PROFILE_DIR" \
   --set model.freeze_spectrum_encoder=true model.freeze_fragment_relation_encoder=false \
         model.freeze_edge_corrector=true model.projected_edge_presence_loss_scope=projected_pairs \
