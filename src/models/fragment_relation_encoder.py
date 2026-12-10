@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import math
-import os
 import re
 from contextlib import nullcontext
 
@@ -823,7 +822,6 @@ def fragment_relation_loss(module, prediction, batch, cfg):
     if loss_mapping_limit < 1:
         raise ValueError("loss_max_mappings_per_candidate 必须至少为 1")
     bond_dim = prediction["local_bond"].shape[-1]
-    profile_fragment_loss = os.environ.get("MSMS_PROFILE_FRAGMENT_LOSS") == "1"
 
     # Pack the selected variable-length atom maps into one host-to-device
     # transfer. Sending one tiny tensor per mapping creates launch/copy stalls.
@@ -850,13 +848,8 @@ def fragment_relation_loss(module, prediction, batch, cfg):
     )
     # One host transfer per batch avoids a GPU synchronization for every
     # candidate and slot in the non-differentiable assignment step.
-    if profile_fragment_loss:
-        with torch.profiler.record_function("fragment_loss/copy_matching_scores_to_cpu"):
-            mapping_scores_cpu = prediction["mapping_scores"].float().cpu().numpy()
-            activity_cpu = prediction["local_active"].detach().float().cpu().numpy()
-    else:
-        mapping_scores_cpu = prediction["mapping_scores"].float().cpu().numpy()
-        activity_cpu = prediction["local_active"].detach().float().cpu().numpy()
+    mapping_scores_cpu = prediction["mapping_scores"].float().cpu().numpy()
+    activity_cpu = prediction["local_active"].detach().float().cpu().numpy()
 
     # Validate once per batch. Checking every candidate mapping below forces a
     # CUDA-to-host synchronization for each Python boolean conversion.
@@ -911,17 +904,9 @@ def fragment_relation_loss(module, prediction, batch, cfg):
                     outside = target_membership == 0
                     target_boundary = x.new_zeros(n)
                     target_boundary[ids] = adjacency[ids][:, outside].sum(-1).gt(0).float()
-                    if profile_fragment_loss:
-                        with torch.profiler.record_function(
-                            "fragment_loss/source_graph_descriptor"
-                        ):
-                            target_descriptor = _source_graph_descriptor(
-                                x, edges, ids, bond_dim, module.local_nodes
-                            )
-                    else:
-                        target_descriptor = _source_graph_descriptor(
-                            x, edges, ids, bond_dim, module.local_nodes
-                        )
+                    target_descriptor = _source_graph_descriptor(
+                        x, edges, ids, bond_dim, module.local_nodes
+                    )
 
                     membership_loss = F.binary_cross_entropy(
                         pred_membership,
@@ -950,21 +935,10 @@ def fragment_relation_loss(module, prediction, batch, cfg):
                         ).mean(-1)
                     # Fixed-cardinality matching uses detached mapping scores;
                     # predicted bond presence cannot remove a supervised pair.
-                    if profile_fragment_loss:
-                        with torch.profiler.record_function(
-                            "fragment_loss/hungarian_bond_and_mapping_losses"
-                        ):
-                            bond_loss, mapping_loss = _candidate_local_bond_loss(
-                                prediction, parent_edges_padded, ids, b, k,
-                                positive_bond_weight, mapping_scores_cpu, activity_cpu,
-                                mapping, mapping_weight,
-                            )
-                    else:
-                        bond_loss, mapping_loss = _candidate_local_bond_loss(
-                            prediction, parent_edges_padded, ids, b, k,
-                            positive_bond_weight, mapping_scores_cpu, activity_cpu,
-                            mapping, mapping_weight,
-                        )
+                    bond_loss, mapping_loss = _candidate_local_bond_loss(
+                        prediction, parent_edges_padded, ids, b, k, positive_bond_weight,
+                        mapping_scores_cpu, activity_cpu, mapping, mapping_weight,
+                    )
                     map_losses.append(
                         membership_loss + descriptor_loss + local_bond_weight * bond_loss
                         + mapping_weight * mapping_loss
