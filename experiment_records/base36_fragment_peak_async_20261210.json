@@ -176,8 +176,18 @@
         "starts_after_verified_epoch12_checkpoint": true,
         "validation_skipped": true,
         "test_spectra": 885,
+        "test_input_count_verified": 885,
+        "test_reference_count_verified": 885,
+        "test_inputs_path": "data/Processed data/NIST20_third_subset/raw_data/test_inputs.jsonl.gz",
+        "test_inputs_sha256": "b640ce0777d11f889d6efebb9a326f41a638349f2b17ea648de330a72f6c2fec",
+        "test_references_path": "data/Processed data/NIST20_third_subset/annotation_data/test_references.json.gz",
+        "test_references_sha256": "00dce09e5850770f44229a56f9c8b84e41718c0739d95d79583595a2af9fda53",
+        "effective_run_config_path": "checkpoints/decoder/base36_fragment_peak_async_20261210/seed42/joint_from_start/run_config.yaml",
+        "effective_run_config_sha256": "6d26537b1f59d23e4b73cec618b22e652d69a301cd35505d498e8313c9b447a5",
         "candidates_per_spectrum": 100,
         "final_step_attempts": 32,
+        "require_connected": true,
+        "bond_presence_logit_bias": 0.0,
         "gpus": [
           0,
           1
