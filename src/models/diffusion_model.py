@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+import os
 
 import torch
 import torch.nn as nn
@@ -705,9 +706,17 @@ class FEGDiffModel(nn.Module):
                 and self.ablation == "cascade_supervised"
                 and not bool(self.cfg.get("freeze_fragment_relation_encoder", False))):
             with torch.autocast(device_type=X.device.type, enabled=False):
-                relation_losses = fragment_relation_loss(
-                    self.fragment_relation_encoder, out["fragment_graph"], supervision, self.cfg
-                )
+                if os.environ.get("MSMS_PROFILE_FRAGMENT_LOSS") == "1":
+                    with torch.profiler.record_function("fragment_loss/whole_function"):
+                        relation_losses = fragment_relation_loss(
+                            self.fragment_relation_encoder, out["fragment_graph"],
+                            supervision, self.cfg,
+                        )
+                else:
+                    relation_losses = fragment_relation_loss(
+                        self.fragment_relation_encoder, out["fragment_graph"],
+                        supervision, self.cfg,
+                    )
                 relation_loss = relation_losses["total"]
                 out["fragment_mapping_loss"] = relation_losses["mapping"]
                 out["fragment_peak_presence_loss"] = relation_losses[

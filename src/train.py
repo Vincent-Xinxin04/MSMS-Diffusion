@@ -492,6 +492,8 @@ def run_epoch(
     warmup_steps: int = 0,
     profile_steps: int = 0,
     profile_summary_path: str | None = None,
+    torch_profile_steps: int = 0,
+    torch_profile_summary_path: str | None = None,
 ):
     """Run one epoch with concise output and globally reduced loss summaries."""
     if max_batches is not None:
@@ -513,6 +515,21 @@ def run_epoch(
     max_grad_norm = float(cfg.train.get("grad_clip", 1.0))
     profile_active = training and profile_steps > 0
     profile_regions: dict[str, dict[str, float]] = {}
+    torch_profiler = None
+    if training and torch_profile_steps > 0:
+        activities = [torch.profiler.ProfilerActivity.CPU]
+        if device.type == "cuda":
+            activities.append(torch.profiler.ProfilerActivity.CUDA)
+        torch_profiler = torch.profiler.profile(
+            activities=activities,
+            schedule=torch.profiler.schedule(
+                wait=0, warmup=1, active=torch_profile_steps, repeat=1
+            ),
+            record_shapes=False,
+            profile_memory=False,
+            with_stack=False,
+        )
+        torch_profiler.start()
 
     @contextmanager
     def timed_profile_region(name: str, synchronize_cuda: bool = True):
@@ -755,6 +772,8 @@ def run_epoch(
                 batch_index += 1
                 continue
             process_batch(batch)
+            if torch_profiler is not None:
+                torch_profiler.step()
             progress_bar.update(1)
             # Formatting CUDA losses for tqdm calls .item(), which synchronizes
             # the device. Progress is display-only, so update it less often and
@@ -776,6 +795,48 @@ def run_epoch(
     if profile_active:
         profile_active = False
         write_profile_summary()
+    if torch_profiler is not None:
+        torch_profiler.stop()
+        averages = torch_profiler.key_averages()
+
+        def profile_time(event, key: str) -> float:
+            value = getattr(event, key, None)
+            if value is None and "cuda" in key:
+                value = getattr(event, key.replace("cuda", "device"), 0.0)
+            return float(value or 0.0)
+
+        def profile_rows(sort_key: str) -> list[dict]:
+            rows = sorted(
+                averages,
+                key=lambda event: profile_time(event, sort_key),
+                reverse=True,
+            )[:40]
+            return [
+                {
+                    "name": event.key,
+                    "calls": int(event.count),
+                    "self_cpu_us": float(event.self_cpu_time_total),
+                    "cpu_total_us": float(event.cpu_time_total),
+                    "self_cuda_us": profile_time(event, "self_cuda_time_total"),
+                    "cuda_total_us": profile_time(event, "cuda_time_total"),
+                }
+                for event in rows
+            ]
+
+        summary = {
+            "profile_steps_requested": torch_profile_steps,
+            "rank": rank,
+            "device": str(device),
+            "top_cuda_ops": profile_rows("self_cuda_time_total"),
+            "top_cpu_ops": profile_rows("self_cpu_time_total"),
+            "note": "Profiler summary only; timing is instrumented and must not be used as a throughput benchmark.",
+        }
+        if torch_profile_summary_path:
+            path = Path(torch_profile_summary_path)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix(path.suffix + ".tmp")
+            tmp.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+            os.replace(tmp, path)
     progress_bar.close()
 
     if training and uneven_inputs and distributed:
@@ -986,6 +1047,10 @@ def main():
         "--profile-steps", type=int, default=0,
         help="可选：对训练开头的N个batch记录分段CPU/CUDA计时JSON；默认关闭",
     )
+    parser.add_argument(
+        "--torch-profile-steps", type=int, default=0,
+        help="可选：跳过1个预热batch后收集N步PyTorch CPU/CUDA算子汇总JSON；默认关闭",
+    )
     parser.add_argument("--outdir", type=str, default=None, help="覆盖训练产物根目录（默认 checkpoints）")
     parser.add_argument(
         "--run-dir", type=str, default=None,
@@ -1029,6 +1094,8 @@ def main():
     args = parser.parse_args()
     if args.profile_steps < 0:
         parser.error("--profile-steps 不能小于 0")
+    if args.torch_profile_steps < 0:
+        parser.error("--torch-profile-steps 不能小于 0")
     if args.resume_restart_epoch and not args.resume:
         parser.error("--resume-restart-epoch 必须与 --resume 一起使用")
     if args.resume_reset_optimizer and not args.resume:
@@ -1601,6 +1668,11 @@ def main():
             profile_summary_path=(
                 os.path.join(run_dir, f"train_profile_rank{rank}.json")
                 if args.profile_steps > 0 else None
+            ),
+            torch_profile_steps=args.torch_profile_steps,
+            torch_profile_summary_path=(
+                os.path.join(run_dir, f"torch_profile_rank{rank}.json")
+                if args.torch_profile_steps > 0 else None
             ),
         )
         global_step += int(train_losses["n_batches"])
