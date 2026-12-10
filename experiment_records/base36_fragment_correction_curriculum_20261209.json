@@ -691,7 +691,7 @@
     },
     "measured_step3300_to3400_seconds": 1598.5,
     "measured_step3300_to3400_updates_per_minute": 3.754,
-    "phase2_remaining_hours_at_latest_interval_rate": 8.99,
+    "phase2_remaining_hours_at_step3400_rate": 8.99,
     "phase2_checkpoint_step3500": {
       "checkpoint": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/joint_correction/checkpoint_step_00003500.pt",
       "latest_checkpoint": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/joint_correction/latest.pt",
@@ -722,7 +722,7 @@
     },
     "measured_step3400_to3500_seconds": 1538.744,
     "measured_step3400_to3500_updates_per_minute": 3.899,
-    "phase2_remaining_hours_at_latest_interval_rate": 8.224,
+    "phase2_remaining_hours_at_step3500_rate": 8.224,
     "phase2_checkpoint_step3600": {
       "checkpoint": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/joint_correction/checkpoint_step_00003600.pt",
       "latest_checkpoint": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/joint_correction/latest.pt",
@@ -753,7 +753,7 @@
     },
     "measured_step3500_to3600_seconds": 1599.346,
     "measured_step3500_to3600_updates_per_minute": 3.752,
-    "phase2_remaining_hours_at_latest_interval_rate": 8.103,
+    "phase2_remaining_hours_at_step3600_rate": 8.103,
     "phase2_checkpoint_step3700": {
       "checkpoint": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/joint_correction/checkpoint_step_00003700.pt",
       "latest_checkpoint": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/joint_correction/latest.pt",
@@ -784,7 +784,7 @@
     },
     "measured_step3600_to3700_seconds": 1542.858,
     "measured_step3600_to3700_updates_per_minute": 3.889,
-    "phase2_remaining_hours_at_latest_interval_rate": 7.389,
+    "phase2_remaining_hours_at_step3700_rate": 7.389,
     "phase2_checkpoint_step3800": {
       "checkpoint": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/joint_correction/checkpoint_step_00003800.pt",
       "latest_checkpoint": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/joint_correction/latest.pt",
@@ -815,7 +815,7 @@
     },
     "measured_step3700_to3800_seconds": 1538.569,
     "measured_step3700_to3800_updates_per_minute": 3.9,
-    "phase2_remaining_hours_at_latest_interval_rate": 6.941,
+    "phase2_remaining_hours_at_step3800_rate": 6.941,
     "phase2_checkpoint_step3900": {
       "checkpoint": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/joint_correction/checkpoint_step_00003900.pt",
       "latest_checkpoint": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/joint_correction/latest.pt",
@@ -846,7 +846,7 @@
     },
     "measured_step3800_to3900_seconds": 1578.214,
     "measured_step3800_to3900_updates_per_minute": 3.802,
-    "phase2_remaining_hours_at_latest_interval_rate": 6.681,
+    "phase2_remaining_hours_at_step3900_rate": 6.681,
     "phase2_checkpoint_step4000": {
       "checkpoint": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/joint_correction/checkpoint_step_00004000.pt",
       "latest_checkpoint": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/joint_correction/latest.pt",
@@ -907,7 +907,7 @@
     },
     "measured_step4000_to4100_seconds": 1567.696,
     "measured_step4000_to4100_updates_per_minute": 3.827,
-    "phase2_remaining_hours_at_latest_interval_rate": 5.766,
+    "phase2_remaining_hours_at_step4100_rate": 5.766,
     "phase2_checkpoint_step4200": {
       "checkpoint": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/joint_correction/checkpoint_step_00004200.pt",
       "latest_checkpoint": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/joint_correction/latest.pt",
@@ -938,7 +938,7 @@
     },
     "measured_step4100_to4200_seconds": 1588.604,
     "measured_step4100_to4200_updates_per_minute": 3.777,
-    "phase2_remaining_hours_at_latest_interval_rate": 5.401,
+    "phase2_remaining_hours_at_step4200_rate": 5.401,
     "phase2_checkpoint_step4300": {
       "checkpoint": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/joint_correction/checkpoint_step_00004300.pt",
       "latest_checkpoint": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/joint_correction/latest.pt",
