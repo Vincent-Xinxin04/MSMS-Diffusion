@@ -724,9 +724,10 @@ def _source_graph_descriptor(x: torch.Tensor, edges: torch.Tensor, ids: torch.Te
 
 
 def _candidate_local_bond_loss(
-    prediction: dict, parent_edges: torch.Tensor, candidate_ids: torch.Tensor,
+    prediction: dict, parent_edges: torch.Tensor,
     b: int, k: int, positive_weight: float, mapping_scores_cpu: np.ndarray,
-    activity_cpu: np.ndarray, candidate_indices: list[int],
+    activity_cpu: np.ndarray, active_weights: torch.Tensor,
+    candidate_indices: list[int],
     mapping_loss_weight: float,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Match unordered candidate atoms to slots, then score bonds and mappings."""
@@ -738,7 +739,7 @@ def _candidate_local_bond_loss(
         # and avoids switching grad mode repeatedly inside the slot loop.
         mapping_logits = mapping_logits.detach()
     mapping_logits = mapping_logits.float()
-    if candidate_ids.numel() < 2:
+    if len(candidate_indices) < 2:
         zero = slot_logits.sum(dim=(-1, -2, -3)) * 0.0
         mapping_zero = mapping_logits.sum() * 0.0
         return zero, mapping_zero
@@ -748,12 +749,13 @@ def _candidate_local_bond_loss(
         scores = (mapping_scores_cpu[b, k, slot_id][:, candidate_indices]
                   + np.log(np.clip(activity_cpu[b, k, slot_id], 1e-8, 1))[:, None])
         local_rows_cpu, candidate_columns = linear_sum_assignment(-scores)
-        local_rows = torch.as_tensor(
-            local_rows_cpu, device=slot_logits.device, dtype=torch.long
+        candidate_atom_ids = np.asarray(candidate_indices, dtype=np.int64)[candidate_columns]
+        assignment_indices = torch.as_tensor(
+            np.stack((local_rows_cpu, candidate_atom_ids), axis=0),
+            device=slot_logits.device,
+            dtype=torch.long,
         )
-        parent_ids = candidate_ids[torch.as_tensor(
-            candidate_columns, device=candidate_ids.device, dtype=torch.long
-        )]
+        local_rows, parent_ids = assignment_indices[0], assignment_indices[1]
         left, right = torch.triu_indices(local_rows.numel(), local_rows.numel(), 1, device=slot_logits.device)
         labels = parent_edges[parent_ids[left], parent_ids[right]].argmax(-1)
         pair_logits = slot_logits[slot_id, local_rows[left], local_rows[right]]
@@ -770,12 +772,7 @@ def _candidate_local_bond_loss(
         target_parent = parent_ids.detach()
         row_logits = mapping_logits[slot_id].index_select(0, local_rows)
         row_loss = F.cross_entropy(row_logits, target_parent, reduction="none")
-        # Keep the Hungarian row indices on CPU for CPU-side weight lookup.
-        # Copying them to CUDA and back here synchronizes once per slot.
-        row_weight_cpu = activity_cpu[b, k, slot_id, local_rows_cpu]
-        row_weight = torch.as_tensor(
-            row_weight_cpu, dtype=row_loss.dtype, device=row_loss.device,
-        )
+        row_weight = active_weights[slot_id].index_select(0, local_rows)
         mapping_losses.append(
             (row_loss * row_weight).sum() / row_weight.sum().clamp_min(1e-6)
         )
@@ -880,6 +877,7 @@ def fragment_relation_loss(module, prediction, batch, cfg):
             )
             descriptor_pred = prediction["slot_descriptor"][b, k].float()
             formula_pred = prediction["fragment_formula_counts"][b, k].float()
+            active_weights = prediction["local_active"][b, k].detach().float()
             map_losses, map_priors, map_qualities = [], [], []
             for c, mappings in enumerate(candidate_groups):
                 meta = metadata[k][c] if k < len(metadata) and c < len(metadata[k]) else {}
@@ -936,8 +934,9 @@ def fragment_relation_loss(module, prediction, batch, cfg):
                     # Fixed-cardinality matching uses detached mapping scores;
                     # predicted bond presence cannot remove a supervised pair.
                     bond_loss, mapping_loss = _candidate_local_bond_loss(
-                        prediction, parent_edges_padded, ids, b, k, positive_bond_weight,
-                        mapping_scores_cpu, activity_cpu, mapping, mapping_weight,
+                        prediction, parent_edges_padded, b, k, positive_bond_weight,
+                        mapping_scores_cpu, activity_cpu, active_weights, mapping,
+                        mapping_weight,
                     )
                     map_losses.append(
                         membership_loss + descriptor_loss + local_bond_weight * bond_loss
