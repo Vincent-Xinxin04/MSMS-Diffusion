@@ -113,10 +113,10 @@
         655620
       ],
       "detached_evaluation_dispatcher_pid": 694987,
-      "last_observed_at_utc": "2026-12-10T16:00:31Z",
+      "last_observed_at_utc": "2026-12-10T19:15:39Z",
       "training_processes_alive": true,
-      "completed_epochs_at_observation": 1,
-      "completed_updates_at_observation": 700,
+      "completed_epochs_at_observation": 3,
+      "completed_updates_at_observation": 1800,
       "first_step_checkpoint_seen": true,
       "first_checkpoint": {
         "path": "checkpoints/decoder/base36_fragment_peak_async_20261210/seed42/joint_from_start/checkpoint_step_00000100.pt",
@@ -133,17 +133,15 @@
       "measured_seconds_per_update": 10.69,
       "measured_global_samples_per_second": 5.99,
       "latest_verified_checkpoint": {
-        "path": "checkpoints/decoder/base36_fragment_peak_async_20261210/seed42/joint_from_start/last_epoch.pt",
-        "sha256": "f476cc4705e1419f2796e4a21a42a5b64533f97ac670b1db870bf1701e550923",
-        "epoch_index": 1,
-        "batch_in_epoch": 0,
-        "global_step": 452,
+        "path": "checkpoints/decoder/base36_fragment_peak_async_20261210/seed42/joint_from_start/checkpoint_step_00001800.pt",
+        "sha256": "2920debf777d749299f1f89dfa7a934149c09ae5ddcff51bf4024d81f45b4031",
+        "epoch_index": 3,
+        "batch_in_epoch": 444,
+        "global_step": 1800,
         "best_val": "inf (validation skipped)",
-        "best_epoch": 1,
         "validation_losses": null,
-        "precision_state": {
-          "force_fp32": false,
-          "bf16_failure_count": 0
+        "lr_policy": {
+          "warmup_steps": 271
         }
       },
       "epoch_1_best_checkpoint": {
@@ -160,7 +158,8 @@
         "452": "f476cc4705e1419f2796e4a21a42a5b64533f97ac670b1db870bf1701e550923",
         "500": "b31df1cd15a6cac45f27d6aec220e8b891a90613cbc71e0067980feedb6e64f1",
         "600": "47fa57cd46f2cdb0538a897931eac0815bc07bb6b1ebda9f8a37a3ee5ca75786",
-        "700": "6d04ef293868c56edcc53ace85457e088c56d9018b02130a8079963dee49ced6"
+        "700": "6d04ef293868c56edcc53ace85457e088c56d9018b02130a8079963dee49ced6",
+        "1800": "2920debf777d749299f1f89dfa7a934149c09ae5ddcff51bf4024d81f45b4031"
       },
       "previous_verified_checkpoint": {
         "path": "checkpoints/decoder/base36_fragment_peak_async_20261210/seed42/joint_from_start/checkpoint_step_00000400.pt",
@@ -184,8 +183,8 @@
       "mean_global_samples_per_second_since_step_100": 6.11,
       "mean_seconds_per_update_last_200": 10.2595,
       "mean_global_samples_per_second_last_200": 6.24,
-      "estimated_training_remaining_hours": 14.2,
-      "estimate_basis": "At 2026-12-10T16:00:31Z, checkpoint global_step=700 was SHA-256 verified and loaded successfully. From resume at 15:15:47Z, 248 updates to step 700 took 2,684 seconds (~10.82 seconds/update); 4,724 updates remain, about 14.2 hours at this measured rate, excluding paired evaluation.",
+      "estimated_training_remaining_hours": 10.4,
+      "estimate_basis": "At 2026-12-10T19:15:39Z, checkpoint global_step=1800 was loaded successfully. Step 1700 to 1800 took 17m14s (about 10.34 seconds/update); 3,624 updates remain, approximately 10.4 hours at that interval rate, excluding paired evaluation.",
       "gpu_utilization_sample": {
         "observed_at_utc": "2026-12-10T14:07:52Z",
         "method": "nvidia-smi dmon, utilization and memory-controller columns, 10 samples at 2-second intervals",
@@ -377,7 +376,40 @@
           "logical_cpu_count": 64,
           "interpretation": "GPU activity is bursty with both devices repeatedly reaching full utilization; each DDP rank consumes approximately one CPU core. No runtime configuration change was made."
         }
-      ]
+      ],
+      "current_process_snapshot": {
+        "observed_at_utc": "2026-12-10T19:15:39Z",
+        "torchrun_pid": 694012,
+        "launcher_pid": 694004,
+        "rank_pids": [
+          694035,
+          694036
+        ],
+        "dispatcher_pid": 704931,
+        "processes_alive": true,
+        "resume_source_checkpoint": {
+          "path": "checkpoints/decoder/base36_fragment_peak_async_20261210/seed42/joint_from_start/last_epoch.pt",
+          "global_step": 452,
+          "sha256": "f476cc4705e1419f2796e4a21a42a5b64533f97ac670b1db870bf1701e550923"
+        },
+        "latest_checkpoint": {
+          "path": "checkpoints/decoder/base36_fragment_peak_async_20261210/seed42/joint_from_start/checkpoint_step_00001800.pt",
+          "global_step": 1800,
+          "epoch_index": 3,
+          "batch_in_epoch": 444,
+          "sha256": "2920debf777d749299f1f89dfa7a934149c09ae5ddcff51bf4024d81f45b4031",
+          "lr_policy": {
+            "warmup_steps": 271
+          }
+        },
+        "expected_updates": 5424,
+        "completed_fraction": 0.33185840707964603,
+        "evaluation_dispatch_status": "waiting_for_training",
+        "estimated_remaining_hours": 10.4,
+        "estimate_basis": "100 updates from step 1700 to 1800 took 17m14s; 3624 updates remained at the 19:15:39Z observation. Linear estimate excludes evaluation.",
+        "process_started_at_utc": "2026-12-10T15:15:47Z",
+        "process_elapsed_at_observation": "03:59:52"
+      }
     },
     "first_attempt_failure": {
       "status": "failed_before_first_optimizer_update",
