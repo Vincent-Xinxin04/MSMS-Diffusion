@@ -113,9 +113,9 @@
         655620
       ],
       "detached_evaluation_dispatcher_pid": 658155,
-      "last_observed_at_utc": "2026-12-10T14:41:04Z",
+      "last_observed_at_utc": "2026-12-10T14:57:25Z",
       "training_processes_alive": true,
-      "completed_updates_at_observation": 300,
+      "completed_updates_at_observation": 400,
       "first_step_checkpoint_seen": true,
       "first_checkpoint": {
         "path": "checkpoints/decoder/base36_fragment_peak_async_20261210/seed42/joint_from_start/checkpoint_step_00000100.pt",
@@ -132,20 +132,26 @@
       "measured_seconds_per_update": 10.69,
       "measured_global_samples_per_second": 5.99,
       "latest_verified_checkpoint": {
-        "path": "checkpoints/decoder/base36_fragment_peak_async_20261210/seed42/joint_from_start/checkpoint_step_00000300.pt",
-        "sha256": "5f28541860a3b9dfa7782f9218b403325237a035dcab912bb293140b037cfcdd",
+        "path": "checkpoints/decoder/base36_fragment_peak_async_20261210/seed42/joint_from_start/checkpoint_step_00000400.pt",
+        "sha256": "6846004bba9168571336aea98b771423dda530111005068a762f84b46011e8ff",
         "epoch_index": 0,
-        "batch_in_epoch": 300,
-        "global_step": 300,
+        "batch_in_epoch": 400,
+        "global_step": 400,
         "precision_state": {
           "force_fp32": false,
           "bf16_failure_count": 0
         }
       },
+      "verified_checkpoint_sha256_by_step": {
+        "100": "ea95f995da38b0573f73331f9b6182543c8b03bdac8bd5f22f0dd72ffb4cb65e",
+        "200": "0a38244e553bbd9b38b95774d50ca818cd8cd7a5ff472a3cbaf1f3161f3f361e",
+        "300": "5f28541860a3b9dfa7782f9218b403325237a035dcab912bb293140b037cfcdd",
+        "400": "6846004bba9168571336aea98b771423dda530111005068a762f84b46011e8ff"
+      },
       "previous_verified_checkpoint": {
-        "path": "checkpoints/decoder/base36_fragment_peak_async_20261210/seed42/joint_from_start/checkpoint_step_00000200.pt",
-        "sha256": "0a38244e553bbd9b38b95774d50ca818cd8cd7a5ff472a3cbaf1f3161f3f361e",
-        "global_step": 200,
+        "path": "checkpoints/decoder/base36_fragment_peak_async_20261210/seed42/joint_from_start/checkpoint_step_00000300.pt",
+        "sha256": "5f28541860a3b9dfa7782f9218b403325237a035dcab912bb293140b037cfcdd",
+        "global_step": 300,
         "precision_state": {
           "force_fp32": false,
           "bf16_failure_count": 0
@@ -153,12 +159,15 @@
       },
       "checkpoint_100_to_200_elapsed_seconds": 1063.341,
       "checkpoint_200_to_300_elapsed_seconds": 1032.476,
+      "checkpoint_300_to_400_elapsed_seconds": 1019.426,
       "mean_seconds_per_update_first_200": 10.6642,
       "mean_global_samples_per_second_first_200": 6.00,
       "mean_seconds_per_update_since_step_100": 10.4791,
       "mean_global_samples_per_second_since_step_100": 6.11,
-      "estimated_training_remaining_hours": 14.9,
-      "estimate_basis": "Verified checkpoint intervals were 1,063.341 seconds for steps 100-200 and 1,032.476 seconds for steps 200-300. Their rolling 200-update mean is 10.4791 seconds/update, approximately 6.11 global samples/second at global batch 64. Estimated remaining time applies this rate to the remaining 5,124 updates and subtracts elapsed time since step 300; later intervals may shift the estimate.",
+      "mean_seconds_per_update_last_200": 10.2595,
+      "mean_global_samples_per_second_last_200": 6.24,
+      "estimated_training_remaining_hours": 14.3,
+      "estimate_basis": "Verified checkpoint intervals were 1,032.476 seconds for steps 200-300 and 1,019.426 seconds for steps 300-400. Their rolling 200-update mean is 10.2595 seconds/update, approximately 6.24 global samples/second at global batch 64. Estimated remaining time applies this rate to the remaining 5,024 updates and subtracts elapsed time since step 400; later intervals may shift the estimate.",
       "gpu_utilization_sample": {
         "observed_at_utc": "2026-12-10T14:07:52Z",
         "method": "nvidia-smi dmon, utilization and memory-controller columns, 10 samples at 2-second intervals",
