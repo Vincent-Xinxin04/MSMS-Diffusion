@@ -113,10 +113,10 @@
         655620
       ],
       "detached_evaluation_dispatcher_pid": 694987,
-      "last_observed_at_utc": "2026-12-10T15:25:06Z",
+      "last_observed_at_utc": "2026-12-10T15:39:40Z",
       "training_processes_alive": true,
       "completed_epochs_at_observation": 1,
-      "completed_updates_at_observation": 503,
+      "completed_updates_at_observation": 589,
       "first_step_checkpoint_seen": true,
       "first_checkpoint": {
         "path": "checkpoints/decoder/base36_fragment_peak_async_20261210/seed42/joint_from_start/checkpoint_step_00000100.pt",
@@ -182,8 +182,8 @@
       "mean_global_samples_per_second_since_step_100": 6.11,
       "mean_seconds_per_update_last_200": 10.2595,
       "mean_global_samples_per_second_last_200": 6.24,
-      "estimated_training_remaining_hours": 15.0,
-      "estimate_basis": "At 2026-12-10T15:25:06Z, live progress was epoch 2 batch 51/452 (global_step 503). The 51 updates since resume at 15:15:47Z took about 559 seconds (~10.96 seconds/update); 4,921 updates remain, approximately 15.0 hours at this rate, excluding the 885-spectrum evaluation.",
+      "estimated_training_remaining_hours": 14.0,
+      "estimate_basis": "At 2026-12-10T15:39:40Z, live progress was epoch 2 batch 137/452 (global_step 589). From resume at 15:15:47Z, 137 updates took about 1,433 seconds (~10.46 seconds/update); 4,835 updates remain, approximately 14.0 hours at the measured rate, excluding the paired 885-spectrum evaluation.",
       "gpu_utilization_sample": {
         "observed_at_utc": "2026-12-10T14:07:52Z",
         "method": "nvidia-smi dmon, utilization and memory-controller columns, 10 samples at 2-second intervals",
@@ -245,7 +245,16 @@
         ],
         "metric_workers": 15,
         "all_metrics_including_mces": true,
-        "status_path": "checkpoints/decoder/base36_fragment_peak_async_20261210/seed42/joint_from_start/evaluation/test885_seed42_100cand32/dispatcher_status.json"
+        "status_path": "checkpoints/decoder/base36_fragment_peak_async_20261210/post_training_evaluation_state.json",
+        "dispatcher_module": "src.dispatch_post_training_eval",
+        "paired_base36_vs_fragment": true,
+        "condition_encoding_mode": "cached_single_condition_expanded",
+        "metric_workers_per_sampler": 7,
+        "total_metric_workers": 14,
+        "base36_output_path": "checkpoints/decoder/base36_fragment_peak_async_20261210/seed42/global_only/test_samples.json",
+        "fragment_output_path": "checkpoints/decoder/base36_fragment_peak_async_20261210/seed42/joint_from_start/test_samples.json",
+        "summary_path": "checkpoints/decoder/base36_fragment_peak_async_20261210/reports/test/summary.json",
+        "protocol_correction_commit": "20e4113"
       },
       "resumption": {
         "resume_started_at_utc": "2026-12-10T15:15:47Z",
@@ -272,11 +281,27 @@
         }
       },
       "evaluation_dispatcher": {
-        "pid": 694987,
+        "pid": 704931,
         "status": "waiting_for_training",
         "poll_seconds": 300,
-        "dispatch_condition": "Wait for launch_status.json status=completed, stage=joint_from_start, exit_code=0; verify epoch=12 and global_step=5424, then run the fixed 885-spectrum test.",
-        "last_verified_at_utc": "2026-12-10T15:25:06Z"
+        "launcher_pid_monitored": 694012,
+        "dispatch_condition": "Wait for torchrun src.train PID to exit; verify immutable Base36 SHA, final epoch/update checkpoint, and all data/config assets, then run paired connected-only Base36 and fragment evaluation.",
+        "protocol": {
+          "spectra": 885,
+          "candidates_per_spectrum": 100,
+          "final_step_attempts": 32,
+          "require_connected": true,
+          "formula_guided_repair": false,
+          "bond_presence_logit_bias": 0.0,
+          "seed": 42,
+          "gpus": [
+            0,
+            1
+          ],
+          "metric_workers_per_sampler": 7,
+          "mces": true
+        },
+        "started_at_local": "2026-12-10T23:39:17+08:00"
       },
       "latest_step_checkpoint": {
         "path": "checkpoints/decoder/base36_fragment_peak_async_20261210/seed42/joint_from_start/checkpoint_step_00000500.pt",
@@ -289,6 +314,13 @@
           "bf16_failure_count": 0
         },
         "verified_at_utc": "2026-12-10T15:25:06Z"
+      },
+      "superseded_initial_evaluation_dispatcher": {
+        "pid": 694987,
+        "status": "superseded_before_sampling",
+        "reason": "Its src.run_top10_nist20 invocation did not explicitly enable --require-connected. It was stopped before any sampling, and the state file was marked superseded.",
+        "status_path": "checkpoints/decoder/base36_fragment_peak_async_20261210/seed42/joint_from_start/evaluation/test885_seed42_100cand32/dispatcher_status.json",
+        "candidate_outputs_created": false
       }
     },
     "first_attempt_failure": {
