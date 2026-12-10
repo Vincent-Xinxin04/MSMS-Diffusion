@@ -39,6 +39,22 @@
       "node_evidence": "Parent node evidence is normalized by accumulated gated weights. A single contributing peak’s scalar gate therefore cancels from its normalized node feature; the gate changes competition when multiple peaks map evidence to the same parent atom.",
       "membership_boundary": "Parent membership and boundary are aggregated with the gated peak/explanation weight, so the gate also changes these channels.",
       "interpretation": "This implementation learns timestep-dependent relative routing and evidence support, not a uniform amplitude rescaling of every evidence channel. The gate has no direct timing label; its learned behavior is driven through diffusion denoising loss."
+    },
+    "prior_gate_experiment_distinction": {
+      "observed_at_utc": "2026-12-10T22:19:48Z",
+      "prior_record": "experiment_records/time_gate_validation200_paired_20261204.json",
+      "prior_method": "That 200-spectrum validation screen switched model.correction_time_gate_enabled for a Gaussian inference-time correction-strength gate on a completed annotation_pairs checkpoint. It did not train a per-peak gate.",
+      "prior_results_top1_top5_top10_and_pool": {
+        "ungated": [2, 10, 11, 15],
+        "gaussian_inference_gate": [0, 9, 12, 16]
+      },
+      "current_method": "This run instead trains fragment_peak_time_gate_enabled end-to-end for 12 epochs. Each individual peak's evidence contribution is conditioned on diffusion time, peak token, and confidence; the gate starts at identity. It changes evidence routing during reverse diffusion, not only the final rank or a single global correction multiplier.",
+      "interpretation": "The earlier Gaussian gate's mixed result is not a direct test of the current trainable per-peak architecture. The strongest available matched control is the 2026-12-04 projected_pairs training/evaluation from the same immutable Base36 parent and 12-epoch protocol (14/42/56, pool 78); compare the current locked output against both that result and Base36.",
+      "evidence_paths": [
+        "experiment_records/time_gate_validation200_paired_20261204.json",
+        "experiment_records/base36_fragment_projected_pairs_matched_20261204.json",
+        "experiment_records/config_snapshots/base36_fragment_peak_async_20261210.yaml"
+      ]
     }
   },
   "training_protocol": {
