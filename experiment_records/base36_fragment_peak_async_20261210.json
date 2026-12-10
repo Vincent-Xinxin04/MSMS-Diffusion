@@ -1,6 +1,6 @@
 {
   "experiment_id": "base36_fragment_peak_async_20261210",
-  "status": "prepared_waiting_user_instruction",
+  "status": "running",
   "date": "2026-12-10",
   "objective": "Improve fragment-conditioned candidate generation through timestep-dependent routing of individual peak evidence while preserving the frozen Base36 denoiser and spectrum encoder.",
   "motivation": {
@@ -102,7 +102,36 @@
       1
     ],
     "expected_global_updates": 5424,
-    "status": "not_started_waiting_user_instruction",
+    "status": "running",
+    "actual_execution": {
+      "started_at_utc": "2026-12-10T13:46:42Z",
+      "launcher_pid": 655535,
+      "torchrun_pid": 655540,
+      "ddp_rank_pids_at_last_observation": [
+        655619,
+        655620
+      ],
+      "detached_evaluation_dispatcher_pid": 658155,
+      "last_observed_at_utc": "2026-12-10T13:58:30Z",
+      "training_processes_alive": true,
+      "first_step_checkpoint_seen": false,
+      "estimated_training_remaining_hours": 15.5,
+      "estimate_basis": "Recent paired two-GPU throughput benchmark was approximately 6.2 global samples/second; estimate is provisional until the first 100-step checkpoint.",
+      "evaluation": {
+        "starts_after_verified_epoch12_checkpoint": true,
+        "validation_skipped": true,
+        "test_spectra": 885,
+        "candidates_per_spectrum": 100,
+        "final_step_attempts": 32,
+        "gpus": [
+          0,
+          1
+        ],
+        "metric_workers": 15,
+        "all_metrics_including_mces": true,
+        "status_path": "checkpoints/decoder/base36_fragment_peak_async_20261210/seed42/joint_from_start/evaluation/test885_seed42_100cand32/dispatcher_status.json"
+      }
+    },
     "first_attempt_failure": {
       "status": "failed_before_first_optimizer_update",
       "exit_code": 1,
