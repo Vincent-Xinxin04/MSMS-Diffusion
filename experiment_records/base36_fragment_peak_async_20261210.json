@@ -113,10 +113,10 @@
         655620
       ],
       "detached_evaluation_dispatcher_pid": 694987,
-      "last_observed_at_utc": "2026-12-10T15:41:24Z",
+      "last_observed_at_utc": "2026-12-10T15:46:17Z",
       "training_processes_alive": true,
       "completed_epochs_at_observation": 1,
-      "completed_updates_at_observation": 600,
+      "completed_updates_at_observation": 625,
       "first_step_checkpoint_seen": true,
       "first_checkpoint": {
         "path": "checkpoints/decoder/base36_fragment_peak_async_20261210/seed42/joint_from_start/checkpoint_step_00000100.pt",
@@ -183,8 +183,8 @@
       "mean_global_samples_per_second_since_step_100": 6.11,
       "mean_seconds_per_update_last_200": 10.2595,
       "mean_global_samples_per_second_last_200": 6.24,
-      "estimated_training_remaining_hours": 13.9,
-      "estimate_basis": "At 2026-12-10T15:41:24Z, verified checkpoint global_step=600 (epoch_index=1, batch_in_epoch=148). The 148 updates since resume at 15:15:47Z took 1,537 seconds (~10.39 seconds/update); 4,824 updates remain, about 13.9 hours at this measured rate, excluding paired evaluation.",
+      "estimated_training_remaining_hours": 14.1,
+      "estimate_basis": "At 2026-12-10T15:46:17Z, live progress was epoch 2 batch 173/452 (global_step 625). Since resume at 15:15:47Z, 173 updates took 1,830 seconds (~10.58 seconds/update); 4,799 updates remain, about 14.1 hours at this rate, excluding paired evaluation.",
       "gpu_utilization_sample": {
         "observed_at_utc": "2026-12-10T14:07:52Z",
         "method": "nvidia-smi dmon, utilization and memory-controller columns, 10 samples at 2-second intervals",
@@ -336,7 +336,47 @@
           "bf16_failure_count": 0
         },
         "verified_at_utc": "2026-12-10T15:25:06Z"
-      }
+      },
+      "resource_utilization_observations": [
+        {
+          "observed_at_utc": "2026-12-10T15:45:53Z",
+          "gpu_method": "nvidia-smi dmon -s u -c 10 -d 2",
+          "gpu0_sm_utilization_percent": [
+            51,
+            57,
+            71,
+            100,
+            85,
+            22,
+            23,
+            55,
+            100,
+            100
+          ],
+          "gpu1_sm_utilization_percent": [
+            20,
+            20,
+            40,
+            100,
+            57,
+            67,
+            32,
+            35,
+            58,
+            59
+          ],
+          "gpu0_mean_percent": 66.4,
+          "gpu1_mean_percent": 48.8,
+          "gpu0_peak_percent": 100,
+          "gpu1_peak_percent": 100,
+          "ddp_rank_cpu_percent": {
+            "rank0_pid_694035": 98.9,
+            "rank1_pid_694036": 99.0
+          },
+          "logical_cpu_count": 64,
+          "interpretation": "GPU activity is bursty with both devices repeatedly reaching full utilization; each DDP rank consumes approximately one CPU core. No runtime configuration change was made."
+        }
+      ]
     },
     "first_attempt_failure": {
       "status": "failed_before_first_optimizer_update",
