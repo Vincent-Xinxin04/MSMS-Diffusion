@@ -767,28 +767,36 @@ def _candidate_local_bond_loss(
     left, right = torch.triu_indices(
         pair_count, pair_count, 1, device=slot_logits.device
     )
-    for slot_id in range(slot_logits.shape[0]):
-        local_rows, parent_ids = assignment_indices[slot_id]
-        labels = parent_edges[parent_ids[left], parent_ids[right]].argmax(-1)
-        pair_logits = slot_logits[slot_id, local_rows[left], local_rows[right]]
-        pair_losses = F.cross_entropy(pair_logits, labels, reduction="none")
-        positive = labels != 0
-        positive_count = positive.sum()
-        negative_count = (~positive).sum()
-        positive_mean = (pair_losses * positive).sum() / positive_count.clamp_min(1)
-        negative_mean = (pair_losses * ~positive).sum() / negative_count.clamp_min(1)
-        both = (positive_count > 0) & (negative_count > 0)
-        balanced = positive_weight * positive_mean + (1 - positive_weight) * negative_mean
-        slot_loss = torch.where(both, balanced, pair_losses.mean())
-        slot_losses.append(slot_loss)
-        target_parent = parent_ids.detach()
-        row_logits = mapping_logits[slot_id].index_select(0, local_rows)
-        row_loss = F.cross_entropy(row_logits, target_parent, reduction="none")
-        row_weight = active_weights[slot_id].index_select(0, local_rows)
-        mapping_losses.append(
-            (row_loss * row_weight).sum() / row_weight.sum().clamp_min(1e-6)
-        )
-    return torch.stack(slot_losses), torch.stack(mapping_losses)
+    slot_ids = torch.arange(slot_logits.shape[0], device=slot_logits.device)
+    local_rows, parent_ids = assignment_indices[:, 0], assignment_indices[:, 1]
+    labels = parent_edges[parent_ids[:, left], parent_ids[:, right]].argmax(-1)
+    pair_logits = slot_logits[
+        slot_ids[:, None], local_rows[:, left], local_rows[:, right]
+    ]
+    pair_losses = F.cross_entropy(
+        pair_logits.reshape(-1, pair_logits.shape[-1]),
+        labels.reshape(-1),
+        reduction="none",
+    ).reshape_as(labels)
+    positive = labels != 0
+    positive_count = positive.sum(-1)
+    negative_count = (~positive).sum(-1)
+    positive_mean = (pair_losses * positive).sum(-1) / positive_count.clamp_min(1)
+    negative_mean = (pair_losses * ~positive).sum(-1) / negative_count.clamp_min(1)
+    both = (positive_count > 0) & (negative_count > 0)
+    balanced = positive_weight * positive_mean + (1 - positive_weight) * negative_mean
+    slot_losses = torch.where(both, balanced, pair_losses.mean(-1))
+
+    target_parent = parent_ids.detach()
+    row_logits = mapping_logits[slot_ids[:, None], local_rows]
+    row_loss = F.cross_entropy(
+        row_logits.reshape(-1, row_logits.shape[-1]),
+        target_parent.reshape(-1),
+        reduction="none",
+    ).reshape_as(target_parent)
+    row_weight = active_weights[slot_ids[:, None], local_rows]
+    mapping_losses = (row_loss * row_weight).sum(-1) / row_weight.sum(-1).clamp_min(1e-6)
+    return slot_losses, mapping_losses
 
 
 def fragment_relation_loss(module, prediction, batch, cfg):
