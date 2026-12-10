@@ -1,6 +1,6 @@
 {
   "experiment_id": "base36_fragment_peak_async_20261210",
-  "status": "launch_ready",
+  "status": "running_fragment_warmup",
   "date": "2026-12-10",
   "objective": "Improve fragment-conditioned candidate generation through timestep-dependent routing of individual peak evidence while preserving the frozen Base36 denoiser and spectrum encoder.",
   "motivation": {
@@ -96,7 +96,7 @@
     "all_configs_and_hashes_to_be_recorded": true
   },
   "launch": {
-    "git_commit": "a531f05",
+    "git_commit": "9dd1860",
     "server_pull_verified": true,
     "source_checkpoint": "checkpoints/archive/base36_17_49_66_immutable_20261130/joint36/checkpoint_epoch36.pt",
     "source_checkpoint_sha256": "25150b8a3dd90bcd6a9c2e81e3690268403dec42249d0966181a0d5f7f5e41f9",
@@ -113,7 +113,7 @@
       1
     ],
     "expected_global_updates": 5424,
-    "status": "launch_ready",
+    "status": "running",
     "first_attempt_failure": {
       "status": "failed_before_first_optimizer_update",
       "exit_code": 1,
@@ -139,6 +139,17 @@
       "temporary_checkpoint_to_be_removed": true,
       "logs_created": false,
       "source_base36_sha256_after": "25150b8a3dd90bcd6a9c2e81e3690268403dec42249d0966181a0d5f7f5e41f9"
+    },
+    "active_processes": {
+      "launcher_pid": 637883,
+      "torchrun_pid": 637888,
+      "rank_pids": [
+        637914,
+        637915
+      ],
+      "detached_session_id": 637883,
+      "started_at_utc": "2026-12-10T13:06:32Z",
+      "status_source": "launch_status.json plus ps; launcher PPID=1, no TTY"
     }
   }
 }
