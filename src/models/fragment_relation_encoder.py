@@ -1078,9 +1078,12 @@ def fragment_relation_loss(module, prediction, batch, cfg):
                         loss_left, loss_right,
                         float(loss_relation_known),
                     ])
+                relation_known = any(
+                    observation[5] > 0 for observation in observations
+                )
                 target = x.new_tensor(observations).mean(0)
                 relation_mask = torch.tensor(
-                    [True, True, True, bool(target[5] > 0), bool(target[5] > 0)],
+                    [True, True, True, relation_known, relation_known],
                     device=x.device,
                 )
                 predicted = prediction["relations"][b, k, l].float().clamp(1e-6, 1 - 1e-6)
