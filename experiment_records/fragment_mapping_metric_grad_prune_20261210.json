@@ -180,6 +180,35 @@
     },
     "decision": "Rolled back. A roughly 1% gain is not distinguishable from short-run noise and does not justify the changed FP32 reduction order."
   },
+  "peak_logit_cast_cache_probe": {
+    "candidate_commit": "6f92b15",
+    "rollback_commit": "8e5e035",
+    "change": "Cache local-bond and parent-mapping logits after float conversion once per peak rather than once per valid mapping.",
+    "correctness_check": {
+      "mapping_loss_weight_0": {
+        "max_output_difference": 0.0,
+        "max_gradient_difference": 0.0
+      },
+      "mapping_loss_weight_0_5": {
+        "max_output_difference": 0.0,
+        "max_gradient_difference": 0.0
+      },
+      "result": "PASS"
+    },
+    "throughput_comparison": {
+      "method": "Unprofiled two-GPU torchrun jobs, same seed/checkpoint/data/config/optimizer reset, three batches each.",
+      "baseline_commit": "e068eec",
+      "candidate_commit": "6f92b15",
+      "baseline_directory": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/profiling/throughput_hoist_patch3_20261210",
+      "candidate_directory": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/profiling/throughput_logits_cache3_20261210",
+      "baseline_samples_per_second": 3.6251,
+      "candidate_samples_per_second": 3.4999,
+      "throughput_change_fraction": -0.0345,
+      "baseline_and_candidate_peak_memory_gb": 29.8907,
+      "temporary_weights_removed": true
+    },
+    "decision": "Rolled back because the short paired measurement showed no speed gain. The exact synthetic parity result is retained in this record; no optimization claim is made."
+  },
   "remaining_hotspots": [
     "fragment_relation_loss still has nested per-sample, per-peak, per-candidate, and per-mapping loops.",
     "The loss still copies the complete detached mapping_scores tensor from GPU to CPU before Hungarian matching.",
@@ -204,5 +233,5 @@
       "decision": "Reverted the source change in commit 38474a6; do not use this optimization."
     }
   },
-  "next_step": "Continue profiling the remaining nested fragment supervision loops, prioritizing optimizations that retain bitwise loss and gradient parity. Membership BCE batching was measured and reverted because its short-run speed gain was negligible and gradients differed at FP32 rounding scale. Keep activation checkpointing enabled at per-GPU batch 32."
+  "next_step": "Add narrowly scoped timing around fragment_relation_loss subregions to isolate descriptor/target construction, Hungarian assignment, bond and mapping losses, and backward costs. Do not continue micro-optimizing without region-level evidence. Keep activation checkpointing enabled at per-GPU batch 32."
 }
