@@ -685,7 +685,7 @@
       "evidence": "Static source audit confirms sample.py calls ranked_metrics with compute_mces=not args.skip_mces; dispatch_post_training_eval.py sets paired GPU sampling and then runs the report on CPU. This verifies intended protocol, not yet the runtime completion or success of the post-training evaluation."
     },
     "candidate_ranking_architecture_audit": {
-      "observed_at_utc": "2026-12-10T22:11:22Z",
+      "observed_at_utc": "2026-12-10T22:12:18Z",
       "performed_during_training": true,
       "gpus_used": false,
       "evidence_paths": [
@@ -697,7 +697,17 @@
       "current_ordering": "Candidates are sorted first by accepted-SMILES presence, then raw-SMILES presence, then by fit score. The fit score is the mean selected-edge log probability under the final diffusion probabilities across all valid off-diagonal atom pairs; it is standardized within each spectrum for serialization, which preserves its within-spectrum order.",
       "fragment_feature_usage": "The sampler saves fragment_support_mean, fragment_support_coverage, and fragment_bond_type_logp for each candidate, but these explicit evidence features are not included in the current sorting key. Fragment evidence can still affect the final probabilities and thus the graph fit score indirectly.",
       "implication": "This run tests fragment-conditioned graph generation while retaining the existing graph-fit ranking rule. A later reranking analysis can reuse the saved per-candidate features and outputs without regenerating diffusion chains, first separating candidate-pool recall from ranking recovery. Any learned ranker must be fitted on candidate groups generated from training spectra; the test set remains for the locked comparison only.",
-      "scope_limit": "Static code evidence establishes the scoring path, not that evidence-aware reranking will improve accuracy. Do not alter or interrupt the active run."
+      "existing_ranker_evidence": {
+        "entry_points": [
+          "src/export_candidate_rank_features.py",
+          "src/fit_candidate_ranker.py",
+          "src/apply_candidate_ranker.py"
+        ],
+        "training_protocol": "The existing implementation builds grouped examples, trains HistGradientBoostingClassifier, and selects the ranker/fit-score blend using five-fold GroupKFold on training candidates grouped by full reference InChIKey. It can apply the fixed ranker to saved candidates without rerunning diffusion.",
+        "historical_result": "The 2026-11-25 portable ranker preserved pool coverage at 85/885 and changed Base36 21/52/67 to 19/57/69 on test: Top-1 fell by 2, Top-5 gained 5, Top-10 gained 2. Thus reranking alone did not solve Top-1, although it recovered more hits deeper in the list.",
+        "relevance_to_current_run": "Historical Base36 candidates had zero fragment evidence features. This fragment run stores support mean, support coverage, and bond-type evidence, so an evidence-aware reranker would use new nonzero signals; its benefit remains unproven and should be gated on feature usefulness and candidate-pool coverage."
+      },
+      "scope_limit": "Static code and historical records establish a feasible post-hoc path, not that the new evidence features improve accuracy. Do not fit or tune on this test output, and do not alter or interrupt the active run."
     },
     "decision": "Do not alter the active run. If its locked result indicates a candidate-recall problem, prioritize a controlled annotation_pairs follow-up and report annotation-pair coverage, positive/negative supervised counts, projection support recall, and supported-edge type accuracy before any full test run."
   }
