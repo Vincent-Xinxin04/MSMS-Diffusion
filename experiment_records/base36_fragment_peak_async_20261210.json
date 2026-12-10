@@ -112,11 +112,26 @@
         655620
       ],
       "detached_evaluation_dispatcher_pid": 658155,
-      "last_observed_at_utc": "2026-12-10T13:58:30Z",
+      "last_observed_at_utc": "2026-12-10T14:04:55Z",
       "training_processes_alive": true,
-      "first_step_checkpoint_seen": false,
-      "estimated_training_remaining_hours": 15.5,
-      "estimate_basis": "Recent paired two-GPU throughput benchmark was approximately 6.2 global samples/second; estimate is provisional until the first 100-step checkpoint.",
+      "completed_updates_at_observation": 100,
+      "first_step_checkpoint_seen": true,
+      "first_checkpoint": {
+        "path": "checkpoints/decoder/base36_fragment_peak_async_20261210/seed42/joint_from_start/checkpoint_step_00000100.pt",
+        "sha256": "ea95f995da38b0573f73331f9b6182543c8b03bdac8bd5f22f0dd72ffb4cb65e",
+        "epoch_index": 0,
+        "batch_in_epoch": 100,
+        "global_step": 100,
+        "precision_state": {
+          "force_fp32": false,
+          "bf16_failure_count": 0
+        }
+      },
+      "measured_checkpoint_elapsed_seconds": 1069,
+      "measured_seconds_per_update": 10.69,
+      "measured_global_samples_per_second": 5.99,
+      "estimated_training_remaining_hours": 15.8,
+      "estimate_basis": "First verified 100-update checkpoint saved 1,069 seconds after launcher start: 10.69 seconds/update, approximately 5.99 global samples/second at global batch 64. Remaining-time estimate extrapolates this short initial interval across the remaining 5,324 updates and may shift with later intervals.",
       "evaluation": {
         "starts_after_verified_epoch12_checkpoint": true,
         "validation_skipped": true,
