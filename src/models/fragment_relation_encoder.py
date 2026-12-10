@@ -458,8 +458,9 @@ class FragmentRelationEncoder(nn.Module):
         parent_atom_types: torch.Tensor,
         node_mask: torch.Tensor,
         project_edges: bool = True,
+        peak_evidence_weight: torch.Tensor | None = None,
     ) -> dict[str, torch.Tensor]:
-        """Infer sparse soft mappings and aggregate local edges into one parent matrix."""
+        """Map local evidence to the parent, optionally gating peaks per timestep."""
         batch, peaks, slots, local_count, _ = fragment["local_nodes"].shape
         n = parent_atom_types.shape[1]
         topk = min(self.mapping_topk, n)
@@ -498,6 +499,15 @@ class FragmentRelationEncoder(nn.Module):
             peak_mask = torch.ones(batch, peaks, dtype=torch.bool, device=parent_nodes.device)
         slot_weight = (fragment["choice"].exp() * fragment["confidence"]
                        * peak_mask.unsqueeze(-1))
+        if peak_evidence_weight is not None:
+            if tuple(peak_evidence_weight.shape) != (batch, peaks):
+                raise ValueError(
+                    "peak_evidence_weight must have shape (batch, peaks), got "
+                    f"{tuple(peak_evidence_weight.shape)}"
+                )
+            slot_weight = slot_weight * peak_evidence_weight.unsqueeze(-1).to(
+                slot_weight.dtype
+            )
         if 0 < self.hypothesis_topk < slot_weight.shape[1] * slot_weight.shape[2]:
             flat_weight = slot_weight.reshape(batch, -1)
             keep = torch.zeros_like(flat_weight)
@@ -532,6 +542,7 @@ class FragmentRelationEncoder(nn.Module):
             # consumed only by the correction branch.
             return {
                 **fragment,
+                "peak_evidence_weight": peak_evidence_weight,
                 "mapping_indices": mapping_indices,
                 "mapping_weights": mapping_weights,
                 "mapping_scores": mapping_scores,
@@ -614,6 +625,7 @@ class FragmentRelationEncoder(nn.Module):
         edge_support = (edge_support + edge_support.transpose(1, 2)) / 2
         return {
             **fragment,
+            "peak_evidence_weight": peak_evidence_weight,
             "mapping_indices": mapping_indices,
             "mapping_weights": mapping_weights,
             "mapping_scores": mapping_scores,

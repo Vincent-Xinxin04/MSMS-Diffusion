@@ -154,3 +154,7 @@ See `base_peak_attention_run_manifest.json` for the live run state, exact source
 `base_peak_attention_matched_continuation_plan.json` is the original immutable protocol/plan. The run manifest is the authoritative status and results record. Full checkpoints, configs, logs, shards, paired comparisons, and merged results remain under `checkpoints/base_peak_attention_seed42_24to36/` and `checkpoints/experiment_registry/` on the HPC. The matched control performed better than per-peak cross-attention at fixed epoch 36 across validity, formula match, Morgan similarity, and Top-5/Top-10 exact accuracy; see the manifest for values and checkpoint-selection caveats.
 
 - base36_fragment_union_validation_20261206.json: paired 876-spectrum validation candidate-pool screen for the preserved Base36 and projected-pairs checkpoints; seed 42, matched sampling, one GPU per model, and no test tuning.
+
+## Base36 per-peak asynchronous fragment routing (2026-12-10)
+
+See `base36_fragment_peak_async_20261210.json` for the hypothesis, architecture change, frozen Base36 source, training phases, validation gates, and artifact status. The implementation adds a learned per-peak gate conditioned on peak representation, predicted fragment confidence, and diffusion time; it does not change sampling budgets or continue Base36 past epoch 36. Code/config/launcher are in Git; HPC checkpoints and evaluation artifacts live under the experiment directory named in the manifest.

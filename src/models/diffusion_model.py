@@ -25,7 +25,7 @@ CASCADE_MODES = frozenset({
 
 
 class FEGDiffModel(nn.Module):
-    """Encode fixed spectrum evidence, then correct every reverse-step edge matrix."""
+    """Encode a spectrum and route fragment evidence through the reverse chain."""
 
     def __init__(self, config, e_marginals: torch.Tensor, device: torch.device):
         super().__init__()
@@ -56,6 +56,11 @@ class FEGDiffModel(nn.Module):
         self.correction_trust_gate_enabled = bool(
             self.cfg.get("correction_trust_gate_enabled", False)
         )
+        self.fragment_peak_time_gate_enabled = bool(
+            self.cfg.get("fragment_peak_time_gate_enabled", False)
+        )
+        if self.fragment_peak_time_gate_enabled and self.ablation not in CASCADE_MODES:
+            raise ValueError("峰级时间条件碎片门控只支持 cascade 消融模式")
         if self.correction_trust_gate_enabled and self.ablation not in CASCADE_MODES:
             raise ValueError("逐边碎片可信度门控只支持 cascade 消融模式")
         if self.correction_trust_gate_enabled and str(
@@ -176,6 +181,17 @@ class FEGDiffModel(nn.Module):
             )
             nn.init.zeros_(self.correction_trust_gate[-1].weight)
             nn.init.zeros_(self.correction_trust_gate[-1].bias)
+        self.fragment_peak_time_gate = None
+        if self.fragment_peak_time_gate_enabled:
+            # Preserve the original evidence scale at initialization. The gate
+            # is evaluated for every reverse step, so different peaks can be
+            # selected as the noisy parent graph becomes more informative.
+            self.fragment_peak_time_gate = nn.Sequential(
+                nn.Linear(hidden + 2, hidden), nn.GELU(), nn.LayerNorm(hidden),
+                nn.Linear(hidden, 1),
+            )
+            nn.init.zeros_(self.fragment_peak_time_gate[-1].weight)
+            nn.init.zeros_(self.fragment_peak_time_gate[-1].bias)
         if self.ablation in CASCADE_MODES:
             # The first corrected prediction must equal the loaded base head.
             nn.init.zeros_(self.edge_corrector[-1].weight)
@@ -625,12 +641,33 @@ class FEGDiffModel(nn.Module):
                 "edge_support": base_logits.new_zeros(batch, n, n, 1),
             }
         else:
+            peak_evidence_weight = None
+            if self.fragment_peak_time_gate is not None:
+                peak_confidence = (
+                    local["choice"].float().exp() * local["confidence"].float()
+                ).sum(-1, keepdim=True)
+                peak_features = torch.cat((
+                    encoded["h_k"].float(),
+                    t.float().view(batch, 1, 1).expand(-1, local["relations"].shape[1], 1),
+                    peak_confidence,
+                ), dim=-1)
+                peak_evidence_weight = 2.0 * torch.sigmoid(
+                    self.fragment_peak_time_gate(peak_features).squeeze(-1)
+                )
+                peak_evidence_weight = peak_evidence_weight * encoded[
+                    "peak_mask"
+                ].to(peak_evidence_weight.dtype)
             fragment = self.fragment_relation_encoder.map_to_parent(
                 local, parent_nodes, X, node_mask,
                 project_edges=str(self.cfg.get("guidance", "structured")) != "none",
+                peak_evidence_weight=peak_evidence_weight,
             )
             slot_weight = (fragment["choice"].exp() * fragment["confidence"]
                            * fragment["peak_mask"].unsqueeze(-1))
+            if fragment.get("peak_evidence_weight") is not None:
+                slot_weight = slot_weight * fragment[
+                    "peak_evidence_weight"
+                ].unsqueeze(-1).to(slot_weight.dtype)
             fragment["parent_membership"] = (
                 fragment["membership"] * slot_weight.unsqueeze(-1)
             ).sum((1, 2)).clamp(0, 1)

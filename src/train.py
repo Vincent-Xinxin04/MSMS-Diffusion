@@ -63,6 +63,10 @@ def _load_initial_model_state(model, state) -> None:
         ))
     if bool(model.cfg.get("correction_trust_gate_enabled", False)):
         allowed.update(name for name in target if name.startswith("correction_trust_gate."))
+    if bool(model.cfg.get("fragment_peak_time_gate_enabled", False)):
+        allowed.update(
+            name for name in target if name.startswith("fragment_peak_time_gate.")
+        )
     if unexpected or not missing.issubset(allowed):
         raise ValueError(
             "初始化权重差异超出已启用的可选模块: "
@@ -1387,6 +1391,9 @@ def main():
         model.fragment_relation_encoder.requires_grad_(False)
     if bool(cfg.model.get("freeze_edge_corrector", False)):
         model.edge_corrector.requires_grad_(False)
+    if (model.fragment_peak_time_gate is not None
+            and bool(cfg.model.get("freeze_fragment_peak_time_gate", False))):
+        model.fragment_peak_time_gate.requires_grad_(False)
     if str(cfg.model.ablation) == "global_only" and bool(cfg.model.get("freeze_unused_baseline", False)):
         model.fragment_relation_encoder.requires_grad_(False)
         model.edge_corrector.requires_grad_(False)
