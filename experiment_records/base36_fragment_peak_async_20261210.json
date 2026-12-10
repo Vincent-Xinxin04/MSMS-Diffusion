@@ -684,6 +684,21 @@
       "report_retention": "experiment_report_nist20.py copies the full evaluator metrics dictionary into each stage summary, so newly added evaluator fields are retained rather than reduced to a fixed subset of aliases.",
       "evidence": "Static source audit confirms sample.py calls ranked_metrics with compute_mces=not args.skip_mces; dispatch_post_training_eval.py sets paired GPU sampling and then runs the report on CPU. This verifies intended protocol, not yet the runtime completion or success of the post-training evaluation."
     },
+    "candidate_ranking_architecture_audit": {
+      "observed_at_utc": "2026-12-10T22:11:22Z",
+      "performed_during_training": true,
+      "gpus_used": false,
+      "evidence_paths": [
+        "src/sample.py:1057-1058",
+        "src/sample.py:1109-1118",
+        "src/sample.py:1128-1132",
+        "src/sample.py:1151-1155"
+      ],
+      "current_ordering": "Candidates are sorted first by accepted-SMILES presence, then raw-SMILES presence, then by fit score. The fit score is the mean selected-edge log probability under the final diffusion probabilities across all valid off-diagonal atom pairs; it is standardized within each spectrum for serialization, which preserves its within-spectrum order.",
+      "fragment_feature_usage": "The sampler saves fragment_support_mean, fragment_support_coverage, and fragment_bond_type_logp for each candidate, but these explicit evidence features are not included in the current sorting key. Fragment evidence can still affect the final probabilities and thus the graph fit score indirectly.",
+      "implication": "This run tests fragment-conditioned graph generation while retaining the existing graph-fit ranking rule. A later reranking analysis can reuse the saved per-candidate features and outputs without regenerating diffusion chains, first separating candidate-pool recall from ranking recovery. Any learned ranker must be fitted on candidate groups generated from training spectra; the test set remains for the locked comparison only.",
+      "scope_limit": "Static code evidence establishes the scoring path, not that evidence-aware reranking will improve accuracy. Do not alter or interrupt the active run."
+    },
     "decision": "Do not alter the active run. If its locked result indicates a candidate-recall problem, prioritize a controlled annotation_pairs follow-up and report annotation-pair coverage, positive/negative supervised counts, projection support recall, and supported-edge type accuracy before any full test run."
   }
 }
