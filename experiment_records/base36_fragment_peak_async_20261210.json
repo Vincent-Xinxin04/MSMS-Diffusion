@@ -389,10 +389,28 @@
           },
           "logical_cpu_count": 64,
           "interpretation": "GPU activity is bursty with both devices repeatedly reaching full utilization; each DDP rank consumes approximately one CPU core. No runtime configuration change was made."
+        },
+        {
+          "observed_at_utc": "2026-12-10T21:19:47Z",
+          "gpu_method": "nvidia-smi dmon -s u -c 5 -d 2",
+          "gpu0_sm_utilization_percent": [100, 61, 56, 52, 62],
+          "gpu1_sm_utilization_percent": [99, 68, 76, 100, 100],
+          "gpu0_memory_utilization_percent": [32, 3, 2, 2, 17],
+          "gpu1_memory_utilization_percent": [32, 3, 12, 29, 3],
+          "gpu0_mean_percent": 66.2,
+          "gpu1_mean_percent": 88.6,
+          "gpu0_peak_percent": 100,
+          "gpu1_peak_percent": 100,
+          "ddp_rank_cpu_percent": {
+            "rank0_pid_694035": 99.5,
+            "rank1_pid_694036": 99.6
+          },
+          "logical_cpu_count": 64,
+          "interpretation": "Both GPUs remained active and each reached 100% SM utilization during the sample; ranks each consumed approximately one CPU core. No runtime configuration change was made."
         }
       ],
       "current_process_snapshot": {
-        "observed_at_utc": "2026-12-10T21:07:45Z",
+        "observed_at_utc": "2026-12-10T21:19:47Z",
         "torchrun_pid": 694012,
         "launcher_pid": 694004,
         "rank_pids": [
@@ -429,7 +447,7 @@
         "estimated_remaining_hours": 8.3,
         "estimate_basis": "Step 2400 to 2500 took 17m01s (10.21 seconds/update); 2,924 updates remained at observation time. Linear estimate excludes paired evaluation.",
         "process_started_at_utc": "2026-12-10T15:15:47Z",
-        "process_elapsed_at_observation": "05:51:58"
+        "process_elapsed_at_observation": "06:04:01"
       }
     },
     "first_attempt_failure": {
