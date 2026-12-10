@@ -544,6 +544,36 @@
     },
     "interpretation": "Prior fragment evidence is complementary on some spectra but reduces standalone candidate coverage. Existing summaries quantify totals, not subgroup-level causes."
   },
+  "base36_error_stratification": {
+    "observed_at_utc": "2026-12-10T22:01:17Z",
+    "purpose": "Establish a read-only Base36 subgroup baseline so the active paired fragment output can later be compared with the same bins.",
+    "gpus_used": false,
+    "split_and_denominator": "NIST20 third-subset test, all 885 spectra; diagnostic only because the test set has prior use.",
+    "candidate_output": "checkpoints/decoder/base36_fragment_projected_pairs_matched_20261204/training/seed42/global_only/test_samples.json",
+    "candidate_output_sha256": "60a10ead19bb4df27e494a0ffd3a2edc41200582010fa8459b23fd1f2792d24f",
+    "test_inputs": "data/Processed data/NIST20_third_subset/raw_data/test_inputs.jsonl.gz",
+    "test_inputs_sha256": "b640ce0777d11f889d6efebb9a326f41a638349f2b17ea648de330a72f6c2fec",
+    "method": "Group all 100 candidate rows by input_index; parse each candidate SMILES with RDKit and compare its full standard InChIKey to the input InChIKey. Candidate-pool hit means any of indices 0-99 matches; Top-k uses candidate_index < k. Stratify by source input peak-list length and by formula heavy-atom count, excluding H and D.",
+    "overall_reproduction_check": {
+      "candidate_rows": 88500,
+      "candidate_pool_hits": 85,
+      "top1_top5_top10_hits": [17, 49, 66],
+      "matches_registered_base36_summary": true
+    },
+    "by_source_peak_list_length": {
+      "1-10": {"spectra": 234, "pool_hits": 40, "top1": 10, "top5": 25, "top10": 34},
+      "11-20": {"spectra": 206, "pool_hits": 20, "top1": 4, "top5": 14, "top10": 17},
+      "21-40": {"spectra": 212, "pool_hits": 23, "top1": 3, "top5": 10, "top10": 14},
+      "41+": {"spectra": 233, "pool_hits": 2, "top1": 0, "top5": 0, "top10": 1}
+    },
+    "by_formula_heavy_atom_count": {
+      "1-10": {"spectra": 87, "pool_hits": 42, "top1": 10, "top5": 23, "top10": 31},
+      "11-20": {"spectra": 441, "pool_hits": 42, "top1": 7, "top5": 26, "top10": 35},
+      "21-30": {"spectra": 252, "pool_hits": 1, "top1": 0, "top5": 0, "top10": 0},
+      "31+": {"spectra": 105, "pool_hits": 0, "top1": 0, "top5": 0, "top10": 0}
+    },
+    "interpretation_and_limit": "Base36 exact coverage collapses for formulas above 20 heavy atoms (1/357 pool hits) and for source lists above 40 peaks (2/233). These are candidate-generation associations, not causal evidence; peak bins use the stored input list length, before any model-side filtering/selection. Recompute identical bins for the active fragment output before deciding whether it helps the hard cases."
+  },
   "supervision_scope_audit": {
     "observed_at_utc": "2026-12-10T21:50:52Z",
     "performed_during_training": true,
