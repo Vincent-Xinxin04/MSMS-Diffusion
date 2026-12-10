@@ -1,7 +1,7 @@
 {
   "date": "2026-12-10",
   "scope": "checkpoint weight files under checkpoints/ only; experiment records, configs, reports, and candidate outputs are retained",
-  "status": "prepared_for_cleanup",
+  "status": "completed",
   "inventory": {
     "total_weight_files": 46,
     "keep_weight_files": 32,
@@ -104,5 +104,15 @@
       "sha256": "db76ead7e9f3277bebab3cb51baae72e4b39014ea6a1bd686db36a025562d540"
     }
   ],
-  "record_policy": "Keep the corresponding run manifests, resolved configs, evaluation results, logs already present, and candidate-generation outputs even when the model weights are removed."
+  "record_policy": "Keep the corresponding run manifests, resolved configs, evaluation results, logs already present, and candidate-generation outputs even when the model weights are removed.",
+  "cleanup_result": {
+    "deleted_file_count": 14,
+    "deleted_bytes": 881319020,
+    "all_delete_targets_sha256_verified_before_unlink": true,
+    "remaining_weight_file_count": 32,
+    "remaining_weight_bytes": 7456686324,
+    "preserved_baseline_and_base36_weights_verified": true,
+    "all_experiment_records_configs_and_evaluation_artifacts_retained": true,
+    "server_log_files_created": false
+  }
 }
