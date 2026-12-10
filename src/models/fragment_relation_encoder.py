@@ -724,12 +724,20 @@ def _source_graph_descriptor(x: torch.Tensor, edges: torch.Tensor, ids: torch.Te
 
 
 def _candidate_local_bond_loss(
-    slot_logits: torch.Tensor, mapping_logits: torch.Tensor,
-    parent_edges: torch.Tensor, candidate_ids: torch.Tensor,
+    prediction: dict, parent_edges: torch.Tensor, candidate_ids: torch.Tensor,
     b: int, k: int, positive_weight: float, mapping_scores_cpu: np.ndarray,
     activity_cpu: np.ndarray, candidate_indices: list[int],
+    mapping_loss_weight: float,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Match unordered candidate atoms to slots, then score bonds and mappings."""
+    slot_logits = prediction["local_bond_logits"][b, k].float()
+    mapping_logits = prediction["mapping_logits"][b, k]
+    if mapping_loss_weight == 0.0:
+        # Mapping CE is still reported below, but it is metric-only when its
+        # objective weight is zero. Detaching once avoids building its graph
+        # and avoids switching grad mode repeatedly inside the slot loop.
+        mapping_logits = mapping_logits.detach()
+    mapping_logits = mapping_logits.float()
     if candidate_ids.numel() < 2:
         zero = slot_logits.sum(dim=(-1, -2, -3)) * 0.0
         mapping_zero = mapping_logits.sum() * 0.0
@@ -872,12 +880,6 @@ def fragment_relation_loss(module, prediction, batch, cfg):
             )
             descriptor_pred = prediction["slot_descriptor"][b, k].float()
             formula_pred = prediction["fragment_formula_counts"][b, k].float()
-            local_bond_logits = prediction["local_bond_logits"][b, k].float()
-            mapping_logits = prediction["mapping_logits"][b, k].float()
-            if mapping_weight == 0.0:
-                # L_mapping remains available as a metric, but carries no
-                # objective gradient at zero weight.
-                mapping_logits = mapping_logits.detach()
             map_losses, map_priors, map_qualities = [], [], []
             for c, mappings in enumerate(candidate_groups):
                 meta = metadata[k][c] if k < len(metadata) and c < len(metadata[k]) else {}
@@ -934,9 +936,8 @@ def fragment_relation_loss(module, prediction, batch, cfg):
                     # Fixed-cardinality matching uses detached mapping scores;
                     # predicted bond presence cannot remove a supervised pair.
                     bond_loss, mapping_loss = _candidate_local_bond_loss(
-                        local_bond_logits, mapping_logits, parent_edges_padded, ids,
-                        b, k, positive_bond_weight, mapping_scores_cpu, activity_cpu,
-                        mapping,
+                        prediction, parent_edges_padded, ids, b, k, positive_bond_weight,
+                        mapping_scores_cpu, activity_cpu, mapping, mapping_weight,
                     )
                     map_losses.append(
                         membership_loss + descriptor_loss + local_bond_weight * bond_loss
