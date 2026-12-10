@@ -543,5 +543,33 @@
       "union_hits": 83
     },
     "interpretation": "Prior fragment evidence is complementary on some spectra but reduces standalone candidate coverage. Existing summaries quantify totals, not subgroup-level causes."
+  },
+  "supervision_scope_audit": {
+    "observed_at_utc": "2026-12-10T21:50:52Z",
+    "performed_during_training": true,
+    "current_scope": "projected_pairs",
+    "current_config": "experiment_records/config_snapshots/base36_fragment_peak_async_20261210.yaml",
+    "label_semantics": {
+      "annotation_pairs": "The union of atom pairs co-occurring within valid mapped annotated fragments. Their parent bond class, including no-bond, is known from the parent graph.",
+      "unobserved_pairs": "Pairs spanning distinct fragments or not covered by a valid annotation mapping are unknown and remain masked; absence from a fragment is not a negative parent-edge label.",
+      "projected_pairs": "Pairs with model-generated edge_support > 1e-6. Positive true parent edges without predicted support are excluded from the presence loss, which can make support learning self-reinforcing.",
+      "type_loss_limit": "Even when presence scope is annotation_pairs, edge-type loss is still restricted to true parent bonds with predicted support > 1e-6; it does not directly teach bond type for unsupported true bonds.",
+      "ranking_loss": "The current ranking loss weight is 0, so no ranking gradient is active."
+    },
+    "current_effective_loss_weights": {
+      "cascade_fragment_weight": 0.1,
+      "projected_edge_presence_loss_weight_before_outer_scale": 0.5,
+      "projected_edge_type_loss_weight_before_outer_scale": 0.5,
+      "effective_presence_coefficient_in_total_objective": 0.05,
+      "effective_type_coefficient_in_total_objective": 0.05,
+      "projected_edge_ranking_loss_weight": 0.0
+    },
+    "historical_scope_comparison": {
+      "base36_top1_top5_top10_and_pool": [17, 49, 66, 85],
+      "annotation_pairs_top1_top5_top10_and_pool": [13, 46, 59, 80],
+      "projected_pairs_top1_top5_top10_and_pool": [14, 42, 56, 78],
+      "interpretation": "annotation_pairs had slightly higher pool coverage than projected_pairs, but both fragment variants remained below Base36. Scope change alone is not evidence of a sufficient fix; it must be paired with coverage and loss diagnostics."
+    },
+    "decision": "Do not alter the active run. If its locked result indicates a candidate-recall problem, prioritize a controlled annotation_pairs follow-up and report annotation-pair coverage, positive/negative supervised counts, projection support recall, and supported-edge type accuracy before any full test run."
   }
 }
