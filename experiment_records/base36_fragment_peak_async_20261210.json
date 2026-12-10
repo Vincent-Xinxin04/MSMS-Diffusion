@@ -594,6 +594,27 @@
     "evaluation_dispatcher_status": "alive; waiting for training completion",
     "repository_sync": "Experiment record was pulled from origin/main at commit bc2a7a3; server working tree clean."
   },
+  "trainable_tensor_audit": {
+    "observed_at_utc": "2026-12-10T22:04:42Z",
+    "method": "CPU tensor-by-tensor exact comparison of checkpoint model state dictionaries; no training or inference was run.",
+    "checkpoints": {
+      "step_2600_sha256": "8402c943912e5e1fd19b88224f60266f29a504798911c0dc85787a6bed780b04",
+      "step_2800_sha256": "8f8209f078b40c9a0e9e75028289aa7764b563e79b8be99398989fcddce18e1a",
+      "immutable_base36_sha256": "25150b8a3dd90bcd6a9c2e81e3690268403dec42249d0966181a0d5f7f5e41f9"
+    },
+    "step_2600_to_2800": {
+      "global_spectrum_encoder": {"matched_tensors": 83, "changed_tensors": 0, "max_abs_diff": 0.0},
+      "backbone": {"matched_tensors": 198, "changed_tensors": 0, "max_abs_diff": 0.0},
+      "fragment_relation_encoder": {"matched_tensors": 42, "changed_tensors": 40, "max_abs_diff": 0.0071913525, "mean_abs_diff": 0.0002258431},
+      "edge_corrector": {"matched_tensors": 8, "changed_tensors": 8, "max_abs_diff": 0.0027006865, "mean_abs_diff": 0.0002709171},
+      "fragment_peak_time_gate": {"matched_tensors": 6, "changed_tensors": 6, "max_abs_diff": 0.0029677278, "mean_abs_diff": 0.0004112450}
+    },
+    "base36_to_step_2800": {
+      "global_spectrum_encoder": {"matched_tensors": 83, "changed_tensors": 0, "max_abs_diff": 0.0},
+      "backbone": {"matched_tensors": 198, "changed_tensors": 0, "max_abs_diff": 0.0}
+    },
+    "conclusion": "The intended trainable fragment relation encoder, edge corrector, and peak time gate are changing; the frozen Base36 denoiser and spectrum encoder remain bitwise identical to the immutable source. This confirms optimizer updates are reaching the intended modules and not the frozen backbone/encoder. It does not establish candidate-quality improvement; paired evaluation is still pending."
+  },
   "supervision_scope_audit": {
     "observed_at_utc": "2026-12-10T21:50:52Z",
     "performed_during_training": true,
