@@ -727,13 +727,21 @@ def _candidate_local_bond_loss(
     prediction: dict, parent_edges: torch.Tensor, candidate_ids: torch.Tensor,
     b: int, k: int, positive_weight: float, mapping_scores_cpu: np.ndarray,
     activity_cpu: np.ndarray, candidate_indices: list[int],
+    mapping_loss_weight: float,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Match unordered candidate atoms to slots, then score bonds and mappings."""
     slot_logits = prediction["local_bond_logits"][b, k].float()
-    mapping_logits = prediction["mapping_logits"][b, k].float()
+    mapping_logits = prediction["mapping_logits"][b, k]
+    if mapping_loss_weight == 0.0:
+        # Mapping CE is still reported below, but it is metric-only when its
+        # objective weight is zero. Detaching once avoids building its graph
+        # and avoids switching grad mode repeatedly inside the slot loop.
+        mapping_logits = mapping_logits.detach()
+    mapping_logits = mapping_logits.float()
     if candidate_ids.numel() < 2:
         zero = slot_logits.sum(dim=(-1, -2, -3)) * 0.0
-        return zero, mapping_logits.sum() * 0.0
+        mapping_zero = mapping_logits.sum() * 0.0
+        return zero, mapping_zero
     slot_losses = []
     mapping_losses = []
     for slot_id in range(slot_logits.shape[0]):
@@ -924,7 +932,7 @@ def fragment_relation_loss(module, prediction, batch, cfg):
                     # predicted bond presence cannot remove a supervised pair.
                     bond_loss, mapping_loss = _candidate_local_bond_loss(
                         prediction, parent_edges_padded, ids, b, k, positive_bond_weight,
-                        mapping_scores_cpu, activity_cpu, mapping,
+                        mapping_scores_cpu, activity_cpu, mapping, mapping_weight,
                     )
                     map_losses.append(
                         membership_loss + descriptor_loss + local_bond_weight * bond_loss
