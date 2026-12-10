@@ -392,7 +392,7 @@
         }
       ],
       "current_process_snapshot": {
-        "observed_at_utc": "2026-12-10T19:26:48Z",
+        "observed_at_utc": "2026-12-10T19:41:38Z",
         "torchrun_pid": 694012,
         "launcher_pid": 694004,
         "rank_pids": [
@@ -407,11 +407,11 @@
           "sha256": "f476cc4705e1419f2796e4a21a42a5b64533f97ac670b1db870bf1701e550923"
         },
         "latest_checkpoint": {
-          "path": "checkpoints/decoder/base36_fragment_peak_async_20261210/seed42/joint_from_start/checkpoint_step_00001900.pt",
-          "global_step": 1900,
+          "path": "checkpoints/decoder/base36_fragment_peak_async_20261210/seed42/joint_from_start/checkpoint_step_00002000.pt",
+          "global_step": 2000,
           "epoch_index": 4,
-          "batch_in_epoch": 92,
-          "sha256": "788538b13bbf36f218c68e3ec0e78afcc54a3f4bb5dbf642eb59b5a1bfef0d2b",
+          "batch_in_epoch": 192,
+          "sha256": "f6eaa70cfcd8a2a7f55577a2e5fdadef3dd6708ec9bbe6a5ec950a0ba1f6372e",
           "lr_policy": {
             "warmup_steps": 271
           },
@@ -424,12 +424,12 @@
           ]
         },
         "expected_updates": 5424,
-        "completed_fraction": 0.3502949852507375,
+        "completed_fraction": 0.3687315634218286,
         "evaluation_dispatch_status": "waiting_for_training",
         "estimated_remaining_hours": 9.8,
-        "estimate_basis": "Step 1800 to 1900 took 16m44s (10.04 seconds/update); 3,524 updates remained at observation time. Linear estimate excludes paired evaluation.",
+        "estimate_basis": "Step 1900 to 2000 took 17m09s (10.29 seconds/update); 3,424 updates remained at observation time. Linear estimate excludes paired evaluation.",
         "process_started_at_utc": "2026-12-10T15:15:47Z",
-        "process_elapsed_at_observation": "04:11:01"
+        "process_elapsed_at_observation": "04:25:51"
       }
     },
     "first_attempt_failure": {
