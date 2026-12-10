@@ -1,0 +1,108 @@
+{
+  "date": "2026-12-10",
+  "scope": "checkpoint weight files under checkpoints/ only; experiment records, configs, reports, and candidate outputs are retained",
+  "status": "prepared_for_cleanup",
+  "inventory": {
+    "total_weight_files": 46,
+    "keep_weight_files": 32,
+    "delete_weight_files": 14,
+    "delete_bytes": 881319020,
+    "server_project": "/hpc2hdd/home/fye374/LDX/MSMS-Diffusion"
+  },
+  "preserve_rules": [
+    {
+      "category": "canonical Base36 training chain and phase checkpoints",
+      "path": "checkpoints/archive/base36_17_49_66_immutable_20261130/",
+      "weight_files": 25,
+      "reason": "Preserve the immutable 17/49/66 Base36 checkpoint and its Base24, attention, frozen-32, and joint-36 ancestry."
+    },
+    {
+      "category": "Base36 source spectrum encoder",
+      "path": "checkpoints/encoders/pretrained_rebuild_batch512/",
+      "weight_files": 5,
+      "reason": "This encoder is part of the available Base36 reconstruction chain."
+    },
+    {
+      "category": "baseline model weights",
+      "paths": [
+        "checkpoints/baseline_comparison_nist20_third_seed42/diffms/checkpoints/final.ckpt",
+        "checkpoints/baseline_comparison_nist20_third_seed42/frigid/checkpoints/final.ckpt"
+      ],
+      "weight_files": 2,
+      "reason": "Retain the DiffMS and FRIGID weights used for the registered baseline comparison."
+    }
+  ],
+  "delete_candidates": [
+    {
+      "path": "checkpoints/decoder/base36_17_49_66_fragment_annotation_pairs_20261201/training/seed42/cascade_supervised/best.pt",
+      "bytes": 71362030,
+      "sha256": "375022926ec3133398082b6f180d957b7f21d3c1b9fdc97dcc0bf2cf22c4e7fd"
+    },
+    {
+      "path": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/fragment_warmup/last_epoch.pt",
+      "bytes": 68688798,
+      "sha256": "57e2dc61f9b1c429b0bf8f1d69367f86e670a8d9bf1639f774f2a2e90f57175e"
+    },
+    {
+      "path": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/joint_correction/last_epoch.pt",
+      "bytes": 71362030,
+      "sha256": "e3966aedb1f906b0dcf21ad91b7150efbebd0616f88a2d20635dd4e2c369e9fb"
+    },
+    {
+      "path": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/profiling/throughput_assignment_transfer3_20261210/best.pt",
+      "bytes": 68688798,
+      "sha256": "9b16e342cbae1af4e7b12f12852719c74af8be24f792802df75bbcf7df6bfe34"
+    },
+    {
+      "path": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/profiling/throughput_assignment_transfer3_20261210/checkpoint_epoch13.pt",
+      "bytes": 68688798,
+      "sha256": "9b16e342cbae1af4e7b12f12852719c74af8be24f792802df75bbcf7df6bfe34"
+    },
+    {
+      "path": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/profiling/throughput_assignment_transfer3_20261210/last_epoch.pt",
+      "bytes": 68688798,
+      "sha256": "9b16e342cbae1af4e7b12f12852719c74af8be24f792802df75bbcf7df6bfe34"
+    },
+    {
+      "path": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/profiling/throughput_assignment_transfer3_20261210/latest.pt",
+      "bytes": 68688798,
+      "sha256": "9b16e342cbae1af4e7b12f12852719c74af8be24f792802df75bbcf7df6bfe34"
+    },
+    {
+      "path": "checkpoints/decoder/base36_fragment_trust_gate_20261209/training/seed42/cascade_supervised/best.pt",
+      "bytes": 56461710,
+      "sha256": "db76ead7e9f3277bebab3cb51baae72e4b39014ea6a1bd686db36a025562d540"
+    },
+    {
+      "path": "checkpoints/decoder/base36_fragment_trust_gate_20261209/training/seed42/cascade_supervised/checkpoint_epoch16.pt",
+      "bytes": 56461710,
+      "sha256": "db76ead7e9f3277bebab3cb51baae72e4b39014ea6a1bd686db36a025562d540"
+    },
+    {
+      "path": "checkpoints/decoder/base36_fragment_trust_gate_20261209/training/seed42/cascade_supervised/checkpoint_step_00007000.pt",
+      "bytes": 56434710,
+      "sha256": "7dcef4b79d7db9af917506fb26dc372a534575fea9a0388a189d778509bdd587"
+    },
+    {
+      "path": "checkpoints/decoder/base36_fragment_trust_gate_20261209/training/seed42/cascade_supervised/checkpoint_step_00007100.pt",
+      "bytes": 56434710,
+      "sha256": "b50b8c9171eab570338e4273e6caa89271ccbb37d4be18954968018125824811"
+    },
+    {
+      "path": "checkpoints/decoder/base36_fragment_trust_gate_20261209/training/seed42/cascade_supervised/checkpoint_step_00007200.pt",
+      "bytes": 56434710,
+      "sha256": "757ac29aaef8cefabd7c1a014af92c63bba7fc3904044fa054eb044e74ac3fdd"
+    },
+    {
+      "path": "checkpoints/decoder/base36_fragment_trust_gate_20261209/training/seed42/cascade_supervised/last_epoch.pt",
+      "bytes": 56461710,
+      "sha256": "db76ead7e9f3277bebab3cb51baae72e4b39014ea6a1bd686db36a025562d540"
+    },
+    {
+      "path": "checkpoints/decoder/base36_fragment_trust_gate_20261209/training/seed42/cascade_supervised/latest.pt",
+      "bytes": 56461710,
+      "sha256": "db76ead7e9f3277bebab3cb51baae72e4b39014ea6a1bd686db36a025562d540"
+    }
+  ],
+  "record_policy": "Keep the corresponding run manifests, resolved configs, evaluation results, logs already present, and candidate-generation outputs even when the model weights are removed."
+}
