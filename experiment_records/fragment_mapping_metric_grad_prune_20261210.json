@@ -122,6 +122,38 @@
     "interpretation": "Observed about 6.0% higher throughput over five batches. Loss scalars are close but training samples differ due to distributed sampling; objective/gradient parity is established separately by the deterministic function check. Treat 6% as a short-run indication, not a long-run guarantee.",
     "temporary_weights_removed": true
   },
+  "per_peak_tensor_reuse_optimization": {
+    "patch_commit": "98e4c2b",
+    "change": "Cache membership, boundary, slot descriptor, and formula-count prediction views/casts/clamps once per batch/peak instead of recreating them for every supervised candidate mapping.",
+    "objective_changed": false,
+    "correctness_check": {
+      "method": "Compared the pre-change and patched fragment_relation_loss on deterministic synthetic graph/spectrum data with multiple peaks, candidates, and mappings.",
+      "mapping_loss_weight_0": {
+        "max_output_difference": 0.0,
+        "max_gradient_difference": 0.0
+      },
+      "mapping_loss_weight_0_5": {
+        "max_output_difference": 0.0,
+        "max_gradient_difference": 0.0
+      },
+      "result": "PASS"
+    },
+    "throughput_comparison": {
+      "method": "Unprofiled two-GPU torchrun jobs, same seed/checkpoint/data/config/optimizer reset, three batches each. The only difference was this source change.",
+      "baseline_commit": "a564c67",
+      "patched_commit": "98e4c2b",
+      "baseline_directory": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/profiling/throughput_hoist_base3_20261210",
+      "patched_directory": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/profiling/throughput_hoist_patch3_20261210",
+      "source_checkpoint_sha256": "e3966aedb1f906b0dcf21ad91b7150efbebd0616f88a2d20635dd4e2c369e9fb",
+      "baseline_samples_per_second": 3.4908,
+      "patched_samples_per_second": 3.6251,
+      "throughput_change_fraction": 0.0385,
+      "baseline_and_patched_peak_memory_gb": 29.8907,
+      "baseline_and_patched_loss_total": 0.4820,
+      "interpretation": "Short-run result suggests about 3.9% higher throughput with identical displayed training loss and peak memory. Three batches are too few to claim a sustained gain; keep the patch because the computation and gradients are exactly equal and the change removes repeated tensor/autograd setup.",
+      "temporary_weights_removed": true
+    }
+  },
   "remaining_hotspots": [
     "fragment_relation_loss still has nested per-sample, per-peak, per-candidate, and per-mapping loops.",
     "The loss still copies the complete detached mapping_scores tensor from GPU to CPU before Hungarian matching.",
@@ -146,5 +178,5 @@
       "decision": "Reverted the source change in commit 38474a6; do not use this optimization."
     }
   },
-  "next_step": "The clean short paired throughput run is complete. The next meaningful speed work is to profile and vectorize the nested fragment supervision/indexing loops one operation at a time, requiring exact loss and gradient parity and another paired unprofiled throughput measurement. Keep activation checkpointing enabled at per-GPU batch 32 until memory and speed are separately measured."
+  "next_step": "Continue profiling the nested fragment supervision loops, prioritizing batched membership, boundary, and graph descriptor target construction. Keep activation checkpointing enabled at per-GPU batch 32 until memory and speed are separately measured, and require exact loss/gradient parity before retaining any vectorization."
 }
