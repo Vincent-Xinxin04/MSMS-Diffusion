@@ -31,3 +31,12 @@ For future candidate-budget runs, save both raw mean log probability and the wit
 ## Decision
 
 Do not spend more time on the current hand-tuned fragment-evidence reranker. The immediate research target is a Top-1 ranker trained on training-split candidate/structure supervision, with validation-only model selection. Preserve the completed 100-draw pool and use its 64/876 oracle count to distinguish candidate-generation coverage from ranking quality.
+
+## Implementation follow-up (2026-12-11)
+
+The score-calibration caveat above applies to the archived 100-draw files analyzed here. Git history shows that commit `e58e2ce` (2026-11-25) added `raw_fit_score` to new sampler outputs. Current `src.sample` saves both:
+
+- `raw_fit_score`: mean selected-edge log probability before per-batch normalization.
+- `ranking_score`: that fit score standardized across the current sampling batch.
+
+The active Base36 fragment experiment's new candidate files should therefore retain raw scores for offline analysis. This does not recover raw scores in older files, and raw scores should still be checked/calibrated before comparing candidates produced by different model checkpoints or sampling batches.
