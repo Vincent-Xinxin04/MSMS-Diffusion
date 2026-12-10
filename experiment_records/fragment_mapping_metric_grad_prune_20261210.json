@@ -13,7 +13,9 @@
   },
   "profile_script_fix": {
     "issue_found": "The profile launcher hardcoded --epochs 1, so it ran zero batches when resuming the epoch-12 checkpoint; changing frozen modules also made the saved optimizer parameter groups incompatible.",
-    "fix": "Set the profile epoch limit to checkpoint epoch + 1 and pass --resume-reset-optimizer. The change is local and will be pushed on the same GitHub branch.",
+    "fix": "Set the profile epoch limit to checkpoint epoch + 1 and pass --resume-reset-optimizer.",
+    "commit": "d0958d1",
+    "server_synced": true,
     "source_checkpoint_unchanged": true
   },
   "training_context": {
@@ -102,5 +104,24 @@
     "The loss still copies the complete detached mapping_scores tensor from GPU to CPU before Hungarian matching.",
     "Existing short native samples point to tensor copy and CUDA dispatch/autograd scatter activity; the Hungarian solver itself was not the dominant measured cost."
   ],
+  "followup_cpu_cast_probe": {
+    "hypothesis": "Casting detached mapping scores after device-to-host transfer could reduce GPU work and transfer bytes when BF16 autocast produced low-precision scores.",
+    "dtype_check": "Reproduced the map_to_parent einsum, atom-compatibility clamp/log, and score addition under BF16 autocast; the final mapping score tensor is float32, so this path has no half-size transfer opportunity.",
+    "conversion_parity": "BF16, FP16, and FP32 tensors produced exactly equal NumPy arrays and Hungarian assignments for the two cast orders.",
+    "paired_profile_direct_comparison": {
+      "reference_directory": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/profiling/paired_patch_epoch13_20261210",
+      "candidate_directory": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/profiling/paired_cpu_cast_epoch13_20261210",
+      "candidate_rank0_forward_seconds": 30.210,
+      "reference_rank0_forward_seconds": 28.822,
+      "candidate_rank0_backward_seconds": 22.054,
+      "reference_rank0_backward_seconds": 21.961,
+      "candidate_rank1_forward_seconds": 27.559,
+      "reference_rank1_forward_seconds": 27.765,
+      "candidate_rank1_backward_seconds": 25.742,
+      "reference_rank1_backward_seconds": 24.001,
+      "interpretation": "No stable improvement; timing variation is consistent with noise and the measured active dtype is already float32.",
+      "decision": "Reverted the source change in commit 38474a6; do not use this optimization."
+    }
+  },
   "next_step": "Measure a clean end-to-end paired throughput run, then optimize batched supervision/indexing and sparse mapping-score transfer one change at a time with full loss and gradient parity checks. Keep activation checkpointing enabled at per-GPU batch 32 until memory and speed are separately measured."
 }
