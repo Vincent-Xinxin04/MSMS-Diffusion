@@ -113,10 +113,10 @@
         655620
       ],
       "detached_evaluation_dispatcher_pid": 694987,
-      "last_observed_at_utc": "2026-12-10T15:39:40Z",
+      "last_observed_at_utc": "2026-12-10T15:41:24Z",
       "training_processes_alive": true,
       "completed_epochs_at_observation": 1,
-      "completed_updates_at_observation": 589,
+      "completed_updates_at_observation": 600,
       "first_step_checkpoint_seen": true,
       "first_checkpoint": {
         "path": "checkpoints/decoder/base36_fragment_peak_async_20261210/seed42/joint_from_start/checkpoint_step_00000100.pt",
@@ -158,7 +158,8 @@
         "300": "5f28541860a3b9dfa7782f9218b403325237a035dcab912bb293140b037cfcdd",
         "400": "6846004bba9168571336aea98b771423dda530111005068a762f84b46011e8ff",
         "452": "f476cc4705e1419f2796e4a21a42a5b64533f97ac670b1db870bf1701e550923",
-        "500": "b31df1cd15a6cac45f27d6aec220e8b891a90613cbc71e0067980feedb6e64f1"
+        "500": "b31df1cd15a6cac45f27d6aec220e8b891a90613cbc71e0067980feedb6e64f1",
+        "600": "47fa57cd46f2cdb0538a897931eac0815bc07bb6b1ebda9f8a37a3ee5ca75786"
       },
       "previous_verified_checkpoint": {
         "path": "checkpoints/decoder/base36_fragment_peak_async_20261210/seed42/joint_from_start/checkpoint_step_00000400.pt",
@@ -182,8 +183,8 @@
       "mean_global_samples_per_second_since_step_100": 6.11,
       "mean_seconds_per_update_last_200": 10.2595,
       "mean_global_samples_per_second_last_200": 6.24,
-      "estimated_training_remaining_hours": 14.0,
-      "estimate_basis": "At 2026-12-10T15:39:40Z, live progress was epoch 2 batch 137/452 (global_step 589). From resume at 15:15:47Z, 137 updates took about 1,433 seconds (~10.46 seconds/update); 4,835 updates remain, approximately 14.0 hours at the measured rate, excluding the paired 885-spectrum evaluation.",
+      "estimated_training_remaining_hours": 13.9,
+      "estimate_basis": "At 2026-12-10T15:41:24Z, verified checkpoint global_step=600 (epoch_index=1, batch_in_epoch=148). The 148 updates since resume at 15:15:47Z took 1,537 seconds (~10.39 seconds/update); 4,824 updates remain, about 13.9 hours at this measured rate, excluding paired evaluation.",
       "gpu_utilization_sample": {
         "observed_at_utc": "2026-12-10T14:07:52Z",
         "method": "nvidia-smi dmon, utilization and memory-controller columns, 10 samples at 2-second intervals",
@@ -301,9 +302,30 @@
           "metric_workers_per_sampler": 7,
           "mces": true
         },
-        "started_at_local": "2026-12-10T23:39:17+08:00"
+        "started_at_local": "2026-12-10T23:39:17+08:00",
+        "last_verified_at_local": "2026-12-10T23:41:24+08:00"
       },
       "latest_step_checkpoint": {
+        "path": "checkpoints/decoder/base36_fragment_peak_async_20261210/seed42/joint_from_start/checkpoint_step_00000600.pt",
+        "sha256": "47fa57cd46f2cdb0538a897931eac0815bc07bb6b1ebda9f8a37a3ee5ca75786",
+        "epoch_index": 1,
+        "batch_in_epoch": 148,
+        "global_step": 600,
+        "precision_state": {
+          "force_fp32": false,
+          "bf16_failure_count": 0
+        },
+        "verified_at_utc": "2026-12-10T15:41:24Z"
+      },
+      "superseded_initial_evaluation_dispatcher": {
+        "pid": 694987,
+        "status": "superseded_before_sampling",
+        "reason": "Its src.run_top10_nist20 invocation did not explicitly enable --require-connected. It was stopped before any sampling, and the state file was marked superseded.",
+        "status_path": "checkpoints/decoder/base36_fragment_peak_async_20261210/seed42/joint_from_start/evaluation/test885_seed42_100cand32/dispatcher_status.json",
+        "candidate_outputs_created": false,
+        "status_file_updated_at_local": "2026-12-10T23:39:17+08:00"
+      },
+      "previous_verified_step_checkpoint": {
         "path": "checkpoints/decoder/base36_fragment_peak_async_20261210/seed42/joint_from_start/checkpoint_step_00000500.pt",
         "sha256": "b31df1cd15a6cac45f27d6aec220e8b891a90613cbc71e0067980feedb6e64f1",
         "epoch_index": 1,
@@ -314,13 +336,6 @@
           "bf16_failure_count": 0
         },
         "verified_at_utc": "2026-12-10T15:25:06Z"
-      },
-      "superseded_initial_evaluation_dispatcher": {
-        "pid": 694987,
-        "status": "superseded_before_sampling",
-        "reason": "Its src.run_top10_nist20 invocation did not explicitly enable --require-connected. It was stopped before any sampling, and the state file was marked superseded.",
-        "status_path": "checkpoints/decoder/base36_fragment_peak_async_20261210/seed42/joint_from_start/evaluation/test885_seed42_100cand32/dispatcher_status.json",
-        "candidate_outputs_created": false
       }
     },
     "first_attempt_failure": {
