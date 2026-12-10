@@ -503,6 +503,10 @@ def main() -> int:
         "global_only",
         "cascade_supervised",
     ]
+    report_command.extend([
+        "--stage-path",
+        f"cascade_supervised={cascade_stage}",
+    ])
     if control_output is not None:
         report_command.extend([
             "annotation_pairs_control",
