@@ -99,6 +99,29 @@
       "interpretation": "About 9.7% less summed synchronized region time in this short diagnostic. This is not a clean end-to-end throughput result; validate with a longer unsynchronized paired run before claiming sustained training speedup."
     }
   },
+  "clean_end_to_end_throughput": {
+    "method": "Two separate unprofiled torchrun jobs, each using both GPUs, same seed/checkpoint/data/config/optimizer reset and five training batches; only source revision differs. Each job handled 320 samples total.",
+    "baseline_commit": "78918d0",
+    "patched_commit": "37c9ded",
+    "baseline_directory": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/profiling/throughput_base5_capture_20261210",
+    "patched_directory": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/profiling/throughput_prune5_capture_20261210",
+    "source_checkpoint_sha256": "e3966aedb1f906b0dcf21ad91b7150efbebd0616f88a2d20635dd4e2c369e9fb",
+    "baseline": {
+      "samples_per_second": 3.7262,
+      "loss_total": 0.4712,
+      "peak_memory_gb": 29.8958,
+      "exit_code": 0
+    },
+    "patched": {
+      "samples_per_second": 3.95,
+      "loss_total": 0.4709,
+      "peak_memory_gb": 29.8968,
+      "exit_code": 0
+    },
+    "throughput_change_fraction": 0.0600,
+    "interpretation": "Observed about 6.0% higher throughput over five batches. Loss scalars are close but training samples differ due to distributed sampling; objective/gradient parity is established separately by the deterministic function check. Treat 6% as a short-run indication, not a long-run guarantee.",
+    "temporary_weights_removed": true
+  },
   "remaining_hotspots": [
     "fragment_relation_loss still has nested per-sample, per-peak, per-candidate, and per-mapping loops.",
     "The loss still copies the complete detached mapping_scores tensor from GPU to CPU before Hungarian matching.",
@@ -123,5 +146,5 @@
       "decision": "Reverted the source change in commit 38474a6; do not use this optimization."
     }
   },
-  "next_step": "Measure a clean end-to-end paired throughput run, then optimize batched supervision/indexing and sparse mapping-score transfer one change at a time with full loss and gradient parity checks. Keep activation checkpointing enabled at per-GPU batch 32 until memory and speed are separately measured."
+  "next_step": "The clean short paired throughput run is complete. The next meaningful speed work is to profile and vectorize the nested fragment supervision/indexing loops one operation at a time, requiring exact loss and gradient parity and another paired unprofiled throughput measurement. Keep activation checkpointing enabled at per-GPU batch 32 until memory and speed are separately measured."
 }
