@@ -512,7 +512,7 @@
       "checkpoint": "checkpoints/decoder/base36_fragment_correction_curriculum_20261209/seed42/joint_correction/checkpoint_step_00005000.pt",
       "checkpoint_sha256": "f33837ebc2549c5fb48d8d7ded665a626722013973bc8b56a5740724e007097e",
       "checkpoint_mtime_utc": "2026-12-10T00:32:55.772Z",
-      "epoch_index": 10,
+      "epoch_index": 11,
       "batch_in_epoch": 28,
       "global_step": 5000,
       "optimizer_state_step_range": [
