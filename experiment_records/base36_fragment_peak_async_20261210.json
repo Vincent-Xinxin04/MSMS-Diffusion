@@ -85,7 +85,8 @@
     "all_configs_and_hashes_to_be_recorded": true
   },
   "launch": {
-    "git_commit": "9dd1860",
+    "git_commit": "2d89ac3",
+    "repository_head_at_launch": "1039589",
     "server_pull_verified": true,
     "source_checkpoint": "checkpoints/archive/base36_17_49_66_immutable_20261130/joint36/checkpoint_epoch36.pt",
     "source_checkpoint_sha256": "25150b8a3dd90bcd6a9c2e81e3690268403dec42249d0966181a0d5f7f5e41f9",
