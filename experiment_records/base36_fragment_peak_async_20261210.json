@@ -1,6 +1,6 @@
 {
   "experiment_id": "base36_fragment_peak_async_20261210",
-  "status": "running",
+  "status": "completed_test_no_improvement_not_promoted",
   "date": "2026-12-10",
   "objective": "Improve fragment-conditioned candidate generation through timestep-dependent routing of individual peak evidence while preserving the frozen Base36 denoiser and spectrum encoder.",
   "motivation": {

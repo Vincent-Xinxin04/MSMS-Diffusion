@@ -1,0 +1,58 @@
+{
+  "experiment_id": "base36_fragment_peak_async_review_20261212",
+  "status": "completed_review_negative_result",
+  "reviewed_at": "2026-12-12",
+  "scope": "Verify the completed fragment model test output against immutable Base36, audit prediction alignment and compare validation evidence before deciding whether a reranker is allowed.",
+  "integrity": {
+    "spectra": 885,
+    "reference_count": 885,
+    "candidate_budget_each": 100,
+    "candidate_rows_each": 88500,
+    "groups_have_exactly_100_ranked_rows": true,
+    "same_ranked_evaluation_output_schema": true,
+    "control": "checkpoints/archive/base36_17_49_66_immutable_20261130/evaluation/test_top100.json",
+    "control_sha256": "b1502716631271beb8641cd194e47c88f47c6da12afdab91e76751e3070fbd3c",
+    "treatment": "checkpoints/decoders/base36_fragment_peak_async_20261210/seed42/joint_from_start/test_samples.json",
+    "treatment_sha256": "3cfa048416dcae3ca7673ce4e41e5590bddc227a75a63c18851a967d882d34ac",
+    "treatment_metrics": "checkpoints/decoders/base36_fragment_peak_async_20261210/seed42/joint_from_start/test_eval_metrics_885_aggregate.json",
+    "treatment_metrics_sha256": "8c572deedf2c6a86e1824bb6472ab166717e56bce8156035353bf42ce8d32f49",
+    "paired_audit": "checkpoints/decoders/base36_fragment_peak_async_20261210/seed42/joint_from_start/paired_vs_base36_20261212.json",
+    "paired_audit_sha256": "39f9174c3db41ca22ca17d4c8a489b80c6ba77905d8dcc4114a1a1cde7549f69"
+  },
+  "paired_exact_hits": {
+    "denominator": 885,
+    "top1": {"base36": 17, "fragment": 14, "gained_spectra": 5, "lost_spectra": 8, "net_delta": -3},
+    "top5": {"base36": 49, "fragment": 45, "gained_spectra": 7, "lost_spectra": 11, "net_delta": -4},
+    "top10": {"base36": 66, "fragment": 59, "gained_spectra": 5, "lost_spectra": 12, "net_delta": -7},
+    "top100_pool": {"base36": 85, "fragment": 80, "gained_spectra": 5, "lost_spectra": 10, "net_delta": -5}
+  },
+  "other_metrics": {
+    "candidate_budget": 100,
+    "sampled_candidates": 88500,
+    "validity": {"base36": 0.6320790960451977, "fragment": 0.6432316384180791, "delta": 0.011152542372881324},
+    "uniqueness": {"base36": 0.901387299771167, "fragment": 0.890417215634607, "delta": -0.010970084136560088},
+    "formula_match": {"base36": 0.33189830508474577, "fragment": 0.3435480225988701, "delta": 0.011649717514124303},
+    "formula_consistency": {"base36": 0.9251977401129943, "fragment": 0.9310734463276839, "delta": 0.00587570621468927},
+    "mrr_at_10": {"base36": 0.03393058918482647, "fragment": 0.028781275221953184, "delta": -0.005149313037873296},
+    "tanimoto_at_10": {"base36": 0.45421498070709454, "fragment": 0.45368449650729775, "delta": -0.00053048420079679},
+    "morgan_tanimoto_at_10": {"base36": 0.3204534548051941, "fragment": 0.3187522255066844, "delta": -0.0017012292985097},
+    "fgsim": {"base36": 0.6425715447818933, "fragment": 0.6458849131968918, "delta": 0.0033133684149985},
+    "inference_seconds_per_spectrum": {"base36": 24.819731228095662, "fragment": 50.92983403441596, "delta": 26.1101028063203},
+    "mces": "Skipped by request for all future evaluations; prior test report cached MCES values are not used in this comparison."
+  },
+  "validation_gate": {
+    "current_peak_time_model": "No validation generation metrics: its training manifest specifies validation_during_training=false and predeclares the final epoch-12 checkpoint. Therefore no validation evidence supports model promotion or reranking.",
+    "related_200_spectrum_time_gate_screen": {
+      "record": "experiment_records/time_gate_validation200_paired_20261204.json",
+      "method_difference": "Gaussian inference-time global correction gate, not the trained per-peak timestep router tested in this fragment model.",
+      "control_hits_top1_top5_top10_pool": [2, 10, 11, 15],
+      "treatment_hits_top1_top5_top10_pool": [0, 9, 12, 16],
+      "decision": "Mixed and negative at Top1/Top5; not evidence of stable gain for this architecture."
+    }
+  },
+  "decision": {
+    "advance_to_reranker": false,
+    "reason": "The fragment model has no validation generation gain evidence, its locked test Top1/5/10 and pool coverage are below immutable Base36, and this direction already has prior validation screens without stable gains. Do not train or tune a reranker on these test candidates. Stop this peak-time-router variant; retain its outputs and checkpoint. A future method change requires a new single-variable validation-only experiment before any new test comparison.",
+    "corrected_existing_errors": "Not estimated; paired ranked hits quantify spectrum-level gained versus lost hits, not intervention-level corrections of the same candidate set."
+  }
+}
