@@ -1,6 +1,6 @@
 {
   "experiment_id": "base36_fragment_peak_async_validation_screen_20261212",
-  "status": "planned",
+  "status": "running",
   "objective": "Use held-out validation generation to determine whether the fixed per-peak time-router checkpoint provides a reliable signal before any reranker work.",
   "protocol": {
     "split": "NIST20 third-subset validation",
@@ -37,6 +37,14 @@
   "process": {
     "launch_script": "checkpoints/decoders/base36_fragment_peak_async_20261210/seed42/joint_from_start/validation_seed43_20261212/launch.sh",
     "stdout_stderr": "console.txt",
-    "recovery": "Inspect launcher.pid, console.txt, test_top100.json.progress.jsonl and test_top100.json.state.json under the output directory. The detached process survives SSH disconnect."
+    "recovery": "Inspect launcher.pid, console.txt, validation_top100_shard0.json.progress.jsonl, validation_top100_shard1.json.progress.jsonl and corresponding state files under the output directory. The detached process survives SSH disconnect.",
+    "launcher_pid": 1308218,
+    "worker_pids": [1308293, 1308294],
+    "last_observed_server_local": "2026-12-12T04:43:20+08:00",
+    "progress_rows_per_shard": [79, 79],
+    "progress_rows_total": 158,
+    "elapsed_minutes": 60,
+    "estimated_remaining_minutes": 181,
+    "status": "running"
   }
 }
