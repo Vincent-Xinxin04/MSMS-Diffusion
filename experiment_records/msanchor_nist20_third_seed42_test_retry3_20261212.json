@@ -83,6 +83,24 @@
   "prior_failures": [
     "Previous attempts failed before prediction because torchrun workers changed cwd and relative checkpoint/input paths resolved under baseline/. No predictions were produced."
   ],
-  "status_note": "Both workers and both GPUs confirmed active at the latest check. First persisted batch has not yet flushed; no restart or competing GPU task was launched.",
-  "experiment_record_commit": "f8b9db17e17241e68af9cd33fa95ed9444015a7a"
+  "status_note": "An hourly, read-only observer is running separately; it does not start or alter training/inference. Persistent SSH remains open.",
+  "experiment_record_commit": "f8b9db17e17241e68af9cd33fa95ed9444015a7a",
+  "hourly_monitor": {
+    "observes": [
+      "launcher and worker PID liveness",
+      "rank shard and merged prediction line counts",
+      "last status-log line",
+      "GPU utilization and memory"
+    ],
+    "started_at_server_local": "2026-12-12T01:45:00+08:00",
+    "first_check_after_server_local": "2026-12-12T02:45:00+08:00",
+    "recovery": "Read hourly_watch.pid and tail hourly_status.txt; if the watcher exits early, inspect hourly_watch_console.txt and restart only after diagnosing.",
+    "pid": 1276777,
+    "stop_condition": "Launcher PID exits; monitor writes a final terminal line and stops.",
+    "detached": "nohup with redirected output; survives SSH disconnect",
+    "interval_seconds": 3600,
+    "output": "checkpoints/baselines/MSAnchor/NIST20-third/project/test_retry3_20261212/hourly_status.txt",
+    "status": "running",
+    "script": "checkpoints/baselines/MSAnchor/NIST20-third/project/test_retry3_20261212/hourly_watch.sh"
+  }
 }
