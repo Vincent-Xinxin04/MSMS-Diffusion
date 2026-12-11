@@ -1,6 +1,6 @@
 {
   "experiment_id": "msanchor_nist20_third_seed42_test_retry3_20261212",
-  "status": "prepared",
+  "status": "running",
   "objective": "Complete one locked 885-spectrum test inference for the validation-selected project-trained MSAnchor checkpoint, then score with the common evaluator.",
   "created_at": "2026-12-12",
   "code_commit": "acd4fc693fee0b447c4dd017a76953a6143d8d0a",
@@ -16,7 +16,10 @@
     "seed": 42
   },
   "inference": {
-    "gpus": [0, 1],
+    "gpus": [
+      0,
+      1
+    ],
     "world_size": 2,
     "candidate_budget": 100,
     "test_spectra": 885,
@@ -31,10 +34,24 @@
     "output_directory": "checkpoints/baselines/MSAnchor/NIST20-third/project/test_retry3_20261212",
     "failure_policy": "Stop on initialization or inference failure; preserve all artifacts and do not overwrite prior attempts.",
     "stop_condition": "Produce 885 aligned prediction rows. Then run the unified evaluator once over all 885 references and record all metrics, support, failures, and elapsed inference time.",
-    "recovery": "Reattach to tmux session msanchor_test_retry3_20261212; inspect console.txt and status.txt. If failed, preserve this attempt and start a new output directory only after diagnosing the failure."
+    "recovery": "The job runs under nohup and survives SSH disconnect. Reconnect interactively, inspect launcher PID 1270437 and worker PIDs 1270587/1270588, then tail console.txt and status.txt in the output directory. If the process exits before 885 aligned rows, preserve this attempt and diagnose before starting a new output directory. tmux was unavailable because this server session lacks its terminfo database.",
+    "started_at": "2026-12-12T01:27:29+08:00",
+    "launcher_pid": 1270437,
+    "worker_pids": [
+      1270587,
+      1270588
+    ],
+    "launch_mode": "nohup; stdout/stderr redirected to console.txt",
+    "initial_progress": {
+      "rank1_rows": 0,
+      "observed_at": "2026-12-12T01:27:37+08:00",
+      "rank0_rows": 0,
+      "note": "Both rank output files created; model initialization was in progress."
+    }
   },
   "prior_failures": [
     "Previous attempts failed before prediction because torchrun workers changed cwd and relative checkpoint/input paths resolved under baseline/. No predictions were produced."
   ],
-  "status_note": "Prepared locally before launching; runtime PID, start time, elapsed time, row count, and unified metrics will be appended after the server run."
+  "status_note": "Inference confirmed alive after launch on both GPUs; next check is intentionally deferred to the requested hourly interval.",
+  "experiment_record_commit": "f8b9db17e17241e68af9cd33fa95ed9444015a7a"
 }
