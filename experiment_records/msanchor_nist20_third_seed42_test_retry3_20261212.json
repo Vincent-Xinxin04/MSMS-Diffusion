@@ -1,0 +1,40 @@
+{
+  "experiment_id": "msanchor_nist20_third_seed42_test_retry3_20261212",
+  "status": "prepared",
+  "objective": "Complete one locked 885-spectrum test inference for the validation-selected project-trained MSAnchor checkpoint, then score with the common evaluator.",
+  "created_at": "2026-12-12",
+  "code_commit": "acd4fc693fee0b447c4dd017a76953a6143d8d0a",
+  "method": "MSAnchor project reproduction trained from scratch; no official MSAnchor checkpoint was found.",
+  "training_protocol": {
+    "dataset": "NIST20_third_subset",
+    "training_split": "train",
+    "validation_split": "validation",
+    "test_split": "test",
+    "selected_checkpoint": "stage2_seed_42_best.pt",
+    "selection_rule": "minimum validation_edge_loss; stage 2 epoch 11",
+    "selected_validation_edge_loss": 0.11823885151269761,
+    "seed": 42
+  },
+  "inference": {
+    "gpus": [0, 1],
+    "world_size": 2,
+    "candidate_budget": 100,
+    "test_spectra": 885,
+    "input": "checkpoints/archive/base36_unified_lock_20261212/data/test_model_input.jsonl",
+    "input_sha256": "889f7b916e87c0b7c0fa8b387a80d7d7dd704ed0291890f303b10cb1b13b2b98",
+    "reference": "checkpoints/archive/base36_unified_lock_20261212/data/test_ground_truth.jsonl",
+    "reference_sha256": "84c2a29df8217b75fb880467b607e678df94cb6d060057860e78a748ec1e5e52",
+    "stage1_checkpoint": "checkpoints/baselines/MSAnchor/NIST20-third/project/stage1_seed_42.pt",
+    "stage1_checkpoint_sha256": "7b01222397dcd95a81b104e002110020e29a19ceed8eeeb0beb25eaeae0a0328",
+    "stage2_checkpoint": "checkpoints/baselines/MSAnchor/NIST20-third/project/stage2_seed_42_best.pt",
+    "stage2_checkpoint_sha256": "9ab48bc05d7bf1b34c76f3bc48c4e4d9bbe3b3b2046fe66e934caf510a974684",
+    "output_directory": "checkpoints/baselines/MSAnchor/NIST20-third/project/test_retry3_20261212",
+    "failure_policy": "Stop on initialization or inference failure; preserve all artifacts and do not overwrite prior attempts.",
+    "stop_condition": "Produce 885 aligned prediction rows. Then run the unified evaluator once over all 885 references and record all metrics, support, failures, and elapsed inference time.",
+    "recovery": "Reattach to tmux session msanchor_test_retry3_20261212; inspect console.txt and status.txt. If failed, preserve this attempt and start a new output directory only after diagnosing the failure."
+  },
+  "prior_failures": [
+    "Previous attempts failed before prediction because torchrun workers changed cwd and relative checkpoint/input paths resolved under baseline/. No predictions were produced."
+  ],
+  "status_note": "Prepared locally before launching; runtime PID, start time, elapsed time, row count, and unified metrics will be appended after the server run."
+}
