@@ -679,8 +679,8 @@
         "src/metrics/molecular_metrics.py",
         "src/experiment_report_nist20.py"
       ],
-      "locked_comparison": "The dispatcher evaluates the immutable Base36 checkpoint and the final fragment checkpoint on the same ordered 885-spectrum test input, seed 42, 100 candidates per spectrum, up to 32 terminal attempts per candidate, connected-only filtering, bond-presence bias 0, and paired global_only vs cascade_supervised report. It checks the expected 88,500 candidate rows, checkpoint/input/reference hashes and sampling settings before accepting outputs.",
-      "mces": "Enabled by default: the dispatcher does not pass --skip-mces. RAScal MCES uses a 10-second per-pair timeout; timeouts are counted and unresolved values remain null rather than being treated as exact distances.",
+      "locked_comparison": "The planned protocol evaluates the final fragment checkpoint on the same ordered 885-spectrum test input as the immutable Base36 comparator, with seed 42, 100 candidates per spectrum, up to 32 terminal attempts per candidate, connected-only filtering, and bond-presence bias 0. Runtime note 2026-12-11: at the user's direction, the duplicate Base36 sampler was stopped and the existing 17/49/66 baseline record is reused; only the fragment checkpoint is sampled. The 88,500-candidate gate applies to the fragment output.",
+      "mces": "Each fragment shard skips MCES to avoid redundant shard-level work. After shards are merged, the canonical full-split resume computes the complete metrics with MCES enabled. RAScal MCES uses a 10-second per-pair timeout; timeouts are counted and unresolved values remain null rather than being treated as exact distances.",
       "reported_ranked_metrics": [
         "Accuracy@1", "Accuracy@5", "Accuracy@10",
         "MCES@1", "MCES@5", "MCES@10",
@@ -698,7 +698,7 @@
         "topk_exact_match", "sampled_candidate_count"
       ],
       "report_retention": "experiment_report_nist20.py copies the full evaluator metrics dictionary into each stage summary, so newly added evaluator fields are retained rather than reduced to a fixed subset of aliases.",
-      "evidence": "Static source audit confirms sample.py calls ranked_metrics with compute_mces=not args.skip_mces; dispatch_post_training_eval.py sets paired GPU sampling and then runs the report on CPU. This verifies intended protocol, not yet the runtime completion or success of the post-training evaluation."
+      "evidence": "Static source audit confirms sample.py calls ranked_metrics with compute_mces=not args.skip_mces; the merged full-split resume uses the same sampler and metric path. Runtime completion remains pending."
     },
     "candidate_ranking_architecture_audit": {
       "observed_at_utc": "2026-12-10T22:12:18Z",
@@ -723,8 +723,45 @@
         "historical_result": "The 2026-11-25 portable ranker preserved pool coverage at 85/885 and changed Base36 21/52/67 to 19/57/69 on test: Top-1 fell by 2, Top-5 gained 5, Top-10 gained 2. Thus reranking alone did not solve Top-1, although it recovered more hits deeper in the list.",
         "relevance_to_current_run": "Historical Base36 candidates had zero fragment evidence features. This fragment run stores support mean, support coverage, and bond-type evidence, so an evidence-aware reranker would use new nonzero signals; its benefit remains unproven and should be gated on feature usefulness and candidate-pool coverage."
       },
-      "scope_limit": "Static code and historical records establish a feasible post-hoc path, not that the new evidence features improve accuracy. Do not fit or tune on this test output, and do not alter or interrupt the active run."
+      "scope_limit": "Static code and historical records establish a feasible post-hoc path, not that the new evidence features improve accuracy. Do not fit or tune on this test output. The user-directed change from duplicate baseline sampling to dual-GPU fragment sampling is documented in runtime_evaluation_adjustment_20261211."
     },
-    "decision": "Do not alter the active run. If its locked result indicates a candidate-recall problem, prioritize a controlled annotation_pairs follow-up and report annotation-pair coverage, positive/negative supervised counts, projection support recall, and supported-edge type accuracy before any full test run."
+    "decision": "After the user clarified that Base36 already has its 17/49/66 result, stop redundant Base36 sampling and use that saved result as the comparator. Keep the fragment checkpoint sampling on both available GPUs by deterministic two-way sharding. If its locked result indicates a candidate-recall problem, prioritize a controlled annotation_pairs follow-up and report annotation-pair coverage, positive/negative supervised counts, projection support recall, and supported-edge type accuracy before any further full test run.",
+    "runtime_evaluation_adjustment_20261211": {
+      "status": "fragment_sampling_running_two_gpu_shards",
+      "reason": "The immutable Base36 test result 17/49/66 already exists; the user explicitly said not to rerun Base36 and to use both GPUs.",
+      "stopped_duplicate_base36_sampling": {
+        "pid": 1048832,
+        "last_observed_progress": "105/885 spectra",
+        "partial_artifacts_preserved": "checkpoints/decoder/base36_fragment_peak_async_20261210/seed42/global_only/",
+        "dispatcher_pid_stopped": 704931
+      },
+      "fragment_sampling": {
+        "gpu_shards": [
+          {"gpu": 0, "pid": 1080586, "shard_index": 0},
+          {"gpu": 1, "pid": 1080587, "shard_index": 1}
+        ],
+        "num_shards": 2,
+        "sampling_protocol": "seed42, 100 candidates/spectrum, 32 final-step attempts/candidate, connected-only, bond-presence bias 0",
+        "partial_resume": {
+          "single_gpu_partial_archived_at": "checkpoints/decoder/base36_fragment_peak_async_20261210/seed42/joint_from_start/single_gpu_partial_20261211/",
+          "spectra_resumed_into_shard0": 45,
+          "spectra_resumed_into_shard1": 44,
+          "random_stream_preserved": "The existing sampler uses global_index=local_index*num_shards+shard_index. Remapping old input index i to shard i%2 and local index floor(i/2) preserves the original per-spectrum seed stream."
+        },
+        "interim_accuracy_snapshot": {
+          "observed_spectra": 91,
+          "partial_top1_top5_top10_hits": [1, 5, 8],
+          "full_test_denominator": 885,
+          "note": "Interim counts over completed rows only; not a full-test score or a checkpoint-selection signal."
+        },
+        "shard_outputs": [
+          "checkpoints/decoder/base36_fragment_peak_async_20261210/seed42/joint_from_start/test_samples_shard0.json",
+          "checkpoints/decoder/base36_fragment_peak_async_20261210/seed42/joint_from_start/test_samples_shard1.json"
+        ],
+        "finalization": "A detached no-log supervisor waits for both shards, merges with src.continue_base_nist20._merge_shards, then resumes src.sample on the complete merged progress to compute global metrics and MCES.",
+        "finalizer_pid": 1080982,
+        "environment_fix": "Initial shard starts failed before sampling because ~/.local NumPy shadowed the Conda NumPy and broke SciPy. Restarted successfully with PYTHONNOUSERSITE=1, matching the project's launch scripts. No log files were created."
+      }
+    }
   }
 }
