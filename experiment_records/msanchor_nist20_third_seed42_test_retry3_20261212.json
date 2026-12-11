@@ -1,6 +1,6 @@
 {
   "experiment_id": "msanchor_nist20_third_seed42_test_retry3_20261212",
-  "status": "running",
+  "status": "failed_preserved",
   "objective": "Complete one locked 885-spectrum test inference for the validation-selected project-trained MSAnchor checkpoint, then score with the common evaluator.",
   "created_at": "2026-12-12",
   "code_commit": "acd4fc693fee0b447c4dd017a76953a6143d8d0a",
@@ -83,7 +83,7 @@
   "prior_failures": [
     "Previous attempts failed before prediction because torchrun workers changed cwd and relative checkpoint/input paths resolved under baseline/. No predictions were produced."
   ],
-  "status_note": "An hourly, read-only observer is running separately; it does not start or alter training/inference. Persistent SSH remains open.",
+  "status_note": "Inference stopped with CUDA OOM on GPU 1 at about 400/885 rows. Preserved partial shard files: rank0=443 rows, rank1=432 rows, with overlapping order assignments at interrupted batch boundaries; they are not a complete aligned test result. No final predictions were written. Resume plan: keep this directory and partial shards intact, use a separately committed local resume helper to skip already completed spectrum orders, infer only missing rows with batch size 1 and one GPU after verifying no active GPU jobs, then merge and validate all 885 order indices.",
   "experiment_record_commit": "f8b9db17e17241e68af9cd33fa95ed9444015a7a",
   "hourly_monitor": {
     "observes": [
@@ -100,7 +100,7 @@
     "detached": "nohup with redirected output; survives SSH disconnect",
     "interval_seconds": 3600,
     "output": "checkpoints/baselines/MSAnchor/NIST20-third/project/test_retry3_20261212/hourly_status.txt",
-    "status": "running",
+    "status": "stopped_after_inference_failure",
     "script": "checkpoints/baselines/MSAnchor/NIST20-third/project/test_retry3_20261212/hourly_watch.sh"
   }
 }
