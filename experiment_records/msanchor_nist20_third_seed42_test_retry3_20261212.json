@@ -47,11 +47,42 @@
       "observed_at": "2026-12-12T01:27:37+08:00",
       "rank0_rows": 0,
       "note": "Both rank output files created; model initialization was in progress."
+    },
+    "batch_size_per_gpu": 8,
+    "batch_size_source": "MSANCHOR_INFERENCE_BATCH_SIZE defaults to 8 in baseline/src/reproduction/msanchor.py; launch did not override it.",
+    "initial_run_status_record_commit": "e26928e5294e5208d61cc36053204f954655bf2f",
+    "latest_progress_observation": {
+      "process_elapsed": "about 8m56s",
+      "explanation": "Inference buffers 8 spectra per rank before writing a batch, so zero persisted rows before the first batch flush is expected.",
+      "worker_pids": [
+        1270587,
+        1270588
+      ],
+      "status_log_latest": "rank0 logged 1 assigned spectrum at 0.8 minutes",
+      "torchrun_pid": 1270519,
+      "launcher_pid": 1270437,
+      "gpu_sample": [
+        {
+          "memory_mib": 35443,
+          "utilization_percent": 100,
+          "index": 0
+        },
+        {
+          "memory_mib": 35947,
+          "utilization_percent": 100,
+          "index": 1
+        }
+      ],
+      "observed_at_server_local": "2026-12-12T01:36:25+08:00",
+      "shard_file_lines": {
+        "rank1": 0,
+        "rank0": 0
+      }
     }
   },
   "prior_failures": [
     "Previous attempts failed before prediction because torchrun workers changed cwd and relative checkpoint/input paths resolved under baseline/. No predictions were produced."
   ],
-  "status_note": "Inference confirmed alive after launch on both GPUs; next check is intentionally deferred to the requested hourly interval.",
+  "status_note": "Both workers and both GPUs confirmed active at the latest check. First persisted batch has not yet flushed; no restart or competing GPU task was launched.",
   "experiment_record_commit": "f8b9db17e17241e68af9cd33fa95ed9444015a7a"
 }
