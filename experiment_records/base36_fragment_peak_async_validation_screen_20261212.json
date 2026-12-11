@@ -40,11 +40,11 @@
     "recovery": "Inspect launcher.pid, console.txt, validation_top100_shard0.json.progress.jsonl, validation_top100_shard1.json.progress.jsonl and corresponding state files under the output directory. The detached process survives SSH disconnect.",
     "launcher_pid": 1308218,
     "worker_pids": [1308293, 1308294],
-    "last_observed_server_local": "2026-12-12T04:43:20+08:00",
-    "progress_rows_per_shard": [79, 79],
-    "progress_rows_total": 158,
-    "elapsed_minutes": 60,
-    "estimated_remaining_minutes": 181,
+    "last_observed_server_local": "2026-12-12T05:44:02+08:00",
+    "progress_rows_per_shard": [146, 142],
+    "progress_rows_total": 288,
+    "elapsed_minutes": 121,
+    "estimated_remaining_minutes": 248,
     "status": "running"
   }
 }
