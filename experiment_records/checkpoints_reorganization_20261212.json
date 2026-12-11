@@ -1,0 +1,56 @@
+{
+  "date": "2026-12-12",
+  "status": "completed",
+  "server_project": "/hpc2hdd/home/fye374/LDX/MSMS-Diffusion",
+  "canonical_checkpoint_root": {
+    "archive": "checkpoints/archive",
+    "encoders": "checkpoints/encoders",
+    "decoders": "checkpoints/decoders",
+    "baselines": "checkpoints/baselines"
+  },
+  "baseline_layout": "checkpoints/baselines/<method>/NIST20-third/{official,project,predictions,metrics}",
+  "shared_comparison": "checkpoints/baselines/unified-885",
+  "baseline_methods": [
+    "Base36",
+    "DiffMS",
+    "FRIGID",
+    "MSAnchor",
+    "MIST-MolForge",
+    "MIST-MSNovelist",
+    "MIST-Neuraldecipher"
+  ],
+  "mist_legacy_results": {
+    "denominator": 885,
+    "Neuraldecipher_top1_top5_top10": [29, 42, 49],
+    "MSNovelist_top1_top5_top10": [25, 50, 53],
+    "MolForge_top1_top5_top10": [6, 23, 27],
+    "status": "Historical score snapshots stored under each model metrics directory; not new unified reruns.",
+    "original_per_spectrum_predictions_found": false,
+    "support_count_available": false
+  },
+  "symbolic_links": {
+    "remaining_under_checkpoints": 0,
+    "official_weights_and_dataset_snapshots": "Materialized as ordinary files; SHA-256 matched each original target.",
+    "duplicate_legacy_aliases": "Removed; canonical files remain at their method or shared comparison locations.",
+    "former_root_aliases": [
+      "checkpoints/decoder",
+      "checkpoints/baseline_comparison_nist20_third_seed42",
+      "checkpoints/msanchor_nist20_third_seed42"
+    ]
+  },
+  "materialized_regular_file_count": 16,
+  "verified_source_hashes": {
+    "NIST20-third train_inputs.jsonl.gz": "bd59d710f26f88cbfe74efd3e95b5e98045dcf95301e838802dd97e0a3d19370",
+    "NIST20-third train_references.json.gz": "6007eb64de66806f2ab73085904245c0020c59052c0f3274ec725b567e6c6e19"
+  },
+  "base36_archive": {
+    "path": "checkpoints/archive/base36_17_49_66_immutable_20261130",
+    "read_only_verified_after_materialization": true,
+    "recorded_hits": [17, 49, 66],
+    "archive_manifest_preserved": true
+  },
+  "artifacts_deleted": 0,
+  "training_or_evaluation_started": false,
+  "server_code_changes": false,
+  "server_git_head_at_audit": "140d8cdc97f27b36fe5fe0bce656bde42ed5869a"
+}
