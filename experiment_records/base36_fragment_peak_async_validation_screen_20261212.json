@@ -1,0 +1,42 @@
+{
+  "experiment_id": "base36_fragment_peak_async_validation_screen_20261212",
+  "status": "planned",
+  "objective": "Use held-out validation generation to determine whether the fixed per-peak time-router checkpoint provides a reliable signal before any reranker work.",
+  "protocol": {
+    "split": "NIST20 third-subset validation",
+    "spectra": 876,
+    "inputs_sha256": "f37fd8bc103e86a4240fc049cf5ba7e5daa6f01f58e5409b1a8768fd3ea01994",
+    "references_sha256": "8523250c5257cc7b01fdbbe2043cc09d00f74d7f76e4ed952589bf0feb83fbe5",
+    "seed": 43,
+    "candidate_budget": 100,
+    "final_step_attempts": 32,
+    "require_connected": true,
+    "gpus": [0, 1],
+    "mces": "skipped per user instruction",
+    "comparison": "Existing Base36 seed-43 validation generation, same 876 spectra, 100 candidates and 32 final attempts; same sampling implementation and scoring code.",
+    "base36_validation_output": "checkpoints/decoders/base36_fragment_union_validation_20261206/validation/base36_seed43_validation.json",
+    "base36_validation_sha256": "39b8c74cd96a322640cd7f79192e1c901e06a841180eda271696b0349f7677a2",
+    "base36_validation_hits": [9, 42, 59],
+    "base36_validation_pool_coverage": 75
+  },
+  "treatment": {
+    "checkpoint": "checkpoints/decoders/base36_fragment_peak_async_20261210/seed42/joint_from_start/last_epoch.pt",
+    "checkpoint_sha256": "891dfbba25322fa0d6869242003f4bdaea50e68fdaa9e7fa10fb9b02fb5d3ed9",
+    "config": "checkpoints/decoders/base36_fragment_peak_async_20261210/seed42/joint_from_start/run_config.yaml",
+    "config_sha256": "6d26537b1f59d23e4b73cec618b22e652d69a301cd35505d498e8313c9b447a5",
+    "training_validation_used": false,
+    "checkpoint_rule": "Predeclared epoch-12 final checkpoint; no validation-based checkpoint selection.",
+    "code_commit": "2d89ac3 (training run); validation launcher uses current synchronized main at 1afd36b",
+    "output_directory": "checkpoints/decoders/base36_fragment_peak_async_20261210/seed42/joint_from_start/validation_seed43_20261212"
+  },
+  "gate": {
+    "primary": "Compare full-denominator Top1/5/10 exact hits and candidate-pool coverage against Base36 on identical ordered validation spectra.",
+    "advance_only_if": "Top1 improves and Top5/Top10 do not materially regress, with candidate-pool coverage nondecreasing; a single screen is preliminary and any gain requires an independent stability check before reranker work.",
+    "test_usage": "No test data or labels used for this validation decision. No test rerun is authorized by this screen."
+  },
+  "process": {
+    "launch_script": "checkpoints/decoders/base36_fragment_peak_async_20261210/seed42/joint_from_start/validation_seed43_20261212/launch.sh",
+    "stdout_stderr": "console.txt",
+    "recovery": "Inspect launcher.pid, console.txt, test_top100.json.progress.jsonl and test_top100.json.state.json under the output directory. The detached process survives SSH disconnect."
+  }
+}
