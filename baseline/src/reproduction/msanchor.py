@@ -62,6 +62,10 @@ def parse_args(argv: list[str] | None = None):
     parser.add_argument("--split-dir", type=Path, default=DEFAULT_SPLIT_DIR)
     parser.add_argument("--sdf", type=Path, default=DEFAULT_SDF)
     parser.add_argument("--run-dir", type=Path, default=DEFAULT_RUN_DIR)
+    parser.add_argument(
+        "--log-file", type=Path,
+        help="Optional status-log path; defaults to run_dir/logs/... when omitted.",
+    )
     parser.add_argument("--cache", type=Path, default=DEFAULT_CACHE)
     parser.add_argument("--stage1-checkpoint", type=Path)
     parser.add_argument("--stage2-checkpoint", type=Path)
@@ -1157,6 +1161,8 @@ def main(argv: list[str] | None = None) -> int:
     args.split_dir = args.split_dir.resolve()
     args.sdf = args.sdf.resolve()
     args.run_dir = args.run_dir.resolve()
+    if args.log_file is not None:
+        args.log_file = args.log_file.resolve()
     args.cache = args.cache.resolve()
 
     if not args.runtime_ready and not (args.smoke and os.environ.get("MSANCHOR_SKIP_RUNTIME_CHECK") == "1"):
@@ -1177,7 +1183,10 @@ def main(argv: list[str] | None = None) -> int:
         args.cache = temporary_root / "nist20-smoke.sqlite3"
         args.output = temporary_root / "smoke.jsonl"
     args.run_dir.mkdir(parents=True, exist_ok=True)
-    log_path = args.run_dir / "logs" / f"seed_{args.seed}_{datetime.now().strftime('%Y%m%d_%H%M%S')}_rank{rank}.log"
+    log_path = args.log_file or (
+        args.run_dir / "logs"
+        / f"seed_{args.seed}_{datetime.now().strftime('%Y%m%d_%H%M%S')}_rank{rank}.log"
+    )
     log = StatusLog(log_path, rank)
     try:
         log.write(
