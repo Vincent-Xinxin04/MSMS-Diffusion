@@ -1,0 +1,75 @@
+{
+  "experiment_id": "msanchor_nist20_third_seed42_test_completion_20261212",
+  "status": "completed",
+  "code_commit": "5539c3d (resume helper); completion metrics and records committed subsequently",
+  "method": "Project MSAnchor implementation trained from scratch; stage 2 epoch 11 selected on validation edge loss 0.11823885151269761. No official weights found.",
+  "data": {
+    "test_spectra": 885,
+    "candidate_pool_budget": 100,
+    "input": "checkpoints/archive/base36_unified_lock_20261212/data/test_model_input.jsonl",
+    "input_sha256": "889f7b916e87c0b7c0fa8b387a80d7d7dd704ed0291890f303b10cb1b13b2b98",
+    "ground_truth": "checkpoints/archive/base36_unified_lock_20261212/data/test_ground_truth.jsonl",
+    "ground_truth_sha256": "84c2a29df8217b75fb880467b607e678df94cb6d060057860e78a748ec1e5e52"
+  },
+  "inference": {
+    "initial_attempt": "Two GPUs, seed 42, top-k 100, batch size 8 per GPU. CUDA OOM on GPU 1 after roughly 400 assigned spectra; both partial shards retained unchanged.",
+    "recovery": "Committed helper baseline/src/reproduction/resume_msanchor.py read the partial shards, retained 875 unique completed orders, and ran only 10 missing spectra individually on GPU 0 (batch size 1). Final rows were merged by the original order index and verified as 885 unique aligned sample IDs.",
+    "output": "checkpoints/baselines/MSAnchor/NIST20-third/project/test_retry3_20261212/resume_single/predictions.jsonl",
+    "resume_state": "checkpoints/baselines/MSAnchor/NIST20-third/project/test_retry3_20261212/resume_single/resume_state.jsonl",
+    "support": 645,
+    "unsupported_or_failed": 240,
+    "candidate_counts": {
+      "total": 13395,
+      "mean_per_spectrum": 15.135593220338983,
+      "min": 0,
+      "max": 100
+    },
+    "scorer_inference_seconds_field": 7.443882476218508,
+    "wall_clock_note": "Initial distributed attempt ran about 55 minutes before OOM; missing-row recovery took 131.74 seconds. The common evaluator exposes the mean per-spectrum inference_seconds field (7.4439); the row values on the resumed 10 rows include model loading overhead and make the arithmetic mean unsuitable as end-to-end wall time."
+  },
+  "evaluation": {
+    "protocol": "baseline/src/reproduction/evaluate_predictions.py; all 885 references and common denominator; --candidate-budget 100; --skip-mces. MCES is intentionally omitted per experiment protocol.",
+    "output_directory": "checkpoints/baselines/MSAnchor/NIST20-third/project/evaluation_no_mces_20261212",
+    "metrics_file": "checkpoints/baselines/MSAnchor/NIST20-third/project/evaluation_no_mces_20261212/metrics.json",
+    "summary_file": "checkpoints/baselines/MSAnchor/NIST20-third/project/evaluation_no_mces_20261212/summary.csv",
+    "metrics": {
+      "top1_hits": 3,
+      "top1_rate": 0.003389830508474576,
+      "top5_hits": 27,
+      "top5_rate": 0.030508474576271188,
+      "top10_hits": 33,
+      "top10_rate": 0.03728813559322034,
+      "coverage": 0.7288135593220338,
+      "support": 645,
+      "unsupported_or_failed": 240,
+      "tanimoto_at_1": 0.22051763738494673,
+      "tanimoto_at_5": 0.27035069614904195,
+      "tanimoto_at_10": 0.2898517019046712,
+      "morgan_tanimoto_at_1": 0.14828267922351485,
+      "morgan_tanimoto_at_5": 0.19423356635279088,
+      "morgan_tanimoto_at_10": 0.21005381948001461,
+      "formula_consistency": 0.7288135593220338,
+      "fgsim": 0.3086703165751945,
+      "mrr": 0.014688380408365603,
+      "mrr_at_10": 0.01390592771948704,
+      "mean_inference_seconds": 7.443882476218508,
+      "mces": "skipped"
+    }
+  },
+  "alignment_audit": {
+    "prediction_rows": 885,
+    "unique_sample_ids": 885,
+    "input_rows": 885,
+    "input_prediction_sample_id_order_matches": true,
+    "candidate_field_type_violations": 0,
+    "nonempty_candidate_rows": 645,
+    "empty_candidate_rows": 240,
+    "conclusion": "Resume/merge ordering is valid; the 240 empty candidate arrays are model outputs, not missing or misaligned inference rows."
+  },
+  "status_note": "The first MCES-enabled attempt was not completed because pulp is absent from the configured environment. Per the updated user instruction, no further MCES evaluation will be run. The no-MCES common evaluation completed successfully.",
+  "artifact_sha256": {
+    "predictions.jsonl": "0e25895d643f7503955eb1d677a9b6b4f82288e3f8e5de252fd9f610135f0953",
+    "metrics.json": "a02d4d5771e5df1b80c138d91270e76a12c06b40f6738755ce9d52f99de76767",
+    "summary.csv": "249ca443e40b224a7a3457e9bc960a134ae759b39637af685e4796f3a92f82fd"
+  }
+}
