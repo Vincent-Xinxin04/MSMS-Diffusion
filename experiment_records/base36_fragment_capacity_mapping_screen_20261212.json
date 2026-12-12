@@ -33,7 +33,7 @@
     "control_config_sha256": "6d26537b1f59d23e4b73cec618b22e652d69a301cd35505d498e8313c9b447a5",
     "treatment_config": "experiment_records/config_snapshots/base36_fragment_capacity_mapping_screen_20261212.yaml",
     "code_commit": "cd0138b2f4a758aecad4c2eceda57b72679136ad",
-    "treatment_config_sha256": "58a2ef71aa7356226e171b1010f6391fc5b93e69fbb44496b1c1ced3dcaaf7f3"
+    "treatment_config_sha256": "ba9a0dec60d23f9a92da82f6a34f6ba0da78b76e986b3d97c1ef9365d8e4dbc9"
   },
   "outputs": {
     "root": "checkpoints/decoders/base36_fragment_capacity_mapping_screen_20261212/",
