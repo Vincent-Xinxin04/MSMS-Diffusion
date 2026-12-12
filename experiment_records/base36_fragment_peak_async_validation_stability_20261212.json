@@ -1,6 +1,6 @@
 {
   "experiment_id": "base36_fragment_peak_async_validation_stability_20261212",
-  "status": "running_full_validation_seed44",
+  "status": "running_peak_time_router_only_base36_duplicate_stopped",
   "objective": "Independently check whether the mixed seed-43 validation signal for the fixed per-peak time-router repeats under seed 44 before considering a reranker.",
   "protocol": {
     "split": "NIST20 third-subset validation",
@@ -38,14 +38,38 @@
   "execution": {
     "code_commit": "1b74a51 (inference_mode option remains off; default no_grad sampler path)",
     "command_module": "python -m src.run_top10_nist20",
-    "common_arguments": ["--split", "validation", "--seed", "44", "--samples-per-input", "100", "--final-step-attempts", "32", "--metric-workers", "8", "--skip-mces"],
+    "common_arguments": [
+      "--split",
+      "validation",
+      "--seed",
+      "44",
+      "--samples-per-input",
+      "100",
+      "--final-step-attempts",
+      "32",
+      "--metric-workers",
+      "8",
+      "--skip-mces"
+    ],
     "detached": true,
     "outputs": "Full run outputs are separated from the preserved partial startup attempt and the five-spectrum throughput benchmark. Each model writes predictions, per-spectrum progress, state, and full non-MCES metrics in its own output directory.",
-    "physical_gpus": [0, 1],
+    "physical_gpus": [
+      0,
+      1
+    ],
     "started_at_server_local": "2026-12-12T10:38:32+08:00",
-    "launcher_pids": {"base36": 1429194, "peak_time_router": 1429195},
-    "run_top10_pids": {"base36": 1429194, "peak_time_router": 1429195},
-    "sampler_pids": {"base36": 1429226, "peak_time_router": 1429228},
+    "launcher_pids": {
+      "base36": 1429194,
+      "peak_time_router": 1429195
+    },
+    "run_top10_pids": {
+      "base36": 1429194,
+      "peak_time_router": 1429195
+    },
+    "sampler_pids": {
+      "base36": 1429226,
+      "peak_time_router": 1429228
+    },
     "initial_liveness_check": "Both detached launchers and both sampler workers were present; each job is assigned one physical GPU. Output directories were new; source checkpoints passed SHA-256 checks.",
     "hourly_monitor": {
       "pid": 1430229,
@@ -53,11 +77,23 @@
       "output": "checkpoints/decoders/base36_fragment_peak_async_validation_stability_20261212/hourly_status.txt",
       "interval_seconds": 3600,
       "first_check": "one hour after monitor start",
-      "observes": ["both launcher PIDs", "per-spectrum progress row counts", "GPU utilization and memory"],
-      "stop_condition": "both experiment launcher PIDs have exited"
+      "observes": [
+        "both launcher PIDs",
+        "per-spectrum progress row counts",
+        "GPU utilization and memory"
+      ],
+      "stop_condition": "Peak-time-router experiment launcher exits; Base36 duplicate launcher was deliberately terminated and should be reported as stopped, not retried."
     },
     "recovery": "From the project root in the dexinliu_MSDiffusion environment, rerun the recorded command with the same output directory; the sampler resumes from its saved progress. Inspect each launch.sh, launcher.pid, console.txt, shard progress JSONL, aggregate progress JSONL, and state JSON before any restart.",
-    "stop_condition": "Both outputs contain exactly 87600 candidates grouped as 100 per each of 876 ordered spectra, metrics report spectrum_count=reference_count=876, and both launcher/worker processes terminate; stop and preserve artifacts if either run fails."
+    "stop_condition": "Both outputs contain exactly 87600 candidates grouped as 100 per each of 876 ordered spectra, metrics report spectrum_count=reference_count=876, and both launcher/worker processes terminate; stop and preserve artifacts if either run fails.",
+    "base36_duplicate_run_stopped_at_server_local": "2026-12-12T10:47+08:00",
+    "base36_duplicate_run_stop_reason": "Stopped after recognizing the fixed Base36 full validation comparison had already been completed and archived in the prior seed-43 screen; this seed-44 repeat was unnecessary. Existing files were retained. Peak-time-router full seed-44 validation continues as the independent stability check.",
+    "base36_duplicate_run_partial_artifacts_retained": [
+      "checkpoints/decoders/base36_fragment_peak_async_validation_stability_20261212/full_seed44_base36/validation_top100_shard0.json.progress.jsonl",
+      "checkpoints/decoders/base36_fragment_peak_async_validation_stability_20261212/full_seed44_base36/validation_top100_shard0.json.state.json",
+      "checkpoints/decoders/base36_fragment_peak_async_validation_stability_20261212/full_seed44_base36/console.txt"
+    ],
+    "current_liveness_check": "Base36 launcher PID 1429194 and sampler PID 1429226 are absent after SIGTERM. Peak-time-router launcher PID 1429195 and sampler PID 1429228 remain alive in the same project session; output files retained. At 10:47+08, fragment shard progress JSONL was approximately 2.1 MiB."
   },
   "superseded_initial_attempt": {
     "reason": "Paused after the user asked to improve inference speed without changing candidate count; the initial run would spend hours before testing any throughput optimization.",
@@ -68,8 +104,14 @@
     "fragment_output": "checkpoints/decoders/base36_fragment_peak_async_validation_stability_20261212/peak_time_router_seed44",
     "fragment_completed_spectra": 0,
     "elapsed_seconds_before_stop": 60,
-    "launcher_pids": [1423818, 1423821],
-    "worker_pids": [1423819, 1423822],
+    "launcher_pids": [
+      1423818,
+      1423821
+    ],
+    "worker_pids": [
+      1423819,
+      1423822
+    ],
     "termination": "Both parent processes received SIGTERM after the first Base36 spectrum completed and before the fragment model completed a spectrum. Partial files are retained separately; the full seed44 comparison was later relaunched in new output directories."
   },
   "gate": {
