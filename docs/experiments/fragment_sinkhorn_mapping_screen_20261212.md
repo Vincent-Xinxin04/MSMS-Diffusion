@@ -29,7 +29,7 @@ Single changed setting: fragment-to-parent mapping assignment (`independent` con
 
 The run manifest records all model settings and output paths. Per-spectrum predictions, full project metrics, progress streams, state files, console output, run manifest, and input/checkpoint hashes remain in the experiment directory on the server. `pair_status.txt` records `independent_exit=0 sinkhorn_exit=0`.
 
-The manifest's top-level `status` and per-arm status fields were not finalized by the launcher and still say `running`; the authoritative terminal evidence is `pair_status.txt` plus the watchdog's `stop_status.txt`, which records both worker PIDs absent at the deadline. The server-side files were not edited directly.
+The manifest's top-level `status` and per-arm status fields were not finalized by the launcher and still say `running`; the authoritative terminal evidence is `pair_status.txt` plus the watchdog's `stop_status.txt`. The launcher's `worker.pid` files (1573621 and 1573622) are the background arm process IDs used by the watchdog. The manifest's arm `pid` fields (1573623 and 1573624) refer to the child Python processes. The watchdog found both background arm processes absent at the deadline; the earlier exit statuses are both zero. The server-side files were not edited directly.
 
 SHA256 of the terminal outputs as checked after completion:
 
