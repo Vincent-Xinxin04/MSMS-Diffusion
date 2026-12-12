@@ -25,7 +25,8 @@ train_arm() {
   local run="$OUT/$label/train"
   mkdir -p "$run"
   CUDA_VISIBLE_DEVICES="$gpu" nohup python -u -m src.train \
-    --config "$CFG" --seed 43 --epochs 1 --batch-size 32 \
+    --config "$CFG" --train-annotations "$TRAIN" --val-annotations "$VAL" \
+    --seed 43 --epochs 1 --batch-size 32 \
     --max-train-batches 32 --max-val-batches 2 --loader-workers 2 \
     --checkpoint-every-steps 8 --run-dir "$run" \
     --initialize-from-checkpoint "$INIT" --ablation cascade_supervised \
