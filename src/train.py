@@ -273,7 +273,21 @@ def compute_losses(
         focus_loss, focus_pairs = correction_error_focus_loss(
             out, clean_edges, node_pair_mask, edge_nll
         )
-    total = loss_diffusion + loss_relation + focus_weight * focus_loss
+    training_stage = str(cfg.train.get("training_stage", "legacy"))
+    if training_stage == "fragment_pretrain":
+        if not use_fragment_supervision or "fragment_relation_loss" not in out:
+            raise ValueError("fragment_pretrain 要求 cascade_supervised 碎片监督输出")
+        # Exclude L_diff so no denoising gradient flows through correction into
+        # the fragment branch during this stage.
+        total = out["fragment_relation_loss"] + out.get(
+            "parameter_anchor", out["fragment_relation_loss"] * 0
+        )
+    elif training_stage == "corrector_train":
+        # The spectrum encoder, backbone, and fragment branch are frozen by
+        # --training-stage; L_diff updates the correction module only.
+        total = loss_diffusion
+    else:
+        total = loss_diffusion + loss_relation + focus_weight * focus_loss
     base_nll = -(clean_edges * torch.log(out.get("base_probs", out["guided_probs"]).float() + EPS)).sum(-1)
     base_loss = (base_nll * node_pair_mask).sum() / node_pair_mask.sum().clamp(min=1)
     fragment = out.get("fragment_graph", {})
@@ -304,6 +318,9 @@ def compute_losses(
         "pred_bonds_per_molecule": (predicted_count / batch_size).float(),
         "expected_bonds_per_molecule": expected_bonds.detach(),
         "L_relation": loss_relation.detach(),
+        "L_fragment_raw": out.get(
+            "fragment_relation_loss", loss_diffusion * 0
+        ).detach(),
         "L_relation_consistency_weight": out.get(
             "fragment_relation_consistency_weight", loss_diffusion * 0
         ).detach(),
@@ -849,7 +866,7 @@ def run_epoch(
     keys = ["L_base", "L_diff", "L_diff_bond", "L_diff_none",
             "bond_presence_precision", "bond_presence_recall", "bond_type_accuracy",
             "true_bonds_per_molecule", "pred_bonds_per_molecule",
-            "expected_bonds_per_molecule", "L_relation",
+            "expected_bonds_per_molecule", "L_relation", "L_fragment_raw",
             "L_relation_consistency_weight",
             "L_correction_focus", "correction_focus_pairs",
             "L_fragment_peak_presence",
@@ -1058,6 +1075,16 @@ def main():
         default=None,
         help="选择端到端扩散消融模式；默认读取 model.ablation",
     )
+    parser.add_argument(
+        "--training-stage",
+        choices=("legacy", "fragment_pretrain", "corrector_train", "joint_finetune"),
+        default=None,
+        help=(
+            "碎片级联训练阶段；省略时，级联训练默认进入 fragment_pretrain，非级联训练使用 legacy。"
+            "legacy 保留历史目标；fragment_pretrain 只优化碎片监督；"
+            "corrector_train 冻结碎片分支、只优化 L_diff；joint_finetune 联合优化碎片分支和纠错器。"
+        ),
+    )
     parser.add_argument("--set", nargs="*", default=[], help="配置覆盖，如 model.backbone=mpnn")
     parser.add_argument("--resume", type=str, default=None, help="检查点路径")
     parser.add_argument(
@@ -1131,6 +1158,28 @@ def main():
         parser.error("级联新训练必须提供 --initialize-from-base；该参数仅用于级联模式")
     if cascade:
         cfg.model.cascade_valence_projection = False
+    training_stage = args.training_stage or (
+        "fragment_pretrain" if cascade else "legacy"
+    )
+    cfg.train.training_stage = training_stage
+    if training_stage != "legacy":
+        if str(cfg.model.ablation) != "cascade_supervised":
+            parser.error("分阶段碎片训练要求 --ablation cascade_supervised")
+        # Keep the archived Base36 encoder and denoising backbone fixed in all
+        # explicit stages. Select which fragment/correction modules can learn.
+        cfg.model.freeze_spectrum_encoder = True
+        if training_stage == "fragment_pretrain":
+            cfg.model.freeze_fragment_relation_encoder = False
+            cfg.model.freeze_edge_corrector = True
+            cfg.model.freeze_fragment_peak_time_gate = True
+        elif training_stage == "corrector_train":
+            cfg.model.freeze_fragment_relation_encoder = True
+            cfg.model.freeze_edge_corrector = False
+            cfg.model.freeze_fragment_peak_time_gate = True
+        else:  # joint_finetune
+            cfg.model.freeze_fragment_relation_encoder = False
+            cfg.model.freeze_edge_corrector = False
+            cfg.model.freeze_fragment_peak_time_gate = False
     if args.seed is not None:
         cfg.general.seed = args.seed
     if args.epochs is not None:
