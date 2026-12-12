@@ -42,7 +42,7 @@
     "code_commit": "7023cbdf122eb6c17c78bfdcf79c542de9c1c955",
     "code_commit_pushed": true,
     "config": "experiment_records/config_snapshots/base36_fragment_relation_consistency_20261212.yaml",
-    "config_sha256": "d9b53a4cd2f7e1cd62b353a730678d105052fb363c404121272d2c3f110688cc",
+    "config_sha256": "1e5ae712a0ea09324ef008c00ab69fb9c6959c2cc151116b609db9b7ce038e8d",
     "launcher": "experiment_records/launch_fragment_relation_consistency_screen_20261212.sh"
   },
   "outputs": {
