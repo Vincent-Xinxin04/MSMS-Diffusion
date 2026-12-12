@@ -1,6 +1,6 @@
 {
   "experiment_id": "fragment_relation_consistency_screen_20261212",
-  "status": "planned_pushed_not_launched",
+  "status": "running_training",
   "objective": "Direction-only validation screen for downweighting cross-peak relation channels when candidate/mapping supervision disagrees.",
   "single_method_change": {
     "name": "candidate_mapping_relation_consistency_weighting",
@@ -59,7 +59,13 @@
     "command": "nohup setsid bash experiment_records/launch_fragment_relation_consistency_screen_20261212.sh > checkpoints/decoders/fragment_relation_consistency_screen_20261212_launcher_console.txt 2>&1 < /dev/null &",
     "training_updates": "2 epochs after checkpoint epoch 12; max 8 batches per epoch, two GPUs, batch 32/GPU; checkpoint every 4 updates.",
     "stop_condition": "Stop at the end of the first-64 validation generation screen; no full validation, test, MCES, reranker, or follow-up training from this pilot. Advance to a larger one-third-train/validation experiment only after reviewing the paired pilot counts, relation-weight diagnostic, coverage and failure rate.",
-    "status": "not launched; code is pushed and must be pulled to the server before start"
+    "status": "running_training",
+    "started_at_utc": "2026-12-12T08:27:06Z",
+    "launcher_pid": 1512427,
+    "torchrun_pid": 1512433,
+    "worker_pids": [1512453, 1512454],
+    "worker_gpus": [0, 1],
+    "worker_gpu_memory_mib_at_start": [32460, 32458]
   },
   "recovery": {
     "process_survives_session_disconnect": true,
