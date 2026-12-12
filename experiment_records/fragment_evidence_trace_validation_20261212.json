@@ -171,30 +171,30 @@
   },
   "relation_target_audit_validation_split": {
     "method": "CPU-only reconstruction of validation peak selection, max 16 candidates, max 16 mappings, deterministic max 4 mappings per candidate for relation targets, and evenly spaced max 64 candidate/mapping combinations per peak pair. The relation label targets match fragment_relation_loss semantics; precursor candidates are included, as in the active config.",
-    "runtime_seconds": 17.2,
+    "runtime_seconds": 47.2,
     "spectra": 876,
     "retained_candidate_bearing_peak_rows": 7173,
     "supervised_peak_pairs": 60230,
-    "candidate_mapping_combinations_before_pair_limit": 3931103,
-    "candidate_mapping_combinations_sampled": 1192341,
-    "pairs_truncated_to_64": 8874,
-    "pairs_truncated_to_64_fraction": 0.1473,
-    "mean_combinations_per_pair_before_limit": 65.27,
-    "mean_combinations_sampled_per_pair": 19.8,
+    "candidate_mapping_combinations_before_pair_limit": 1881917,
+    "candidate_mapping_combinations_sampled": 1143145,
+    "pairs_truncated_to_64": 7721,
+    "pairs_truncated_to_64_fraction": 0.1282,
+    "mean_combinations_per_pair_before_limit": 31.25,
+    "mean_combinations_sampled_per_pair": 18.98,
     "shared_substructure_jaccard_target_variance": {
       "mean": 0.0104,
       "median": 0.0023,
       "p90": 0.0287
     },
     "mixed_positive_and_negative_combinations_by_channel": {
-      "left_contains_right": 251,
-      "right_contains_left": 22762,
-      "left_to_right_neutral_loss": 3,
+      "left_contains_right": 249,
+      "right_contains_left": 22714,
+      "left_to_right_neutral_loss": 2,
       "right_to_left_neutral_loss": 66
     },
     "fractional_pair_targets_between_0_1_by_channel": {
-      "left_contains_right": 189,
-      "right_contains_left": 17811,
+      "left_contains_right": 188,
+      "right_contains_left": 18195,
       "left_to_right_neutral_loss": 2,
       "right_to_left_neutral_loss": 61
     },
@@ -204,18 +204,45 @@
     "existing_composite_candidate_quality_reweighting_sensitivity": {
       "method": "Counterfactual target reconstruction only; candidate quality matches the local graph prior (10 ppm mass sigma, complete-occurrence factor, topology factor, inverse square-root mapping-count factor), split equally over the selected mappings. No training or method selection.",
       "mean_absolute_target_change_by_channel": {
-        "shared_substructure_jaccard": 0.005,
-        "left_contains_right": 0.0003,
+        "shared_substructure_jaccard": 0.00504,
+        "left_contains_right": 0.00025,
         "right_contains_left": 0.0078,
-        "left_to_right_neutral_loss": 0.0003,
-        "right_to_left_neutral_loss": 0.0
+        "left_to_right_neutral_loss": 0.00002,
+        "right_to_left_neutral_loss": 0.00033
       },
-      "right_contains_left_mixed_pairs_weighted_to_extreme_target": 5049,
-      "right_contains_left_mixed_pairs_total": 22762,
-      "right_contains_left_soft_targets_unweighted": 17811,
-      "right_contains_left_soft_targets_quality_weighted": 17713,
+      "right_contains_left_mixed_pairs_weighted_to_extreme_target": 4616,
+      "right_contains_left_mixed_pairs_total": 22714,
+      "right_contains_left_soft_targets_unweighted": 18195,
+      "right_contains_left_soft_targets_quality_weighted": 18098,
       "interpretation": "Existing quality weighting changes only a subset of relation targets and leaves most soft/conflicted targets. It has not been evaluated against model or task metrics and still ignores evidence tier."
-    }
+    },
+    "tier_role_subset_sensitivity": {
+      "exclude_precursor": {
+        "candidate_bearing_peaks": 6692,
+        "supervised_peak_pairs": 56752,
+        "coverage_fraction_vs_all_pairs": 0.9422,
+        "right_contains_left_mixed_pairs": 22714,
+        "right_contains_left_soft_targets": 18195
+      },
+      "direct_fragment_only": {
+        "candidate_bearing_peaks": 6137,
+        "supervised_peak_pairs": 51043,
+        "coverage_fraction_vs_all_pairs": 0.8475,
+        "right_contains_left_mixed_pairs": 20402,
+        "right_contains_left_mixed_fraction_within_scope": 0.3998,
+        "right_contains_left_soft_targets": 16046
+      },
+      "direct_plus_local_transfer_fragment": {
+        "candidate_bearing_peaks": 6691,
+        "supervised_peak_pairs": 56720,
+        "coverage_fraction_vs_all_pairs": 0.9417,
+        "right_contains_left_mixed_pairs": 22697,
+        "right_contains_left_mixed_fraction_within_scope": 0.4001,
+        "right_contains_left_soft_targets": 18180
+      },
+      "interpretation": "Removing precursor or weaker event-tier hypotheses lowers coverage but barely changes the containment-conflict rate. Most conflict persists among direct-subgraph fragment hypotheses; tier filtering alone is unlikely to resolve the main source of relational ambiguity."
+    },
+    "audit_correction": "An earlier exploratory reconstruction did not strictly stop after 16 valid mapped candidates when a candidate contributed fewer than four loss mappings. Its larger combination and conflict counts were superseded by this loader-faithful pass, which increments the candidate cap only for candidates with valid mappings and stops at 16."
   },
   "sampled_structure_alignment_validation_trace": {
     "reference_check": "Post-hoc InChIKey comparison only; reference labels were not passed into sampling.",
