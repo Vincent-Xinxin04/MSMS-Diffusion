@@ -98,8 +98,12 @@ class FragmentRelationEncoder(nn.Module):
             raise ValueError("confidence_temperature 必须是有限正数")
         if mapping_temperature <= 0 or not math.isfinite(mapping_temperature):
             raise ValueError("mapping_temperature 必须是有限正数")
-        if mapping_assignment not in ("independent", "sinkhorn"):
-            raise ValueError("mapping_assignment 必须为 independent 或 sinkhorn")
+        if mapping_assignment not in (
+            "independent", "sinkhorn", "capacity_constrained"
+        ):
+            raise ValueError(
+                "mapping_assignment 必须为 independent、sinkhorn 或 capacity_constrained"
+            )
         self.slots = max(1, int(slots))
         self.local_nodes = max(2, int(local_nodes))
         self.relation_neighbors = max(1, int(relation_neighbors))
@@ -494,6 +498,29 @@ class FragmentRelationEncoder(nn.Module):
         mapping_weights = mapping_weights / mapping_weights.sum(-1, keepdim=True).clamp_min(1e-8)
 
         local_active = fragment["local_active"]
+        if self.mapping_assignment == "capacity_constrained":
+            # Limit expected active local-atom mass mapped to any parent atom
+            # within each peak/slot. Excess assignment mass is left unmatched
+            # instead of being redistributed to arbitrary parent atoms.
+            active_mapping = (
+                local_active.float().unsqueeze(-1) * mapping_weights.float()
+            )
+            parent_occupancy = parent_nodes.new_zeros(
+                batch, peaks, slots, n, dtype=torch.float32
+            )
+            parent_occupancy.scatter_add_(
+                -1,
+                mapping_indices.flatten(-2),
+                active_mapping.flatten(-2),
+            )
+            capacity_scale = parent_occupancy.clamp_min(1.0).reciprocal()
+            capacity_scale_for_mapping = capacity_scale.unsqueeze(-2).expand(
+                -1, -1, -1, local_count, -1
+            ).gather(-1, mapping_indices)
+            mapping_weights = mapping_weights * capacity_scale_for_mapping.to(
+                mapping_weights.dtype
+            )
+
         peak_mask = fragment.get("peak_mask")
         if peak_mask is None:
             peak_mask = torch.ones(batch, peaks, dtype=torch.bool, device=parent_nodes.device)

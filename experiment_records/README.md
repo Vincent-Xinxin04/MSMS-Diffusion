@@ -158,3 +158,7 @@ See `base_peak_attention_run_manifest.json` for the live run state, exact source
 ## Base36 per-peak asynchronous fragment routing (2026-12-10)
 
 See `base36_fragment_peak_async_20261210.json` for the hypothesis, architecture change, frozen Base36 source, training phases, validation gates, and artifact status. The implementation adds a learned per-peak gate conditioned on peak representation, predicted fragment confidence, and diffusion time; it does not change sampling budgets or continue Base36 past epoch 36. Code/config/launcher are in Git; HPC checkpoints and evaluation artifacts live under the experiment directory named in the manifest.
+
+## Fragment evidence flow and capacity-constrained mapping screen (2026-12-12)
+
+See `fragment_evidence_dataflow_analysis_20261212.md` for the generation-to-logit audit. The follow-up validation-only screen is specified in `base36_fragment_capacity_mapping_screen_20261212.json`: it changes only local-to-parent mapping to cap expected active assignment mass at one per parent atom, reuses the saved checkpoint and existing first-64 seed-43 baseline, and skips MCES/test. The launch script and treatment config are tracked; HPC output is isolated under the manifest output directory.

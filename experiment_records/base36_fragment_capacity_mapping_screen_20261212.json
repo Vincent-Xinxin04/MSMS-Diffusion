@@ -1,0 +1,58 @@
+{
+  "experiment_id": "base36_fragment_capacity_mapping_screen_20261212",
+  "status": "prepared_pending_launch",
+  "objective": "Test whether limiting expected active local-atom assignment mass per parent atom reduces diffuse fragment evidence and improves validation ranking.",
+  "single_method_change": {
+    "name": "capacity_constrained_soft_mapping",
+    "definition": "Starting from the same independent top-4 softmax assignment, compute per peak/slot parent occupancy as sum(local_active * mapping_weight) over local atoms. For any parent atom above capacity 1, scale all assignments to that parent by 1/occupancy. Excess mass is left unmatched; no alternative parents are sampled or added.",
+    "unchanged": "Checkpoint weights, candidate generation pool, peak gate, relation encoder, corrector, diffusion schedule, candidate count, seed and evaluator."
+  },
+  "protocol": {
+    "split": "NIST20 third-subset validation; first 64 ordered spectra only for directional screening",
+    "inputs_path": "data/Processed data/NIST20_third_subset/raw_data/validation_inputs.jsonl.gz",
+    "inputs_sha256": "f37fd8bc103e86a4240fc049cf5ba7e5daa6f01f58e5409b1a8768fd3ea01994",
+    "references_path": "data/Processed data/NIST20_third_subset/annotation_data/validation_references.json.gz",
+    "references_sha256": "8523250c5257cc7b01fdbbe2043cc09d00f74d7f76e4ed952589bf0feb83fbe5",
+    "seed": 43,
+    "candidate_budget": 100,
+    "final_step_attempts": 32,
+    "require_connected": true,
+    "gpus": [
+      0,
+      1
+    ],
+    "mces": "skipped per user instruction",
+    "test_used": false,
+    "paired_control": "Existing 876-spectrum independent-mapping validation output; score its first 64 saved spectra without regenerating it.",
+    "comparison": "Same ordered first 64 validation spectra, same checkpoint, 100 candidates/input, 32 final attempts, same project evaluation function. Unsupported and failed candidates remain in the full denominator."
+  },
+  "model": {
+    "checkpoint": "checkpoints/decoders/base36_fragment_peak_async_20261210/seed42/joint_from_start/last_epoch.pt",
+    "checkpoint_sha256": "891dfbba25322fa0d6869242003f4bdaea50e68fdaa9e7fa10fb9b02fb5d3ed9",
+    "control_config": "checkpoints/decoders/base36_fragment_peak_async_20261210/seed42/joint_from_start/run_config.yaml",
+    "control_config_sha256": "6d26537b1f59d23e4b73cec618b22e652d69a301cd35505d498e8313c9b447a5",
+    "treatment_config": "experiment_records/config_snapshots/base36_fragment_capacity_mapping_screen_20261212.yaml",
+    "code_commit": "pending implementation commit",
+    "treatment_config_sha256": "494a708b77031a0f00c1cddc1e035bce33d61afc6c11d9bca1483e7e5e763cf7"
+  },
+  "outputs": {
+    "root": "checkpoints/decoders/base36_fragment_capacity_mapping_screen_20261212/",
+    "predictions": "checkpoints/decoders/base36_fragment_capacity_mapping_screen_20261212/validation_seed43_first64/validation_top100.json",
+    "paired_metrics": "checkpoints/decoders/base36_fragment_capacity_mapping_screen_20261212/paired_comparison_metrics.json",
+    "baseline_first64_metrics": "checkpoints/decoders/base36_fragment_capacity_mapping_screen_20261212/baseline_first64_metrics.json",
+    "status": "checkpoints/decoders/base36_fragment_capacity_mapping_screen_20261212/launch_status.json",
+    "stdout": "checkpoints/decoders/base36_fragment_capacity_mapping_screen_20261212/console.txt",
+    "evaluation_stdout": "checkpoints/decoders/base36_fragment_capacity_mapping_screen_20261212/evaluation_console.txt"
+  },
+  "decision_gate": {
+    "directional_screen_advance": "Only if Top1 hit count increases and Top5/Top10 hit counts do not decrease relative to the paired independent-mapping first-64 control; otherwise stop this mapping direction and retain all artifacts.",
+    "stability": "A 64-spectrum result is not a final claim. If it passes the directional gate, run one full 876-spectrum validation-only stability evaluation with the same locked configuration before considering test.",
+    "test": "No test evaluation in this screen."
+  },
+  "runtime_and_recovery": {
+    "expected_wall_time": "about 25-35 minutes based on the existing 64-spectrum two-GPU directional screen; estimate only.",
+    "launcher": "experiment_records/launch_fragment_capacity_mapping_screen_20261212.sh",
+    "detached_launch": "mkdir -p checkpoints/decoders/base36_fragment_capacity_mapping_screen_20261212; nohup bash experiment_records/launch_fragment_capacity_mapping_screen_20261212.sh >/dev/null 2>&1 </dev/null & echo $! > checkpoints/decoders/base36_fragment_capacity_mapping_screen_20261212/launcher.pid",
+    "recovery": "Read launch_status.json and evaluation_console.txt; inspect launcher.pid and run_top10 worker processes. Re-run the same detached launcher to resume from src.sample progress files if interrupted; the launcher refuses to overwrite a completed aggregate output."
+  }
+}
