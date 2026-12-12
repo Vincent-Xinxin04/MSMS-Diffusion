@@ -413,13 +413,22 @@ def sample_molecules(
     progress_desc: str = "Reverse diffusion",
     trace_callback: Callable[[int, torch.Tensor, dict, torch.Tensor], None] | None = None,
     bond_presence_logit_bias: float = 0.0,
+    common_random_generator: torch.Generator | None = None,
 ) -> torch.Tensor:
     """反向采样；固定谱图/碎片表征在整条链中只编码一次。"""
     bs, n, _ = X.shape
     T = int(cfg.model.timesteps)
     if encoded is None:
         encoded = model.encode_condition(X, S, peak_mask, node_mask, conditions)
-    E = sample_from_marginal(model.marginals, n, bs, node_mask, X.device)
+    if common_random_generator is None:
+        E = sample_from_marginal(model.marginals, n, bs, node_mask, X.device)
+    else:
+        E = _sample_edges_with_uniforms(
+            model.marginals.view(1, 1, 1, -1).expand(bs, n, n, -1),
+            node_mask,
+            torch.rand((bs, n, n), device=common_random_generator.device,
+                       generator=common_random_generator).to(X.device),
+        )
 
     timesteps = tqdm(
         range(T, 0, -1), desc=progress_desc, unit="step", position=1,
@@ -444,12 +453,43 @@ def sample_molecules(
             p_prev = _apply_bond_presence_logit_bias(
                 p_prev, bond_presence_logit_bias
             )
-        next_E = sample_edges_from_distribution(p_prev, node_mask)
+        if common_random_generator is None:
+            next_E = sample_edges_from_distribution(p_prev, node_mask)
+        else:
+            next_E = _sample_edges_with_uniforms(
+                p_prev,
+                node_mask,
+                torch.rand((bs, n, n), device=common_random_generator.device,
+                           generator=common_random_generator).to(X.device),
+            )
         if trace_callback is not None:
             trace_callback(t_int, E, out, next_E)
         E = next_E
 
     return E
+
+
+def _sample_edges_with_uniforms(
+    probabilities: torch.Tensor,
+    node_mask: torch.Tensor,
+    uniforms: torch.Tensor,
+) -> torch.Tensor:
+    """Inverse-CDF edge sampling with caller-provided common random numbers."""
+    bs, n, _, de = probabilities.shape
+    expected = (bs, n, n)
+    if tuple(uniforms.shape) != expected:
+        raise ValueError(f"uniform shape must be {expected}, got {tuple(uniforms.shape)}")
+    if uniforms.device != probabilities.device:
+        uniforms = uniforms.to(probabilities.device)
+    probs = probabilities.float().clamp_min(0)
+    probs = probs / probs.sum(-1, keepdim=True).clamp_min(1e-12)
+    sampled = (uniforms.unsqueeze(-1) > probs.cumsum(-1)).sum(-1).clamp_max(de - 1)
+    pair_mask = node_mask.unsqueeze(1) & node_mask.unsqueeze(2)
+    diagonal = torch.eye(n, device=probabilities.device, dtype=torch.bool).unsqueeze(0)
+    sampled = torch.where(pair_mask & ~diagonal, sampled, torch.zeros_like(sampled))
+    sampled = torch.triu(sampled, diagonal=1)
+    sampled = sampled + sampled.transpose(1, 2)
+    return torch.nn.functional.one_hot(sampled, num_classes=de).to(probabilities.dtype)
 
 
 def _apply_bond_presence_logit_bias(probabilities: torch.Tensor, bias: float) -> torch.Tensor:
@@ -605,6 +645,12 @@ def _chain_step_stats(before: torch.Tensor, output: dict, after: torch.Tensor,
              & torch.triu(torch.ones(n, n, device=before.device, dtype=torch.bool), diagonal=1))
     base_presence = 1 - output["base_logits"].float().softmax(-1)[..., 0]
     guided_presence = 1 - output["guided_probs"].float()[..., 0]
+    base_probs = output.get("base_probs", output["base_logits"].float().softmax(-1)).float()
+    guided_probs = output["guided_probs"].float()
+    probability_delta = guided_probs - base_probs
+    correction = output.get("edge_correction")
+    fragment_graph = output.get("fragment_graph", {})
+    support = fragment_graph.get("edge_support")
     return {
         **{f"before_{key}": value for key, value in before_stats.items()},
         **{f"after_{key}": value for key, value in after_stats.items()},
@@ -614,6 +660,26 @@ def _chain_step_stats(before: torch.Tensor, output: dict, after: torch.Tensor,
             ((guided_presence - base_presence).abs() * pairs).sum()
             .div(pairs.sum().clamp_min(1)).item()
         ),
+        "mean_abs_class_probability_change": float(
+            (probability_delta.abs().sum(-1) * pairs).sum()
+            .div(pairs.sum().clamp_min(1)).item()
+        ),
+        "bond_argmax_changed_fraction": float(
+            (((base_probs.argmax(-1) > 0) != (guided_probs.argmax(-1) > 0)) * pairs)
+            .sum().div(pairs.sum().clamp_min(1)).item()
+        ),
+        "bond_type_argmax_changed_fraction": float(
+            ((base_probs.argmax(-1) != guided_probs.argmax(-1)) * pairs)
+            .sum().div(pairs.sum().clamp_min(1)).item()
+        ),
+        "mean_abs_edge_correction": float(
+            ((correction.float().abs().sum(-1) * pairs).sum()
+             .div(pairs.sum().clamp_min(1))).item()
+        ) if correction is not None and correction.ndim == 4 else 0.0,
+        "fragment_support_coverage": float(
+            (((support.squeeze(-1) > 0) * pairs).sum()
+             .div(pairs.sum().clamp_min(1))).item()
+        ) if support is not None else 0.0,
     }
 
 
@@ -699,6 +765,10 @@ def main():
     parser.add_argument(
         "--trace-steps", type=int, nargs="+", default=[],
         help="在指定反向扩散步保存采样键数、超价原子数和连通分量；例如 500 250 50 10 1",
+    )
+    parser.add_argument(
+        "--common-random-numbers", action="store_true",
+        help="诊断模式：为每条谱图建立局部随机流，供相同 seed 的对照臂复用；默认采样不变",
     )
     parser.add_argument(
         "--resume", action="store_true",
@@ -808,6 +878,7 @@ def main():
         "inference_mode": bool(args.inference_mode),
         "diagnostic_graph_limit": max(0, int(args.diagnostic_graph_limit)),
         "device": str(device),
+        "common_random_numbers": bool(args.common_random_numbers),
         "experiment": experiment_signature(cfg),
     }
     if args.spectrum_donor_file:
@@ -906,7 +977,8 @@ def main():
             # Each spectrum gets a stable RNG stream, so a resumed run reproduces
             # the same candidates regardless of how many earlier spectra were saved.
             global_index = input_index * args.num_shards + args.shard_index
-            set_seed((int(cfg.general.seed) + (global_index + 1) * 1_000_003) % (2**32))
+            spectrum_seed = (int(cfg.general.seed) + (global_index + 1) * 1_000_003) % (2**32)
+            set_seed(spectrum_seed)
             if device.type == "cuda":
                 torch.cuda.synchronize()
             sample_started = time.perf_counter()
@@ -936,6 +1008,11 @@ def main():
                 cond = batch["conditions"]
                 encoded = repeat_encoded_condition(single_encoded, budget)
             chain_trace = []
+            common_rng = None
+            if args.common_random_numbers:
+                # CPU generator makes identical uniform streams portable across GPU arms.
+                common_rng = torch.Generator(device="cpu")
+                common_rng.manual_seed(spectrum_seed)
 
             def record_chain_step(step: int, before: torch.Tensor, output: dict,
                                   after: torch.Tensor) -> None:
@@ -952,7 +1029,15 @@ def main():
                 progress_desc=f"Diffusion {input_index + 1}/{len(samples)}",
                 trace_callback=record_chain_step if trace_steps else None,
                 bond_presence_logit_bias=args.bond_presence_logit_bias,
+                common_random_generator=common_rng,
             )
+            final_attempt_uniforms = None
+            if common_rng is not None:
+                final_attempt_uniforms = torch.rand(
+                    (budget, args.final_step_attempts, x.shape[1], x.shape[1]),
+                    device=common_rng.device,
+                    generator=common_rng,
+                ).to(device)
             final = model.denoise(
                 x, edges, nm, torch.zeros(x.shape[0], device=device), encoded
             )
@@ -979,9 +1064,16 @@ def main():
                 repair_edits_tested = 0
                 if not acceptable(mol):
                     for attempt in range(1, args.final_step_attempts):
-                        alternative = sample_edges_from_distribution(
-                            final_probs[index:index + 1], nm[index:index + 1]
-                        )[0]
+                        if final_attempt_uniforms is None:
+                            alternative = sample_edges_from_distribution(
+                                final_probs[index:index + 1], nm[index:index + 1]
+                            )[0]
+                        else:
+                            alternative = _sample_edges_with_uniforms(
+                                final_probs[index:index + 1],
+                                nm[index:index + 1],
+                                final_attempt_uniforms[index:index + 1, attempt],
+                            )[0]
                         with rdBase.BlockLogs():
                             other_mol, other_diagnostic = graph_to_mol_with_diagnostics(
                                 x[index, :n], alternative[:n, :n], atom_types,
