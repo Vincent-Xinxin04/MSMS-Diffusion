@@ -1,6 +1,6 @@
 {
   "experiment_id": "fragment_evidence_trace_validation_20261212",
-  "status": "prepared_not_started",
+  "status": "retry_after_diagnostic_code_error",
   "request": "Stop the running full validation screen and trace fragment evidence from generated peak hypotheses through local graphs and parent mapping into diffusion edge logits.",
   "purpose": "A small, validation-only mechanism diagnostic. It does not calculate Top-k metrics, choose a checkpoint, or use test data.",
   "stopped_run": {
@@ -16,12 +16,25 @@
     "annotations": "data/Processed data/NIST20_third_subset/annotation_data/validation_annotation.jsonl.gz",
     "annotations_sha256": "acb0c30223c5ece5f161167201746ed5d59d0c21b8c12e317d9a00df6a6b53e8",
     "selected_input_indices": {
-      "prior_fragment_top1_gain": [152, 319],
-      "prior_fragment_top1_loss": [123, 800]
+      "prior_fragment_top1_gain": [
+        152,
+        319
+      ],
+      "prior_fragment_top1_loss": [
+        123,
+        800
+      ]
     },
     "selection_source": "Existing completed seed-43 paired validation outputs only; examples are selected for mechanism diagnosis, not for checkpoint/method selection.",
     "candidate_sampling": "Reproduce the existing 100-candidate batch shape for the four selected validation spectra, but trace only the previously identified raw candidate index per spectrum. This is not a new candidate-pool evaluation or ranking; the batch shape and raw index are required to replay the saved stochastic trajectory.",
-    "trace_steps": [500, 375, 250, 125, 50, 1],
+    "trace_steps": [
+      500,
+      375,
+      250,
+      125,
+      50,
+      1
+    ],
     "mces": "not run",
     "reference_use": "References/annotations are not passed to the model or sampler. Annotation hypotheses are joined by peak m/z only after the forward condition encoding, for diagnostic display."
   },
@@ -41,22 +54,68 @@
     "effective bond log-odds change on supported and unsupported parent pairs"
   ],
   "execution": {
-    "gpus": [0, 1],
+    "gpus": [
+      0,
+      1
+    ],
     "per_gpu_input_indices": {
-      "0": [152, 800],
-      "1": [123, 319]
+      "0": [
+        152,
+        800
+      ],
+      "1": [
+        123,
+        319
+      ]
     },
     "candidate_budget": 100,
     "replay_targets": [
-      {"input_index": 152, "raw_candidate_index": 14, "saved_top1_smiles": "O=C(O)CNC(=O)CCl"},
-      {"input_index": 319, "raw_candidate_index": 42, "saved_top1_smiles": "COc1ccc(O)c(C(=O)O)c1"},
-      {"input_index": 123, "raw_candidate_index": 78, "saved_top1_smiles": "COC(=O)C(=O)Nc1cccc(Cl)c1"},
-      {"input_index": 800, "raw_candidate_index": 46, "saved_top1_smiles": "CC(C)(Cl)C(=O)Nc1ccc(C(=O)O)cc1"}
+      {
+        "input_index": 152,
+        "raw_candidate_index": 14,
+        "saved_top1_smiles": "O=C(O)CNC(=O)CCl"
+      },
+      {
+        "input_index": 319,
+        "raw_candidate_index": 42,
+        "saved_top1_smiles": "COc1ccc(O)c(C(=O)O)c1"
+      },
+      {
+        "input_index": 123,
+        "raw_candidate_index": 78,
+        "saved_top1_smiles": "COC(=O)C(=O)Nc1cccc(Cl)c1"
+      },
+      {
+        "input_index": 800,
+        "raw_candidate_index": 46,
+        "saved_top1_smiles": "CC(C)(Cl)C(=O)Nc1ccc(C(=O)O)cc1"
+      }
     ],
-    "output_directory": "checkpoints/decoders/base36_fragment_peak_async_validation_stability_20261212/evidence_trace_seed43",
-    "expected_outputs": ["trace_gpu0.json", "trace_gpu1.json", "console_gpu0.txt", "console_gpu1.txt"],
-    "recovery": "Inspect trace_gpu*.json and console_gpu*.txt. The two-worker launcher will be detached; if interrupted, preserve partial outputs and rerun only indices without completed trace records in a new diagnostic output directory.",
-    "stop_condition": "Both workers exit, each output contains exactly two distinct input indices and six reverse-chain snapshots per sample, annotation/input InChIKeys align, and no GPU worker remains."
+    "output_directory": "checkpoints/decoders/base36_fragment_peak_async_validation_stability_20261212/evidence_trace_seed43_retry1",
+    "expected_outputs": [
+      "trace_gpu0.json",
+      "trace_gpu1.json",
+      "console_gpu0.txt",
+      "console_gpu1.txt"
+    ],
+    "recovery": "Inspect trace_gpu*.json and console_gpu*.txt. The two-worker launcher is detached; if interrupted, preserve partial outputs and rerun only indices without completed trace records in a new diagnostic output directory.",
+    "stop_condition": "Both workers exit, each output contains exactly two distinct input indices and six reverse-chain snapshots per sample, annotation/input InChIKeys align, and no GPU worker remains.",
+    "initial_attempt": {
+      "code_commit": "e9d2156",
+      "launcher_pid": 1502454,
+      "worker_pids": [
+        1502471,
+        1502472
+      ],
+      "gpu_ids": [
+        0,
+        1
+      ],
+      "outcome": "Both workers exited with NameError in _edge_source_map before writing trace outputs; no metrics or model artifacts were produced.",
+      "error": "undefined local names i and j used in the mapping-pair loop",
+      "preserved_console_files": "checkpoints/decoders/base36_fragment_peak_async_validation_stability_20261212/evidence_trace_seed43/console_gpu0.txt and console_gpu1.txt",
+      "recovery": "Fix the traced pair enumeration locally, push the change, pull it on the server, then rerun into a new output directory so the failed-attempt evidence remains intact."
+    }
   },
   "annotation_audit_validation_split": {
     "spectra": 876,
@@ -79,7 +138,10 @@
       "motif_supported_rearrangement_hypothesis": 5,
       "explicit_multimer_precursor_hypothesis": 6
     },
-    "candidate_roles": {"fragment": 56997, "precursor": 483},
+    "candidate_roles": {
+      "fragment": 56997,
+      "precursor": 483
+    },
     "rounding_only_candidate_records": 1516,
     "valid_mapping_candidates_before_loader_cap": 46504,
     "retained_after_max_16_candidate_cap": 34135,

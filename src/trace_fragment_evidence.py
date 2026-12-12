@@ -209,19 +209,18 @@ def _edge_source_map(fragment: dict) -> dict[tuple[int, int], list[dict]]:
                         iv = int(indices[k, s, v, b])
                         if iu == iv:
                             continue
-                        if (iu == i and iv == j) or (iu == j and iv == i):
-                            value = scale * au * av * wu * float(weights[k, s, v, b]) * p
-                            if value > 1e-9:
-                                parent_pair = (min(iu, iv), max(iu, iv))
-                                source_key = (k, s, e)
-                                source_values[parent_pair][source_key] += value
-                                example_key = (parent_pair[0], parent_pair[1], k, s, e)
-                                source_examples[example_key] = {
-                                    "peak_index_in_model_input": k,
-                                    "slot": s,
-                                    "local_atoms": [u, v],
-                                    "local_bond_probabilities": [round(float(x), 4) for x in edge_prob[k, s, e]],
-                                }
+                        value = scale * au * av * wu * float(weights[k, s, v, b]) * p
+                        if value > 1e-9:
+                            parent_pair = (min(iu, iv), max(iu, iv))
+                            source_key = (k, s, e)
+                            source_values[parent_pair][source_key] += value
+                            example_key = (parent_pair[0], parent_pair[1], k, s, e)
+                            source_examples[example_key] = {
+                                "peak_index_in_model_input": k,
+                                "slot": s,
+                                "local_atoms": [u, v],
+                                "local_bond_probabilities": [round(float(x), 4) for x in edge_prob[k, s, e]],
+                            }
     result = {}
     for parent_pair, source_rows in source_values.items():
         rows = []
