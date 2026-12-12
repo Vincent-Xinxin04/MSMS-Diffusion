@@ -14,8 +14,9 @@
     "final_step_attempts": 32,
     "require_connected": true,
     "mces": "skipped per user instruction",
-    "comparison": "Same ordered validation inputs, same seed, candidate budget, final-step attempts, sampler implementation and scorer; no test data used.",
-    "independent_of": "experiment_records/base36_fragment_peak_async_validation_screen_20261212.json"
+    "comparison": "The treatment run uses validation seed 44, 100 candidates, 32 final attempts, and the common scorer. The only complete existing Base36 validation output is seed 43; do not claim same-seed per-spectrum pairing for seed 44. Compare full-denominator aggregate metrics to archived Base36 seed 43 and the fragment seed-43 screen, explicitly label the comparison unpaired across sampling seeds, and reuse the archived Base36 output without rerunning it.",
+    "independent_of": "experiment_records/base36_fragment_peak_async_validation_screen_20261212.json",
+    "base36_seed44_policy": "No full Base36 seed-44 rerun: user directed that existing experiment records must be reused instead of spending compute repeatedly. A duplicate Base36 seed-44 attempt was stopped at 18/876; its partial files are preserved but are not a valid comparator."
   },
   "models": {
     "base36": {
@@ -167,8 +168,8 @@
     "termination": "Both parent processes received SIGTERM after the first Base36 spectrum completed and before the fragment model completed a spectrum. Partial files are retained separately; the full seed44 comparison was later relaunched in new output directories."
   },
   "gate": {
-    "advance_to_reranker_only_if": "Seed 44 independently confirms stable Top1 improvement, no material Top5/Top10 regression, and nondecreasing candidate-pool coverage relative to Base36 under the same validation protocol.",
-    "otherwise": "Do not run a reranker on test candidates; retain results and stop this direction or design a new single-variable validation experiment.",
+    "advance_to_reranker_only_if": "Require a convincing validation signal from the fragment seed-44 full-denominator results relative to the archived Base36 seed-43 and fragment seed-43 results, with Top1 gain and no material Top5/Top10 regression or candidate-pool coverage loss. Because sampling seeds differ and no full Base36 seed-44 comparator exists, report seed-44 comparisons as unpaired aggregate comparisons; do not claim paired per-spectrum gains/losses. If evidence is ambiguous, do not advance to reranker.",
+    "otherwise": "Do not run a reranker on test candidates; retain results and stop this direction or design a new single-variable validation experiment. Do not rerun completed Base36 validation.",
     "test_usage": "None. No test generation, scoring, or selection in this experiment."
   }
 }
