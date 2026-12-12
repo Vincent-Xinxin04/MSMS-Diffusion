@@ -23,7 +23,7 @@ train_arm() {
   local label="$1" gpu="$2" decay="$3"
   local run="$OUT/$label/train"
   mkdir -p "$run"
-  CUDA_VISIBLE_DEVICES="$gpu" nohup python -u src/train.py \
+  CUDA_VISIBLE_DEVICES="$gpu" nohup python -u -m src.train \
     --config "$CFG" --seed 43 --epochs 1 --batch-size 32 \
     --max-train-batches 32 --max-val-batches 2 --loader-workers 2 \
     --checkpoint-every-steps 8 --run-dir "$run" \
@@ -48,7 +48,7 @@ fi
 sample_arm() {
   local label="$1" gpu="$2"
   local ckpt="$OUT/$label/train/best.pt"
-  CUDA_VISIBLE_DEVICES="$gpu" nohup python -u src/sample.py \
+  CUDA_VISIBLE_DEVICES="$gpu" nohup python -u -m src.sample \
     --config "$CFG" --checkpoint "$ckpt" --samples "$VINPUT" \
     --reference-file "$VREF" --output "$OUT/$label/validation_samples.json" \
     --device cuda --ablation cascade_supervised --seed 43 \
