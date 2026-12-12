@@ -1,6 +1,6 @@
 {
   "experiment_id": "base36_fragment_peak_async_validation_stability_20261212",
-  "status": "paused_for_throughput_benchmark",
+  "status": "planned_full_validation_run",
   "objective": "Independently check whether the mixed seed-43 validation signal for the fixed per-peak time-router repeats under seed 44 before considering a reranker.",
   "protocol": {
     "split": "NIST20 third-subset validation",
@@ -24,7 +24,7 @@
       "config": "checkpoints/archive/base36_17_49_66_immutable_20261130/joint36/run_config.yaml",
       "config_sha256": "55756a78eeb9a0a38ea38c2e2e9a64a142770b02b54b1eb236056cfc6c25b50c27",
       "gpu": 0,
-      "output": "checkpoints/decoders/base36_fragment_peak_async_validation_stability_20261212/base36_seed44"
+      "output": "checkpoints/decoders/base36_fragment_peak_async_validation_stability_20261212/full_seed44_base36"
     },
     "peak_time_router": {
       "checkpoint": "checkpoints/decoders/base36_fragment_peak_async_20261210/seed42/joint_from_start/last_epoch.pt",
@@ -32,15 +32,15 @@
       "config": "checkpoints/decoders/base36_fragment_peak_async_20261210/seed42/joint_from_start/run_config.yaml",
       "config_sha256": "6d26537b1f59d23e4b73cec618b22e652d69a301cd35505d498e8313c9b447a5",
       "gpu": 1,
-      "output": "checkpoints/decoders/base36_fragment_peak_async_validation_stability_20261212/peak_time_router_seed44"
+      "output": "checkpoints/decoders/base36_fragment_peak_async_validation_stability_20261212/full_seed44_peak_time_router"
     }
   },
   "execution": {
-    "code_commit": "978a09f",
+    "code_commit": "f2352a5 (inference_mode option remains off; default no_grad sampler path)",
     "command_module": "python -m src.run_top10_nist20",
     "common_arguments": ["--split", "validation", "--seed", "44", "--samples-per-input", "100", "--final-step-attempts", "32", "--metric-workers", "8", "--skip-mces"],
     "detached": true,
-    "outputs": "Each model writes predictions, per-spectrum progress, state, and full non-MCES metrics in its own output directory.",
+    "outputs": "Full run outputs are separated from the preserved partial startup attempt and the five-spectrum throughput benchmark. Each model writes predictions, per-spectrum progress, state, and full non-MCES metrics in its own output directory.",
     "recovery": "From the project root in the dexinliu_MSDiffusion environment, rerun the recorded command with the same output directory; the sampler resumes from its saved progress. Inspect each launch.sh, launcher.pid, console.txt, shard progress JSONL, aggregate progress JSONL, and state JSON before any restart.",
     "stop_condition": "Both outputs contain exactly 87600 candidates grouped as 100 per each of 876 ordered spectra, metrics report spectrum_count=reference_count=876, and both launcher/worker processes terminate; stop and preserve artifacts if either run fails."
   },
