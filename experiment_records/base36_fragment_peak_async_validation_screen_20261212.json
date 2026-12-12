@@ -1,6 +1,6 @@
 {
   "experiment_id": "base36_fragment_peak_async_validation_screen_20261212",
-  "status": "running",
+  "status": "completed_validation_screen_mixed",
   "objective": "Use held-out validation generation to determine whether the fixed per-peak time-router checkpoint provides a reliable signal before any reranker work.",
   "protocol": {
     "split": "NIST20 third-subset validation",
@@ -16,8 +16,31 @@
     "comparison": "Existing Base36 seed-43 validation generation, same 876 spectra, 100 candidates and 32 final attempts; same sampling implementation and scoring code.",
     "base36_validation_output": "checkpoints/decoders/base36_fragment_union_validation_20261206/validation/base36_seed43_validation.json",
     "base36_validation_sha256": "39b8c74cd96a322640cd7f79192e1c901e06a841180eda271696b0349f7677a2",
-    "base36_validation_hits": [9, 42, 59],
-    "base36_validation_pool_coverage": 75
+    "base36_validation_hits": [9, 40, 57],
+    "base36_validation_pool_coverage": 72,
+    "base36_full_denominator_metrics": {
+      "validity": 0.6205022831050229,
+      "uniqueness": 0.9072963426300684,
+      "formula_match": 0.32172374429223743,
+      "sampled_candidate_count": 87600,
+      "Accuracy@1": 0.010273972602739725,
+      "Accuracy@5": 0.04794520547945205,
+      "Accuracy@10": 0.06735159817351598,
+      "topk_exact_match": 0.08561643835616438,
+      "Tanimoto@1": 0.3069194240517938,
+      "Tanimoto@5": 0.4046229294179668,
+      "Tanimoto@10": 0.4451777535205836,
+      "Morgan Tanimoto@1": 0.19197863401053483,
+      "Morgan Tanimoto@5": 0.27934022487288757,
+      "Morgan Tanimoto@10": 0.3153769946241192,
+      "FGSim": 0.6318418876281576,
+      "MRR@10": 0.02529671305356237,
+      "Formula Consistency": 0.9287671232876714,
+      "Inference Time": 36.130112154211545,
+      "reference_count": 876,
+      "spectrum_count": 876,
+      "MCES evaluation": "previously computed in archived output; excluded from this experiment per user instruction"
+    }
   },
   "treatment": {
     "checkpoint": "checkpoints/decoders/base36_fragment_peak_async_20261210/seed42/joint_from_start/last_epoch.pt",
@@ -32,7 +55,51 @@
   "gate": {
     "primary": "Compare full-denominator Top1/5/10 exact hits and candidate-pool coverage against Base36 on identical ordered validation spectra.",
     "advance_only_if": "Top1 improves and Top5/Top10 do not materially regress, with candidate-pool coverage nondecreasing; a single screen is preliminary and any gain requires an independent stability check before reranker work.",
-    "test_usage": "No test data or labels used for this validation decision. No test rerun is authorized by this screen."
+    "test_usage": "No test data or labels used for this validation decision. No test rerun is authorized by this screen.",
+    "decision": "Do not advance to reranker: one validation screen is mixed and does not establish stable Top1/5/10 improvement. Keep checkpoint and outputs; any reranker remains gated on an independent validation stability check."
+  },
+  "results": {
+    "output": "checkpoints/decoders/base36_fragment_peak_async_20261210/seed42/joint_from_start/validation_seed43_20261212/validation_top100.json",
+    "output_sha256": "474e598395fb7322a378e0d3050caefbe5b6b5ab3330de5c2d15cae109959ee6",
+    "rows": 87600,
+    "spectra": 876,
+    "candidate_budget": 100,
+    "ordered_spectra_match_base36": true,
+    "every_spectrum_has_100_ranked_candidates": true,
+    "treatment_metrics": {
+      "validity": 0.6329908675799086,
+      "uniqueness": 0.8998196573489631,
+      "formula_match": 0.33513698630136984,
+      "sampled_candidate_count": 87600,
+      "Accuracy@1": 0.017123287671232876,
+      "Accuracy@5": 0.045662100456621,
+      "Accuracy@10": 0.06621004566210045,
+      "topk_exact_match": 0.09018264840182648,
+      "Tanimoto@1": 0.31496184903592694,
+      "Tanimoto@5": 0.4085492285420206,
+      "Tanimoto@10": 0.446533893938021,
+      "Morgan Tanimoto@1": 0.20150164720212194,
+      "Morgan Tanimoto@5": 0.2785024699624546,
+      "Morgan Tanimoto@10": 0.31486095287524235,
+      "FGSim": 0.6344454911640549,
+      "MRR@10": 0.02905387040661013,
+      "Formula Consistency": 0.9315068493150684,
+      "Inference Time": 50.66791110124958,
+      "reference_count": 876,
+      "spectrum_count": 876,
+      "MCES evaluation": "skipped by request",
+      "MCES@1": null,
+      "MCES@5": null,
+      "MCES@10": null
+    },
+    "paired_hits": {
+      "top1": {"base36": 9, "treatment": 15, "gained": 9, "lost": 3, "net": 6},
+      "top5": {"base36": 40, "treatment": 40, "gained": 11, "lost": 11, "net": 0},
+      "top10": {"base36": 57, "treatment": 56, "gained": 6, "lost": 7, "net": -1},
+      "top100": {"base36": 72, "treatment": 76, "gained": 11, "lost": 7, "net": 4}
+    },
+    "failures": 0,
+    "elapsed_minutes": 376.4
   },
   "process": {
     "launch_script": "checkpoints/decoders/base36_fragment_peak_async_20261210/seed42/joint_from_start/validation_seed43_20261212/launch.sh",
@@ -41,10 +108,11 @@
     "launcher_pid": 1308218,
     "worker_pids": [1308293, 1308294],
     "last_observed_server_local": "2026-12-12T09:46:46+08:00",
-    "progress_rows_per_shard": [425, 436],
-    "progress_rows_total": 861,
-    "elapsed_minutes": 364,
-    "estimated_remaining_minutes": 10,
-    "status": "running"
+    "progress_rows_per_shard": [425, 451],
+    "progress_rows_total": 876,
+    "elapsed_minutes": 376.4,
+    "estimated_remaining_minutes": 0,
+    "status": "completed",
+    "process_terminal_check": "launcher and both worker PIDs absent after completion; aggregate output has 87600 rows; both CUDA devices are idle"
   }
 }
