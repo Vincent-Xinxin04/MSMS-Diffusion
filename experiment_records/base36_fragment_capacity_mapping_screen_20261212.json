@@ -32,8 +32,8 @@
     "control_config": "checkpoints/decoders/base36_fragment_peak_async_20261210/seed42/joint_from_start/run_config.yaml",
     "control_config_sha256": "6d26537b1f59d23e4b73cec618b22e652d69a301cd35505d498e8313c9b447a5",
     "treatment_config": "experiment_records/config_snapshots/base36_fragment_capacity_mapping_screen_20261212.yaml",
-    "code_commit": "pending implementation commit",
-    "treatment_config_sha256": "494a708b77031a0f00c1cddc1e035bce33d61afc6c11d9bca1483e7e5e763cf7"
+    "code_commit": "cd0138b2f4a758aecad4c2eceda57b72679136ad",
+    "treatment_config_sha256": "58a2ef71aa7356226e171b1010f6391fc5b93e69fbb44496b1c1ced3dcaaf7f3"
   },
   "outputs": {
     "root": "checkpoints/decoders/base36_fragment_capacity_mapping_screen_20261212/",

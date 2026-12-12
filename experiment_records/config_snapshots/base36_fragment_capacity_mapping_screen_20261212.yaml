@@ -135,6 +135,3 @@ sampling:
   final_step_attempts: 32
   require_connected: true
   bond_presence_logit_bias: 0.0
-
-
-
