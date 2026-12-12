@@ -177,7 +177,7 @@ conda run -n pytorch python -X utf8 -u src/reproduction/msanchor.py --smoke
 
 ## 7. MIST + Neuraldecipher、MolForge、MSNovelist
 
-三种方法的训练样本按第三子集的谱图逐条构造：冻结的官方 MIST encoder 将 train/validation 谱图映射为 4096 维 Morgan 概率，谱图 InChIKey 再与同 split reference 中的 SMILES 配对作为 decoder 目标。训练集拟合 decoder，validation 只选 checkpoint，test 只用于锁定后的最终评测。训练不再从 SDF 单独生成结构指纹冒充谱图输入；test 结构不会进入训练或 validation。模型细节和来源分别见三个目录中的 README。
+三种方法都从 NIST20 `train.json` 对应的 SDF 结构训练 decoder，只使用 `validation.json` 选择 checkpoint；test split 只在推理和统一评测中使用。训练器依据 split 中的分子键筛选结构，不把 test 分子放入训练集。模型细节和来源分别见三个目录中的 README。
 
 ```bash
 python -X utf8 src/reproduction/run_reproduction.py --model "MIST+Neuraldecipher" --all --seeds 42
@@ -191,7 +191,7 @@ python -X utf8 src/reproduction/run_reproduction.py --model "MIST+MSNovelist" --
 python -X utf8 src/reproduction/run_reproduction.py --model "MIST+Neuraldecipher" --model "MIST+MolForge" --model "MIST+MSNovelist" --all --seeds 42
 ```
 
-训练阶段将第三子集的 train/validation 谱图分开导出 MIST 4096-bit Morgan 概率矩阵；缓存目录、样本 ID、来源数据 SHA256、官方 encoder checkpoint 哈希和失败状态均记录在 run manifest/checkpoint 配置中。MIST 按单张谱图推理，避免批量 padding mask 造成的预测偏差。最终推理阶段会生成共享 MIST 概率矩阵并缓存到 `data/Processed data/NIST20_reproduction/mist_morgan4096_probs.npy`；缓存元数据记录输入文件和 checkpoint 的时间戳。
+推理阶段会生成共享的 MIST 4096-bit Morgan 概率矩阵并缓存到 `data/Processed data/NIST20_reproduction/mist_morgan4096_probs.npy`。MIST 按单张谱图推理，避免批量 padding mask 造成的预测偏差；缓存元数据记录输入文件和 checkpoint 的时间戳。训练 checkpoint 和预测文件都写入 `data/Results/NIST20_baselines/`。
 
 ### Linux 服务器一条命令启动
 
@@ -215,7 +215,7 @@ GPU_IDS=3 bash scripts/run_mist_decoders_server.sh "MIST+MolForge"
 GPU_IDS=3 bash scripts/run_mist_decoders_server.sh "MIST+MSNovelist"
 ```
 
-解码器训练会将每个 batch 分到所选 GPU；MIST 指纹导出和候选解码使用所选 GPU。MIST+MSNovelist 默认每批并行解码 128 条谱图，并将已完成的预测 batch 追加到部分 JSONL；中断后验证并复用已有部分结果。可通过 `MIST_INFERENCE_BATCH_SIZE` 调整批次大小；续跑允许更改批次。每个预测文件有独占进程锁，避免重复推理同时写入。无效 beam-search SMILES 是模型生成的候选，会被过滤；RDKit 对这些候选的解析告警不再刷屏。checkpoint、预测与指标写入 `data/Results/NIST20_baselines/`。每个 epoch 原子保存 `last.ckpt`（模型、optimizer、scheduler、随机数状态和 epoch），中断后执行同一命令会从最近完成的 epoch 续训；完成的训练会跳过。`best.pt` 用于推理和 validation 选模。只有显式传 `--force-retrain` 才从头训练。官方 MIST 与 CDDD 权重仍是固定组件；Neuraldecipher 以 reference SMILES 的 CDDD embedding 为回归目标。
+解码器训练会将每个 batch 分到所选 GPU；MIST 指纹导出和候选解码使用所选 GPU。MIST+MSNovelist 默认每批并行解码 128 条谱图，并将已完成的预测 batch 追加到部分 JSONL；中断后验证并复用已有部分结果。可通过 `MIST_INFERENCE_BATCH_SIZE` 调整批次大小；续跑允许更改批次。每个预测文件有独占进程锁，避免重复推理同时写入。终端只显示训练准备/轮次、推理和评测进度，以及错误。服务器启动脚本将完整 stdout/stderr 保存在时间戳日志 `data/Results/NIST20_baselines/logs/` 中；直接使用统一入口运行单个或多个 MIST decoder 时也会筛除非进度输出。无效 beam-search SMILES 是模型生成的候选，会被过滤；RDKit 对这些候选的解析告警不再刷屏。checkpoint、预测与指标写入 `data/Results/NIST20_baselines/`。已有的 `train.json`、`validation.json`、`test.json` 会直接复用；不完整时才重建划分。首次训练会从 SDF 中按既有 train/validation InChIKey 恢复结构，并缓存结构、Morgan 指纹和 CDDD embedding，后续启动复用这些缓存。每个 epoch 原子保存 `last.ckpt`（模型、optimizer、scheduler、随机数状态和 epoch），中断后执行同一命令会从最近完成的 epoch 续训；完成的训练会跳过。`best.pt` 用于推理和验证集选模。只有显式传 `--force-retrain` 才从头训练。本项目只在 NIST20 train 上拟合解码器；公开预训练 MIST 与 CDDD 权重仍是固定组件。
 
 MIST decoder 的续训 checkpoint 位于 `data/Results/NIST20_baselines/<model>/seed_42/last.ckpt`，最佳验证 checkpoint 为同目录的 `best.pt`；共用的 NIST20 结构与各方法特征缓存位于 `data/Results/NIST20_baselines/training/mist_decoder_data/`。训练配置或数据源变化时会拒绝错误续训并给出差异；如果确实要丢弃旧训练状态，可使用统一入口的 `--train --force-retrain`。
 
