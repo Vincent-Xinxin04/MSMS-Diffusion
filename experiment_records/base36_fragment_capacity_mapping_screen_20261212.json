@@ -135,7 +135,7 @@
       }
     },
     "treatment_metrics_path": "checkpoints/decoders/base36_fragment_capacity_mapping_screen_20261212/validation_seed43_first64/validation_top100.json",
-    "treatment_output_sha256": "2e53303a461f95596396d70f847eb686b56baaf18b9775a5f1b6c25e113932c70",
+    "treatment_output_sha256": "2e53303a461f95596396d70f847eb686b56baaf18b9775a5f1b6c25e13932c70",
     "paired_report_path": "checkpoints/decoders/base36_fragment_capacity_mapping_screen_20261212/paired_comparison_metrics.json",
     "paired_baseline_output_sha256": "474e598395fb7322a378e0d3050caefbe5b6b5ab3330de5c2d15cae109959ee6",
     "metrics_summary": {
@@ -162,6 +162,7 @@
     },
     "runtime_failures": 0,
     "interpretation": "The mapping-capacity intervention produced no paired exact-hit gains or losses on the first 64 validation spectra. It fails the pre-registered advance gate; stop this mapping direction and do not run the 876-spectrum stability screen or test. Preserve all predictions and diagnostics.",
-    "next_action": "Do not repeat or expand this method. Continue the fragment dataflow audit with a different single-method hypothesis only after inspecting the saved per-spectrum candidates and evidence diagnostics."
+    "next_action": "Do not repeat or expand this method. Continue the fragment dataflow audit with a different single-method hypothesis only after inspecting the saved per-spectrum candidates and evidence diagnostics.",
+    "paired_report_sha256": "02887b5d9bb73372164aa99f510fc03d4f3a93ef64c4d0086dbcb9af950da067"
   }
 }
