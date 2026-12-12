@@ -1,0 +1,70 @@
+{
+  "experiment_id": "fragment_relation_consistency_screen_20261212",
+  "status": "planned_pushed_not_launched",
+  "objective": "Direction-only validation screen for downweighting cross-peak relation channels when candidate/mapping supervision disagrees.",
+  "single_method_change": {
+    "name": "candidate_mapping_relation_consistency_weighting",
+    "formula": "For each of the five relation channels, compute population variance over the same sampled candidate/mapping observations used for the soft target; reliability = clamp(1 - 4 * variance, 0, 1). Multiply that channel's BCE by reliability and mean over active channels. Leave the soft target, candidate/mapping pool, relation mask, all other losses, and inference method unchanged.",
+    "interpretation": "Unanimous channel labels retain full weight; maximally contradictory labels have zero weight. This uses disagreement directly because tier-only filtering retained about 40% contradictory containment labels among direct-subgraph fragment hypotheses.",
+    "default_behavior": "The new option defaults to false, preserving the prior loss. The screen config enables it.",
+    "diagnostic": "Training/validation logs include mean active relation reliability weight."
+  },
+  "protocol": {
+    "train_split": "NIST20 third-subset train annotations",
+    "validation_split": "NIST20 third-subset validation annotations",
+    "train_scope": "Pilot only: initialize from the existing 12-epoch fragment checkpoint, process at most 8 batches per epoch for 2 additional epochs (16 updates per rank stream); this is not the full one-third train run.",
+    "validation_scope": "At most 8 batches per validation epoch during the pilot; after training, generation screen on the first 64 validation spectra only.",
+    "validation_seed": 43,
+    "candidate_budget": 100,
+    "final_step_attempts": 32,
+    "gpus": [0, 1],
+    "batch_size_per_gpu": 32,
+    "loader_workers_per_gpu": 4,
+    "mces": "not run",
+    "test_data": "not used",
+    "comparison": "Paired first-64 subset against the already archived seed-43 current-fragment output; reuse its candidates, do not rerun the baseline. Same sampling config and scoring function; report denominator, coverage and failures. This small subset is directional only and cannot establish stable improvement or select a final model.",
+    "baseline_output": "checkpoints/decoders/base36_fragment_peak_async_20261210/seed42/joint_from_start/validation_seed43_20261212/validation_top100.json",
+    "baseline_output_sha256": "474e598395fb7322a378e0d3050caefbe5b6b5ab3330de5c2d15cae109959ee6"
+  },
+  "inputs": {
+    "initial_checkpoint": "checkpoints/decoders/base36_fragment_peak_async_20261210/seed42/joint_from_start/last_epoch.pt",
+    "initial_checkpoint_sha256": "891dfbba25322fa0d6869242003f4bdaea50e68fdaa9e7fa10fb9b02fb5d3ed9",
+    "base36_checkpoint": "checkpoints/archive/base36_17_49_66_immutable_20261130/joint36/checkpoint_epoch36.pt",
+    "base36_checkpoint_modified": false,
+    "train_annotations": "data/Processed data/NIST20_third_subset/annotation_data/train_annotation.jsonl.gz",
+    "train_annotations_sha256": "1401d7c30f37c5c7aa618040047d83716e89b4c431a57431ee5e10f3ae93e581",
+    "validation_annotations": "data/Processed data/NIST20_third_subset/annotation_data/validation_annotation.jsonl.gz",
+    "validation_annotations_sha256": "acb0c30223c5ece5f161167201746ed5d59d0c21b8c12e317d9a00df6a6b53e8",
+    "validation_inputs_sha256": "f37fd8bc103e86a4240fc049cf5ba7e5daa6f01f58e5409b1a8768fd3ea01994",
+    "validation_references_sha256": "8523250c5257cc7b01fdbbe2043cc09d00f74d7f76e4ed952589bf0feb83fbe5"
+  },
+  "code_and_config": {
+    "code_commit": "7023cbdf122eb6c17c78bfdcf79c542de9c1c955",
+    "code_commit_pushed": true,
+    "config": "experiment_records/config_snapshots/base36_fragment_relation_consistency_20261212.yaml",
+    "config_sha256": "d9b53a4cd2f7e1cd62b353a730678d105052fb363c404121272d2c3f110688cc",
+    "launcher": "experiment_records/launch_fragment_relation_consistency_screen_20261212.sh"
+  },
+  "outputs": {
+    "root": "checkpoints/decoders/base36_fragment_relation_consistency_20261212",
+    "training": "checkpoints/decoders/base36_fragment_relation_consistency_20261212/training/seed42_consistency_weighted",
+    "validation_screen": "checkpoints/decoders/base36_fragment_relation_consistency_20261212/validation_seed43_first64",
+    "status": "checkpoints/decoders/base36_fragment_relation_consistency_20261212/launch_status.json",
+    "training_console": "checkpoints/decoders/base36_fragment_relation_consistency_20261212/training_console.txt",
+    "validation_console": "checkpoints/decoders/base36_fragment_relation_consistency_20261212/validation_console.txt"
+  },
+  "launch": {
+    "script": "experiment_records/launch_fragment_relation_consistency_screen_20261212.sh",
+    "command": "nohup setsid bash experiment_records/launch_fragment_relation_consistency_screen_20261212.sh > checkpoints/decoders/base36_fragment_relation_consistency_20261212/launcher_console.txt 2>&1 < /dev/null &",
+    "training_updates": "2 epochs after checkpoint epoch 12; max 8 batches per epoch, two GPUs, batch 32/GPU; checkpoint every 4 updates.",
+    "stop_condition": "Stop at the end of the first-64 validation generation screen; no full validation, test, MCES, reranker, or follow-up training from this pilot. Advance to a larger one-third-train/validation experiment only after reviewing the paired pilot counts, relation-weight diagnostic, coverage and failure rate.",
+    "status": "not launched; code is pushed and must be pulled to the server before start"
+  },
+  "recovery": {
+    "process_survives_session_disconnect": true,
+    "monitor": "Read launch_status.json and inspect launcher/training/validation PIDs, then query each GPU. Check at most hourly unless the process exits or fails.",
+    "training_resume": "After confirming all prior workers are absent, preserve files and resume from training/seed42_consistency_weighted/latest.pt with the same two-GPU torchrun arguments and --resume --resume-restart-epoch; retain the same run directory.",
+    "validation_resume": "Rerun the same src.run_top10_nist20 command and output directory; the sampler resumes its per-shard progress files. Never reuse a completed shard for another config/checkpoint."
+  },
+  "results": null
+}
