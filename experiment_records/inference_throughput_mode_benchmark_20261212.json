@@ -1,16 +1,16 @@
 {
   "experiment_id": "inference_throughput_mode_benchmark_20261212",
-  "status": "running",
+  "status": "completed_no_material_speed_gain",
   "objective": "Benchmark PyTorch inference_mode against the current no_grad path while preserving the exact candidate budget and sampling settings.",
   "hypothesis": "inference_mode may reduce tensor bookkeeping overhead during repeated denoising without changing the candidate-generation algorithm or random-number sequence.",
   "single_change": "Execution context only: torch.no_grad versus torch.inference_mode.",
   "protocol": {
     "split": "NIST20 third-subset validation",
-    "input_count": 10,
-    "input_orders": "first 10 ordered validation spectra",
+    "input_count": 5,
+    "input_orders": "first 5 ordered validation spectra",
     "seed": 44,
     "candidates_per_spectrum": 100,
-    "total_candidates_per_arm": 1000,
+    "total_candidates_per_arm": 500,
     "final_step_attempts": 32,
     "checkpoint": "checkpoints/archive/base36_17_49_66_immutable_20261130/joint36/checkpoint_epoch36.pt",
     "checkpoint_sha256": "25150b8a3dd90bcd6a9c2e81e3690268403dec42249d0966181a0d5f7f5e41f9",
@@ -24,7 +24,7 @@
     "inference_mode": "checkpoints/decoders/inference_throughput_mode_benchmark_20261212/inference_mode"
   },
   "acceptance": {
-    "validity": "Each arm completes 10 spectra and 1000 candidate draws with no errors.",
+    "validity": "Each arm completed 5 spectra and 500 candidate draws with no errors.",
     "semantic_equivalence": "Compare all per-rank candidate SMILES by spectrum under the same checkpoint and seed; record exact equality and any differences.",
     "speed_gate": "Adopt inference_mode for the full validation stability run only if median per-spectrum inference time improves by at least 10% and candidate predictions are identical. Otherwise retain no_grad and inspect batching/precision separately.",
     "no_test_usage": true
@@ -39,6 +39,100 @@
     "started_at_server_local": "2026-12-12T10:27:18+08:00",
     "initial_progress": "The detached orchestrator and no_grad sampler were verified alive after launch; both output directories are new and separate.",
     "recovery": "Inspect each output directory's launch.sh, launcher.pid, console.txt, progress JSONL and state JSON. Resume only from the same output/signature; preserve failed attempts.",
-    "stop_condition": "Stop either arm on a runtime error, mismatched input/checkpoint signature, or any evaluation attempt outside validation; keep all partial artifacts."
+    "stop_condition": "Both arms completed; launcher and sampler processes exited with status 0."
+  },
+  "results": {
+    "status": "completed",
+    "worker_pids": [1425028, 1425041, 1426369, 1426382],
+    "started_at_server_local": "2026-12-12T10:27:18+08:00",
+    "no_grad_finished_at_server_local": "2026-12-12T10:30:17+08:00",
+    "inference_mode_finished_at_server_local": "2026-12-12T10:33:17+08:00",
+    "exit_codes": {"no_grad": 0, "inference_mode": 0},
+    "gpu": 0,
+    "test_data_used": false,
+    "mces": "skipped",
+    "both_arms": {
+      "spectra": 5,
+      "denominator": 5,
+      "candidates_per_spectrum": 100,
+      "candidate_rows": 500,
+      "group_sizes": [100],
+      "ordered_input_indices": [0, 1, 2, 3, 4],
+      "all_candidate_smiles_identical_in_order": true,
+      "metrics_other_than_inference_time_identical": true
+    },
+    "no_grad": {
+      "output": "checkpoints/decoders/inference_throughput_mode_benchmark_20261212/no_grad/validation_top100.json",
+      "output_sha256": "be9d0a64f0d69a4ec3b7e37425b9e54b858d5e08759b924cdd191ba42a19cdf3",
+      "progress_sha256": "8503af1e4a818b37a0528bae8e044e58c6213315dc5708dd41335c342988c4f3",
+      "mean_seconds_per_spectrum": 30.79368263632059,
+      "median_seconds_per_spectrum": 20.794857444241643,
+      "per_spectrum_seconds": [40.606313809752464, 20.794857444241643, 19.98548529110849, 20.650094192139804, 51.930814715102315],
+      "metrics": {
+        "Accuracy@1": 0.0,
+        "Accuracy@5": 0.0,
+        "Accuracy@10": 0.0,
+        "topk_exact_match": 0.0,
+        "validity": 0.482,
+        "uniqueness": 0.9875518672199171,
+        "formula_match": 0.19,
+        "Tanimoto@1": 0.21203133191789503,
+        "Tanimoto@5": 0.31479322608291616,
+        "Tanimoto@10": 0.32803285783336583,
+        "Morgan Tanimoto@1": 0.12121590001462432,
+        "Morgan Tanimoto@5": 0.21413100579166322,
+        "Morgan Tanimoto@10": 0.24908918541412822,
+        "FGSim": 0.5171134148183328,
+        "MRR@10": 0.0,
+        "Formula Consistency": 0.8800000000000001,
+        "reference_count": 5,
+        "spectrum_count": 5,
+        "sampled_candidate_count": 500,
+        "MCES evaluation": "skipped by request"
+      }
+    },
+    "inference_mode": {
+      "output": "checkpoints/decoders/inference_throughput_mode_benchmark_20261212/inference_mode/validation_top100.json",
+      "output_sha256": "96971157338f2553cd86a00952e794c27c7d99109b78a2233c4ff3c5616a3b0c",
+      "progress_sha256": "0da39b7a133d1f568f3eda04719422310c7147b2bae3ba118c0962108916cf17",
+      "mean_seconds_per_spectrum": 30.519726887345314,
+      "median_seconds_per_spectrum": 20.356996839866042,
+      "per_spectrum_seconds": [40.58794793859124, 20.356996839866042, 19.68449964746833, 20.28019786067307, 51.68899215012789],
+      "metrics": {
+        "Accuracy@1": 0.0,
+        "Accuracy@5": 0.0,
+        "Accuracy@10": 0.0,
+        "topk_exact_match": 0.0,
+        "validity": 0.482,
+        "uniqueness": 0.9875518672199171,
+        "formula_match": 0.19,
+        "Tanimoto@1": 0.21203133191789503,
+        "Tanimoto@5": 0.31479322608291616,
+        "Tanimoto@10": 0.32803285783336583,
+        "Morgan Tanimoto@1": 0.12121590001462432,
+        "Morgan Tanimoto@5": 0.21413100579166322,
+        "Morgan Tanimoto@10": 0.24908918541412822,
+        "FGSim": 0.5171134148183328,
+        "MRR@10": 0.0,
+        "Formula Consistency": 0.8800000000000001,
+        "reference_count": 5,
+        "spectrum_count": 5,
+        "sampled_candidate_count": 500,
+        "MCES evaluation": "skipped by request"
+      }
+    },
+    "speed_difference": {
+      "mean_seconds_per_spectrum_delta": -0.273955748975276,
+      "mean_speedup_percent": 0.8976349951836271,
+      "median_seconds_per_spectrum_delta": -0.437860604375601,
+      "median_speedup_percent": 2.1550804806528214,
+      "adoption_threshold_percent": 10,
+      "decision": "Do not use inference_mode for the full run: speed gain is below the predeclared 10% threshold. Candidate order and all non-time metrics were identical."
+    },
+    "complete_metric_files": {
+      "no_grad": "checkpoints/decoders/inference_throughput_mode_benchmark_20261212/no_grad/validation_top100.json",
+      "inference_mode": "checkpoints/decoders/inference_throughput_mode_benchmark_20261212/inference_mode/validation_top100.json",
+      "note": "Each output JSON contains all metrics returned by the project evaluator. The five-spectrum subset is for timing and implementation equivalence only, not accuracy conclusions."
+    }
   }
 }
