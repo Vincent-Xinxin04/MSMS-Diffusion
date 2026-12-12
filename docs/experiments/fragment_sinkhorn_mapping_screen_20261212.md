@@ -103,6 +103,20 @@ From the saved candidates, ranked by stored ranking score and canonicalized with
 - No Top-1 correction, no new Top-5 hit, and no new Top-10 hit; there were also no losses at those cutoffs. Counts stayed 1/64, 3/64, and 5/64.
 - Evaluator inference-time field increased by 2.37 seconds (about 6.0%). Similarity and validity metrics moved in mixed directions.
 
+## Read-only evidence-to-ranking trace summary
+
+The saved `chain_trace` rows cover all 64 spectra in each arm at steps 500, 250, 100, 20, and 1. The values below are means across spectra for the trace-reported fragment support coverage, absolute class-probability change, and bond argmax-change fraction.
+
+| Step | Coverage: independent → Sinkhorn | Mean class-probability change: independent → Sinkhorn | Bond argmax changed: independent → Sinkhorn |
+|---:|---:|---:|---:|
+| 500 | 0.9282 → 0.8543 | 0 → 0 | 0 → 0 |
+| 250 | 0.9882 → 0.9600 | 0.007314 → 0.007243 | 0.000680 → 0.000688 |
+| 100 | 0.9865 → 0.9696 | 0.004206 → 0.004216 | 0.000309 → 0.000323 |
+| 20 | 0.9814 → 0.9627 | 0.002844 → 0.002845 | 0.000027 → 0.000023 |
+| 1 | 0.9804 → 0.9613 | 0.002694 → 0.002695 | 0.000002 → 0.000002 |
+
+Across recorded steps, Sinkhorn lowered the trace's support-coverage measure and reduced mean absolute edge-correction magnitude (about 2.1–2.4 units), while class-probability changes and bond argmax changes remained nearly the same. This localizes a difference at the assignment/support-correction stage, but the measured downstream logit/probability effect is very small and did not change Top-1/5/10 exact-match counts. This is evidence about the two tested assignment settings only; it does not establish that fragment evidence is generally uninformative.
+
 ## Conclusion
 
 On this screen, Sinkhorn changes the ranked structures but does not provide an exact-match gain. Its small rank movement for one existing Top-5 hit does not meet the Top-1 improvement gate, and the evaluator inference-time field is slower. Stop this assignment-mapping direction; keep both arms' prediction files and metrics as the record. Continue fragment-branch diagnosis through the existing data-flow evidence rather than scaling this method.
