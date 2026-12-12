@@ -2,7 +2,7 @@
 
 ## Status
 
-The corrected pipeline has not completed model training, MIST feature export, prediction, or test evaluation. An initial isolated pilot launch exited during preflight before feature export or GPU use because its default third-subset path incorrectly pointed under `baseline/data/`; the path was corrected to the project-level `data/` directory. The initial attempt and its output remain preserved under `checkpoints/baselines/MIST-MolForge/NIST20-third/paired-spectrum-pilot-20261212/`. The historical MIST scores remain historical snapshots and are not results from the corrected pipeline.
+Implementation is prepared locally; no model training, MIST feature export, prediction, or test evaluation has run for this correction yet. The remote repository must receive this commit before any server execution. The existing historical MIST scores remain historical snapshots and are not results from the corrected pipeline.
 
 ## Dataflow audit
 
@@ -27,8 +27,8 @@ Read-only audit of the existing third-subset files on the server found:
 
 ## Next gate
 
-After the path correction is pushed and pulled, recheck that all four configured third-subset files resolve under the project-level `data/` directory. If so, run a 3-epoch MolForge pipeline pilot using the first 1,024 train spectra and first 128 validation spectra, batch size 64, seed 42, and patience 3. It uses the existing `frigid` environment with `PYTHONNOUSERSITE=1` and both available GPUs. Stop before training if the runtime probe attempts environment creation, if spectrum/label/MIST feature IDs disagree, or if loss is non-finite. Use a fresh output directory so the failed attempt remains untouched; do not touch the 885-spectrum test set. Proceed to the full third-subset train and validation-selected checkpoint only if the paired pipeline is verified and validation loss improves over initialization without divergence. No MCES is run.
+After the repository commit is pushed and pulled on the server, run a 3-epoch MolForge pipeline pilot using the first 1,024 train spectra and first 128 validation spectra, batch size 64, seed 42, and patience 3. It uses the existing `frigid` environment with `PYTHONNOUSERSITE=1` and both available GPUs. Stop before training if the runtime probe attempts environment creation, if spectrum/label/MIST feature IDs disagree, or if loss is non-finite. Save under a new `checkpoints/baselines/MIST-MolForge/NIST20-third/paired-spectrum-pilot-20261212/` directory; do not touch the 885-spectrum test set. Proceed to the full third-subset train and validation-selected checkpoint only if the paired pipeline is verified and validation loss improves over initialization without divergence. No MCES is run.
 
 ## Reproduction and recovery
 
-The failed preflight PID is terminal; no resume is needed for it. Its recorded command is retained with the failed output. Before another launch, record the corrected commit, output/cache directories, GPU IDs, and a detached `nohup` command without creating a `logs/` directory. `last.ckpt` is the epoch-boundary resume point; re-run the identical command to continue. A fresh experiment directory must be used for the corrected dataflow.
+No process has been launched yet, so there is no PID or resume command. Before launching, record the exact commit, output/cache directories, GPU IDs, and a detached `nohup` command without creating a `logs/` directory. `last.ckpt` is the epoch-boundary resume point; re-run the identical command to continue. A fresh experiment directory must be used for the corrected dataflow.
