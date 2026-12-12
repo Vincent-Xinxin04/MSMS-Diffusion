@@ -41,4 +41,19 @@ If interrupted during training, each arm's latest checkpoint is in its `train_ep
 
 ## Results
 
-Pending. Populate this section from the saved per-spectrum prediction files and the project evaluator's full metrics after both arms finish. Report denominator, coverage, failures, inference time, and paired corrected/newly-wrong/net counts. MCES remains skipped.
+### Training and checkpoint selection (completed)
+
+Each arm completed 32 training batches from the same epoch-12 initialization and selected its epoch-13 checkpoint using 64 validation records (2 batches). Training validation metrics are in each arm's `train_epoch13/eval_metrics.json`.
+
+| Arm | Decay | Best epoch | Validation loss | Validation samples | Peak memory |
+|---|---:|---:|---:|---:|---:|
+| Control | 0.0 | 13 | 0.55355519 | 64 | 27.36 GiB |
+| Tier prior | 0.5 | 13 | 0.55392683 | 64 | 27.36 GiB |
+
+The treatment's training validation loss is higher by 0.000372. This is a small training-loss difference, not the pre-registered prediction-quality gate; do not infer a method decision from it. Checkpoints are `control/train_epoch13/best.pt` and `tier_prior/train_epoch13/best.pt`.
+
+### Paired validation inference (running)
+
+Both arms are sampling the same fixed 64-spectrum validation slice using 100 candidates per spectrum, 32 final attempts, seed 43, and common random numbers. They run on GPU 0 and GPU 1 in parallel. Current process IDs and live status are in `sample_pair_status.txt`; predictions and all evaluator metrics will be saved to `control/validation_samples.json` and `tier_prior/validation_samples.json`. No test or MCES is used. The top-level `final_status.txt` may still contain the previous failed-attempt status until the active launcher completes; use the current sample PIDs, consoles, and pair status as the authority while it runs.
+
+Pending inference results: report full-denominator Top-1/5/10 counts, project metrics, coverage/failures, inference time, and paired corrected/newly-wrong/net counts. Apply the pre-registered scale-up gate only after both complete.
