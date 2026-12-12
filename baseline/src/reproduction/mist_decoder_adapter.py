@@ -27,6 +27,7 @@ from typing import Any
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[2]
+PROJECT_ROOT = ROOT.parent
 REPRO_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(REPRO_DIR))
 
@@ -57,7 +58,7 @@ METHODS = {
         "patience": 20,
     },
 }
-THIRD_SUBSET_DIR = ROOT / "data" / "Processed data" / "NIST20_third_subset"
+THIRD_SUBSET_DIR = PROJECT_ROOT / "data" / "Processed data" / "NIST20_third_subset"
 TRAIN_INPUTS = THIRD_SUBSET_DIR / "raw_data" / "train_inputs.jsonl.gz"
 VALIDATION_INPUTS = THIRD_SUBSET_DIR / "raw_data" / "validation_inputs.jsonl.gz"
 TRAIN_REFERENCES = THIRD_SUBSET_DIR / "annotation_data" / "train_references.json.gz"
