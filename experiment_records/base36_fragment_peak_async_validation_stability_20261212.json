@@ -47,6 +47,15 @@
     "run_top10_pids": {"base36": 1429194, "peak_time_router": 1429195},
     "sampler_pids": {"base36": 1429226, "peak_time_router": 1429228},
     "initial_liveness_check": "Both detached launchers and both sampler workers were present; each job is assigned one physical GPU. Output directories were new; source checkpoints passed SHA-256 checks.",
+    "hourly_monitor": {
+      "pid": 1430229,
+      "script": "checkpoints/decoders/base36_fragment_peak_async_validation_stability_20261212/hourly_watch.sh",
+      "output": "checkpoints/decoders/base36_fragment_peak_async_validation_stability_20261212/hourly_status.txt",
+      "interval_seconds": 3600,
+      "first_check": "one hour after monitor start",
+      "observes": ["both launcher PIDs", "per-spectrum progress row counts", "GPU utilization and memory"],
+      "stop_condition": "both experiment launcher PIDs have exited"
+    },
     "recovery": "From the project root in the dexinliu_MSDiffusion environment, rerun the recorded command with the same output directory; the sampler resumes from its saved progress. Inspect each launch.sh, launcher.pid, console.txt, shard progress JSONL, aggregate progress JSONL, and state JSON before any restart.",
     "stop_condition": "Both outputs contain exactly 87600 candidates grouped as 100 per each of 876 ordered spectra, metrics report spectrum_count=reference_count=876, and both launcher/worker processes terminate; stop and preserve artifacts if either run fails."
   },
@@ -61,7 +70,7 @@
     "elapsed_seconds_before_stop": 60,
     "launcher_pids": [1423818, 1423821],
     "worker_pids": [1423819, 1423822],
-    "termination": "Both parent processes received SIGTERM before either run completed a full-spectrum shard. Partial files are retained; seed44 full comparison has not begun. GPU memory returned to 1601 MiB per device."
+    "termination": "Both parent processes received SIGTERM after the first Base36 spectrum completed and before the fragment model completed a spectrum. Partial files are retained separately; the full seed44 comparison was later relaunched in new output directories."
   },
   "gate": {
     "advance_to_reranker_only_if": "Seed 44 independently confirms stable Top1 improvement, no material Top5/Top10 regression, and nondecreasing candidate-pool coverage relative to Base36 under the same validation protocol.",
