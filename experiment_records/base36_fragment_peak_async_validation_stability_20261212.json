@@ -90,7 +90,7 @@
     "base36_duplicate_run_stopped_at_server_local": "2026-12-12T10:47+08:00",
     "base36_duplicate_run_stop_reason": "Stopped after recognizing the fixed Base36 comparison was already archived; partial generated files retained and not used as a result.",
     "base36_duplicate_run_partial_artifacts_retained": "checkpoints/decoders/base36_fragment_peak_async_validation_stability_20261212/full_seed44_base36",
-    "current_liveness_check": "At the 2026-12-12T13:51:41+08:00 hourly monitor sample, launcher and both sampler workers were alive; monitor counters were shard0=226 and shard1=224 (450/876), both GPUs at 99%. A follow-up read in the same check window showed 234 and 225 rows (459/876 total), both GPUs at 100%, and no final shard or merged output yet.",
+    "current_liveness_check": "At the 2026-12-12T14:51:41+08:00 hourly monitor sample, launcher and both sampler workers were alive; monitor counters were shard0=294 and shard1=289 (583/876), both GPUs at 100%. A follow-up read showed 296 and 295 rows (591/876 total), both GPUs at 100%, and no final shard or merged output yet.",
     "previous_fragment_single_gpu_attempt": {
       "output": "checkpoints/decoders/base36_fragment_peak_async_validation_stability_20261212/full_seed44_peak_time_router",
       "termination": "Stopped at 10:49+08 after 13 of 876 spectra so the same partial progress could be repartitioned onto both GPUs; original progress and state files remain unchanged.",
@@ -113,17 +113,17 @@
       "launch_script": "checkpoints/decoders/base36_fragment_peak_async_validation_stability_20261212/full_seed44_peak_time_router_2gpu/launch.sh",
       "recovery": "From the project root, activate dexinliu_MSDiffusion, then run `bash checkpoints/decoders/base36_fragment_peak_async_validation_stability_20261212/full_seed44_peak_time_router_2gpu/launch.sh`. It resumes existing shard progress; inspect launcher.pid, console.txt, and both shard progress/state files first.",
       "progress_at_hourly_checkpoint": {
-        "time": "2026-12-12T13:51:41+08:00",
-        "shard0": 226,
-        "shard1": 224,
-        "total": 450,
+        "time": "2026-12-12T14:51:41+08:00",
+        "shard0": 294,
+        "shard1": 289,
+        "total": 583,
         "per_shard_expected": 438
       },
-      "rough_remaining_time_at_hourly_checkpoint": "Approximately 3 hours based on the latest hour adding about 71 and 74 spectra per GPU; rough projection only.",
+      "rough_remaining_time_at_hourly_checkpoint": "Approximately 2.2 hours based on the latest hour adding about 68 and 65 spectra per GPU; rough projection only.",
       "followup_progress_read": {
-        "shard0": 234,
-        "shard1": 225,
-        "total": 459,
+        "shard0": 296,
+        "shard1": 295,
+        "total": 591,
         "read_in_same_hourly_check_window": true
       }
     },
@@ -214,6 +214,40 @@
           225
         ],
         "followup_total_spectra_completed": 459,
+        "physical_gpu_utilization_percent_followup": [
+          100,
+          100
+        ],
+        "server_monitor_output": "checkpoints/decoders/base36_fragment_peak_async_validation_stability_20261212/hourly_status.txt"
+      },
+      {
+        "server_local_time": "2026-12-12T14:51:41+08:00",
+        "launcher_pid": 1432840,
+        "run_top10_pid": 1432842,
+        "sampler_pids": [
+          1432855,
+          1432856
+        ],
+        "status": "alive",
+        "shard_spectra_completed": [
+          294,
+          289
+        ],
+        "shard_spectra_expected_each": 438,
+        "total_spectra_completed": 583,
+        "physical_gpu_utilization_percent_at_monitor_sample": [
+          100,
+          100
+        ],
+        "physical_gpu_memory_mib_at_monitor_sample": [
+          22735,
+          17045
+        ],
+        "followup_progress_read": [
+          296,
+          295
+        ],
+        "followup_total_spectra_completed": 591,
         "physical_gpu_utilization_percent_followup": [
           100,
           100
