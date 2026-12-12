@@ -1,6 +1,6 @@
 {
   "experiment_id": "base36_fragment_peak_async_validation_stability_20261212",
-  "status": "planned_full_validation_run",
+  "status": "running_full_validation_seed44",
   "objective": "Independently check whether the mixed seed-43 validation signal for the fixed per-peak time-router repeats under seed 44 before considering a reranker.",
   "protocol": {
     "split": "NIST20 third-subset validation",
@@ -36,11 +36,17 @@
     }
   },
   "execution": {
-    "code_commit": "f2352a5 (inference_mode option remains off; default no_grad sampler path)",
+    "code_commit": "1b74a51 (inference_mode option remains off; default no_grad sampler path)",
     "command_module": "python -m src.run_top10_nist20",
     "common_arguments": ["--split", "validation", "--seed", "44", "--samples-per-input", "100", "--final-step-attempts", "32", "--metric-workers", "8", "--skip-mces"],
     "detached": true,
     "outputs": "Full run outputs are separated from the preserved partial startup attempt and the five-spectrum throughput benchmark. Each model writes predictions, per-spectrum progress, state, and full non-MCES metrics in its own output directory.",
+    "physical_gpus": [0, 1],
+    "started_at_server_local": "2026-12-12T10:38:32+08:00",
+    "launcher_pids": {"base36": 1429194, "peak_time_router": 1429195},
+    "run_top10_pids": {"base36": 1429194, "peak_time_router": 1429195},
+    "sampler_pids": {"base36": 1429226, "peak_time_router": 1429228},
+    "initial_liveness_check": "Both detached launchers and both sampler workers were present; each job is assigned one physical GPU. Output directories were new; source checkpoints passed SHA-256 checks.",
     "recovery": "From the project root in the dexinliu_MSDiffusion environment, rerun the recorded command with the same output directory; the sampler resumes from its saved progress. Inspect each launch.sh, launcher.pid, console.txt, shard progress JSONL, aggregate progress JSONL, and state JSON before any restart.",
     "stop_condition": "Both outputs contain exactly 87600 candidates grouped as 100 per each of 876 ordered spectra, metrics report spectrum_count=reference_count=876, and both launcher/worker processes terminate; stop and preserve artifacts if either run fails."
   },
