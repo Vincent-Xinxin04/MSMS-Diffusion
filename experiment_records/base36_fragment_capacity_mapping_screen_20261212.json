@@ -163,6 +163,45 @@
     "runtime_failures": 0,
     "interpretation": "The mapping-capacity intervention produced no paired exact-hit gains or losses on the first 64 validation spectra. It fails the pre-registered advance gate; stop this mapping direction and do not run the 876-spectrum stability screen or test. Preserve all predictions and diagnostics.",
     "next_action": "Do not repeat or expand this method. Continue the fragment dataflow audit with a different single-method hypothesis only after inspecting the saved per-spectrum candidates and evidence diagnostics.",
-    "paired_report_sha256": "02887b5d9bb73372164aa99f510fc03d4f3a93ef64c4d0086dbcb9af950da067"
+    "paired_report_sha256": "b28aed8833e617e1d1d2dd1ea76913b0bbbbff8ce605fb52c8db25e3fd0b2e80",
+    "offline_shared_candidate_diagnostic": {
+      "spectra": 64,
+      "mean_shared_unique_structures_per_spectrum": 23.46875,
+      "median_shared_unique_structures_per_spectrum": 22,
+      "shared_unique_structures_total": 1502,
+      "shared_ranked_order_changed_spectra": 5,
+      "rank_shift_mean": -0.045272969374167776,
+      "rank_shift_median": 0,
+      "rank_shifts_absolute_over_5": 0,
+      "ranking_score_delta_mean": 0.002770067947531012,
+      "fragment_support_mean_delta_mean": -0.17779613325444266,
+      "shared_exact_candidate_ranks_control_vs_treatment": [
+        [
+          1,
+          1
+        ],
+        [
+          8,
+          8
+        ],
+        [
+          5,
+          4
+        ],
+        [
+          9,
+          9
+        ],
+        [
+          8,
+          8
+        ],
+        [
+          3,
+          3
+        ]
+      ],
+      "interpretation": "Capacity mapping measurably reduces fragment support on shared structures, while their ranking is almost unchanged. Only about 23.5% of unique structures overlap, so this diagnostic cannot establish rank invariance over the full generated pools."
+    }
   }
 }

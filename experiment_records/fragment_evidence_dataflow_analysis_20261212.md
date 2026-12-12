@@ -116,3 +116,8 @@ flowchart LR
 4. `fragment_support_mean`、`fragment_support_coverage` 和 `fragment_bond_type_logp` 是图采样完成后由已选边和投影证据计算并保存的诊断字段；它们没有进入当前候选排序键。因此碎片证据影响 Top-k 的现有入口是“修正边 logits → 改变采样图 / 图拟合分数”，而不是“生成候选后按碎片分数直接重排”。
 
 由此定位到两个不同问题，不能混为一谈：上游 evidence/support 的置信度和映射质量决定 residual 输入是否可靠；下游排序则只看模型生成图的最终 log probability，保存的碎片诊断特征并未直接用于排序。本次 64 张 capacity mapping 筛选的 Top1/5/10 持平，只说明该映射修改在此筛选上没有净命中收益，不能推断 residual 没有改变，也不能推断直接碎片重排必然有效。后续若提出另一单变量方法，需在固定 validation 候选生成设置下记录残差前后概率及候选排序变化；任何候选重排须另做 validation 验证，test 不作选择。
+
+
+### Capacity mapping 64 张筛选的候选交集离线核对
+
+在已保存的 control/treatment 预测上用 CPU 按 InChIKey 对齐，不重新生成候选、不运行 MCES；参考结构只在生成后用于识别命中候选排名。每谱图 Top100 中两臂平均共有 23.47 个唯一有效结构（中位数 22，共 1,502 个）；共享候选的排序仅 5/64 张发生变化，rank 位移中位数为 0，没有共享候选移动超过 5 位。六个共享 exact-hit 的 control/treatment 排名为 1/1、8/8、5/4、9/9、8/8、3/3，Top1/5/10 命中仍相同。与此同时，共享结构的 `fragment_support_mean` 平均下降 0.178（中位数下降 0.158），证明容量投影确实改变了 evidence 数值；只是这变化基本没转化为共享结构的拟合分数排序变化。候选交集只有约 23.5%，因此不能把这个结果外推为所有生成候选的 ranking invariance。完整数字记在服务器 `checkpoints/decoders/base36_fragment_capacity_mapping_screen_20261212/paired_comparison_metrics.json`；更新后 SHA256 为 `b28aed8833e617e1d1d2dd1ea76913b0bbbbff8ce605fb52c8db25e3fd0b2e80`。
