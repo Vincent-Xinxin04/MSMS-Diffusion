@@ -50,12 +50,13 @@
     "training": "checkpoints/decoders/base36_fragment_relation_consistency_20261212/training/seed42_consistency_weighted",
     "validation_screen": "checkpoints/decoders/base36_fragment_relation_consistency_20261212/validation_seed43_first64",
     "status": "checkpoints/decoders/base36_fragment_relation_consistency_20261212/launch_status.json",
+    "launcher_console": "checkpoints/decoders/fragment_relation_consistency_screen_20261212_launcher_console.txt",
     "training_console": "checkpoints/decoders/base36_fragment_relation_consistency_20261212/training_console.txt",
     "validation_console": "checkpoints/decoders/base36_fragment_relation_consistency_20261212/validation_console.txt"
   },
   "launch": {
     "script": "experiment_records/launch_fragment_relation_consistency_screen_20261212.sh",
-    "command": "nohup setsid bash experiment_records/launch_fragment_relation_consistency_screen_20261212.sh > checkpoints/decoders/base36_fragment_relation_consistency_20261212/launcher_console.txt 2>&1 < /dev/null &",
+    "command": "nohup setsid bash experiment_records/launch_fragment_relation_consistency_screen_20261212.sh > checkpoints/decoders/fragment_relation_consistency_screen_20261212_launcher_console.txt 2>&1 < /dev/null &",
     "training_updates": "2 epochs after checkpoint epoch 12; max 8 batches per epoch, two GPUs, batch 32/GPU; checkpoint every 4 updates.",
     "stop_condition": "Stop at the end of the first-64 validation generation screen; no full validation, test, MCES, reranker, or follow-up training from this pilot. Advance to a larger one-third-train/validation experiment only after reviewing the paired pilot counts, relation-weight diagnostic, coverage and failure rate.",
     "status": "not launched; code is pushed and must be pulled to the server before start"
