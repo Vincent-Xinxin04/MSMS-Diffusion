@@ -1,6 +1,6 @@
 {
   "experiment_id": "inference_throughput_mode_benchmark_20261212",
-  "status": "planned",
+  "status": "running",
   "objective": "Benchmark PyTorch inference_mode against the current no_grad path while preserving the exact candidate budget and sampling settings.",
   "hypothesis": "inference_mode may reduce tensor bookkeeping overhead during repeated denoising without changing the candidate-generation algorithm or random-number sequence.",
   "single_change": "Execution context only: torch.no_grad versus torch.inference_mode.",
@@ -32,6 +32,12 @@
   "execution": {
     "code_commit": "531b3d6",
     "persistent": true,
+    "launcher_pid": 1425025,
+    "no_grad_python_pid": 1425028,
+    "no_grad_sampler_pid": 1425041,
+    "physical_gpu": 0,
+    "started_at_server_local": "2026-12-12T10:27:18+08:00",
+    "initial_progress": "The detached orchestrator and no_grad sampler were verified alive after launch; both output directories are new and separate.",
     "recovery": "Inspect each output directory's launch.sh, launcher.pid, console.txt, progress JSONL and state JSON. Resume only from the same output/signature; preserve failed attempts.",
     "stop_condition": "Stop either arm on a runtime error, mismatched input/checkpoint signature, or any evaluation attempt outside validation; keep all partial artifacts."
   }
