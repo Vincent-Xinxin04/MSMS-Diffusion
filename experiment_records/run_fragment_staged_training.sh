@@ -55,7 +55,7 @@ run_stage() {
     if [ -n "$source_ckpt" ]; then sha256sum "$source_ckpt"; fi
   } > "$run_dir/stage_manifest.txt"
 
-  local -a cmd=(torchrun --standalone --nproc_per_node=2 -m src.train
+  local -a cmd=(python -m torch.distributed.run --standalone --nproc_per_node=2 -m src.train
     --config "$CFG"
     --train-annotations "$TRAIN"
     --val-annotations "$VAL"
