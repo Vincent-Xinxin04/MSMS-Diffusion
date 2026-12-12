@@ -1,16 +1,17 @@
 """Shared NIST20 train/inference adapter for the three MIST fingerprint decoders.
 
-Every decoder is trained on structures belonging to NIST20 train.json only;
-NIST20 validation.json selects a checkpoint. The SDF is scanned for train and
-validation InChIKeys, and only those structures become training/validation
-examples. MIST's published spectrum-to-fingerprint checkpoint is used as the
-fixed spectrum encoder and is evaluated one spectrum at a time.
+Decoder examples pair each train/validation spectrum with its reference
+structure. The published MIST checkpoint supplies the spectrum-side Morgan
+probabilities; reference structures supply only decoder targets. The
+validation split selects checkpoints and is never used to fit decoder weights.
 """
 
 from __future__ import annotations
 
 import argparse
 from contextlib import contextmanager
+import gzip
+import hashlib
 import importlib.util
 import json
 import math
@@ -56,6 +57,11 @@ METHODS = {
         "patience": 20,
     },
 }
+THIRD_SUBSET_DIR = ROOT / "data" / "Processed data" / "NIST20_third_subset"
+TRAIN_INPUTS = THIRD_SUBSET_DIR / "raw_data" / "train_inputs.jsonl.gz"
+VALIDATION_INPUTS = THIRD_SUBSET_DIR / "raw_data" / "validation_inputs.jsonl.gz"
+TRAIN_REFERENCES = THIRD_SUBSET_DIR / "annotation_data" / "train_references.json.gz"
+VALIDATION_REFERENCES = THIRD_SUBSET_DIR / "annotation_data" / "validation_references.json.gz"
 SPLIT_DIR = ROOT / "data" / "Processed data" / "NIST20_json_split_seed42"
 SDF_PATH = ROOT / "data" / "Raw data" / "NIST20 Data" / "hr_msms_nist.SDF"
 DEFAULT_INPUT = ROOT / "data" / "Processed data" / "NIST20_reproduction" / "model_input.jsonl"
@@ -70,8 +76,8 @@ SMILES_TOKEN_PATTERN = re.compile(r"\[[^\]]+\]|Br|Cl|Si|Se|Na|Li|Mg|Ca|Fe|Al|@@?
 TOP_LEVEL_KEY_PATTERN = re.compile(r'^  "([A-Z0-9-]+)": \{\s*$')
 FORMULA_PATTERN = re.compile(r"([A-Z][a-z]*)([0-9]*)")
 SPECIAL_TOKENS = ("<pad>", "<bos>", "<eos>", "<unk>")
-ADAPTER_VERSION = 2
-DATA_CACHE_VERSION = 1
+ADAPTER_VERSION = 3
+DATA_CACHE_VERSION = 2
 
 
 def model_class(method: str):
@@ -138,134 +144,181 @@ def file_signature(path: Path) -> dict[str, Any]:
     }
 
 
-def decoder_data_signature(split_dir: Path, sdf_path: Path) -> dict[str, Any]:
-    return {
-        "adapter_version": ADAPTER_VERSION,
-        "train_split": file_signature(split_dir / "train.json"),
-        "validation_split": file_signature(split_dir / "validation.json"),
-        "sdf": file_signature(sdf_path),
-    }
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        for chunk in iter(lambda: source.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
-def load_split_molecules(split_dir: Path, sdf_path: Path, cache_dir: Path):
-    """Index train/validation molecules from SDF using split membership only."""
-    from rdkit import Chem, rdBase
-    from rdkit.Chem import inchi, rdMolDescriptors
+def git_source_state() -> dict[str, Any]:
+    try:
+        commit = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=ROOT,
+            check=True, capture_output=True, text=True,
+        ).stdout.strip()
+        status = subprocess.run(
+            ["git", "status", "--porcelain", "--untracked-files=no"], cwd=ROOT,
+            check=True, capture_output=True, text=True,
+        ).stdout
+    except (OSError, subprocess.CalledProcessError):
+        return {"commit": None, "dirty": None}
+    return {"commit": commit, "dirty": bool(status.strip())}
 
-    train_path = split_dir / "train.json"
-    validation_path = split_dir / "validation.json"
-    for path in (train_path, validation_path, sdf_path):
-        if not path.is_file():
-            raise FileNotFoundError(f"MIST decoder 数据文件不存在：{path}")
-    expected_signature = {
-        "cache_version": DATA_CACHE_VERSION,
-        **decoder_data_signature(split_dir, sdf_path),
+
+def decoder_data_signature(args) -> dict[str, Any]:
+    paths = {
+        "train_inputs": args.train_inputs,
+        "validation_inputs": args.validation_inputs,
+        "train_references": args.train_references,
+        "validation_references": args.validation_references,
     }
-    metadata_path = cache_dir / "metadata.json"
-    cache_paths = {
-        "train": cache_dir / "train.jsonl",
-        "validation": cache_dir / "validation.jsonl",
+    signature = {name: {**file_signature(path), "sha256": sha256_file(path)} for name, path in paths.items()}
+    mist_checkpoint = args.mist_checkpoint_dir / "checkpoints" / "mist_msg_aug.ckpt"
+    signature["official_mist_checkpoint"] = {
+        **file_signature(mist_checkpoint),
+        "sha256": sha256_file(mist_checkpoint),
     }
+    signature["adapter_version"] = ADAPTER_VERSION
+    signature["spectrum_limits"] = {
+        "train": args.limit_train_spectra,
+        "validation": args.limit_validation_spectra,
+    }
+    return signature
+
+
+def _read_gzip_json(path: Path):
+    with gzip.open(path, "rt", encoding="utf-8") as source:
+        return json.load(source)
+
+
+def normalize_formula_charge(formula: str) -> str:
+    return re.sub(r"(?:[+-]\d*|\d+[+-])$", "", formula.strip().replace(" ", ""))
+
+
+def load_paired_spectra(args, cache_dir: Path, data_signature: dict[str, Any]):
+    """Pair each split spectrum with its reference by InChIKey, preserving spectra."""
+    cache_key = hashlib.sha256(
+        json.dumps(data_signature, sort_keys=True).encode("utf-8")
+    ).hexdigest()[:16]
+    pair_dir = cache_dir / "paired_spectra" / cache_key
+    metadata_path = pair_dir / "metadata.json"
+    paths = {
+        "train": (args.train_inputs, args.train_references),
+        "validation": (args.validation_inputs, args.validation_references),
+    }
+    for split_paths in paths.values():
+        for path in split_paths:
+            if not path.is_file():
+                raise FileNotFoundError(f"MIST decoder split data is missing: {path}")
     try:
         metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
-        if (
-            metadata.get("signature") == expected_signature
-            and all(path.is_file() and path.stat().st_size for path in cache_paths.values())
-        ):
-            cached = {
-                split: {
-                    row["inchikey"]: row
-                    for row in read_jsonl(path)
-                }
-                for split, path in cache_paths.items()
-            }
-            if all(
-                cached[split]
-                and len(cached[split]) == int(metadata.get(f"{split}_count", -1))
-                for split in ("train", "validation")
-            ):
-                print(
-                    "复用 MIST decoder 的 NIST20 train/validation 结构缓存："
-                    f"train={len(cached['train']):,}、validation={len(cached['validation']):,}",
-                    flush=True,
-                )
-                return cached
-    except (OSError, KeyError, TypeError, ValueError, json.JSONDecodeError):
+        if metadata.get("signature") == data_signature:
+            outputs = metadata.get("outputs", {})
+            valid = all((pair_dir / name).is_file() for name in outputs)
+            valid = valid and all(
+                sha256_file(pair_dir / name) == expected_hash
+                for name, expected_hash in outputs.items()
+            )
+            valid = valid and len(outputs) == 4
+            if valid:
+                print(f"复用已配对的 train/validation 谱图缓存：{pair_dir}", flush=True)
+                return pair_dir
+    except (OSError, ValueError, json.JSONDecodeError):
         pass
 
-    # Metadata is the cache commit marker. Remove it before replacing either
-    # split file so an interrupted refresh can never bless a mixed cache.
-    metadata_path.unlink(missing_ok=True)
-    split_keys = {
-        "train": stream_split_keys(train_path),
-        "validation": stream_split_keys(validation_path),
+    pair_dir.mkdir(parents=True, exist_ok=True)
+    split_keys: dict[str, set[str]] = {}
+    counts = {}
+    for split, (input_path, references_path) in paths.items():
+        references = _read_gzip_json(references_path).get("structures", {})
+        if not references:
+            raise ValueError(f"{split} reference file has no structures: {references_path}")
+        inputs_path = pair_dir / f"{split}_inputs.jsonl"
+        labels_path = pair_dir / f"{split}_labels.jsonl"
+        seen_ids: set[str] = set()
+        seen_keys: set[str] = set()
+        rows = []
+        labels = []
+        with gzip.open(input_path, "rt", encoding="utf-8") as source:
+            for line_number, line in enumerate(source, start=1):
+                if not line.strip():
+                    continue
+                row = json.loads(line)
+                source_id = str(row.get("id", ""))
+                inchikey = str(row.get("inchikey", ""))
+                if not source_id or source_id in seen_ids:
+                    raise ValueError(f"{split} spectrum ID is missing or duplicated at line {line_number}")
+                if inchikey not in references:
+                    raise ValueError(f"{split} spectrum {source_id} has no reference structure: {inchikey}")
+                target = references[inchikey]
+                smiles = target.get("smiles")
+                formula = row.get("formula")
+                if not isinstance(smiles, str) or not smiles or not isinstance(formula, str):
+                    raise ValueError(f"{split} spectrum {source_id} has an invalid spectrum/structure pair")
+                if normalize_formula_charge(formula) != normalize_formula_charge(str(target.get("formula", ""))):
+                    raise ValueError(f"{split} spectrum {source_id} formula disagrees with its reference structure")
+                sample_id = f"NIST20-{source_id}"
+                seen_ids.add(source_id)
+                seen_keys.add(inchikey)
+                rows.append({
+                    "sample_id": sample_id,
+                    "precursor_type": row.get("precursor_type"),
+                    "precursor_mz": row.get("precursor_mz"),
+                    "formula": formula,
+                    "instrument_type": row.get("instrument_type"),
+                    "peaks": row.get("peaks"),
+                })
+                labels.append({
+                    "sample_id": sample_id,
+                    "inchikey": inchikey,
+                    "smiles": smiles,
+                    "formula": formula,
+                })
+        if not rows:
+            raise ValueError(f"{split} spectrum input is empty: {input_path}")
+        full_count = len(rows)
+        limit = getattr(args, f"limit_{split}_spectra")
+        if limit is not None:
+            if limit < 1:
+                raise ValueError(f"--limit-{split}-spectra must be positive")
+            rows = rows[:limit]
+            labels = labels[:limit]
+        selected_unique_structures = len({row["inchikey"] for row in labels})
+        write_jsonl_atomic(inputs_path, rows)
+        write_jsonl_atomic(labels_path, labels)
+        split_keys[split] = seen_keys
+        counts[split] = {
+            "spectra_in_source": full_count,
+            "spectra_selected": len(rows),
+            "unique_structures_in_source": len(seen_keys),
+            "unique_structures_selected": selected_unique_structures,
+        }
+    overlap = split_keys["train"] & split_keys["validation"]
+    if overlap:
+        raise ValueError(f"train/validation share {len(overlap)} reference structures")
+    metadata = {
+        "signature": data_signature,
+        "counts": counts,
+        "train_validation_structure_overlap": 0,
+        "pairing": "spectrum inchikey -> split reference structures; one paired example per spectrum",
+        "outputs": {
+            f"{split}_{suffix}.jsonl": sha256_file(pair_dir / f"{split}_{suffix}.jsonl")
+            for split in paths for suffix in ("inputs", "labels")
+        },
     }
-    key_to_split = {
-        key: split for split, keys in split_keys.items() for key in keys
-    }
-    molecules: dict[str, dict[str, Any]] = {"train": {}, "validation": {}}
-    supplier = Chem.SDMolSupplier(str(sdf_path), sanitize=True, removeHs=True)
-    invalid_records = 0
-    invalid_inchikeys = 0
-    print("首次构建 MIST decoder 结构缓存：仅从既有 train/validation split 匹配 SDF。", flush=True)
-    # The NIST SDF contains known 2D-coordinate and invalid-InChI records.
-    # Suppress their per-record C++ warnings and report aggregate counts below.
-    with rdBase.BlockLogs():
-        for index, molecule in enumerate(supplier):
-            if molecule is None:
-                invalid_records += 1
-                continue
-            try:
-                inchikey = inchi.MolToInchiKey(molecule)
-            except Exception:
-                invalid_inchikeys += 1
-                continue
-            if not inchikey or not re.fullmatch(r"[A-Z0-9-]+", inchikey):
-                invalid_inchikeys += 1
-                continue
-            split = key_to_split.get(inchikey)
-            if split is None or inchikey in molecules[split]:
-                continue
-            smiles = Chem.MolToSmiles(molecule, canonical=True, isomericSmiles=True)
-            if not smiles:
-                invalid_records += 1
-                continue
-            molecules[split][inchikey] = {
-                "inchikey": inchikey,
-                "smiles": smiles,
-                "formula": rdMolDescriptors.CalcMolFormula(molecule),
-            }
-            if (index + 1) % 25000 == 0:
-                print(
-                    f"NIST20 SDF 扫描：{index + 1:,} 条；已取 train={len(molecules['train']):,}、"
-                    f"validation={len(molecules['validation']):,} 个分子",
-                    flush=True,
-                )
-    for split in ("train", "validation"):
-        if not molecules[split]:
-            raise RuntimeError(f"NIST20 {split} split 没有从 SDF 恢复到可用结构")
-        print(f"NIST20 {split} 可用结构：{len(molecules[split]):,}", flush=True)
+    temporary = metadata_path.with_name(metadata_path.name + ".tmp")
+    temporary.write_text(json.dumps(metadata, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    os.replace(temporary, metadata_path)
     print(
-        f"SDF 结构异常汇总：无法解析 {invalid_records:,} 条，"
-        f"InChIKey 无效/失败 {invalid_inchikeys:,} 条（已跳过）。",
+        "第三子集谱图-结构配对完成："
+        f"train={counts['train']['spectra_selected']:,}/{counts['train']['spectra_in_source']:,} spectra，"
+        f"validation={counts['validation']['spectra_selected']:,}/{counts['validation']['spectra_in_source']:,} spectra；"
+        "跨 split 结构重叠=0。",
         flush=True,
     )
-    cache_dir.mkdir(parents=True, exist_ok=True)
-    for split, path in cache_paths.items():
-        write_jsonl_atomic(path, iter(molecules[split].values()))
-    temporary_metadata = metadata_path.with_name(metadata_path.name + ".tmp")
-    temporary_metadata.write_text(
-        json.dumps({
-            "signature": expected_signature,
-            "train_count": len(molecules["train"]),
-            "validation_count": len(molecules["validation"]),
-            "invalid_records": invalid_records,
-            "invalid_inchikeys": invalid_inchikeys,
-        }, ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
-    )
-    os.replace(temporary_metadata, metadata_path)
-    return molecules
+    return pair_dir
 
 
 class RemoteCDDDModel:
@@ -424,103 +477,87 @@ def encode_smiles(smiles: str, vocab: dict[str, int]) -> list[int]:
 
 def make_training_features(
     method: str,
-    molecules,
+    pair_dir: Path,
     cddd_model_dir: Path | None,
     *,
     cache_dir: Path,
     data_signature: dict[str, Any],
+    mist_checkpoint_dir: Path,
 ):
     splits = {}
-    all_smiles = []
+    mist_metadata = {}
+    skipped = {}
     for split in ("train", "validation"):
-        rows = list(molecules[split].values())
-        splits[split] = rows
-        all_smiles.extend(row["smiles"] for row in rows)
+        input_path = pair_dir / f"{split}_inputs.jsonl"
+        labels_path = pair_dir / f"{split}_labels.jsonl"
+        feature_path = cache_dir / "spectrum_fingerprints" / f"{split}_{pair_dir.name}.npy"
+        matrix, meta = ensure_mist_fingerprint_cache(
+            input_path, mist_checkpoint_dir, feature_path,
+        )
+        rows = list(read_jsonl(input_path))
+        labels = list(read_jsonl(labels_path))
+        if len(rows) != len(labels) or len(rows) != len(meta.get("sample_ids", [])):
+            raise ValueError(f"{split} MIST input, target labels, and fingerprint rows are misaligned")
+        if [row["sample_id"] for row in rows] != [row["sample_id"] for row in labels]:
+            raise ValueError(f"{split} spectrum and reference sample_id order differs")
+        if [row["sample_id"] for row in rows] != meta.get("sample_ids"):
+            raise ValueError(f"{split} MIST fingerprint cache sample IDs are misaligned")
+        paired = []
+        for index, (spectrum, target) in enumerate(zip(rows, labels)):
+            if meta["statuses"][index] != "ok":
+                continue
+            item = dict(target)
+            item["formula"] = spectrum["formula"]
+            item["fingerprint"] = np.asarray(matrix[index], dtype=np.float32)
+            paired.append(item)
+        if not paired:
+            raise RuntimeError(f"No usable {split} paired spectra after MIST feature export")
+        splits[split] = paired
+        skipped[split] = len(rows) - len(paired)
+        mist_metadata[split] = {
+            "path": str(feature_path.resolve()),
+            "checkpoint": meta.get("checkpoint"),
+            "input": meta.get("input"),
+            "statuses": {status: meta["statuses"].count(status) for status in sorted(set(meta["statuses"]))},
+        }
+
+    for metadata in mist_metadata.values():
+        metadata["checkpoint"]["sha256"] = data_signature["official_mist_checkpoint"]["sha256"]
+
     vocab = None
     if method != "MIST+Neuraldecipher":
         vocab = build_vocab([row["smiles"] for row in splits["train"]])
-
-    feature_dir = cache_dir / "features"
-    feature_path = feature_dir / f"{METHODS[method]['slug']}.npz"
-    feature_meta_path = feature_path.with_suffix(".meta.json")
-    feature_signature = {
-        "cache_version": DATA_CACHE_VERSION,
-        "method": method,
-        "data_signature": data_signature,
-        "fingerprint": "Morgan radius=2 bits=4096",
-        "cddd_runtime": os.environ.get("CDDD_CONDA_PREFIX")
-        if method == "MIST+Neuraldecipher" else None,
-        "cddd_model_dir": str(cddd_model_dir.resolve())
-        if method == "MIST+Neuraldecipher" and cddd_model_dir else None,
-    }
     cddd_engine = None
-    embeddings = None
-    fingerprints = None
-    try:
-        metadata = json.loads(feature_meta_path.read_text(encoding="utf-8"))
-        if metadata.get("signature") == feature_signature and feature_path.is_file():
-            with np.load(feature_path, allow_pickle=False) as stored:
-                packed = stored["fingerprints"]
-                expected_rows = len(all_smiles)
-                expected_width = (FINGERPRINT_BITS + 7) // 8
-                if packed.shape != (expected_rows, expected_width):
-                    raise ValueError("缓存的 Morgan 指纹形状不匹配")
-                fingerprints = np.unpackbits(
-                    packed, axis=1, count=FINGERPRINT_BITS,
-                ).astype(np.float32, copy=False)
-                if method == "MIST+Neuraldecipher":
-                    embeddings = stored["cddd_embeddings"].astype(np.float32, copy=False)
-                    if embeddings.shape != (expected_rows, 512):
-                        raise ValueError("缓存的 CDDD embedding 形状不匹配")
-            print(f"复用 MIST decoder 特征缓存：{feature_path}", flush=True)
-    except (OSError, KeyError, TypeError, ValueError, json.JSONDecodeError):
-        fingerprints = None
-        embeddings = None
+    if method == "MIST+Neuraldecipher":
+        cddd_engine, backend_name = load_cddd_backend(cddd_model_dir)
+        print(f"CDDD runtime：{backend_name}", flush=True)
+        unique_smiles = list(dict.fromkeys(
+            row["smiles"] for split in ("train", "validation") for row in splits[split]
+        ))
+        embeddings = cddd_embeddings(cddd_engine, unique_smiles, backend_name=backend_name)
+        embedding_by_smiles = dict(zip(unique_smiles, embeddings))
+    else:
+        embedding_by_smiles = None
 
-    if fingerprints is None:
-        if method == "MIST+Neuraldecipher":
-            cddd_engine, backend_name = load_cddd_backend(cddd_model_dir)
-            print(f"CDDD runtime：{backend_name}", flush=True)
-            embeddings = cddd_embeddings(cddd_engine, all_smiles, backend_name=backend_name)
-        fingerprints = smiles_fingerprints(all_smiles)
-        feature_dir.mkdir(parents=True, exist_ok=True)
-        temporary_feature_path = feature_path.with_name(
-            f".{feature_path.name}.{os.getpid()}.tmp"
-        )
-        with temporary_feature_path.open("wb") as target:
-            np.savez_compressed(
-                target,
-                fingerprints=np.packbits(fingerprints.astype(np.uint8), axis=1),
-                **({"cddd_embeddings": embeddings} if embeddings is not None else {}),
-            )
-            target.flush()
-            os.fsync(target.fileno())
-        os.replace(temporary_feature_path, feature_path)
-        temporary_meta_path = feature_meta_path.with_name(feature_meta_path.name + ".tmp")
-        temporary_meta_path.write_text(
-            json.dumps({"signature": feature_signature}, ensure_ascii=False, indent=2) + "\n",
-            encoding="utf-8",
-        )
-        os.replace(temporary_meta_path, feature_meta_path)
-
-    offset = 0
     features = {}
     for split in ("train", "validation"):
-        size = len(splits[split])
         part = []
-        for index, row in enumerate(splits[split]):
+        for row in splits[split]:
             item = dict(row)
-            item["fingerprint"] = fingerprints[offset + index]
-            if embeddings is not None:
-                item["cddd"] = embeddings[offset + index]
+            if embedding_by_smiles is not None:
+                item["cddd"] = embedding_by_smiles[row["smiles"]]
             if vocab is not None:
                 item["tokens"] = encode_smiles(row["smiles"], vocab)
             if method == "MIST+MSNovelist":
                 item["formula_vector"] = formula_vector(row["formula"])
             part.append(item)
         features[split] = part
-        offset += size
-    return features, vocab, cddd_engine
+        print(
+            f"{split}: decoder 配对样本 {len(part):,}，MIST 不支持/失败 {skipped[split]:,}；"
+            f"指纹来源={mist_metadata[split]['path']}",
+            flush=True,
+        )
+    return features, vocab, cddd_engine, mist_metadata, skipped
 
 
 def collate_batch(method: str, vocab: dict[str, int] | None, torch):
@@ -537,7 +574,12 @@ def collate_batch(method: str, vocab: dict[str, int] | None, torch):
             tokens[index, : lengths[index]] = torch.tensor(item["tokens"], dtype=torch.long)
         if method == "MIST+MolForge":
             pad_bit = FINGERPRINT_BITS
-            bit_lists = [np.flatnonzero(item["fingerprint"]).astype(np.int64) for item in items]
+            # Match inference: MolForge receives the indices of MIST output
+            # probabilities >= 0.5, not every nonzero sigmoid probability.
+            bit_lists = [
+                np.flatnonzero(item["fingerprint"] >= 0.5).astype(np.int64)
+                for item in items
+            ]
             width = max(1, max(len(value) for value in bit_lists))
             bits = torch.full((len(items), width), pad_bit, dtype=torch.long)
             for index, bit_list in enumerate(bit_lists):
@@ -643,12 +685,13 @@ def train_model(args, method: str) -> Path:
         torch.cuda.manual_seed_all(seed)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     visible_gpu_count = torch.cuda.device_count() if device.type == "cuda" else 0
-    molecules = load_split_molecules(args.split_dir, args.sdf, args.data_cache_dir)
-    data_signature = decoder_data_signature(args.split_dir, args.sdf)
-    features, vocab, cddd_engine = make_training_features(
-        method, molecules, args.cddd_model_dir,
+    data_signature = decoder_data_signature(args)
+    pair_dir = load_paired_spectra(args, args.data_cache_dir, data_signature)
+    features, vocab, cddd_engine, mist_metadata, skipped = make_training_features(
+        method, pair_dir, args.cddd_model_dir,
         cache_dir=args.data_cache_dir,
         data_signature=data_signature,
+        mist_checkpoint_dir=args.mist_checkpoint_dir,
     )
     if cddd_engine is not None and hasattr(cddd_engine, "close"):
         cddd_engine.close()
@@ -707,7 +750,6 @@ def train_model(args, method: str) -> Path:
     patience = args.patience or spec["patience"]
     start_epoch = 0
     stopped_early = False
-    data_signature = decoder_data_signature(args.split_dir, args.sdf)
     training_config = {
         "adapter_version": ADAPTER_VERSION,
         "method": method,
@@ -720,7 +762,12 @@ def train_model(args, method: str) -> Path:
         "weight_decay": weight_decay,
         "patience": patience,
         "data_signature": data_signature,
+        "code_source": git_source_state(),
+        "paired_spectra": str(pair_dir.resolve()),
+        "mist_features": mist_metadata,
+        "skipped_mist_spectra": skipped,
         "model_source": file_signature(spec["model_path"]),
+        "model_source_sha256": sha256_file(spec["model_path"]),
         "cddd_model_dir": str(args.cddd_model_dir.resolve()) if args.cddd_model_dir else None,
         "data_parallel_gpu_count": visible_gpu_count,
         "cuda_visible_devices": os.environ.get("CUDA_VISIBLE_DEVICES"),
@@ -1555,6 +1602,16 @@ def run(method: str, argv: list[str] | None = None) -> int:
     parser.add_argument("--checkpoint", type=Path)
     parser.add_argument("--run-dir", type=Path, default=DEFAULT_RUN_ROOT)
     parser.add_argument("--data-cache-dir", type=Path, default=DEFAULT_DATA_CACHE_DIR)
+    parser.add_argument("--train-inputs", type=Path, default=TRAIN_INPUTS)
+    parser.add_argument("--validation-inputs", type=Path, default=VALIDATION_INPUTS)
+    parser.add_argument("--train-references", type=Path, default=TRAIN_REFERENCES)
+    parser.add_argument("--validation-references", type=Path, default=VALIDATION_REFERENCES)
+    parser.add_argument("--limit-train-spectra", type=int,
+                        help="仅用于隔离 pilot；不设置时使用完整第三子集 train")
+    parser.add_argument("--limit-validation-spectra", type=int,
+                        help="仅用于隔离 pilot；不设置时使用完整第三子集 validation")
+    # Kept for compatibility with run_reproduction.py; paired spectrum data
+    # above, rather than an SDF-only molecule list, defines decoder training.
     parser.add_argument("--split-dir", type=Path, default=SPLIT_DIR)
     parser.add_argument("--sdf", type=Path, default=SDF_PATH)
     parser.add_argument("--top-k", type=int, default=10)
@@ -1595,6 +1652,12 @@ def run(method: str, argv: list[str] | None = None) -> int:
         raise ValueError("--patience 必须大于零")
     if args.inference_batch_size < 1:
         raise ValueError("--inference-batch-size 必须大于零")
+    for value, label in (
+        (args.limit_train_spectra, "--limit-train-spectra"),
+        (args.limit_validation_spectra, "--limit-validation-spectra"),
+    ):
+        if value is not None and value < 1:
+            raise ValueError(f"{label} 必须大于零")
 
     import frigid
 
@@ -1613,8 +1676,10 @@ def run(method: str, argv: list[str] | None = None) -> int:
     args.output = args.output.resolve()
     args.run_dir = args.run_dir.resolve()
     args.data_cache_dir = args.data_cache_dir.resolve()
-    args.split_dir = args.split_dir.resolve()
-    args.sdf = args.sdf.resolve()
+    args.train_inputs = args.train_inputs.resolve()
+    args.validation_inputs = args.validation_inputs.resolve()
+    args.train_references = args.train_references.resolve()
+    args.validation_references = args.validation_references.resolve()
     args.mist_checkpoint_dir = args.mist_checkpoint_dir.resolve()
     args.mist_features = args.mist_features.resolve()
     if args.cddd_model_dir:
