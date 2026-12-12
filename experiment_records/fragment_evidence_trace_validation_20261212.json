@@ -169,11 +169,82 @@
     "retained_mappings_after_cap": 38505,
     "interpretation": "These counts describe generated annotation hypotheses and loader caps, not fragment annotation accuracy. The loader shuffles candidates per epoch; the cap simulation is an aggregate count, not the exact retained set for a particular epoch."
   },
+  "relation_target_audit_validation_split": {
+    "method": "CPU-only reconstruction of validation peak selection, max 16 candidates, max 16 mappings, deterministic max 4 mappings per candidate for relation targets, and evenly spaced max 64 candidate/mapping combinations per peak pair. The relation label targets match fragment_relation_loss semantics; precursor candidates are included, as in the active config.",
+    "runtime_seconds": 17.2,
+    "spectra": 876,
+    "retained_candidate_bearing_peak_rows": 7173,
+    "supervised_peak_pairs": 60230,
+    "candidate_mapping_combinations_before_pair_limit": 3931103,
+    "candidate_mapping_combinations_sampled": 1192341,
+    "pairs_truncated_to_64": 8874,
+    "pairs_truncated_to_64_fraction": 0.1473,
+    "mean_combinations_per_pair_before_limit": 65.27,
+    "mean_combinations_sampled_per_pair": 19.8,
+    "shared_substructure_jaccard_target_variance": {
+      "mean": 0.0104,
+      "median": 0.0023,
+      "p90": 0.0287
+    },
+    "mixed_positive_and_negative_combinations_by_channel": {
+      "left_contains_right": 251,
+      "right_contains_left": 22762,
+      "left_to_right_neutral_loss": 3,
+      "right_to_left_neutral_loss": 66
+    },
+    "fractional_pair_targets_between_0_1_by_channel": {
+      "left_contains_right": 189,
+      "right_contains_left": 17811,
+      "left_to_right_neutral_loss": 2,
+      "right_to_left_neutral_loss": 61
+    },
+    "neutral_loss_pairs_with_any_formula_supervision": 59871,
+    "neutral_loss_pairs_total": 60230,
+    "interpretation": "The main label disagreement is in directional containment. Relation supervision averages candidate/mapping combinations equally and does not use the composite candidate quality prior or evidence tier, unlike local graph supervision.",
+    "existing_composite_candidate_quality_reweighting_sensitivity": {
+      "method": "Counterfactual target reconstruction only; candidate quality matches the local graph prior (10 ppm mass sigma, complete-occurrence factor, topology factor, inverse square-root mapping-count factor), split equally over the selected mappings. No training or method selection.",
+      "mean_absolute_target_change_by_channel": {
+        "shared_substructure_jaccard": 0.005,
+        "left_contains_right": 0.0003,
+        "right_contains_left": 0.0078,
+        "left_to_right_neutral_loss": 0.0003,
+        "right_to_left_neutral_loss": 0.0
+      },
+      "right_contains_left_mixed_pairs_weighted_to_extreme_target": 5049,
+      "right_contains_left_mixed_pairs_total": 22762,
+      "right_contains_left_soft_targets_unweighted": 17811,
+      "right_contains_left_soft_targets_quality_weighted": 17713,
+      "interpretation": "Existing quality weighting changes only a subset of relation targets and leaves most soft/conflicted targets. It has not been evaluated against model or task metrics and still ignores evidence tier."
+    }
+  },
+  "sampled_structure_alignment_validation_trace": {
+    "reference_check": "Post-hoc InChIKey comparison only; reference labels were not passed into sampling.",
+    "exact_reference_outputs": [152, 319],
+    "nonmatching_outputs": [123, 800],
+    "step_1_saved_logit_shift_edge_list_on_exact_reference_outputs": {
+      "sample_152": {
+        "edge_count": 12,
+        "next_sampled_class": "no_bond for all 12",
+        "target_class_log_probability_improved": 12,
+        "target_class_log_probability_decreased": 0,
+        "mean_log_probability_change_vs_valence_projected_base": 0.0015
+      },
+      "sample_319": {
+        "edge_count": 12,
+        "next_sampled_class": "no_bond for all 12",
+        "target_class_log_probability_improved": 12,
+        "target_class_log_probability_decreased": 0,
+        "mean_log_probability_change_vs_valence_projected_base": 0.0002
+      }
+    },
+    "limitations": "These 24 edges are the 12 rows saved in each trace's top_logit_shift_parent_pairs field on two exact-match examples. Their original ranking used a probability-floor-based summary and is not guaranteed to be the exact largest-shift set; all listed pairs were already no-bond before and after the last transition. Wrong-output examples have no established atom alignment, and MCES was not run, so this is not a correction/new-error count."
+  },
   "notes": [
     "This is a diagnostic trace, not a new full validation result.",
     "The earlier 676 generated candidate groups are incomplete and must not be scored as a full-denominator validation outcome.",
     "No checkpoint, annotation, prediction or metric file is overwritten.",
     "The original trace's probability-floor-based aggregate log-odds summaries saturate and are not exact. Selected edge deltas were recomputed from saved raw logits using log-sum-exp; the local tracer was patched to use this exact formulation for future runs, but was not rerun on GPU.",
-    "Four illustrative traces localize possible weak-evidence transfer and mapping ambiguity; they do not estimate validation-wide correction/error counts or establish causal structure improvements."
+    "Four illustrative traces localize possible weak-evidence transfer and mapping ambiguity; they do not estimate validation-wide correction/error counts or establish causal structure improvements.",
+    "A full validation-split CPU-only audit measured relation-target conflicts and a counterfactual weighting sensitivity; no model inference or MCES was run."
   ]
 }
