@@ -1,6 +1,6 @@
 {
   "experiment_id": "base36_fragment_peak_async_validation_stability_20261212",
-  "status": "running_peak_time_router_only_base36_duplicate_stopped",
+  "status": "running_peak_time_router_only_two_gpu_seed44",
   "objective": "Independently check whether the mixed seed-43 validation signal for the fixed per-peak time-router repeats under seed 44 before considering a reranker.",
   "protocol": {
     "split": "NIST20 third-subset validation",
@@ -59,41 +59,59 @@
     ],
     "started_at_server_local": "2026-12-12T10:38:32+08:00",
     "launcher_pids": {
-      "base36": 1429194,
-      "peak_time_router": 1429195
+      "base36_duplicate_stopped": 1429194,
+      "peak_time_router_2gpu": 1432840
     },
     "run_top10_pids": {
-      "base36": 1429194,
-      "peak_time_router": 1429195
+      "base36_duplicate_stopped": 1429194,
+      "peak_time_router_2gpu": 1432842
     },
     "sampler_pids": {
-      "base36": 1429226,
-      "peak_time_router": 1429228
+      "base36_duplicate_stopped": 1429226,
+      "peak_time_router_gpu0": 1432855,
+      "peak_time_router_gpu1": 1432856
     },
     "initial_liveness_check": "Both detached launchers and both sampler workers were present; each job is assigned one physical GPU. Output directories were new; source checkpoints passed SHA-256 checks.",
     "hourly_monitor": {
-      "pid": 1430229,
-      "script": "checkpoints/decoders/base36_fragment_peak_async_validation_stability_20261212/hourly_watch.sh",
+      "pid": 1433069,
+      "script": "checkpoints/decoders/base36_fragment_peak_async_validation_stability_20261212/hourly_watch_2gpu.sh",
       "output": "checkpoints/decoders/base36_fragment_peak_async_validation_stability_20261212/hourly_status.txt",
       "interval_seconds": 3600,
-      "first_check": "one hour after monitor start",
       "observes": [
-        "both launcher PIDs",
-        "per-spectrum progress row counts",
+        "two-GPU launcher liveness",
+        "each shard progress count (438 expected)",
         "GPU utilization and memory"
       ],
-      "stop_condition": "Peak-time-router experiment launcher exits; Base36 duplicate launcher was deliberately terminated and should be reported as stopped, not retried."
+      "stop_condition": "Exit after the two-GPU launcher exits; do not restart completed Base36 or shard outputs."
     },
-    "recovery": "From the project root in the dexinliu_MSDiffusion environment, rerun the recorded command with the same output directory; the sampler resumes from its saved progress. Inspect each launch.sh, launcher.pid, console.txt, shard progress JSONL, aggregate progress JSONL, and state JSON before any restart.",
-    "stop_condition": "Both outputs contain exactly 87600 candidates grouped as 100 per each of 876 ordered spectra, metrics report spectrum_count=reference_count=876, and both launcher/worker processes terminate; stop and preserve artifacts if either run fails.",
+    "recovery": "From the project root in dexinliu_MSDiffusion, inspect the active two-GPU output directory and process first. Resume with its launch.sh only if both shard processes are no longer active and the completed outputs are absent; the sampler resumes saved per-shard progress. Preserve all prior output directories.",
+    "stop_condition": "The two shard outputs together cover exactly 876 validation spectra with 100 candidates each, merged metrics report spectrum_count=reference_count=876, and the launcher/workers terminate. MCES remains skipped.",
     "base36_duplicate_run_stopped_at_server_local": "2026-12-12T10:47+08:00",
-    "base36_duplicate_run_stop_reason": "Stopped after recognizing the fixed Base36 full validation comparison had already been completed and archived in the prior seed-43 screen; this seed-44 repeat was unnecessary. Existing files were retained. Peak-time-router full seed-44 validation continues as the independent stability check.",
-    "base36_duplicate_run_partial_artifacts_retained": [
-      "checkpoints/decoders/base36_fragment_peak_async_validation_stability_20261212/full_seed44_base36/validation_top100_shard0.json.progress.jsonl",
-      "checkpoints/decoders/base36_fragment_peak_async_validation_stability_20261212/full_seed44_base36/validation_top100_shard0.json.state.json",
-      "checkpoints/decoders/base36_fragment_peak_async_validation_stability_20261212/full_seed44_base36/console.txt"
-    ],
-    "current_liveness_check": "Base36 launcher PID 1429194 and sampler PID 1429226 are absent after SIGTERM. Peak-time-router launcher PID 1429195 and sampler PID 1429228 remain alive in the same project session; output files retained. At 10:47+08, fragment shard progress JSONL was approximately 2.1 MiB."
+    "base36_duplicate_run_stop_reason": "Stopped after recognizing the fixed Base36 comparison was already archived; partial generated files retained and not used as a result.",
+    "base36_duplicate_run_partial_artifacts_retained": "checkpoints/decoders/base36_fragment_peak_async_validation_stability_20261212/full_seed44_base36",
+    "current_liveness_check": "At 2026-12-12T10:52:04+08:00 the Base36 duplicate and the first single-GPU fragment launcher were stopped; the two-GPU peak-time-router launcher and both sampler workers remained alive. The two shard progress files contained 8/438 and 6/438 spectra; the original single-GPU progress file remains preserved.",
+    "previous_fragment_single_gpu_attempt": {
+      "output": "checkpoints/decoders/base36_fragment_peak_async_validation_stability_20261212/full_seed44_peak_time_router",
+      "termination": "Stopped at 10:49+08 after 13 of 876 spectra so the same partial progress could be repartitioned onto both GPUs; original progress and state files remain unchanged.",
+      "reused_spectra": 13
+    },
+    "two_gpu_resume": {
+      "output": "checkpoints/decoders/base36_fragment_peak_async_validation_stability_20261212/full_seed44_peak_time_router_2gpu",
+      "partition": "Two interleaved shards; original global index i maps to shard i%2 and local index floor(i/2). This preserves the sampler RNG stream (local_index*2+shard) for already completed and remaining spectra.",
+      "reused_before_launch": {
+        "total": 13,
+        "shard0": 7,
+        "shard1": 6
+      },
+      "progress_at_2026_12_12T10_52_04_plus0800": {
+        "shard0": 8,
+        "shard1": 6
+      },
+      "first_launch_failure": "A first two-GPU startup omitted PYTHONNOUSERSITE=1 and imported incompatible user-site SciPy/NumPy; workers exited before generating additional spectra. Existing 13 records were retained. The launch script was corrected to match the original environment and OMP_NUM_THREADS=8.",
+      "current_liveness": "Launcher PID 1432840, run_top10 PID 1432842, sampler PIDs 1432855 and 1432856. Both sampler PIDs are visible on separate physical GPUs; at 10:52+08 GPU 0 was 99% utilized and GPU 1 was 65%.",
+      "launch_script": "checkpoints/decoders/base36_fragment_peak_async_validation_stability_20261212/full_seed44_peak_time_router_2gpu/launch.sh",
+      "recovery": "From the project root, activate dexinliu_MSDiffusion, then run `bash checkpoints/decoders/base36_fragment_peak_async_validation_stability_20261212/full_seed44_peak_time_router_2gpu/launch.sh`. It resumes existing shard progress; inspect launcher.pid, console.txt, and both shard progress/state files first."
+    }
   },
   "superseded_initial_attempt": {
     "reason": "Paused after the user asked to improve inference speed without changing candidate count; the initial run would spend hours before testing any throughput optimization.",
