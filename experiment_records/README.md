@@ -44,6 +44,8 @@ The previously scored non-MCES columns matched exactly after MCES was added. The
 
 ## Existing completed records
 
+- `base36_fragment_capacity_mapping_screen_20261212.json`: completed paired 64-spectrum validation screen for capacity-constrained fragment mapping. Top1/5/10 tied the saved independent-mapping control (1/3/6); no gained or lost spectra. The pre-registered gate failed, so the method was stopped without a full-validation or test run; all outputs and metrics remain on HPC.
+
 - `graph_conditioned_trust_20261124.json`: paired 200-spectrum validation screen; no exact-hit gain, lower similarity and validity, so the optional gate was removed from main.
 - `local_fragment_nodes_screen_20261124.json`: paired validation screen; no hit gain, so the optional node/activity losses were removed from main.
 - `fragment_graph_adapter_20261124.json`: architecture smoke test only; the unproven optional adapter was removed from main. No accuracy claim.

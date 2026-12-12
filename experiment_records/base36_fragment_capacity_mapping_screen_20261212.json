@@ -1,6 +1,6 @@
 {
   "experiment_id": "base36_fragment_capacity_mapping_screen_20261212",
-  "status": "running_directional_validation_screen",
+  "status": "completed_directional_validation_no_improvement",
   "objective": "Test whether limiting expected active local-atom assignment mass per parent atom reduces diffuse fragment evidence and improves validation ranking.",
   "single_method_change": {
     "name": "capacity_constrained_soft_mapping",
@@ -39,7 +39,6 @@
     "root": "checkpoints/decoders/base36_fragment_capacity_mapping_screen_20261212/",
     "predictions": "checkpoints/decoders/base36_fragment_capacity_mapping_screen_20261212/validation_seed43_first64/validation_top100.json",
     "paired_metrics": "checkpoints/decoders/base36_fragment_capacity_mapping_screen_20261212/paired_comparison_metrics.json",
-    "baseline_first64_metrics": "checkpoints/decoders/base36_fragment_capacity_mapping_screen_20261212/baseline_first64_metrics.json",
     "status": "checkpoints/decoders/base36_fragment_capacity_mapping_screen_20261212/launch_status.json",
     "stdout": "checkpoints/decoders/base36_fragment_capacity_mapping_screen_20261212/console.txt",
     "evaluation_stdout": "checkpoints/decoders/base36_fragment_capacity_mapping_screen_20261212/evaluation_console.txt"
@@ -56,7 +55,7 @@
     "recovery": "Read launch_status.json and evaluation_console.txt; inspect launcher.pid and run_top10 worker processes. Re-run the same detached launcher to resume from src.sample progress files if interrupted; the launcher refuses to overwrite a completed aggregate output."
   },
   "process": {
-    "status": "running",
+    "status": "completed",
     "started_at_utc": "2026-12-12T09:36:47Z",
     "launcher_pid": 1531633,
     "dispatcher_pid": 1531643,
@@ -68,7 +67,7 @@
       0,
       0
     ],
-    "last_observed_at_utc": "2026-12-12T09:37:22Z",
+    "last_observed_at_utc": "2026-12-12T10:45:31Z",
     "gpu_state_at_launch_check": [
       {
         "index": 0,
@@ -83,6 +82,86 @@
         "utilization_percent": 100
       }
     ],
-    "recovery": "tail -f checkpoints/decoders/base36_fragment_capacity_mapping_screen_20261212/evaluation_console.txt; inspect launch_status.json, launcher.pid and the two shard progress/state files. If the launcher and both workers are absent and no aggregate output exists, rerun the same launcher to resume."
+    "recovery": "Completed; no recovery or restart needed. Reuse the saved aggregate prediction and JSONL progress files.",
+    "completed_at_utc": "2026-12-12T09:59:13Z",
+    "processes_alive_at_final_check": false,
+    "launch_status_exit_code": 0,
+    "gpu_state_at_final_check": [
+      {
+        "index": 0,
+        "utilization_percent": 12,
+        "memory_used_mib": 1601
+      },
+      {
+        "index": 1,
+        "utilization_percent": 29,
+        "memory_used_mib": 1601
+      }
+    ]
+  },
+  "result": {
+    "completed_at_utc": "2026-12-12T09:59:13Z",
+    "wall_time_seconds": 1346,
+    "wall_time": "22m 26s",
+    "screen_size": 64,
+    "paired_exact_hits": {
+      "top1": {
+        "control": 1,
+        "treatment": 1,
+        "delta": 0,
+        "gained": 0,
+        "lost": 0
+      },
+      "top5": {
+        "control": 3,
+        "treatment": 3,
+        "delta": 0,
+        "gained": 0,
+        "lost": 0
+      },
+      "top10": {
+        "control": 6,
+        "treatment": 6,
+        "delta": 0,
+        "gained": 0,
+        "lost": 0
+      },
+      "top100": {
+        "control": 6,
+        "treatment": 6,
+        "delta": 0,
+        "gained": 0,
+        "lost": 0
+      }
+    },
+    "treatment_metrics_path": "checkpoints/decoders/base36_fragment_capacity_mapping_screen_20261212/validation_seed43_first64/validation_top100.json",
+    "treatment_output_sha256": "2e53303a461f95596396d70f847eb686b56baaf18b9775a5f1b6c25e113932c70",
+    "paired_report_path": "checkpoints/decoders/base36_fragment_capacity_mapping_screen_20261212/paired_comparison_metrics.json",
+    "paired_baseline_output_sha256": "474e598395fb7322a378e0d3050caefbe5b6b5ab3330de5c2d15cae109959ee6",
+    "metrics_summary": {
+      "Accuracy@1": 0.015625,
+      "Accuracy@5": 0.046875,
+      "Accuracy@10": 0.09375,
+      "validity": 0.6121875,
+      "uniqueness": 0.8861664114344053,
+      "formula_match": 0.3296875,
+      "Formula Consistency": 0.9625,
+      "Tanimoto@1": 0.2980162237500423,
+      "Tanimoto@5": 0.39338366755372484,
+      "Tanimoto@10": 0.4592417456589025,
+      "Morgan Tanimoto@1": 0.21490657499985016,
+      "Morgan Tanimoto@5": 0.2811969948482425,
+      "Morgan Tanimoto@10": 0.34114733336003733,
+      "FGSim": 0.6540276964799151,
+      "MRR@10": 0.030381944444444444,
+      "Inference Time": 39.98163646177272,
+      "reference_count": 64,
+      "spectrum_count": 64,
+      "sampled_candidate_count": 6400,
+      "MCES evaluation": "skipped by request"
+    },
+    "runtime_failures": 0,
+    "interpretation": "The mapping-capacity intervention produced no paired exact-hit gains or losses on the first 64 validation spectra. It fails the pre-registered advance gate; stop this mapping direction and do not run the 876-spectrum stability screen or test. Preserve all predictions and diagnostics.",
+    "next_action": "Do not repeat or expand this method. Continue the fragment dataflow audit with a different single-method hypothesis only after inspecting the saved per-spectrum candidates and evidence diagnostics."
   }
 }
