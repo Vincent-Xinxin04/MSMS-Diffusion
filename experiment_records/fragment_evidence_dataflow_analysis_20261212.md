@@ -70,13 +70,21 @@ flowchart LR
 - 2026-12-09 的 teacher-forced 诊断说明单纯学一个修正信任门不足以稳健解决证据可靠性。它只检查母体键边预测，不等于完整分子采样/候选 exact-match 指标。
 - seed44 validation 已由用户要求停止，676/876 的分片保留，但没有最终指标；不将其作为完整验证结论。
 
+## 关系可靠性 pilot 与监督字段追踪（2026-12-12）
+
+已完成两卡、两轮追加训练和首 64 张 seed-43 validation 小筛选；MCES 未运行，test 未使用。逐谱图结果和完整项目指标保存在 `checkpoints/decoders/base36_fragment_relation_consistency_20261212/validation_seed43_first64/`，paired metric 文件为 `paired_comparison_metrics.json`。对照对象是相同 seed、相同输入与采样参数下的旧碎片 checkpoint，不是固定 Base36。Top1/5/10 两者均为 1/64、3/64、6/64；逐谱图纠错 0、新增错误 0、净变化 0。pilot 的 validity 0.6131、uniqueness 0.8894、formula match 0.3297、Tanimoto@1/5/10 为 0.3044/0.4006/0.4618，MCES 跳过；完整指标及失败计数见上述 JSON。平均关系可靠度权重约 0.939，说明 variance-only 权重整体只轻微减弱监督。筛选没有达到扩大训练的改善门槛，本方向停止，不跑 full validation 或 test。
+
+代码追踪又确认一个更早的数据丢失点：注释候选含 `candidate_evidence_tier` 和 `evidence_tier_priority`；dataset `_mapping_groups` 保留原候选对象，但 `_to_sample` 构造 `fragment_candidates` 元数据时只传 formula、ion formula、role、precursor flag、mass error、completeness 和 topology compatibility，未传 evidence tier。局部图 `_candidate_quality` 因而只能使用质量误差、完整性、拓扑兼容和映射数；关系监督则从候选/映射列表另行构造 observation，完全没有调用 `_candidate_quality`，所有组合等权进入 target 和方差。也就是说 tier 排序只可能影响上游候选保留次序，不会以可靠度直接进入局部图先验或关系标签。
+
+结合之前 CPU 反事实审计，tier-only 删除并不能消除 direct-subgraph 内约 40% 的冲突；把现有 composite prior 用于关系目标会改变部分歧义目标，但总体改变量较小。因此下一步应先用 CPU/静态审计把“候选质量权重 + tier 权重”归一化后的有效分布和冲突率量化，确认它没有把多数矛盾压成伪确定标签，再考虑作为单变量关系监督实验。不要扩大本次训练，也不要把 64 张的轻微相似度变化解释为收益。另一个独立断点仍是推理时独立 top-4 mapping 的多对一碰撞；若优先修这个接口，应单独实验 injective/Sinkhorn 映射，不与监督权重同时改变。
+
 ## 结论与后续判别顺序
 
 目前最明确的风险链是：**多个 direct-subgraph/对称映射假设被等权平均成关系软标签，模型再把关系表示送入局部图，推理时通过无一对一约束的软映射投到母体边，修正器继续把它变成 logits 改动**。关系标签分歧和映射碰撞已有量化证据；哪些具体修正造成最终结构错误仍未全量对齐统计，因此这是定位到的数据流风险，不是完整因果归因。
 
-全 validation 关系 target 冲突/方差、候选质量加权敏感性、角色/tier 子集敏感性检查已完成，均为 CPU-only。低 tier/前体过滤和现有候选先验都不能消除主冲突。下一项更贴合证据的单变量筛查是按候选/映射组合内部的一致性给关系损失降权，保留软目标和候选池不变；先固定可靠度公式，再用小规模 train 与 validation 对照。逐边纠错/新增错误统计仍须先解决推理节点与参考原子的对应，错误分子不能用槽索引硬对齐。
+全 validation 关系 target 冲突/方差、候选质量加权敏感性、角色/tier 子集敏感性检查已完成，均为 CPU-only。低 tier/前体过滤和现有候选先验都不能消除主冲突。按候选/映射组合内部一致性降权的 pilot 已完成，但 64 张配对 Top-k 没有变化，已停止该方向。当前先审计候选质量与 evidence tier 如何共同形成关系软分布；尚未据此启动新的训练。逐边纠错/新增错误统计仍须先解决推理节点与参考原子的对应，错误分子不能用槽索引硬对齐。
 
-若数据审计证实关系目标受弱候选污染，下一次只改**关系监督的可靠性加权**（例如按既有证据 tier 与完整性加权候选组合），固定候选池与其余配置，在 validation 比较关系标签冲突率、母体边纠错/新增错误及任务指标。若主要问题在投影映射，则另立单变量实验验证 injective/Sinkhorn 映射；不与关系加权同时更改。任何 test 只留给最终锁定方案，不用于选择。
+若 CPU 分布审计证实候选质量/tier 加权能保留合理软不确定性，再单独验证关系监督权重；若证据显示主瓶颈仍在多对一投影，则另立 injective/Sinkhorn 单变量验证，不与关系加权同时更改。任何 test 只留给最终锁定方案，不用于选择。
 
 ## 代码位置
 

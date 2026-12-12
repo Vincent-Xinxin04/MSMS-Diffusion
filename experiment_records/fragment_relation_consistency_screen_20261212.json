@@ -1,6 +1,6 @@
 {
   "experiment_id": "fragment_relation_consistency_screen_20261212",
-  "status": "running_training",
+  "status": "completed_directional_screen_no_improvement",
   "objective": "Direction-only validation screen for downweighting cross-peak relation channels when candidate/mapping supervision disagrees.",
   "single_method_change": {
     "name": "candidate_mapping_relation_consistency_weighting",
@@ -17,7 +17,10 @@
     "validation_seed": 43,
     "candidate_budget": 100,
     "final_step_attempts": 32,
-    "gpus": [0, 1],
+    "gpus": [
+      0,
+      1
+    ],
     "batch_size_per_gpu": 32,
     "loader_workers_per_gpu": 4,
     "mces": "not run",
@@ -39,7 +42,7 @@
     "validation_references_sha256": "8523250c5257cc7b01fdbbe2043cc09d00f74d7f76e4ed952589bf0feb83fbe5"
   },
   "code_and_config": {
-    "code_commit": "7023cbdf122eb6c17c78bfdcf79c542de9c1c955",
+    "code_commit": "ceb1afce97f9b66ac96887a39d96b615f23cbb79",
     "code_commit_pushed": true,
     "config": "experiment_records/config_snapshots/base36_fragment_relation_consistency_20261212.yaml",
     "config_sha256": "1e5ae712a0ea09324ef008c00ab69fb9c6959c2cc151116b609db9b7ce038e8d",
@@ -52,26 +55,127 @@
     "status": "checkpoints/decoders/base36_fragment_relation_consistency_20261212/launch_status.json",
     "launcher_console": "checkpoints/decoders/fragment_relation_consistency_screen_20261212_launcher_console.txt",
     "training_console": "checkpoints/decoders/base36_fragment_relation_consistency_20261212/training_console.txt",
-    "validation_console": "checkpoints/decoders/base36_fragment_relation_consistency_20261212/validation_console.txt"
+    "validation_console": "checkpoints/decoders/base36_fragment_relation_consistency_20261212/validation_console.txt",
+    "paired_comparison": "checkpoints/decoders/base36_fragment_relation_consistency_20261212/validation_seed43_first64/paired_comparison_metrics.json",
+    "paired_comparison_sha256": "b6cf867550f1e695706bfbb5267b8fda8f98b1cbea881f8b70a83b13fa3d3d1f",
+    "merged_prediction": "checkpoints/decoders/base36_fragment_relation_consistency_20261212/validation_seed43_first64/validation_top100.json",
+    "merged_prediction_sha256": "f7e6a134e022debba206e93bf3de51a3a5fb253fffcd000e04221bd7d8b71c35",
+    "checkpoint": "checkpoints/decoders/base36_fragment_relation_consistency_20261212/training/seed42_consistency_weighted/last_epoch.pt",
+    "checkpoint_sha256": "db0729ef54b2e49fecda3e74a5e67b778146081ea8bb9c85b16851ba0b8609de",
+    "metrics": "embedded in merged_prediction and paired_comparison"
   },
   "launch": {
     "script": "experiment_records/launch_fragment_relation_consistency_screen_20261212.sh",
     "command": "nohup setsid bash experiment_records/launch_fragment_relation_consistency_screen_20261212.sh > checkpoints/decoders/fragment_relation_consistency_screen_20261212_launcher_console.txt 2>&1 < /dev/null &",
     "training_updates": "2 epochs after checkpoint epoch 12; max 8 batches per epoch, two GPUs, batch 32/GPU; checkpoint every 4 updates.",
     "stop_condition": "Stop at the end of the first-64 validation generation screen; no full validation, test, MCES, reranker, or follow-up training from this pilot. Advance to a larger one-third-train/validation experiment only after reviewing the paired pilot counts, relation-weight diagnostic, coverage and failure rate.",
-    "status": "running_training",
+    "status": "completed",
     "started_at_utc": "2026-12-12T08:27:06Z",
     "launcher_pid": 1512427,
     "torchrun_pid": 1512433,
-    "worker_pids": [1512453, 1512454],
-    "worker_gpus": [0, 1],
-    "worker_gpu_memory_mib_at_start": [32460, 32458]
+    "worker_pids": [
+      1512453,
+      1512454
+    ],
+    "worker_gpus": [
+      0,
+      1
+    ],
+    "worker_gpu_memory_mib_at_start": [
+      32460,
+      32458
+    ],
+    "finished_at_utc": "2026-12-12T08:54:15Z",
+    "elapsed_wall_time": "27m09s from start through metric merge",
+    "validation_pid": 1514341,
+    "validation_worker_pids": [
+      1514348,
+      1514349
+    ],
+    "validation_worker_gpus": [
+      0,
+      1
+    ]
   },
   "recovery": {
     "process_survives_session_disconnect": true,
     "monitor": "Read launch_status.json and inspect launcher/training/validation PIDs, then query each GPU. Check at most hourly unless the process exits or fails.",
     "training_resume": "After confirming all prior workers are absent, preserve files and resume from training/seed42_consistency_weighted/latest.pt with the same two-GPU torchrun arguments and --resume --resume-restart-epoch; retain the same run directory.",
-    "validation_resume": "Rerun the same src.run_top10_nist20 command and output directory; the sampler resumes its per-shard progress files. Never reuse a completed shard for another config/checkpoint."
+    "validation_resume": "Rerun the same src.run_top10_nist20 command and output directory; the sampler resumes its per-shard progress files. Never reuse a completed shard for another config/checkpoint.",
+    "terminal_state": "launch_status.json reports completed, exit_code 0; no training or sampling workers remain."
   },
-  "results": null
+  "results": {
+    "decision": "Stop this method direction; do not scale to one-third training and do not run test.",
+    "comparison_kind": "Paired against the already archived previous fragment checkpoint (same seed 43, same first 64 validation spectra and sampling settings); this is not a Base36 comparison.",
+    "denominator": 64,
+    "coverage": 64,
+    "unsupported_or_failed_spectra": 0,
+    "sampled_candidates": 6400,
+    "topk_paired": {
+      "top1": {
+        "previous_hits": 1,
+        "pilot_hits": 1,
+        "corrected": 0,
+        "regressed": 0,
+        "net": 0
+      },
+      "top5": {
+        "previous_hits": 3,
+        "pilot_hits": 3,
+        "corrected": 0,
+        "regressed": 0,
+        "net": 0
+      },
+      "top10": {
+        "previous_hits": 6,
+        "pilot_hits": 6,
+        "corrected": 0,
+        "regressed": 0,
+        "net": 0
+      }
+    },
+    "pilot_metrics": {
+      "Accuracy@1": "1/64 = 0.015625",
+      "Accuracy@5": "3/64 = 0.046875",
+      "Accuracy@10": "6/64 = 0.09375",
+      "validity": 0.613125,
+      "uniqueness": 0.8893985728848114,
+      "formula_match": 0.3296875,
+      "candidate_exact_match": 0.0009375,
+      "Tanimoto@1": 0.30437344767873525,
+      "Tanimoto@5": 0.4005605639445493,
+      "Tanimoto@10": 0.46184391179753514,
+      "Morgan Tanimoto@1": 0.2157158524755103,
+      "Morgan Tanimoto@5": 0.2865588561199403,
+      "Morgan Tanimoto@10": 0.34455252510280976,
+      "FGSim": 0.6429992301131153,
+      "MRR@10": 0.03025173611111111,
+      "Formula Consistency": 0.95625,
+      "reference_count": 64,
+      "spectrum_count": 64,
+      "sampled_candidate_count": 6400,
+      "final_step_attempts_per_candidate": 32,
+      "Inference Time_seconds_per_spectrum": 39.95592007046798,
+      "wall_time": "22m11s sampling; 27m09s total experiment",
+      "decode_failure_counts_candidate_level": {
+        "sanitize:AtomKekulizeException": 50,
+        "sanitize:AtomValenceException": 353,
+        "sanitize:KekulizeException": 2073
+      },
+      "mces": "skipped by request"
+    },
+    "previous_checkpoint_topk": {
+      "top1": "1/64",
+      "top5": "3/64",
+      "top10": "6/64"
+    },
+    "relation_consistency_weight_mean": {
+      "validation_epoch13": 0.9387,
+      "validation_epoch14": 0.9387
+    },
+    "interpretation": "No Top-k exact-match change and no paired corrections/regressions. Mean reliability weight remained 0.939, so this variance-only weighting was mild on average. Small changes in molecular similarity metrics are not a stable improvement signal on 64 spectra.",
+    "failure_reason": null,
+    "mces": "not run",
+    "test_used": false
+  }
 }
