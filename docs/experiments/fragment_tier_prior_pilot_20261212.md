@@ -1,0 +1,42 @@
+# Fragment evidence tier prior pilot (validation only)
+
+## Status
+
+Planned single-variable pilot. No test set or MCES is used. This pilot changes only the local fragment-candidate prior used by the local graph supervision loss; relation loss, candidate pool, model initialization, data, optimizer, and inference settings are held fixed.
+
+The evidence tier is ordinal metadata, not a calibrated probability: direct subgraph hypotheses and explicit precursor hypotheses have priority 0, local-transfer hypotheses priority 1, and motif-supported rearrangement hypotheses priority 2. The treatment multiplies each candidate's existing local-graph prior by `exp(-0.5 * priority)`. Missing/invalid tier metadata is neutral. The default decay `0.0` preserves historical behavior. No tier weighting is added to relation loss or inference-time reranking.
+
+## Pre-registered design
+
+| Item | Setting |
+|---|---|
+| Control | `fragment_evidence_tier_prior_decay=0.0` |
+| Treatment | `fragment_evidence_tier_prior_decay=0.5` |
+| Initialization | `checkpoints/decoders/base36_fragment_peak_async_20261210/seed42/joint_from_start/last_epoch.pt` for both arms |
+| Training split | Third-subset `train_annotation.jsonl.gz`; first 32 batches, batch size 32, one epoch |
+| Checkpoint selection | First 2 validation batches (64 records) only |
+| Validation inference | Existing fixed `validation_first64.jsonl`, source indices 0–63; 100 candidates/spectrum, 32 final attempts, seed 43, common random numbers |
+| GPUs | Control on GPU 0; treatment on GPU 1; training arms run concurrently, then inference arms run concurrently |
+| Excluded | Test set, MCES, MIST, candidate-pool changes, reranker |
+| Output | `checkpoints/decoders/fragment_tier_prior_pilot_20261212/` |
+
+Scale-up gate: treatment must add at least 2 Top-1 hits over control on the 64-spectrum validation slice, with no Top-5 or Top-10 regression. Otherwise retain the pilot artifacts and stop this direction. This small slice is directional evidence only.
+
+## Code and data lineage
+
+The loader exposes the existing `candidate_evidence_tier` and `evidence_tier_priority` fields to the fragment relation encoder. `_candidate_quality` applies the optional soft prior. Training starts from the same fragment checkpoint with optimizer reset. The run script records the exact code commit and SHA256 digests for configuration, checkpoint, annotations, validation input, and reference file in the output directory before training.
+
+The persistent launcher is `experiment_records/run_fragment_tier_prior_pilot_20261212.sh`. It writes arm consoles, PIDs, pair status, checkpoints, predictions, and status files under the output directory. Recover/inspect with:
+
+```bash
+cd /hpc2hdd/home/fye374/LDX/MSMS-Diffusion
+cat checkpoints/decoders/fragment_tier_prior_pilot_20261212/final_status.txt
+cat checkpoints/decoders/fragment_tier_prior_pilot_20261212/train_pair_status.txt
+cat checkpoints/decoders/fragment_tier_prior_pilot_20261212/sample_pair_status.txt
+```
+
+If interrupted during training, each arm's latest checkpoint is in its `train/latest.pt`; do not blindly relaunch the pair. Inspect status and resume only the incomplete arm after confirming no matching process exists. If evaluation is interrupted, use the saved per-spectrum progress/state files and the recorded exact command in each console/manifest; avoid duplicate inference.
+
+## Results
+
+Pending. Populate this section from the saved per-spectrum prediction files and the project evaluator's full metrics after both arms finish. Report denominator, coverage, failures, inference time, and paired corrected/newly-wrong/net counts. MCES remains skipped.

@@ -59,6 +59,7 @@ fragment_local_bond_checkpoint: false  # 80G 显存保留激活，减少反向�
 fragment_local_bond_factorized: true  # 分解共享节点投影，并只解码无向原子对；不改变参数形状
 fragment_hypothesis_topk: 0  # 0=all peak/interpretation hypotheses; >0 keeps highest-confidence hypotheses for parent projection
 candidate_weights: composite  # uniform | mass | composite
+fragment_evidence_tier_prior_decay: 0.0  # Soft ordinal prior; 0 preserves historical candidate weighting
 mass_sigma_ppm: 10.0
 confidence_loss_weight: 0.2
 fragment_peak_presence_loss_weight: 0.0  # calibrate whether any slot on a peak contains fragment evidence

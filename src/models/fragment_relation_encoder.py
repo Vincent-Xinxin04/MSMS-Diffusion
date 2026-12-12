@@ -680,11 +680,24 @@ def _candidate_quality(meta: dict, mappings: list, cfg) -> float:
     weight = math.exp(max(mass_logp, -30.0))
     mode = str(cfg.get("candidate_weights", "composite"))
     if mode == "uniform":
-        return 1.0
-    if mode == "composite":
+        weight = 1.0
+    elif mode == "composite":
         weight *= 1.0 if meta.get("complete") else 0.7
         weight *= 0.25 if meta.get("topology_compatible") is False else 1.0
         weight /= math.sqrt(max(len(mappings), 1))
+
+    # Evidence-tier priority is an ordinal reliability hint, not a calibrated
+    # probability. A zero decay preserves historical behavior; positive values
+    # apply a soft relative prior to local-graph candidate hypotheses.
+    tier_decay = float(cfg.get("fragment_evidence_tier_prior_decay", 0.0))
+    if not math.isfinite(tier_decay) or tier_decay < 0:
+        raise ValueError("fragment_evidence_tier_prior_decay 必须为有限非负数")
+    try:
+        tier_priority = float(meta.get("evidence_tier_priority"))
+    except (TypeError, ValueError, OverflowError):
+        tier_priority = float("nan")
+    if math.isfinite(tier_priority) and tier_priority >= 0:
+        weight *= math.exp(-tier_decay * tier_priority)
     return max(weight, 1e-12)
 
 
