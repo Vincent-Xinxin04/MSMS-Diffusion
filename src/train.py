@@ -304,6 +304,9 @@ def compute_losses(
         "pred_bonds_per_molecule": (predicted_count / batch_size).float(),
         "expected_bonds_per_molecule": expected_bonds.detach(),
         "L_relation": loss_relation.detach(),
+        "L_relation_consistency_weight": out.get(
+            "fragment_relation_consistency_weight", loss_diffusion * 0
+        ).detach(),
         "L_correction_focus": focus_loss.detach(),
         "correction_focus_pairs": focus_pairs.detach(),
         "L_mapping": out.get("fragment_mapping_loss", loss_diffusion * 0).detach(),
@@ -847,6 +850,7 @@ def run_epoch(
             "bond_presence_precision", "bond_presence_recall", "bond_type_accuracy",
             "true_bonds_per_molecule", "pred_bonds_per_molecule",
             "expected_bonds_per_molecule", "L_relation",
+            "L_relation_consistency_weight",
             "L_correction_focus", "correction_focus_pairs",
             "L_fragment_peak_presence",
             "L_projection_presence", "L_projection_type", "L_projection_ranking",

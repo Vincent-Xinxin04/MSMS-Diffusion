@@ -748,6 +748,9 @@ class FEGDiffModel(nn.Module):
                     self.fragment_relation_encoder, out["fragment_graph"], supervision, self.cfg
                 )
                 relation_loss = relation_losses["total"]
+                out["fragment_relation_consistency_weight"] = relation_losses[
+                    "relation_consistency_weight"
+                ]
                 out["fragment_mapping_loss"] = relation_losses["mapping"]
                 out["fragment_peak_presence_loss"] = relation_losses[
                     "peak_presence"

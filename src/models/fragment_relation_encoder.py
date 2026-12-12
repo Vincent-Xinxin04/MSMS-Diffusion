@@ -816,6 +816,7 @@ def fragment_relation_loss(module, prediction, batch, cfg):
     zero = prediction["evidence"].sum() * 0.0
     graph_terms, confidence_terms, peak_presence_terms, relation_terms = [], [], [], []
     mapping_terms, projection_ranking_terms = [], []
+    relation_consistency_weight_terms = []
     projection_presence_terms, projection_type_terms = [], []
     projection_true_positive = zero.detach().clone()
     projection_predicted_positive = zero.detach().clone()
@@ -1093,15 +1094,35 @@ def fragment_relation_loss(module, prediction, batch, cfg):
                 relation_known = any(
                     observation[5] > 0 for observation in observations
                 )
-                target = x.new_tensor(observations).mean(0)
+                observation_tensor = x.new_tensor(observations)
+                target = observation_tensor.mean(0)
                 relation_mask = torch.tensor(
                     [True, True, True, relation_known, relation_known],
                     device=x.device,
                 )
                 predicted = prediction["relations"][b, k, l].float().clamp(1e-6, 1 - 1e-6)
-                relation_terms.append(F.binary_cross_entropy(
-                    predicted[relation_mask], target[:5][relation_mask]
-                ))
+                if bool(cfg.get("fragment_relation_consistency_weighting", False)):
+                    # Candidate/mapping disagreement makes this relation target
+                    # uncertain. Normalize variance to [0, 1] for labels in
+                    # [0, 1], so unanimous targets keep full weight and maximal
+                    # disagreement (variance 0.25) contributes no gradient.
+                    relation_bce = F.binary_cross_entropy(
+                        predicted[relation_mask], target[:5][relation_mask],
+                        reduction="none",
+                    )
+                    target_variance = observation_tensor[:, :5].var(
+                        dim=0, unbiased=False
+                    )
+                    consistency_weight = (1.0 - 4.0 * target_variance).clamp(0, 1)
+                    active_consistency = consistency_weight[relation_mask]
+                    relation_terms.append((relation_bce * active_consistency).mean())
+                    relation_consistency_weight_terms.append(
+                        active_consistency.detach().mean()
+                    )
+                else:
+                    relation_terms.append(F.binary_cross_entropy(
+                        predicted[relation_mask], target[:5][relation_mask]
+                    ))
 
     projection_presence_weight = float(cfg.get("projected_edge_presence_loss_weight", 0.0))
     projection_type_weight = float(cfg.get("projected_edge_type_loss_weight", 0.0))
@@ -1250,6 +1271,10 @@ def fragment_relation_loss(module, prediction, batch, cfg):
         torch.stack(peak_presence_terms).mean() if peak_presence_terms else zero
     )
     relation_loss = torch.stack(relation_terms).mean() if relation_terms else zero
+    relation_consistency_weight = (
+        torch.stack(relation_consistency_weight_terms).mean()
+        if relation_consistency_weight_terms else zero.detach()
+    )
     projection_presence_loss = (
         torch.stack(projection_presence_terms).mean() if projection_presence_terms else zero
     )
@@ -1286,6 +1311,7 @@ def fragment_relation_loss(module, prediction, batch, cfg):
     return {
         "total": total,
         "mapping": mapping_loss,
+        "relation_consistency_weight": relation_consistency_weight,
         "peak_presence": peak_presence_loss,
         "projection_presence": projection_presence_loss,
         "projection_type": projection_type_loss,
