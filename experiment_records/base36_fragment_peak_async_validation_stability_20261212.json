@@ -1,0 +1,52 @@
+{
+  "experiment_id": "base36_fragment_peak_async_validation_stability_20261212",
+  "status": "planned",
+  "objective": "Independently check whether the mixed seed-43 validation signal for the fixed per-peak time-router repeats under seed 44 before considering a reranker.",
+  "protocol": {
+    "split": "NIST20 third-subset validation",
+    "spectra": 876,
+    "inputs": "data/Processed data/NIST20_third_subset/raw_data/validation_inputs.jsonl.gz",
+    "inputs_sha256": "f37fd8bc103e86a4240fc049cf5ba7e5daa6f01f58e5409b1a8768fd3ea01994",
+    "references": "data/Processed data/NIST20_third_subset/annotation_data/validation_references.json.gz",
+    "references_sha256": "8523250c5257cc7b01fdbbe2043cc09d00f74d7f76e4ed952589bf0feb83fbe5",
+    "seed": 44,
+    "candidate_budget": 100,
+    "final_step_attempts": 32,
+    "require_connected": true,
+    "mces": "skipped per user instruction",
+    "comparison": "Same ordered validation inputs, same seed, candidate budget, final-step attempts, sampler implementation and scorer; no test data used.",
+    "independent_of": "experiment_records/base36_fragment_peak_async_validation_screen_20261212.json"
+  },
+  "models": {
+    "base36": {
+      "checkpoint": "checkpoints/archive/base36_17_49_66_immutable_20261130/joint36/checkpoint_epoch36.pt",
+      "checkpoint_sha256": "25150b8a3dd90bcd6a9c2e81e3690268403dec42249d0966181a0d5f7f5e41f9",
+      "config": "checkpoints/archive/base36_17_49_66_immutable_20261130/joint36/run_config.yaml",
+      "config_sha256": "55756a78eeb9a0a38ea38c2e2e9a64a142770b02b54b1eb236056cfc6c25b50c27",
+      "gpu": 0,
+      "output": "checkpoints/decoders/base36_fragment_peak_async_validation_stability_20261212/base36_seed44"
+    },
+    "peak_time_router": {
+      "checkpoint": "checkpoints/decoders/base36_fragment_peak_async_20261210/seed42/joint_from_start/last_epoch.pt",
+      "checkpoint_sha256": "891dfbba25322fa0d6869242003f4bdaea50e68fdaa9e7fa10fb9b02fb5d3ed9",
+      "config": "checkpoints/decoders/base36_fragment_peak_async_20261210/seed42/joint_from_start/run_config.yaml",
+      "config_sha256": "6d26537b1f59d23e4b73cec618b22e652d69a301cd35505d498e8313c9b447a5",
+      "gpu": 1,
+      "output": "checkpoints/decoders/base36_fragment_peak_async_validation_stability_20261212/peak_time_router_seed44"
+    }
+  },
+  "execution": {
+    "code_commit": "978a09f",
+    "command_module": "python -m src.run_top10_nist20",
+    "common_arguments": ["--split", "validation", "--seed", "44", "--samples-per-input", "100", "--final-step-attempts", "32", "--metric-workers", "8", "--skip-mces"],
+    "detached": true,
+    "outputs": "Each model writes predictions, per-spectrum progress, state, and full non-MCES metrics in its own output directory.",
+    "recovery": "From the project root in the dexinliu_MSDiffusion environment, rerun the recorded command with the same output directory; the sampler resumes from its saved progress. Inspect each launch.sh, launcher.pid, console.txt, shard progress JSONL, aggregate progress JSONL, and state JSON before any restart.",
+    "stop_condition": "Both outputs contain exactly 87600 candidates grouped as 100 per each of 876 ordered spectra, metrics report spectrum_count=reference_count=876, and both launcher/worker processes terminate; stop and preserve artifacts if either run fails."
+  },
+  "gate": {
+    "advance_to_reranker_only_if": "Seed 44 independently confirms stable Top1 improvement, no material Top5/Top10 regression, and nondecreasing candidate-pool coverage relative to Base36 under the same validation protocol.",
+    "otherwise": "Do not run a reranker on test candidates; retain results and stop this direction or design a new single-variable validation experiment.",
+    "test_usage": "None. No test generation, scoring, or selection in this experiment."
+  }
+}
