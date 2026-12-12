@@ -13,6 +13,7 @@ mkdir -p "$OUT"
 cd "$ROOT"
 source "$(conda info --base)/etc/profile.d/conda.sh"
 conda activate dexinliu_MSDiffusion
+export PYTHONNOUSERSITE=1
 
 date -Is > "$OUT/launcher_started.txt"
 git rev-parse HEAD > "$OUT/code_commit.txt"

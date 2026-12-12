@@ -35,6 +35,8 @@ cat checkpoints/decoders/fragment_tier_prior_pilot_20261212/train_pair_status.tx
 cat checkpoints/decoders/fragment_tier_prior_pilot_20261212/sample_pair_status.txt
 ```
 
+The launcher disables Python user-site packages so the conda environment's NumPy/SciPy are used instead of incompatible versions under `~/.local`. Two initial attempts exited before training: first due to script-style module resolution, then due to user-site NumPy shadowing conda NumPy. Their logs/status snapshots are preserved under `attempt1_launch_errors/` and `attempt2_environment_error/`; neither attempt started GPU computation.
+
 If interrupted during training, each arm's latest checkpoint is in its `train/latest.pt`; do not blindly relaunch the pair. Inspect status and resume only the incomplete arm after confirming no matching process exists. If evaluation is interrupted, use the saved per-spectrum progress/state files and the recorded exact command in each console/manifest; avoid duplicate inference.
 
 ## Results
