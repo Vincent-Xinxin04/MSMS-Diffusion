@@ -1,6 +1,6 @@
 {
   "experiment_id": "base36_fragment_capacity_mapping_screen_20261212",
-  "status": "prepared_pending_launch",
+  "status": "running_directional_validation_screen",
   "objective": "Test whether limiting expected active local-atom assignment mass per parent atom reduces diffuse fragment evidence and improves validation ranking.",
   "single_method_change": {
     "name": "capacity_constrained_soft_mapping",
@@ -54,5 +54,35 @@
     "launcher": "experiment_records/launch_fragment_capacity_mapping_screen_20261212.sh",
     "detached_launch": "mkdir -p checkpoints/decoders/base36_fragment_capacity_mapping_screen_20261212; nohup bash experiment_records/launch_fragment_capacity_mapping_screen_20261212.sh >/dev/null 2>&1 </dev/null & echo $! > checkpoints/decoders/base36_fragment_capacity_mapping_screen_20261212/launcher.pid",
     "recovery": "Read launch_status.json and evaluation_console.txt; inspect launcher.pid and run_top10 worker processes. Re-run the same detached launcher to resume from src.sample progress files if interrupted; the launcher refuses to overwrite a completed aggregate output."
+  },
+  "process": {
+    "status": "running",
+    "started_at_utc": "2026-12-12T09:36:47Z",
+    "launcher_pid": 1531633,
+    "dispatcher_pid": 1531643,
+    "worker_pids": [
+      1531653,
+      1531654
+    ],
+    "progress_rows_per_shard_at_launch_check": [
+      0,
+      0
+    ],
+    "last_observed_at_utc": "2026-12-12T09:37:22Z",
+    "gpu_state_at_launch_check": [
+      {
+        "index": 0,
+        "memory_used_mib": 6025,
+        "memory_total_mib": 81920,
+        "utilization_percent": 99
+      },
+      {
+        "index": 1,
+        "memory_used_mib": 6079,
+        "memory_total_mib": 81920,
+        "utilization_percent": 100
+      }
+    ],
+    "recovery": "tail -f checkpoints/decoders/base36_fragment_capacity_mapping_screen_20261212/evaluation_console.txt; inspect launch_status.json, launcher.pid and the two shard progress/state files. If the launcher and both workers are absent and no aggregate output exists, rerun the same launcher to resume."
   }
 }
