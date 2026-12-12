@@ -35,6 +35,10 @@ def main() -> None:
         help="复现 2026-11-21 前逐候选重复编码谱图条件的推理路径",
     )
     parser.add_argument(
+        "--inference-mode", action="store_true",
+        help="使用 inference_mode；不改变候选预算或采样步骤",
+    )
+    parser.add_argument(
         "--set", nargs="*", default=[], metavar="KEY=VALUE",
         help="传递给采样器的通用配置覆盖项，例如 model.selective_fragment_guidance=support_valence",
     )
@@ -85,6 +89,8 @@ def main() -> None:
         common.append("--skip-mces")
     if args.legacy_condition_batch_encoding:
         common.append("--legacy-condition-batch-encoding")
+    if args.inference_mode:
+        common.append("--inference-mode")
     parts = [output / f"{args.split}_top{candidate_budget}_shard{i}.json"
              for i in range(len(args.gpus))]
     commands = []

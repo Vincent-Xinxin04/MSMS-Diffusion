@@ -647,6 +647,10 @@ def main():
         help="按 2026-11-21 前的路径在扩展候选 batch 后逐候选重复编码谱图条件",
     )
     parser.add_argument(
+        "--inference-mode", action="store_true",
+        help="使用 PyTorch inference_mode 替代 no_grad；候选预算和采样逻辑不变",
+    )
+    parser.add_argument(
         "--final-step-attempts", type=int, default=None,
         help="每个候选最多从最终边分布抽取的图数；仅用分子式和化学合法性选图",
     )
@@ -801,6 +805,7 @@ def main():
             if args.legacy_condition_batch_encoding
             else "cached_single_condition_expanded"
         ),
+        "inference_mode": bool(args.inference_mode),
         "diagnostic_graph_limit": max(0, int(args.diagnostic_graph_limit)),
         "device": str(device),
         "experiment": experiment_signature(cfg),
@@ -886,7 +891,8 @@ def main():
                 "reference": reference,
                 "ranking_score": row.get("ranking_score"),
             })
-    with torch.no_grad():
+    inference_context = torch.inference_mode if args.inference_mode else torch.no_grad
+    with inference_context():
         # 单谱图构造图张量，避免将整个测试集填充到最大的分子尺寸。
         for input_index, sample in enumerate(tqdm(
             samples,
