@@ -121,3 +121,7 @@ flowchart LR
 ### Capacity mapping 64 张筛选的候选交集离线核对
 
 在已保存的 control/treatment 预测上用 CPU 按 InChIKey 对齐，不重新生成候选、不运行 MCES；参考结构只在生成后用于识别命中候选排名。每谱图 Top100 中两臂平均共有 23.47 个唯一有效结构（中位数 22，共 1,502 个）；共享候选的排序仅 5/64 张发生变化，rank 位移中位数为 0，没有共享候选移动超过 5 位。六个共享 exact-hit 的 control/treatment 排名为 1/1、8/8、5/4、9/9、8/8、3/3，Top1/5/10 命中仍相同。与此同时，共享结构的 `fragment_support_mean` 平均下降 0.178（中位数下降 0.158），证明容量投影确实改变了 evidence 数值；只是这变化基本没转化为共享结构的拟合分数排序变化。候选交集只有约 23.5%，因此不能把这个结果外推为所有生成候选的 ranking invariance。完整数字记在服务器 `checkpoints/decoders/base36_fragment_capacity_mapping_screen_20261212/paired_comparison_metrics.json`；更新后 SHA256 为 `b28aed8833e617e1d1d2dd1ea76913b0bbbbff8ce605fb52c8db25e3fd0b2e80`。
+
+### 与既有 evidence-space fusion 实验去重
+
+查重发现 `experiment_records/projected_edge_fusion_screen_plan.json` 已记录 `correction_fusion=evidence` 方案为 `complete_rejected`：小规模训练后 treatment 的 validation diffusion NLL/Brier 略有改善，但 `t=0.5` 平均概率变化仅 0.0013、边类别 argmax 改变率为 0；100 张生成筛选的 Top1/5/10 为 0/0/0，因此停止。该记录来源于旧 checkpoint，且 control/treatment 同时改变 `projected_edge_ranking_loss_weight`（0 vs 0.5），并非严格单变量证据，也不是当前锁定碎片 checkpoint 的结果。按“不重复已有实验”原则，不再照搬 evidence fusion 筛选；若未来要检验，必须先提出能与旧试验区分的新机制，并隔离 fusion 变量。当前没有足够证据支持直接开启新的融合筛选或 reranker。
