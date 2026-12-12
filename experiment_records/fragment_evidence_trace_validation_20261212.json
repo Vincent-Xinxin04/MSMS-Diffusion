@@ -1,6 +1,6 @@
 {
   "experiment_id": "fragment_evidence_trace_validation_20261212",
-  "status": "retry_after_diagnostic_code_error",
+  "status": "completed_targeted_validation_trace",
   "request": "Stop the running full validation screen and trace fragment evidence from generated peak hypotheses through local graphs and parent mapping into diffusion edge logits.",
   "purpose": "A small, validation-only mechanism diagnostic. It does not calculate Top-k metrics, choose a checkpoint, or use test data.",
   "stopped_run": {
@@ -43,7 +43,7 @@
     "checkpoint_sha256": "891dfbba25322fa0d6869242003f4bdaea50e68fdaa9e7fa10fb9b02fb5d3ed9",
     "config": "checkpoints/decoders/base36_fragment_peak_async_20261210/seed42/joint_from_start/run_config.yaml",
     "config_sha256": "6d26537b1f59d23e4b73cec618b22e652d69a301cd35505d498e8313c9b447a5",
-    "code_commit": "to be filled after push"
+    "code_commit": "389cfa676a05a179b621c97bfb2472624f87313f"
   },
   "trace_fields": [
     "per-peak annotation candidates and their evidence tier, event, mass error, topology and occurrence completeness",
@@ -115,6 +115,25 @@
       "error": "undefined local names i and j used in the mapping-pair loop",
       "preserved_console_files": "checkpoints/decoders/base36_fragment_peak_async_validation_stability_20261212/evidence_trace_seed43/console_gpu0.txt and console_gpu1.txt",
       "recovery": "Fix the traced pair enumeration locally, push the change, pull it on the server, then rerun into a new output directory so the failed-attempt evidence remains intact."
+    },
+    "completed_retry": {
+      "code_commit": "389cfa676a05a179b621c97bfb2472624f87313f",
+      "launcher_pid": 1503180,
+      "worker_pids": [1503187, 1503188],
+      "gpu_ids": [0, 1],
+      "exit_codes": [0, 0],
+      "replay_matches_saved_top1": {
+        "152": true,
+        "319": true,
+        "123": true,
+        "800": true
+      },
+      "trace_sha256": {
+        "trace_gpu0.json": "8ac684f7d6baf26ef6e513ea21968408b1540395942a7b28cc7f21dc57a30fb1",
+        "trace_gpu1.json": "f5c6d2a2428588d25c87f998fe566c26589ff8eb006a3e9c5fc5b6fac1f8cb6e"
+      },
+      "process_status_after_completion": "no trace worker, validation worker, or monitor process remained; GPU process list empty",
+      "result": "Four validation-only mechanism traces completed with six reverse-chain snapshots per sample. No Top-k metrics or MCES computed."
     }
   },
   "annotation_audit_validation_split": {
@@ -153,6 +172,8 @@
   "notes": [
     "This is a diagnostic trace, not a new full validation result.",
     "The earlier 676 generated candidate groups are incomplete and must not be scored as a full-denominator validation outcome.",
-    "No checkpoint, annotation, prediction or metric file is overwritten."
+    "No checkpoint, annotation, prediction or metric file is overwritten.",
+    "The original trace's probability-floor-based aggregate log-odds summaries saturate and are not exact. Selected edge deltas were recomputed from saved raw logits using log-sum-exp; the local tracer was patched to use this exact formulation for future runs, but was not rerun on GPU.",
+    "Four illustrative traces localize possible weak-evidence transfer and mapping ambiguity; they do not estimate validation-wide correction/error counts or establish causal structure improvements."
   ]
 }

@@ -253,8 +253,11 @@ def _step_summary(output: dict, step: int, model: FEGDiffModel,
     base_presence = 1.0 - base[..., 0]
     guided_presence = 1.0 - guided[..., 0]
     eps = 1e-8
-    base_odds = np.log(np.maximum(base_presence, eps) / np.maximum(1 - base_presence, eps))
-    guided_odds = np.log(np.maximum(guided_presence, eps) / np.maximum(1 - guided_presence, eps))
+    base_log_probs = np.log(np.maximum(base, 1e-30))
+    base_odds = np.logaddexp.reduce(base_log_probs[..., 1:], axis=-1) - base_log_probs[..., 0]
+    guided_odds = (
+        np.logaddexp.reduce(guided_logits[..., 1:], axis=-1) - guided_logits[..., 0]
+    )
     odds_delta = guided_odds - base_odds
     delta_values = odds_delta[upper]
     s_values = support[upper]
