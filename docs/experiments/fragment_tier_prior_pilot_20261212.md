@@ -13,7 +13,7 @@ The evidence tier is ordinal metadata, not a calibrated probability: direct subg
 | Control | `fragment_evidence_tier_prior_decay=0.0` |
 | Treatment | `fragment_evidence_tier_prior_decay=0.5` |
 | Initialization | `checkpoints/decoders/base36_fragment_peak_async_20261210/seed42/joint_from_start/last_epoch.pt` for both arms |
-| Training split | Third-subset `train_annotation.jsonl.gz`; first 32 batches, batch size 32, one epoch |
+| Training split | Third-subset `train_annotation.jsonl.gz`; first 32 batches, batch size 32, one incremental epoch (checkpoint starts at epoch 12; CLI target epoch is 13) |
 | Checkpoint selection | First 2 validation batches (64 records) only |
 | Validation inference | Existing fixed `validation_first64.jsonl`, source indices 0–63; 100 candidates/spectrum, 32 final attempts, seed 43, common random numbers |
 | GPUs | Control on GPU 0; treatment on GPU 1; training arms run concurrently, then inference arms run concurrently |
@@ -35,9 +35,9 @@ cat checkpoints/decoders/fragment_tier_prior_pilot_20261212/train_pair_status.tx
 cat checkpoints/decoders/fragment_tier_prior_pilot_20261212/sample_pair_status.txt
 ```
 
-The launcher disables Python user-site packages so the conda environment's NumPy/SciPy are used instead of incompatible versions under `~/.local`. Initial attempts exited before training due to script-style module resolution, user-site NumPy shadowing conda NumPy, and omitted explicit annotation CLI paths. Logs/status snapshots are preserved under `attempt1_launch_errors/`, `attempt2_environment_error/`, and `attempt3_missing_data_args/`; none started GPU computation.
+The launcher disables Python user-site packages so the conda environment's NumPy/SciPy are used instead of incompatible versions under `~/.local`. Initial attempts exited before training due to script-style module resolution, user-site NumPy shadowing conda NumPy, and omitted explicit annotation CLI paths. A later attempt completed its setup but passed `--epochs 1` to a checkpoint already at epoch 12, so the epoch loop was empty and no new checkpoint was written; its artifacts are preserved under the original `control/train` and `tier_prior/train` directories. Logs/status snapshots for the earlier failures are under `attempt1_launch_errors/`, `attempt2_environment_error/`, and `attempt3_missing_data_args/`. The actual one-epoch rerun writes to new `train_epoch13` directories so none of these records are overwritten.
 
-If interrupted during training, each arm's latest checkpoint is in its `train/latest.pt`; do not blindly relaunch the pair. Inspect status and resume only the incomplete arm after confirming no matching process exists. If evaluation is interrupted, use the saved per-spectrum progress/state files and the recorded exact command in each console/manifest; avoid duplicate inference.
+If interrupted during training, each arm's latest checkpoint is in its `train_epoch13/latest.pt`; do not blindly relaunch the pair. Inspect status and resume only the incomplete arm after confirming no matching process exists. If evaluation is interrupted, use the saved per-spectrum progress/state files and the recorded exact command in each console/manifest; avoid duplicate inference.
 
 ## Results
 

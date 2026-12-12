@@ -22,11 +22,11 @@ nvidia-smi -q > "$OUT/gpu_before.txt"
 
 train_arm() {
   local label="$1" gpu="$2" decay="$3"
-  local run="$OUT/$label/train"
+  local run="$OUT/$label/train_epoch13"
   mkdir -p "$run"
   CUDA_VISIBLE_DEVICES="$gpu" nohup python -u -m src.train \
     --config "$CFG" --train-annotations "$TRAIN" --val-annotations "$VAL" \
-    --seed 43 --epochs 1 --batch-size 32 \
+    --seed 43 --epochs 13 --batch-size 32 \
     --max-train-batches 32 --max-val-batches 2 --loader-workers 2 \
     --checkpoint-every-steps 8 --run-dir "$run" \
     --initialize-from-checkpoint "$INIT" --ablation cascade_supervised \
@@ -49,7 +49,7 @@ fi
 
 sample_arm() {
   local label="$1" gpu="$2"
-  local ckpt="$OUT/$label/train/best.pt"
+  local ckpt="$OUT/$label/train_epoch13/best.pt"
   CUDA_VISIBLE_DEVICES="$gpu" nohup python -u -m src.sample \
     --config "$CFG" --checkpoint "$ckpt" --samples "$VINPUT" \
     --reference-file "$VREF" --output "$OUT/$label/validation_samples.json" \
