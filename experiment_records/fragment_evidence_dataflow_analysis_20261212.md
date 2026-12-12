@@ -105,3 +105,14 @@ flowchart LR
 - 关系、局部图、候选边缘化损失、投影：`src/models/fragment_relation_encoder.py`（`_relation_graph`、`map_to_parent`、`fragment_relation_loss`）
 - 条件编码和扩散边融合：`src/models/global_spectrum_encoder.py`、`src/models/diffusion_model.py`（`encode_condition`、`denoise`、`_correct_edge_distribution`）
 - 当前实验配置：`experiment_records/config_snapshots/base36_fragment_peak_async_20261210.yaml`
+
+## 从碎片映射到最终候选排序的代码核验（只读，2026-12-12）
+
+本轮只读核对 `map_to_parent`、`_correct_edge_distribution` 和 `src/sample.py` 的采样排序逻辑，没有启动训练或推理。链路如下：
+
+1. `FragmentRelationEncoder.map_to_parent` 用局部原子和母体节点的兼容分数产生 top-k soft mapping；按局部边概率、活动度、slot/peak 权重及映射权重累积到母体 `edge_evidence` 与 `edge_support`。对称化后返回模型。`capacity_constrained` 筛选只改变这里的映射权重，筛选未显示配对 Top-k 收益，故已停止该方法。
+2. `FEGDiffModel._correct_edge_distribution` 把 `edge_evidence`、`log1p(edge_support)`、母体节点及映射后的节点证据、跨边界特征和扩散时间拼给 `edge_corrector`，产生逐边/逐键型残差 `delta`。logit 融合为 `base_reference_log_probs + lambda0 * (1-t)^gamma * delta`，随后做边掩码、对称归一化；价态投影配置启用时还会再投影。当前配置 `lambda0=1, gamma=2`，trust gate 关闭，`selective_fragment_guidance` 默认为 `none`，所以 support 不为零与否不会硬屏蔽残差；它作为连续特征输入修正器。
+3. `src/sample.py` 从最终 `guided_probs` 采边并解码图。每个图的 `raw_fit_score` 是已采边类别在最终概率下的平均 log probability；`ranking_score` 是该批候选 `raw_fit_score` 的标准化值。排序键先排有效 SMILES、再排有 raw SMILES 的候选，最后才比较 `ranking_score`。
+4. `fragment_support_mean`、`fragment_support_coverage` 和 `fragment_bond_type_logp` 是图采样完成后由已选边和投影证据计算并保存的诊断字段；它们没有进入当前候选排序键。因此碎片证据影响 Top-k 的现有入口是“修正边 logits → 改变采样图 / 图拟合分数”，而不是“生成候选后按碎片分数直接重排”。
+
+由此定位到两个不同问题，不能混为一谈：上游 evidence/support 的置信度和映射质量决定 residual 输入是否可靠；下游排序则只看模型生成图的最终 log probability，保存的碎片诊断特征并未直接用于排序。本次 64 张 capacity mapping 筛选的 Top1/5/10 持平，只说明该映射修改在此筛选上没有净命中收益，不能推断 residual 没有改变，也不能推断直接碎片重排必然有效。后续若提出另一单变量方法，需在固定 validation 候选生成设置下记录残差前后概率及候选排序变化；任何候选重排须另做 validation 验证，test 不作选择。
