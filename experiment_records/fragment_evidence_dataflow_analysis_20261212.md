@@ -24,7 +24,7 @@ flowchart LR
 | 原子映射与候选裁剪 | 对候选碎片查找母体中的原子出现位置；对称等价位置可能产生多个映射，搜索也有上限/截断标记。训练 loader 每峰至多保留16候选、每候选16映射；边损失最多均匀抽4个映射。 | 排序靠后的真候选可能在截断时被丢弃；对称映射不是独立化学证据。候选/映射数量也改变损失贡献方式。 |
 | 全谱与峰间关系 | 全局谱编码器把逐峰 m/z、强度、分子式 token 编成 `h_k`，并在峰注意力里使用 m/z 差异偏置。另一个头学习峰对的共享/包含关系及两个方向的中性丢失关系。 | 关系头虽被训练为“峰关系”，但并没有从每个峰候选对中学到一个经验证的明确母子裂解树。训练关系 target 对可用候选映射组合取均值；组合过多时最多取64个。候选证据等级/质量不进入该均值，易受歧义组合稀释或冲突影响。中性丢失使用有限的固定分子式差集合，并要求前体状态可用。 |
 | 每峰局部图 | 每峰预测4个局部片段槽：局部原子类别/活性、局部键、公式、边界和置信度。训练对候选/映射/槽使用边缘化 `logsumexp`，不是硬指定唯一候选；候选先验考虑质量误差、完整性、拓扑兼容和映射数。 | 这是对歧义的部分处理，但先验是启发式，不是正确率校准；当前 composite 权重未纳入注释 `evidence_tier`。前体候选未排除。置信度目标从模型后验和启发式先验导出，因此不能解读为真实注释概率。 |
-| 局部原子到母体映射 | 每次扩散去噪都重算局部原子到当前母体节点的相似度，叠加元素兼容，再取 top-4 soft assignment。当前 `mapping_assignment=independent`，不同局部原子可以落到相同母体原子。代码另有 Sinkhorn 选项，但它只交替做 parent/local 维度归一化，未用 `local_active` 调整竞争；归一化后仍截 top-4 并逐行 softmax，因此不保证严格一对一。 | 映射不是候选注释给定的固定映射，而是随当前生成图变化的软对齐。元素兼容只能排除部分错配；当前独立模式缺少一对一约束会把局部图折叠到母体节点，产生虚假的母体键对。Sinkhorn 选项也不能仅凭名称视为已解决，当前配置没有启用或验证它。 |
+| 局部原子到母体映射 | 每次扩散去噪都重算局部原子到当前母体节点的相似度，叠加元素兼容，再取 top-4 soft assignment。当前 checkpoint 训练配置为 `mapping_assignment=independent`，不同局部原子可以落到相同母体原子。代码另有 Sinkhorn 选项，但它只交替做 parent/local 维度归一化，未用 `local_active` 调整竞争；归一化后仍截 top-4 并逐行 softmax，因此不保证严格一对一。后来 64 张 validation screen 单独对比 independent 与 Sinkhorn；Sinkhorn 未改善 Top-k，细节见 `docs/experiments/fragment_sinkhorn_mapping_screen_20261212.md`。 | 映射不是候选注释给定的固定映射，而是随当前生成图变化的软对齐。元素兼容只能排除部分错配；当前独立模式缺少一对一约束会把局部图折叠到母体节点，产生虚假的母体键对。Sinkhorn 只在推理时切换，checkpoint 的修正器仍按 independent 投影分布训练；screen 显示 support 与 correction 量下降但概率/命中几乎不变，尚不能把原因归结为 Sinkhorn 本身无效或分布不匹配。 |
 | 局部键向母体投影 | 局部边概率乘两端映射权重、两端活性、槽选择/置信度及逐峰时间权重后散射到母体原子对。累积类型值除以 `edge_support`，得到条件边类型分布；支持量另存。 | 一个映射错位即可把局部键投到错误母体原子对。多个峰/槽只做加权池化，没有显式的“这些峰属于同一路径且顺序一致”的路径约束。归一化后的边类型分布本身会隐藏低支持量，后续必须同时看 support。 |
 | 融合进扩散 | Base36 的价态投影分布作为起点；边修正器读取 Base36 边分布、片段边类型、`log1p(support)`、母体节点与节点证据、跨边界量、扩散时间，输出对称残差。默认 `lambda0=1, gamma=2`，logit 融合为 `base_reference_log_probs + lambda0*(1-t)^gamma*delta`。当前配置关闭 `correction_trust_gate`；`selective_fragment_guidance` 缺省为 `none`，support 是输入特征而非硬门，所以无支持边也允许网络输出残差。 | 峰时间门只重分配证据权重，不是由外部标注监督的可靠性判别器。软门控不能修复上游错误结构/映射。越接近反向扩散末端，修正强度越接近 1；错误证据可能持续改动母体边分布。 |
 
@@ -69,7 +69,7 @@ flowchart LR
 
 - 四例在反向扩散 step=250（归一化时间 0.5）时，所有有效母体原子对均已有正 support：152 为 36/36，800 为 120/120，123 为 91/91，319 为 66/66；最小 support 仍为 0.048–0.143。step=1（归一化时间 0.002）时也均全覆盖。800 在 step=500（归一化时间 1）时为 111/120，但此时 `(1-t)^2=0`，logit 修正关闭。说明 top-4 软映射与局部键概率把 support 铺到了几乎整个候选图，二值“有无 support”在这些例子里没有筛选作用；support 是模型生成贡献的总量，不是已校准的碎片可信度。
 - 平均绝对有效 bond log-odds shift 从 step=250 到 step=1 分别为：152，1.523→5.964；800，0.627→2.237；123，0.801→3.241；319，0.711→3.735。它随末端调度变强。结合 `selective_fragment_guidance=none` 的默认行为，主要问题不是修正器只对少数有证据边工作，而是“很宽的软 support + 无可信度硬门 + 末端强残差”使碎片分支能影响几乎全部边。此处是机制观察，四例无法证明这些改动导致了某个分子的 Top1 错误。
-- t=250 的局部原子 argmax 映射碰撞比例仍为 31.6%–44.0%（152 137/433、800 248/564、123 170/460、319 269/731），归一化映射熵为 0.936–0.979。当前 `independent` 路径下这直接验证了多对一分配；Sinkhorn 代码路径目前只是近似归一化后 top-k，既未在配置启用，也没有本次验证结果。
+- t=250 的局部原子 argmax 映射碰撞比例仍为 31.6%–44.0%（152 137/433、800 248/564、123 170/460、319 269/731），归一化映射熵为 0.936–0.979。当前 `independent` 路径下这直接验证了多对一分配；后续 Sinkhorn 64 张 screen 已完成，但未带来 Top-k 改善，且 Sinkhorn 仍不保证严格一对一。
 - 四例共 63 个峰行，其中 39 个状态为 `unmatched_within_search_budget`、没有候选假设。即使没有候选，这 39 个峰每个仍至少有一个局部槽的置信度 ≥0.8（最大槽置信度均值 0.931）；25/39 的最大槽期望 active 原子数超过母体重原子数。分样本分别为 152：15/21，800：2/4，123：2/3，319：6/11。模型局部图是软 latent，不是离散化学结构；超母体计数不能直接当作一条已生成的错误结构，但表明这些局部槽没有受前体重原子容量约束。配置 `fragment_peak_presence_loss_weight=0`，且无候选峰不会进入候选图/置信度监督项，故没有直接的“拒绝此峰/不生成局部证据”标签；端到端扩散损失仍可能间接训练这些输出。`unmatched_within_search_budget` 也不是确定的负例，不能据此断言真实碎片不存在。
 
 这把问题进一步定位到证据“覆盖/可靠度”的转化接口：annotation 候选在推理映射中不再被显式匹配；局部 softmax 贡献生成近乎稠密 support；support 没有校准成信任度；逐边门关闭；最后残差在低噪声时接近全强度。下一步应先做只读的候选映射/支持质量校准诊断，或在 validation 设计一个单变量支持可靠性门控筛选；不要同时改 Sinkhorn、peak gate 和 residual schedule，也不看 test 选方案。
@@ -87,7 +87,7 @@ flowchart LR
 
 代码追踪又确认一个更早的数据丢失点：注释候选含 `candidate_evidence_tier` 和 `evidence_tier_priority`；dataset `_mapping_groups` 保留原候选对象，但 `_to_sample` 构造 `fragment_candidates` 元数据时只传 formula、ion formula、role、precursor flag、mass error、completeness 和 topology compatibility，未传 evidence tier。局部图 `_candidate_quality` 因而只能使用质量误差、完整性、拓扑兼容和映射数；关系监督则从候选/映射列表另行构造 observation，完全没有调用 `_candidate_quality`，所有组合等权进入 target 和方差。也就是说 tier 排序只可能影响上游候选保留次序，不会以可靠度直接进入局部图先验或关系标签。
 
-候选质量与 tier 的全量 CPU 敏感性审计已完成：质量权重只带来温和目标移动；未校准的 tier 权重虽减少部分软目标，tier-only 过滤仍几乎不降低约 37.6% 的混合标签比例。此前计划中的“联合质量+tier 权重分布审计”现已完成；尚未验证其作为训练监督是否改善 validation。因此不启动扩大训练；64 张 pilot 没有 Top-k 改善，不能视为有效收益。另一个独立断点仍是推理时独立 top-4 mapping 的多对一碰撞；若后续验证该接口，应单独作为 injective/Sinkhorn 映射实验，不与关系加权同时改变。
+候选质量与 tier 的全量 CPU 敏感性审计已完成：质量权重只带来温和目标移动；未校准的 tier 权重虽减少部分软目标，tier-only 过滤仍几乎不降低约 37.6% 的混合标签比例。此前计划中的“联合质量+tier 权重分布审计”现已完成；尚未验证其作为局部图训练监督是否改善 validation。因此不启动扩大训练；关系一致性加权 pilot 和 mapping assignment 两个推理 screen 均未改善 Top-k，不能作为有效收益。避免重做这些方向。
 
 ## 结论与后续判别顺序
 
@@ -95,7 +95,7 @@ flowchart LR
 
 全 validation 关系 target 冲突/方差、候选质量加权敏感性、角色/tier 子集敏感性检查已完成，均为 CPU-only。低 tier/前体过滤和现有候选先验都不能消除主冲突。按候选/映射组合内部一致性降权的 pilot 已完成，但 64 张配对 Top-k 没有变化，已停止该方向。候选质量与 evidence tier 的联合分布审计已完成，尚未据此启动新的训练。逐边纠错/新增错误统计仍须先解决推理节点与参考原子的对应，错误分子不能用槽索引硬对齐。
 
-候选质量/tier 的 CPU 分布审计已完成，但未校准 tier 权重不能作为正确率概率；下一步若继续，优先在 validation 单独检验可靠性加权或 injective/Sinkhorn 映射其中一个方法。任何 test 只留给最终锁定方案，不用于选择。
+候选质量/tier 的 CPU 分布审计已完成，但未校准 tier 权重不能作为正确率概率。关系一致性加权和 independent-vs-Sinkhorn inference screen 均未改善 Top-k；后续不得重复。若继续新方法，先在 validation 单独评估 tier-aware 局部图监督先验（关系损失保持原样），把 evidence tier 以软权重传入候选质量先验，而不是把 tier 当概率或硬标签；先确认配置、数据范围与历史实验不重叠，再决定是否开跑。任何 test 只留给最终锁定方案，不用于选择。
 
 ## 代码位置
 
@@ -115,7 +115,7 @@ flowchart LR
 3. `src/sample.py` 从最终 `guided_probs` 采边并解码图。每个图的 `raw_fit_score` 是已采边类别在最终概率下的平均 log probability；`ranking_score` 是该批候选 `raw_fit_score` 的标准化值。排序键先排有效 SMILES、再排有 raw SMILES 的候选，最后才比较 `ranking_score`。
 4. `fragment_support_mean`、`fragment_support_coverage` 和 `fragment_bond_type_logp` 是图采样完成后由已选边和投影证据计算并保存的诊断字段；它们没有进入当前候选排序键。因此碎片证据影响 Top-k 的现有入口是“修正边 logits → 改变采样图 / 图拟合分数”，而不是“生成候选后按碎片分数直接重排”。
 
-由此定位到两个不同问题，不能混为一谈：上游 evidence/support 的置信度和映射质量决定 residual 输入是否可靠；下游排序则只看模型生成图的最终 log probability，保存的碎片诊断特征并未直接用于排序。本次 64 张 capacity mapping 筛选的 Top1/5/10 持平，只说明该映射修改在此筛选上没有净命中收益，不能推断 residual 没有改变，也不能推断直接碎片重排必然有效。后续若提出另一单变量方法，需在固定 validation 候选生成设置下记录残差前后概率及候选排序变化；任何候选重排须另做 validation 验证，test 不作选择。
+由此定位到两个不同问题，不能混为一谈：上游 evidence/support 的置信度和映射质量决定 residual 输入是否可靠；下游排序则只看模型生成图的最终 log probability，保存的碎片诊断特征并未直接用于排序。capacity mapping 和 Sinkhorn 两次 64 张 screen 都没有带来 exact Top-k 增益；Sinkhorn 还显示 support/correction 数值变化没有转成概率/排名变化。细节与文件哈希见独立 Sinkhorn 实验记录。任何新方法仍需固定 validation 候选生成设置，记录残差前后概率及候选排序变化；候选重排须另做 validation 验证，test 不作选择。
 
 
 ### Capacity mapping 64 张筛选的候选交集离线核对
@@ -125,3 +125,11 @@ flowchart LR
 ### 与既有 evidence-space fusion 实验去重
 
 查重发现 `experiment_records/projected_edge_fusion_screen_plan.json` 已记录 `correction_fusion=evidence` 方案为 `complete_rejected`：小规模训练后 treatment 的 validation diffusion NLL/Brier 略有改善，但 `t=0.5` 平均概率变化仅 0.0013、边类别 argmax 改变率为 0；100 张生成筛选的 Top1/5/10 为 0/0/0，因此停止。该记录来源于旧 checkpoint，且 control/treatment 同时改变 `projected_edge_ranking_loss_weight`（0 vs 0.5），并非严格单变量证据，也不是当前锁定碎片 checkpoint 的结果。按“不重复已有实验”原则，不再照搬 evidence fusion 筛选；若未来要检验，必须先提出能与旧试验区分的新机制，并隔离 fusion 变量。当前没有足够证据支持直接开启新的融合筛选或 reranker。
+
+## 后续 Sinkhorn screen 更新（2026-12-12）
+
+在同一 fragment checkpoint 上完成 independent control 与 Sinkhorn inference treatment 的 64 张 validation 配对 screen：两臂均为 1/64、3/64、5/64 Top1/5/10；Sinkhorn 没有纠错或新增 Top-5/Top-10 命中，且 evaluator inference-time 字段更慢。两臂 Top-1 候选有 15/64 张改变，只有一张已有 Top-5 命中从 rank 5 到 rank 4，未改变命中 cutoff。
+
+当前 checkpoint 的 `run_config.yaml` 显示训练映射为 independent、`fragment_mapping_loss_weight=0`、projected presence/type loss 各为 0.5 且仅在 `projected_pairs` 上监督，trust gate 关闭。故本次 Sinkhorn 是推理时 assignment 分布切换，而不是在 Sinkhorn 下训练并验证的模型；trace 看到 coverage 和 edge-correction 幅度下降，但 class-probability change 与 argmax flips 几乎相同。这个结果支持“输出映射改变但已训练修正器没有明显转换成概率/排序变化”的观察，不能单独证明 Sinkhorn 训练无效，也不能证明分布不匹配是原因。完整指标、逐谱图结果和哈希见 `docs/experiments/fragment_sinkhorn_mapping_screen_20261212.md`。
+
+**未启动下一轮训练。** 当前历史证据里，关系一致性加权与映射推理 screen 都没有 Top-k 改善，tier-aware candidate prior 尚未作为局部图训练目标实测。若继续，候选的新单变量方向是只在局部图 supervision 的 candidate prior 中传入软 evidence-tier 权重，关系损失保持原样；该方向须先检查现有产物确认没有同配置实验，再按小规模 train/validation 方案预登记后执行。没有验证收益前不扩大训练、不运行 test 或 MCES。
