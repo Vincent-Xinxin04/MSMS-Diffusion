@@ -1,6 +1,6 @@
 {
   "experiment_id": "base36_fragment_peak_async_validation_stability_20261212",
-  "status": "running_peak_time_router_only_two_gpu_seed44",
+  "status": "stopped_user_requested_dataflow_diagnostic",
   "objective": "Independently check whether the mixed seed-43 validation signal for the fixed per-peak time-router repeats under seed 44 before considering a reranker.",
   "protocol": {
     "split": "NIST20 third-subset validation",
@@ -254,7 +254,43 @@
         ],
         "server_monitor_output": "checkpoints/decoders/base36_fragment_peak_async_validation_stability_20261212/hourly_status.txt"
       }
-    ]
+    ],
+    "last_verified_liveness": "At server-local 2026-12-12 15:31 CST, SIGINT was sent to run_top10 PID 1432842. The launcher and both sampler workers exited; the one-hour monitor was stopped. No sampler process remains and the progress files are stable.",
+    "stopped_for_diagnostic": {
+      "requested_by_user": true,
+      "server_local_time": "2026-12-12T15:31:31+08:00",
+      "signal": "SIGINT to run_top10 parent; it terminated both worker process groups",
+      "launcher_pid": 1432840,
+      "run_top10_pid": 1432842,
+      "sampler_pids": [
+        1432855,
+        1432856
+      ],
+      "monitor_pids": [
+        1433069,
+        1433071
+      ],
+      "final_progress_lines": [
+        334,
+        342
+      ],
+      "expected_per_shard": 438,
+      "completed_spectra": 676,
+      "remaining_spectra": 200,
+      "result_status": "incomplete; no merged validation metrics or final candidate comparison",
+      "preserved_outputs": "checkpoints/decoders/base36_fragment_peak_async_validation_stability_20261212/full_seed44_peak_time_router_2gpu/",
+      "artifacts_preserved": [
+        "validation_top100_shard0.json",
+        "validation_top100_shard0.json.progress.jsonl",
+        "validation_top100_shard0.json.state.json",
+        "validation_top100_shard1.json",
+        "validation_top100_shard1.json.progress.jsonl",
+        "validation_top100_shard1.json.state.json",
+        "console.txt"
+      ],
+      "resume_command": "From project root after activating dexinliu_MSDiffusion: bash checkpoints/decoders/base36_fragment_peak_async_validation_stability_20261212/full_seed44_peak_time_router_2gpu/launch.sh",
+      "resume_policy": "Do not resume unless the user later requests validation; the --resume launcher continues from preserved shard state."
+    }
   },
   "superseded_initial_attempt": {
     "reason": "Paused after the user asked to improve inference speed without changing candidate count; the initial run would spend hours before testing any throughput optimization.",
