@@ -1,0 +1,38 @@
+{
+  "experiment_id": "inference_throughput_mode_benchmark_20261212",
+  "status": "planned",
+  "objective": "Benchmark PyTorch inference_mode against the current no_grad path while preserving the exact candidate budget and sampling settings.",
+  "hypothesis": "inference_mode may reduce tensor bookkeeping overhead during repeated denoising without changing the candidate-generation algorithm or random-number sequence.",
+  "single_change": "Execution context only: torch.no_grad versus torch.inference_mode.",
+  "protocol": {
+    "split": "NIST20 third-subset validation",
+    "input_count": 10,
+    "input_orders": "first 10 ordered validation spectra",
+    "seed": 44,
+    "candidates_per_spectrum": 100,
+    "total_candidates_per_arm": 1000,
+    "final_step_attempts": 32,
+    "checkpoint": "checkpoints/archive/base36_17_49_66_immutable_20261130/joint36/checkpoint_epoch36.pt",
+    "checkpoint_sha256": "25150b8a3dd90bcd6a9c2e81e3690268403dec42249d0966181a0d5f7f5e41f9",
+    "inputs_sha256": "f37fd8bc103e86a4240fc049cf5ba7e5daa6f01f58e5409b1a8768fd3ea01994",
+    "references_sha256": "8523250c5257cc7b01fdbbe2043cc09d00f74d7f76e4ed952589bf0feb83fbe5",
+    "mces": "skipped per user instruction",
+    "device_control": "Run both arms sequentially on the same physical GPU to avoid cross-device and concurrent-load confounding."
+  },
+  "outputs": {
+    "no_grad": "checkpoints/decoders/inference_throughput_mode_benchmark_20261212/no_grad",
+    "inference_mode": "checkpoints/decoders/inference_throughput_mode_benchmark_20261212/inference_mode"
+  },
+  "acceptance": {
+    "validity": "Each arm completes 10 spectra and 1000 candidate draws with no errors.",
+    "semantic_equivalence": "Compare all per-rank candidate SMILES by spectrum under the same checkpoint and seed; record exact equality and any differences.",
+    "speed_gate": "Adopt inference_mode for the full validation stability run only if median per-spectrum inference time improves by at least 10% and candidate predictions are identical. Otherwise retain no_grad and inspect batching/precision separately.",
+    "no_test_usage": true
+  },
+  "execution": {
+    "code_commit": "531b3d6",
+    "persistent": true,
+    "recovery": "Inspect each output directory's launch.sh, launcher.pid, console.txt, progress JSONL and state JSON. Resume only from the same output/signature; preserve failed attempts.",
+    "stop_condition": "Stop either arm on a runtime error, mismatched input/checkpoint signature, or any evaluation attempt outside validation; keep all partial artifacts."
+  }
+}
