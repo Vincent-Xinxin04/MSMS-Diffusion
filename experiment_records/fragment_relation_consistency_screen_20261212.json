@@ -5,7 +5,7 @@
   "single_method_change": {
     "name": "candidate_mapping_relation_consistency_weighting",
     "formula": "For each of the five relation channels, compute population variance over the same sampled candidate/mapping observations used for the soft target; reliability = clamp(1 - 4 * variance, 0, 1). Multiply that channel's BCE by reliability and mean over active channels. Leave the soft target, candidate/mapping pool, relation mask, all other losses, and inference method unchanged.",
-    "interpretation": "Unanimous channel labels retain full weight; maximally contradictory labels have zero weight. This uses disagreement directly because tier-only filtering retained about 40% contradictory containment labels among direct-subgraph fragment hypotheses.",
+    "interpretation": "Unanimous channel labels retain full weight; maximally contradictory labels have zero weight. This uses disagreement directly because tier-only filtering retained 37.59% contradictory containment labels among direct-subgraph fragment hypotheses (exact dataset/loss-filter audit).",
     "default_behavior": "The new option defaults to false, preserving the prior loss. The screen config enables it.",
     "diagnostic": "Training/validation logs include mean active relation reliability weight."
   },
