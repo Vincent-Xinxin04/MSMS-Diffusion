@@ -72,7 +72,10 @@ CUDA_VISIBLE_DEVICES=0,1 python -u -m src.run_top10_nist20 \
   --gpus 0 1 --split validation --seed 43 \
   --samples-per-input 100 --final-step-attempts 32 \
   --max-samples 64 --metric-workers 8 --skip-mces \
-  > "$RUN_ROOT/validation_console.txt" 2>&1
+  > "$RUN_ROOT/validation_console.txt" 2>&1 &
+VALIDATION_PID=$!
+write_status running_validation validation "$VALIDATION_PID" -1
+wait "$VALIDATION_PID"
 VALIDATION_RC=$?
 set -e
 if [[ $VALIDATION_RC -ne 0 ]]; then
