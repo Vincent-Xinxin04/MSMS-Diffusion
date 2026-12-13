@@ -206,3 +206,78 @@ samples/s in stage 2 and 7.1457 in stage 4. The benchmark run-to-run spread
 means that gain should be treated as promising, not guaranteed. The next speed
 work should start with per-component synchronized profiling on the current
 retained version, rather than further broad vectorization or multithreading.
+
+## Cross-peak supervision batching profile (2026-12-13)
+
+The retained per-peak target/loss batching was further consolidated per
+spectrum in revision `b0880d7`. Mappings from all supervised peaks of one
+spectrum are packed together for target construction and post-Hungarian local
+loss computation. The actual per-map BCE/descriptor/formula loss, peak
+marginalization, confidence target, relation supervision, and mapping/peak
+ordering remain evaluated with the original reductions. The helper's
+cross-peak bond/mapping values and gradients were checked against the original
+per-peak helper for multiple peaks and mapping sizes 1–32; they matched within
+`rtol=1e-6, atol=1e-7`. A two-update-per-stage, two-GPU run completed in both
+stage 2 and stage 4.
+
+The synchronized Python profile on the high-workload rank showed
+`fragment_relation_loss` cumulative time falling from 12.34 s to 9.05 s in the
+stage-2 profile, with backward time 7.54 s to 6.55 s. In stage 4 it fell from
+10.45 s to 9.02 s, with backward 7.60 s to 6.81 s. These are single profiled
+updates and include instrumentation/synchronization effects.
+
+The 12-update throughput run measured 5.6047 samples/s (stage 2), 33.2176
+(stage 3), and 5.8423 (stage 4). The prior reference run measured 5.6021,
+39.8263, and 5.8203, respectively. Since the unchanged stage-3 control was
+16.6% slower in this run, raw stage-2/4 throughput is not a clean comparison.
+Normalizing their stage-2/4-to-stage-3 throughput ratios suggests about 20%
+relative improvement, consistent with the profiles, but this is provisional
+and must not be presented as a guaranteed end-to-end training speedup.
+Artifacts are under
+`checkpoints/benchmarks/fragment_stage_profile_crosspeak_20261213_2315/` and
+`checkpoints/benchmarks/fragment_speed_crosspeak_20261213_2320/`; temporary
+checkpoints were removed.
+
+## Spectrum-wide auxiliary-loss batching (2026-12-13)
+
+Revision `739f5b2` extends batching across every supervised mapping from all
+peaks of a spectrum for membership, boundary, descriptor, and formula losses.
+The Hungarian assignments, local bond/mapping losses, per-peak candidate
+marginalization, confidence targets, relation targets, mapping priors, and
+reduction order remain intact. A CUDA comparison across three peaks and
+mapping sizes 1–32 matched per-map objective values, per-peak graph marginal and
+confidence losses, and gradients within `rtol=3e-6, atol=3e-7`. The 2-update
+stage-2/stage-4 profile runs completed.
+
+On the high-workload rank, the stage-2 profile's `fragment_relation_loss`
+cumulative time fell from 9.05 s to 7.04 s and backward from 6.55 s to 5.07 s;
+stage 4 fell from 9.02 s to 7.27 s and backward from 6.81 s to 4.89 s. These
+are single instrumented updates, not end-to-end epoch measurements.
+
+The identical 12-update-per-stage, two-GPU benchmark measured:
+
+| Stage | Previous reference samples/s | Spectrum-batched samples/s | Raw change |
+|---|---:|---:|---:|
+| Fragment supervision | 5.6021 | 7.1977 | +28.5% |
+| Projection/corrector control | 39.8263 | 34.9976 | -12.1% |
+| Joint fine-tuning | 5.8203 | 7.5333 | +29.4% |
+
+Because the unchanged stage-3 control ran 12.1% slower in the new run, the
+stage-2/stage-4-to-stage-3 throughput ratios indicate approximately 46% and
+47% improvement, respectively, after controlling for run-level GPU variation.
+This control-adjusted estimate is suggestive, while the directly observed raw
+rates are the measured result. At the raw measured rates, a linear estimate for
+the planned 12/12/4 epochs is about 13.36 h for stage 2, 2.75 h for stage 3,
+and 4.25 h for stage 4 (20.36 h total), versus the earlier 25.08 h estimate.
+The short benchmark may not predict full-run throughput exactly. Artifacts are
+under `checkpoints/benchmarks/fragment_speed_allpeak_loss_20261213_2335/` and
+retain no `.pt` files.
+
+A repeat of the same 12-update benchmark produced 7.3245 samples/s in stage 2,
+35.5754 in stage 3, and 7.4048 in stage 4. Stage-2/4-to-stage-3 ratios again
+showed a 42–46% improvement over the original baseline ratios, while raw stage
+2/4 speed was 27–31% higher. The repeat supports a real benefit from spectrum-
+wide batching, although throughput remains sensitive to GPU run conditions.
+Repeat artifacts are under
+`checkpoints/benchmarks/fragment_speed_allpeak_repeat_20261213_2340/` with no
+`.pt` files.
