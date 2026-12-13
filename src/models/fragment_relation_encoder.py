@@ -30,6 +30,7 @@ NEUTRAL_LOSSES = {
     "NH3": _formula_vector({"N": 1, "H": 3}),
     "CH2O": _formula_vector({"C": 1, "H": 2, "O": 1}),
 }
+NEUTRAL_LOSS_SET = frozenset(NEUTRAL_LOSSES.values())
 
 
 def parse_fragment_formula(value):
@@ -1101,6 +1102,13 @@ def fragment_relation_loss(module, prediction, batch, cfg, *, compute_local=True
         raise ValueError("fragment_peak_presence_positive_weight 必须在 0 与 1 之间")
     loss_mapping_limit = int(cfg.get("loss_max_mappings_per_candidate", 4))
     exclude_precursor = bool(cfg.get("fragment_supervision_exclude_precursor", False))
+    candidate_quality_cfg = {
+        "mass_sigma_ppm": cfg.get("mass_sigma_ppm", 10.0),
+        "candidate_weights": cfg.get("candidate_weights", "composite"),
+        "fragment_evidence_tier_prior_decay": cfg.get(
+            "fragment_evidence_tier_prior_decay", 0.0
+        ),
+    }
     if loss_mapping_limit < 1:
         raise ValueError("loss_max_mappings_per_candidate 必须至少为 1")
     bond_dim = prediction["local_bond"].shape[-1]
@@ -1137,7 +1145,7 @@ def fragment_relation_loss(module, prediction, batch, cfg, *, compute_local=True
                     meta = metadata[k][c] if k < len(metadata) and c < len(metadata[k]) else {}
                     if exclude_precursor and meta.get("candidate_role") == "precursor":
                         continue
-                    quality = _candidate_quality(meta, mappings, cfg)
+                    quality = _candidate_quality(meta, mappings, candidate_quality_cfg)
                     formula_target = parse_fragment_formula(meta.get("formula"))
                     formula_target = x.new_tensor(formula_target) if formula_target is not None else None
                     selected_mapping_indices = _loss_mapping_indices(
@@ -1278,7 +1286,7 @@ def fragment_relation_loss(module, prediction, batch, cfg, *, compute_local=True
                         ]
                         if not selected:
                             continue
-                        quality = _candidate_quality(meta, mappings, cfg) / len(selected)
+                        quality = _candidate_quality(meta, mappings, candidate_quality_cfg) / len(selected)
                         relation_choices.extend(
                             (set(mappings[mapping_index]), ion_formula, quality)
                             for mapping_index in selected
@@ -1356,8 +1364,8 @@ def fragment_relation_loss(module, prediction, batch, cfg, *, compute_local=True
                         ]
                         loss_left = loss_right = 0.0
                         if left_formula is not None and right_formula is not None and same_precursor_state:
-                            loss_left = float(tuple(a_i - z_i for a_i, z_i in zip(left_formula, right_formula)) in NEUTRAL_LOSSES.values())
-                            loss_right = float(tuple(z_i - a_i for a_i, z_i in zip(left_formula, right_formula)) in NEUTRAL_LOSSES.values())
+                            loss_left = float(tuple(a_i - z_i for a_i, z_i in zip(left_formula, right_formula)) in NEUTRAL_LOSS_SET)
+                            loss_right = float(tuple(z_i - a_i for a_i, z_i in zip(left_formula, right_formula)) in NEUTRAL_LOSS_SET)
                         loss_relation_known = (
                             left_formula is not None and right_formula is not None and same_precursor_state
                         )
