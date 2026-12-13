@@ -54,6 +54,34 @@ batch complexity, checkpoint I/O, and shared-GPU load.
 - Temporary benchmark weights and failed-run debug artifacts were removed.
   The successful benchmark directory retains the timing report, run manifest,
   launch command, and before/after GPU snapshots; it contains no `.pt` files.
-- A controlled activation-checkpoint on/off comparison remains pending. At the
-  time of the follow-up check both GPUs had fluctuating external utilization,
-  so no competing benchmark was started.
+- A follow-up compute/memory microbenchmark was run after confirming there were
+  no visible compute processes and the user clarified that fluctuating GPU
+  utilization readings alone should not prevent use of the assigned GPUs.
+
+## Follow-up compute/memory microbenchmarks (2026-12-13)
+
+These use the same Base36 initialization, seed 43, data, two A800 GPUs,
+per-GPU batch 32, BF16, and 12 updates. No evaluation was run and all transient
+weights were removed.
+
+| Variant | Local-bond chunk | Checkpointing | Samples/s | Wall seconds | Peak nvidia-smi memory/GPU | Outcome |
+|---|---:|---|---:|---:|---:|---|
+| Reference | 16 peaks | on | 5.6415 | 144.507 | 34,179 / 34,131 MiB | 12 updates completed |
+| Candidate A | 16 peaks | off | N/A | 31.270 | 77,647 MiB | CUDA OOM before a usable timed update; failed allocation 3.88 GiB |
+| Candidate B | 32 peaks | on | 5.6510 | 143.659 | 63,443 / 63,395 MiB | 12 updates completed |
+
+Candidate B was only 0.17% faster than the 16-peak reference, within short-run
+noise, while using about 29 GiB more GPU memory. Keep the existing 16-peak
+chunk with activation checkpointing enabled. Disabling checkpointing at the
+current batch size is not viable because it exhausted nearly all 80 GiB per
+GPU. The next worthwhile speed work is exact-parity reduction of the remaining
+Python-heavy fragment-loss loops; changing batch size, epochs, or the objective
+is not justified by these measurements.
+
+Artifacts are retained under:
+
+- `checkpoints/benchmarks/fragment_checkpoint_ab_20261213_221253/`
+- `checkpoints/benchmarks/fragment_chunk_ab_20261213_221823/`
+
+Both directories contain their speed reports, manifests, and GPU memory samples
+but no `.pt` files. The checkpoint-off failure excerpt is retained as evidence.
