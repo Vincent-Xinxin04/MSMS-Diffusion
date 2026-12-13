@@ -185,3 +185,24 @@ complexity and shared-GPU load.
 Benchmark artifacts are under
 `checkpoints/benchmarks/fragment_speed_target_batch_20261213_2250/` and retain
 the report, launch script, and GPU snapshots, with no `.pt` checkpoints.
+
+### Follow-up that was not retained
+
+An additional attempt vectorized membership, boundary, descriptor, and formula
+loss reductions across mappings. Its synthetic objective-value and gradient
+comparison passed, but the next identical 12-update benchmark did not show a
+throughput gain: stage 2 measured 5.5858 samples/s, stage 3 35.6822, and stage 4
+5.7485. Since even the unchanged stage 3 was substantially slower than its
+previous 40.2 samples/s run, this short run is affected by runtime variability;
+the auxiliary-loss vectorization is reverted and is not part of the retained
+training code. Its temporary checkpoints were removed. Parallelizing the SciPy
+Hungarian calls with four Python threads was also rejected: on 6,736 synthetic
+32-by-variable-width assignments it returned exactly the same assignments but
+took 0.22–0.25 s versus 0.07–0.08 s sequentially.
+
+The retained code is the exact-parity mapping-target and post-Hungarian local
+loss batching from `4a87da8`; its first 12-update follow-up measured 7.0666
+samples/s in stage 2 and 7.1457 in stage 4. The benchmark run-to-run spread
+means that gain should be treated as promising, not guaranteed. The next speed
+work should start with per-component synchronized profiling on the current
+retained version, rather than further broad vectorization or multithreading.
