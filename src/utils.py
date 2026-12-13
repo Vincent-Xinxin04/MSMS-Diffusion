@@ -195,7 +195,7 @@ def experiment_signature(cfg):
         "guidance":str(cfg.model.get("guidance","structured")),
         "correction_iterations":int(cfg.model.get("correction_iterations",3)),
         "mapping_topk":int(cfg.model.get("mapping_topk",4)),
-        "fragment_local_nodes":int(cfg.model.get("fragment_local_nodes",48)),
+        "fragment_local_nodes":int(cfg.model.get("fragment_local_nodes",32)),
         "relation_neighbors":int(cfg.model.get("relation_neighbors",8)),
         "retain_unannotated":bool(cfg.dataset.get("retain_unannotated",True)),
         "kekulize_aromatic_bonds":bool(cfg.dataset.get("kekulize_aromatic_bonds",False)),

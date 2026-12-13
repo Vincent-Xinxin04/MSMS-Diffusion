@@ -78,7 +78,8 @@ class GraphTransformer(nn.Module):
         global_cond: torch.Tensor | None = None,
         spectrum_peaks: torch.Tensor | None = None,
         spectrum_peak_mask: torch.Tensor | None = None,
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        compute_edge_logits: bool = True,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
         """
         :param X: (bs, n, dx)
         :param E: (bs, n, n, de)
@@ -118,6 +119,9 @@ class GraphTransformer(nn.Module):
                 spectrum_peaks=spectrum_peaks,
                 spectrum_peak_mask=spectrum_peak_mask,
             )
+
+        if not compute_edge_logits:
+            return h, e, None
 
         edge_out = self.mlp_out_E(e)
         if self.edge_input_residual:

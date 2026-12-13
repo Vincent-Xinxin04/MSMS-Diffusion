@@ -216,6 +216,24 @@ def compute_losses(
     t_normalized: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
     """Score clean edges; optionally add supervised fragment loss in cascade C."""
+    training_stage = str(cfg.train.get("training_stage", "legacy"))
+    if training_stage == "fragment_pretrain":
+        if "fragment_relation_loss" not in out:
+            raise ValueError("fragment_pretrain 要求局部碎片监督输出")
+        local_loss = out.get("fragment_local_loss", out["fragment_relation_loss"])
+        total = local_loss + out.get("parameter_anchor", local_loss * 0)
+        zero = total.detach() * 0
+        return total, {
+            "L_base": zero,
+            "L_diff": zero,
+            "L_relation": local_loss.detach(),
+            "L_fragment_raw": out["fragment_relation_loss"].detach(),
+            "L_fragment_local": local_loss.detach(),
+            "L_fragment_projection": zero,
+            "L_mapping": out.get("fragment_mapping_loss", zero).detach(),
+            "L_total": total.detach(),
+        }
+
     node_pair_mask = pair_mask(batch["node_mask"])
     clean_edges = batch["A"]
     ablation = str(cfg.model.get("ablation", "global_only"))
@@ -280,7 +298,6 @@ def compute_losses(
         focus_loss, focus_pairs = correction_error_focus_loss(
             out, clean_edges, node_pair_mask, edge_nll
         )
-    training_stage = str(cfg.train.get("training_stage", "legacy"))
     local_fragment_loss = out.get("fragment_local_loss", loss_diffusion * 0)
     projection_loss = out.get("fragment_projection_loss", loss_diffusion * 0)
     if training_stage == "fragment_pretrain":

@@ -45,8 +45,8 @@ stable_film: true  # 归一化谱图条件及 FiLM 后节点，防止多层条�
 spectrum_peak_cross_attention: true  # Base36 epoch36 default; disabled in Base24 phases
 edge_input_residual: false  # 消融开关：在键 logits 上加回输入的加噪键 one-hot；新模型需重新训练
 fragment_slots: 4
-fragment_local_nodes: 48
-fragment_local_edges: 160
+fragment_local_nodes: 32
+fragment_local_edges: 64
 relation_neighbors: 8
 mapping_topk: 4
 fragment_mapping_temperature: 1.0  # <1 sharpens competition among top-k parent mappings
@@ -56,7 +56,7 @@ fragment_mapping_unmatched_bias: 0.0
 fragment_message_passes: 1  # reuse the local message layer; no new parameters
 projection_peak_chunk: 8
 fragment_local_bond_chunk: 16  # A800 80G 起始值；仅改变局部键解码分块
-fragment_local_bond_checkpoint: false  # 80G 显存保留激活，减少反向重算；显存不足时改为 true
+fragment_local_bond_checkpoint: true  # batch 32/GPU 下保留激活检查点，避免局部键解码峰值显存溢出
 fragment_local_bond_factorized: true  # 分解共享节点投影，并只解码无向原子对；不改变参数形状
 fragment_hypothesis_topk: 0  # 0=all peak/interpretation hypotheses; >0 keeps highest-confidence hypotheses for parent projection
 candidate_weights: composite  # uniform | mass | composite
@@ -77,7 +77,7 @@ projected_edge_presence_loss_weight: 0.5
 projected_edge_type_loss_weight: 0.5
 projected_edge_ranking_loss_weight: 0.0  # multi-positive listwise ranking on covered parent pairs
 projected_edge_presence_loss_scope: annotation_pairs  # only pairs observed within an annotated mapped fragment
-fragment_relation_consistency_weighting: true  # weight ambiguous peak-pair targets by candidate reliability and agreement
+fragment_relation_consistency_weighting: false  # candidate reliability remains active; variance weighting had no paired Top-k gain
 loss_max_mappings_per_candidate: 4  # 每个候选参与损失的映射数；超出的映射仍保留在数据中
 relation_pair_limit: 64
 guidance: structured  # none | structured edge-distribution correction

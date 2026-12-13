@@ -907,7 +907,7 @@ def _candidate_local_bond_loss(
     return slot_losses, mapping_losses
 
 
-def fragment_relation_loss(module, prediction, batch, cfg):
+def fragment_relation_loss(module, prediction, batch, cfg, *, compute_local=True, compute_projection=True):
     """Marginal local supervision plus optional direct parent-edge projection losses."""
     zero = prediction["evidence"].sum() * 0.0
     graph_terms, confidence_terms, peak_presence_terms, relation_terms = [], [], [], []
@@ -949,295 +949,318 @@ def fragment_relation_loss(module, prediction, batch, cfg):
         raise ValueError("loss_max_mappings_per_candidate 必须至少为 1")
     bond_dim = prediction["local_bond"].shape[-1]
 
-    # Pack the selected variable-length atom maps into one host-to-device
-    # transfer. Sending one tiny tensor per mapping creates launch/copy stalls.
-    packed_mapping_values: list[int] = []
-    mapping_offsets = []
-    for sample_peaks in candidate_mappings_batch:
-        sample_offsets = []
-        for peak in sample_peaks:
-            peak_offsets = []
-            for candidate in peak:
-                candidate_offsets: list[tuple[int, int] | None] = [None] * len(candidate)
-                for mapping_index in _loss_mapping_indices(len(candidate), loss_mapping_limit):
-                    mapping = candidate[mapping_index]
-                    start = len(packed_mapping_values)
-                    packed_mapping_values.extend(int(atom) for atom in mapping)
-                    candidate_offsets[mapping_index] = (start, len(mapping))
-                peak_offsets.append(candidate_offsets)
-            sample_offsets.append(peak_offsets)
-        mapping_offsets.append(sample_offsets)
-    packed_mapping_indices = torch.tensor(
-        packed_mapping_values,
-        dtype=torch.long,
-        device=prediction["membership"].device,
-    )
-    # One host transfer per batch avoids a GPU synchronization for every
-    # candidate and slot in the non-differentiable assignment step.
-    mapping_scores_cpu = prediction["mapping_scores"].float().cpu().numpy()
-    activity_cpu = prediction["local_active"].detach().float().cpu().numpy()
+    if compute_local:
+        # Pack the selected variable-length atom maps into one host-to-device
+        # transfer. Sending one tiny tensor per mapping creates launch/copy stalls.
+        packed_mapping_values: list[int] = []
+        mapping_offsets = []
+        for sample_peaks in candidate_mappings_batch:
+            sample_offsets = []
+            for peak in sample_peaks:
+                peak_offsets = []
+                for candidate in peak:
+                    candidate_offsets: list[tuple[int, int] | None] = [None] * len(candidate)
+                    for mapping_index in _loss_mapping_indices(len(candidate), loss_mapping_limit):
+                        mapping = candidate[mapping_index]
+                        start = len(packed_mapping_values)
+                        packed_mapping_values.extend(int(atom) for atom in mapping)
+                        candidate_offsets[mapping_index] = (start, len(mapping))
+                    peak_offsets.append(candidate_offsets)
+                sample_offsets.append(peak_offsets)
+            mapping_offsets.append(sample_offsets)
+        packed_mapping_indices = torch.tensor(
+            packed_mapping_values,
+            dtype=torch.long,
+            device=prediction["membership"].device,
+        )
+        # One host transfer per batch avoids a GPU synchronization for every
+        # candidate and slot in the non-differentiable assignment step.
+        mapping_scores_cpu = prediction["mapping_scores"].float().cpu().numpy()
+        activity_cpu = prediction["local_active"].detach().float().cpu().numpy()
 
-    # Validate once per batch. Checking every candidate mapping below forces a
-    # CUDA-to-host synchronization for each Python boolean conversion.
-    if not torch.isfinite(prediction["membership"]).all():
-        bad = (~torch.isfinite(prediction["membership"])).sum().item()
-        raise FloatingPointError(f"Non-finite membership predictions: bad={bad}")
+        # Validate once per batch. Checking every candidate mapping below forces a
+        # CUDA-to-host synchronization for each Python boolean conversion.
+        if not torch.isfinite(prediction["membership"]).all():
+            bad = (~torch.isfinite(prediction["membership"])).sum().item()
+            raise FloatingPointError(f"Non-finite membership predictions: bad={bad}")
 
-    for b, peaks in enumerate(candidate_mappings_batch):
-        n = int(batch["num_atoms"][b]) if "num_atoms" in batch else int(batch["node_mask"][b].sum())
-        x, edges = batch["X"][b, :n].float(), batch["A"][b, :n, :n].float()
-        parent_edges_padded = batch["A"][b].float()
-        coverage_mappings: list[list[int]] = []
-        adjacency = edges[..., 1:].sum(-1).clamp(max=1.0)
-        metadata = metadata_batch[b] if metadata_batch else []
-        condition_rows = batch.get("supervision_metadata", [])
-        spectrum_condition = condition_rows[b] if b < len(condition_rows) else {}
-        supervised = []
-        for k, candidate_groups in enumerate(peaks):
-            if not candidate_groups:
-                continue
-            # These tensors are shared by every supervised mapping at this
-            # batch/peak. Prepare the views and clamps once instead of
-            # rebuilding the same autograd subgraphs for every mapping.
-            raw_pred_membership = prediction["membership"][b, k, :, :n].float()
-            pred_membership = raw_pred_membership.clamp(1e-6, 1 - 1e-6)
-            pred_boundary = prediction["boundary"][b, k, :, :n].float().clamp(
-                1e-6, 1 - 1e-6
-            )
-            descriptor_pred = prediction["slot_descriptor"][b, k].float()
-            formula_pred = prediction["fragment_formula_counts"][b, k].float()
-            active_weights = prediction["local_active"][b, k].detach().float()
-            map_losses, map_priors, map_qualities = [], [], []
-            for c, mappings in enumerate(candidate_groups):
-                meta = metadata[k][c] if k < len(metadata) and c < len(metadata[k]) else {}
-                if exclude_precursor and meta.get("candidate_role") == "precursor":
+        for b, peaks in enumerate(candidate_mappings_batch):
+            n = int(batch["num_atoms"][b]) if "num_atoms" in batch else int(batch["node_mask"][b].sum())
+            x, edges = batch["X"][b, :n].float(), batch["A"][b, :n, :n].float()
+            parent_edges_padded = batch["A"][b].float()
+            coverage_mappings: list[list[int]] = []
+            adjacency = edges[..., 1:].sum(-1).clamp(max=1.0)
+            metadata = metadata_batch[b] if metadata_batch else []
+            condition_rows = batch.get("supervision_metadata", [])
+            spectrum_condition = condition_rows[b] if b < len(condition_rows) else {}
+            supervised = []
+            for k, candidate_groups in enumerate(peaks):
+                if not candidate_groups:
                     continue
-                quality = _candidate_quality(meta, mappings, cfg)
-                formula_target = parse_fragment_formula(meta.get("formula"))
-                formula_target = x.new_tensor(formula_target) if formula_target is not None else None
-                selected_mapping_indices = _loss_mapping_indices(
-                    len(mappings), loss_mapping_limit
+                # These tensors are shared by every supervised mapping at this
+                # batch/peak. Prepare the views and clamps once instead of
+                # rebuilding the same autograd subgraphs for every mapping.
+                raw_pred_membership = prediction["membership"][b, k, :, :n].float()
+                pred_membership = raw_pred_membership.clamp(1e-6, 1 - 1e-6)
+                pred_boundary = prediction["boundary"][b, k, :, :n].float().clamp(
+                    1e-6, 1 - 1e-6
                 )
-                for mapping_index in selected_mapping_indices:
-                    mapping = mappings[mapping_index]
-                    if (not mapping or len(mapping) > module.local_nodes
-                            or min(mapping) < 0 or max(mapping) >= n):
+                descriptor_pred = prediction["slot_descriptor"][b, k].float()
+                formula_pred = prediction["fragment_formula_counts"][b, k].float()
+                active_weights = prediction["local_active"][b, k].detach().float()
+                map_losses, map_priors, map_qualities = [], [], []
+                for c, mappings in enumerate(candidate_groups):
+                    meta = metadata[k][c] if k < len(metadata) and c < len(metadata[k]) else {}
+                    if exclude_precursor and meta.get("candidate_role") == "precursor":
                         continue
-                    start, length = mapping_offsets[b][k][c][mapping_index]
-                    ids = packed_mapping_indices.narrow(0, start, length)
-                    coverage_mappings.append([int(atom) for atom in mapping])
-                    target_membership = x.new_zeros(n)
-                    target_membership[ids] = 1.0
-                    outside = target_membership == 0
-                    target_boundary = x.new_zeros(n)
-                    target_boundary[ids] = adjacency[ids][:, outside].sum(-1).gt(0).float()
-                    target_descriptor = _source_graph_descriptor(
-                        x, edges, ids, bond_dim, module.local_nodes
-                    )
-
-                    membership_loss = F.binary_cross_entropy(
-                        pred_membership,
-                        target_membership.view(1, -1).expand_as(pred_membership),
-                        reduction="none",
-                    ).mean(-1)
-                    pos = target_boundary.sum()
-                    neg = n - pos
-                    pos_weight = (neg / pos.clamp_min(1)).clamp(max=50.0)
-                    boundary_bce = -(
-                        pos_weight * target_boundary * pred_boundary.log()
-                        + (1 - target_boundary) * torch.log1p(-pred_boundary)
-                    )
-                    boundary_loss = boundary_bce.mean(-1)
-                    descriptor_loss = F.smooth_l1_loss(
-                        descriptor_pred,
-                        target_descriptor.view(1, -1).expand_as(descriptor_pred),
-                        reduction="none",
-                    ).mean(-1)
-                    formula_loss = torch.zeros_like(descriptor_loss)
-                    if formula_target is not None and formula_target.numel() == prediction["fragment_formula_counts"].shape[-1]:
-                        formula_loss = F.smooth_l1_loss(
-                            formula_pred,
-                            formula_target.view(1, -1).expand_as(formula_pred),
-                            reduction="none",
-                        ).mean(-1)
-                    # Fixed-cardinality matching uses detached mapping scores;
-                    # predicted bond presence cannot remove a supervised pair.
-                    bond_loss, mapping_loss = _candidate_local_bond_loss(
-                        prediction, parent_edges_padded, b, k, positive_bond_weight,
-                        mapping_scores_cpu, activity_cpu, active_weights, mapping,
-                        mapping_weight,
-                    )
-                    map_losses.append(
-                        membership_loss + descriptor_loss + local_bond_weight * bond_loss
-                        + mapping_weight * mapping_loss
-                        + formula_weight * formula_loss + boundary_weight * boundary_loss
-                    )
-                    mapping_terms.append(mapping_loss.mean())
-                    map_priors.append(
-                        math.log(quality) - math.log(max(len(selected_mapping_indices), 1))
-                    )
-                    map_qualities.append(quality)
-            if not map_losses:
-                continue
-            losses = torch.stack(map_losses)
-            log_prior = x.new_tensor(map_priors).log_softmax(0)
-            log_choice = prediction["choice"][b, k].float()
-            joint = log_prior[:, None] + log_choice[None, :] - losses
-            graph_terms.append(-torch.logsumexp(joint.reshape(-1), 0))
-            posterior = joint.detach().reshape(-1).softmax(0).reshape_as(joint)
-            slot_mass = posterior.sum(0)
-            confidence_target = (
-                (posterior * x.new_tensor(map_qualities)[:, None]).sum(0)
-                / slot_mass.clamp_min(1e-8)
-            ).clamp(0, 1)
-            confidence_terms.append(F.binary_cross_entropy(
-                prediction["confidence"][b, k].float().clamp(1e-6, 1 - 1e-6),
-                confidence_target,
-            ))
-            relation_choices = []
-            for candidate_index, mappings in enumerate(candidate_groups):
-                meta = metadata[k][candidate_index] if k < len(metadata) and candidate_index < len(metadata[k]) else {}
-                if exclude_precursor and meta.get("candidate_role") == "precursor":
-                    continue
-                ion_formula = parse_fragment_formula(meta.get("ion_formula"))
-                selected = [
-                    mapping_index
-                    for mapping_index in _loss_mapping_indices(
+                    quality = _candidate_quality(meta, mappings, cfg)
+                    formula_target = parse_fragment_formula(meta.get("formula"))
+                    formula_target = x.new_tensor(formula_target) if formula_target is not None else None
+                    selected_mapping_indices = _loss_mapping_indices(
                         len(mappings), loss_mapping_limit
                     )
-                    if (0 < len(mappings[mapping_index]) <= module.local_nodes
-                        and min(mappings[mapping_index]) >= 0
-                        and max(mappings[mapping_index]) < n)
-                ]
-                if not selected:
+                    for mapping_index in selected_mapping_indices:
+                        mapping = mappings[mapping_index]
+                        if (not mapping or len(mapping) > module.local_nodes
+                                or min(mapping) < 0 or max(mapping) >= n):
+                            continue
+                        start, length = mapping_offsets[b][k][c][mapping_index]
+                        ids = packed_mapping_indices.narrow(0, start, length)
+                        coverage_mappings.append([int(atom) for atom in mapping])
+                        target_membership = x.new_zeros(n)
+                        target_membership[ids] = 1.0
+                        outside = target_membership == 0
+                        target_boundary = x.new_zeros(n)
+                        target_boundary[ids] = adjacency[ids][:, outside].sum(-1).gt(0).float()
+                        target_descriptor = _source_graph_descriptor(
+                            x, edges, ids, bond_dim, module.local_nodes
+                        )
+
+                        membership_loss = F.binary_cross_entropy(
+                            pred_membership,
+                            target_membership.view(1, -1).expand_as(pred_membership),
+                            reduction="none",
+                        ).mean(-1)
+                        pos = target_boundary.sum()
+                        neg = n - pos
+                        pos_weight = (neg / pos.clamp_min(1)).clamp(max=50.0)
+                        boundary_bce = -(
+                            pos_weight * target_boundary * pred_boundary.log()
+                            + (1 - target_boundary) * torch.log1p(-pred_boundary)
+                        )
+                        boundary_loss = boundary_bce.mean(-1)
+                        descriptor_loss = F.smooth_l1_loss(
+                            descriptor_pred,
+                            target_descriptor.view(1, -1).expand_as(descriptor_pred),
+                            reduction="none",
+                        ).mean(-1)
+                        formula_loss = torch.zeros_like(descriptor_loss)
+                        if formula_target is not None and formula_target.numel() == prediction["fragment_formula_counts"].shape[-1]:
+                            formula_loss = F.smooth_l1_loss(
+                                formula_pred,
+                                formula_target.view(1, -1).expand_as(formula_pred),
+                                reduction="none",
+                            ).mean(-1)
+                        # Fixed-cardinality matching uses detached mapping scores;
+                        # predicted bond presence cannot remove a supervised pair.
+                        bond_loss, mapping_loss = _candidate_local_bond_loss(
+                            prediction, parent_edges_padded, b, k, positive_bond_weight,
+                            mapping_scores_cpu, activity_cpu, active_weights, mapping,
+                            mapping_weight,
+                        )
+                        map_losses.append(
+                            membership_loss + descriptor_loss + local_bond_weight * bond_loss
+                            + mapping_weight * mapping_loss
+                            + formula_weight * formula_loss + boundary_weight * boundary_loss
+                        )
+                        mapping_terms.append(mapping_loss.mean())
+                        map_priors.append(
+                            math.log(quality) - math.log(max(len(selected_mapping_indices), 1))
+                        )
+                        map_qualities.append(quality)
+                if not map_losses:
                     continue
-                quality = _candidate_quality(meta, mappings, cfg) / len(selected)
-                relation_choices.extend(
-                    (set(mappings[mapping_index]), ion_formula, quality)
-                    for mapping_index in selected
-                )
-            if relation_choices:
-                supervised.append((k, relation_choices))
-
-        if peak_presence_weight > 0:
-            peak_mask = prediction["peak_mask"][b].bool()
-            has_evidence = torch.tensor(
-                [any(
-                    not (exclude_precursor and k < len(metadata)
-                         and c < len(metadata[k])
-                         and metadata[k][c].get("candidate_role") == "precursor")
-                    for c, _ in enumerate(candidate_groups)
-                ) for k, candidate_groups in enumerate(peaks)],
-                dtype=torch.bool,
-                device=prediction["confidence"].device,
-            )
-            hypothesis_confidence = prediction["confidence"][b].float().clamp(
-                1e-6, 1 - 1e-6
-            )
-            presence = 1 - torch.prod(1 - hypothesis_confidence, dim=-1)
-            presence = presence.clamp(1e-6, 1 - 1e-6)
-            positive = peak_mask & has_evidence
-            negative = peak_mask & ~has_evidence
-            positive_loss = (
-                -presence.log()[positive].mean() if positive.any() else zero
-            )
-            negative_loss = (
-                -torch.log1p(-presence)[negative].mean()
-                if negative.any() else zero
-            )
-            if positive.any() and negative.any():
-                per_sample = (
-                    peak_presence_positive_weight * positive_loss
-                    + (1 - peak_presence_positive_weight) * negative_loss
-                )
-            elif positive.any() or negative.any():
-                per_sample = positive_loss + negative_loss
-            else:
-                per_sample = zero
-            peak_presence_terms.append(per_sample)
-
-        projection_coverage_by_sample.append(
-            _mapping_pair_coverage(
-                coverage_mappings, parent_edges_padded.shape[0], x.device
-            )
-        )
-
-        relation_limit = max(1, int(cfg.get("relation_pair_limit", 64)))
-        train_relations = True
-        same_precursor_state = (
-            bool(spectrum_condition.get("precursor_type"))
-            and bool(spectrum_condition.get("ion_mode"))
-        )
-        for left_pos, (k, left_choices) in enumerate(supervised if train_relations else []):
-            for l, right_choices in supervised[left_pos + 1:]:
-                observations = []
-                observation_weights = []
-                total = len(left_choices) * len(right_choices)
-                if total == 0:
-                    continue
-                count = min(total, relation_limit)
-                positions = (
-                    range(total) if total <= relation_limit else
-                    [round(i * (total - 1) / max(count - 1, 1)) for i in range(count)]
-                )
-                for position in positions:
-                    a, left_formula, left_weight = left_choices[
-                        position // len(right_choices)
+                losses = torch.stack(map_losses)
+                log_prior = x.new_tensor(map_priors).log_softmax(0)
+                log_choice = prediction["choice"][b, k].float()
+                joint = log_prior[:, None] + log_choice[None, :] - losses
+                graph_terms.append(-torch.logsumexp(joint.reshape(-1), 0))
+                posterior = joint.detach().reshape(-1).softmax(0).reshape_as(joint)
+                slot_mass = posterior.sum(0)
+                confidence_target = (
+                    (posterior * x.new_tensor(map_qualities)[:, None]).sum(0)
+                    / slot_mass.clamp_min(1e-8)
+                ).clamp(0, 1)
+                confidence_terms.append(F.binary_cross_entropy(
+                    prediction["confidence"][b, k].float().clamp(1e-6, 1 - 1e-6),
+                    confidence_target,
+                ))
+                relation_choices = []
+                for candidate_index, mappings in enumerate(candidate_groups):
+                    meta = metadata[k][candidate_index] if k < len(metadata) and candidate_index < len(metadata[k]) else {}
+                    if exclude_precursor and meta.get("candidate_role") == "precursor":
+                        continue
+                    ion_formula = parse_fragment_formula(meta.get("ion_formula"))
+                    selected = [
+                        mapping_index
+                        for mapping_index in _loss_mapping_indices(
+                            len(mappings), loss_mapping_limit
+                        )
+                        if (0 < len(mappings[mapping_index]) <= module.local_nodes
+                            and min(mappings[mapping_index]) >= 0
+                            and max(mappings[mapping_index]) < n)
                     ]
-                    z, right_formula, right_weight = right_choices[
-                        position % len(right_choices)
-                    ]
-                    loss_left = loss_right = 0.0
-                    if left_formula is not None and right_formula is not None and same_precursor_state:
-                        loss_left = float(tuple(a_i - z_i for a_i, z_i in zip(left_formula, right_formula)) in NEUTRAL_LOSSES.values())
-                        loss_right = float(tuple(z_i - a_i for a_i, z_i in zip(left_formula, right_formula)) in NEUTRAL_LOSSES.values())
-                    loss_relation_known = (
-                        left_formula is not None and right_formula is not None and same_precursor_state
+                    if not selected:
+                        continue
+                    quality = _candidate_quality(meta, mappings, cfg) / len(selected)
+                    relation_choices.extend(
+                        (set(mappings[mapping_index]), ion_formula, quality)
+                        for mapping_index in selected
                     )
-                    observations.append([
-                        len(a & z) / max(len(a | z), 1),
-                        float(z.issubset(a)), float(a.issubset(z)),
-                        loss_left, loss_right,
-                        float(loss_relation_known),
-                    ])
-                    observation_weights.append(left_weight * right_weight)
-                relation_known = any(
-                    observation[5] > 0 for observation in observations
+                if relation_choices:
+                    supervised.append((k, relation_choices))
+
+            if peak_presence_weight > 0:
+                peak_mask = prediction["peak_mask"][b].bool()
+                has_evidence = torch.tensor(
+                    [any(
+                        not (exclude_precursor and k < len(metadata)
+                             and c < len(metadata[k])
+                             and metadata[k][c].get("candidate_role") == "precursor")
+                        for c, _ in enumerate(candidate_groups)
+                    ) for k, candidate_groups in enumerate(peaks)],
+                    dtype=torch.bool,
+                    device=prediction["confidence"].device,
                 )
-                observation_tensor = x.new_tensor(observations)
-                relation_weights = x.new_tensor(observation_weights).clamp_min(1e-12)
-                relation_weights = relation_weights / relation_weights.sum()
-                target = (
-                    observation_tensor * relation_weights[:, None]
-                ).sum(0)
-                relation_mask = torch.tensor(
-                    [True, True, True, relation_known, relation_known],
-                    device=x.device,
+                hypothesis_confidence = prediction["confidence"][b].float().clamp(
+                    1e-6, 1 - 1e-6
                 )
-                predicted = prediction["relations"][b, k, l].float().clamp(1e-6, 1 - 1e-6)
-                if bool(cfg.get("fragment_relation_consistency_weighting", False)):
-                    # Candidate/mapping disagreement makes this relation target
-                    # uncertain. Normalize variance to [0, 1] for labels in
-                    # [0, 1], so unanimous targets keep full weight and maximal
-                    # disagreement (variance 0.25) contributes no gradient.
-                    relation_bce = F.binary_cross_entropy(
-                        predicted[relation_mask], target[:5][relation_mask],
-                        reduction="none",
+                presence = 1 - torch.prod(1 - hypothesis_confidence, dim=-1)
+                presence = presence.clamp(1e-6, 1 - 1e-6)
+                positive = peak_mask & has_evidence
+                negative = peak_mask & ~has_evidence
+                positive_loss = (
+                    -presence.log()[positive].mean() if positive.any() else zero
+                )
+                negative_loss = (
+                    -torch.log1p(-presence)[negative].mean()
+                    if negative.any() else zero
+                )
+                if positive.any() and negative.any():
+                    per_sample = (
+                        peak_presence_positive_weight * positive_loss
+                        + (1 - peak_presence_positive_weight) * negative_loss
                     )
-                    target_variance = (
-                        relation_weights[:, None]
-                        * (observation_tensor[:, :5] - target[:5]).square()
-                    ).sum(0)
-                    consistency_weight = (1.0 - 4.0 * target_variance).clamp(0, 1)
-                    active_consistency = consistency_weight[relation_mask]
-                    relation_terms.append((relation_bce * active_consistency).mean())
-                    relation_consistency_weight_terms.append(
-                        active_consistency.detach().mean()
-                    )
+                elif positive.any() or negative.any():
+                    per_sample = positive_loss + negative_loss
                 else:
-                    relation_terms.append(F.binary_cross_entropy(
-                        predicted[relation_mask], target[:5][relation_mask]
-                    ))
+                    per_sample = zero
+                peak_presence_terms.append(per_sample)
+
+            projection_coverage_by_sample.append(
+                _mapping_pair_coverage(
+                    coverage_mappings, parent_edges_padded.shape[0], x.device
+                )
+            )
+
+            relation_limit = max(1, int(cfg.get("relation_pair_limit", 64)))
+            train_relations = True
+            same_precursor_state = (
+                bool(spectrum_condition.get("precursor_type"))
+                and bool(spectrum_condition.get("ion_mode"))
+            )
+            for left_pos, (k, left_choices) in enumerate(supervised if train_relations else []):
+                for l, right_choices in supervised[left_pos + 1:]:
+                    observations = []
+                    observation_weights = []
+                    total = len(left_choices) * len(right_choices)
+                    if total == 0:
+                        continue
+                    count = min(total, relation_limit)
+                    positions = (
+                        range(total) if total <= relation_limit else
+                        [round(i * (total - 1) / max(count - 1, 1)) for i in range(count)]
+                    )
+                    for position in positions:
+                        a, left_formula, left_weight = left_choices[
+                            position // len(right_choices)
+                        ]
+                        z, right_formula, right_weight = right_choices[
+                            position % len(right_choices)
+                        ]
+                        loss_left = loss_right = 0.0
+                        if left_formula is not None and right_formula is not None and same_precursor_state:
+                            loss_left = float(tuple(a_i - z_i for a_i, z_i in zip(left_formula, right_formula)) in NEUTRAL_LOSSES.values())
+                            loss_right = float(tuple(z_i - a_i for a_i, z_i in zip(left_formula, right_formula)) in NEUTRAL_LOSSES.values())
+                        loss_relation_known = (
+                            left_formula is not None and right_formula is not None and same_precursor_state
+                        )
+                        observations.append([
+                            len(a & z) / max(len(a | z), 1),
+                            float(z.issubset(a)), float(a.issubset(z)),
+                            loss_left, loss_right,
+                            float(loss_relation_known),
+                        ])
+                        observation_weights.append(left_weight * right_weight)
+                    relation_known = any(
+                        observation[5] > 0 for observation in observations
+                    )
+                    observation_tensor = x.new_tensor(observations)
+                    relation_weights = x.new_tensor(observation_weights).clamp_min(1e-12)
+                    relation_weights = relation_weights / relation_weights.sum()
+                    target = (
+                        observation_tensor * relation_weights[:, None]
+                    ).sum(0)
+                    relation_mask = torch.tensor(
+                        [True, True, True, relation_known, relation_known],
+                        device=x.device,
+                    )
+                    predicted = prediction["relations"][b, k, l].float().clamp(1e-6, 1 - 1e-6)
+                    if bool(cfg.get("fragment_relation_consistency_weighting", False)):
+                        # Candidate/mapping disagreement makes this relation target
+                        # uncertain. Normalize variance to [0, 1] for labels in
+                        # [0, 1], so unanimous targets keep full weight and maximal
+                        # disagreement (variance 0.25) contributes no gradient.
+                        relation_bce = F.binary_cross_entropy(
+                            predicted[relation_mask], target[:5][relation_mask],
+                            reduction="none",
+                        )
+                        target_variance = (
+                            relation_weights[:, None]
+                            * (observation_tensor[:, :5] - target[:5]).square()
+                        ).sum(0)
+                        consistency_weight = (1.0 - 4.0 * target_variance).clamp(0, 1)
+                        active_consistency = consistency_weight[relation_mask]
+                        relation_terms.append((relation_bce * active_consistency).mean())
+                        relation_consistency_weight_terms.append(
+                            active_consistency.detach().mean()
+                        )
+                    else:
+                        relation_terms.append(F.binary_cross_entropy(
+                            predicted[relation_mask], target[:5][relation_mask]
+                        ))
+
+    else:
+        # Projection supervision only needs the union of atom pairs covered by
+        # valid, non-precursor annotated mappings. Do not build local loss targets,
+        # transfer mapping scores to CPU, or run relation-pair loops in stage 3.
+        for b, peaks in enumerate(candidate_mappings_batch):
+            n = int(batch["num_atoms"][b]) if "num_atoms" in batch else int(batch["node_mask"][b].sum())
+            metadata = metadata_batch[b] if metadata_batch else []
+            coverage_mappings = []
+            for k, candidate_groups in enumerate(peaks):
+                for c, mappings in enumerate(candidate_groups):
+                    meta = metadata[k][c] if k < len(metadata) and c < len(metadata[k]) else {}
+                    if exclude_precursor and meta.get("candidate_role") == "precursor":
+                        continue
+                    for mapping_index in _loss_mapping_indices(len(mappings), loss_mapping_limit):
+                        mapping = mappings[mapping_index]
+                        if (0 < len(mapping) <= module.local_nodes
+                                and min(mapping) >= 0 and max(mapping) < n):
+                            coverage_mappings.append([int(atom) for atom in mapping])
+            projection_coverage_by_sample.append(
+                _mapping_pair_coverage(coverage_mappings, batch["A"].shape[1], prediction["membership"].device)
+            )
 
     projection_presence_weight = float(cfg.get("projected_edge_presence_loss_weight", 0.0))
     projection_type_weight = float(cfg.get("projected_edge_type_loss_weight", 0.0))
@@ -1257,8 +1280,9 @@ def fragment_relation_loss(module, prediction, batch, cfg):
             "projected_edge_presence_loss_scope 必须为 "
             "all_pairs、projected_pairs 或 annotation_pairs"
         )
-    if ((projection_presence_weight > 0 or projection_type_weight > 0
-         or projection_ranking_weight > 0)
+    if (compute_projection
+            and (projection_presence_weight > 0 or projection_type_weight > 0
+                 or projection_ranking_weight > 0)
             and "edge_support" in prediction and "edge_evidence" in prediction):
         parent_edges = batch["A"].float()
         node_mask = batch["node_mask"].bool()

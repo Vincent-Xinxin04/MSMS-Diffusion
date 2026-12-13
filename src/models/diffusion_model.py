@@ -31,6 +31,7 @@ class FEGDiffModel(nn.Module):
         super().__init__()
         self.cfg = config.model
         self.cfg_dataset = config.dataset
+        self.training_stage = str(config.train.get("training_stage", "legacy"))
         self.device = device
 
         hidden = int(self.cfg.hidden_dim)
@@ -137,10 +138,10 @@ class FEGDiffModel(nn.Module):
             atom_dim=atom_dim,
             bond_dim=bond_dim,
             slots=int(self.cfg.get("fragment_slots", 4)),
-            local_nodes=int(self.cfg.get("fragment_local_nodes", 48)),
+            local_nodes=int(self.cfg.get("fragment_local_nodes", 32)),
             relation_neighbors=int(self.cfg.get("relation_neighbors", 8)),
             mapping_topk=int(self.cfg.get("mapping_topk", 4)),
-            max_local_edges=int(self.cfg.get("fragment_local_edges", 160)),
+            max_local_edges=int(self.cfg.get("fragment_local_edges", 64)),
             projection_peak_chunk=int(self.cfg.get("projection_peak_chunk", 8)),
             local_bond_peak_chunk=int(self.cfg.get("fragment_local_bond_chunk", 16)),
             checkpoint_local_bond=bool(self.cfg.get("fragment_local_bond_checkpoint", False)),
@@ -760,13 +761,71 @@ class FEGDiffModel(nn.Module):
     ) -> dict[str, torch.Tensor]:
         """Training forward with label-only fragment supervision."""
         encoded = self.encode_condition(X, S, peak_mask, node_mask, conditions)
+        training_stage = self.training_stage
+        if (training_stage == "fragment_pretrain"
+                and self.ablation == "cascade_supervised"):
+            if supervision is None:
+                raise ValueError("fragment_pretrain requires fragment annotation supervision")
+            # Stage 2 learns local fragment structure and atom-to-parent mapping.
+            # The frozen diffusion trunk is still needed to provide the exact
+            # parent-node context used by map_to_parent, but its edge head and
+            # all correction/projection computations are irrelevant here.
+            with torch.no_grad():
+                parent_nodes, _, _ = self.backbone(
+                    X, E, node_mask, t,
+                    global_cond=encoded["g_S"],
+                    spectrum_peaks=encoded["h_k"],
+                    spectrum_peak_mask=encoded["peak_mask"],
+                    compute_edge_logits=False,
+                )
+            fragment = self.fragment_relation_encoder.map_to_parent(
+                encoded["fragment_local"], parent_nodes, X, node_mask,
+                project_edges=False,
+            )
+            with torch.autocast(device_type=X.device.type, enabled=False):
+                relation_losses = fragment_relation_loss(
+                    self.fragment_relation_encoder, fragment, supervision, self.cfg,
+                    compute_local=True, compute_projection=False,
+                )
+            zero = encoded["fragment_local"]["evidence"].sum() * 0.0
+            relation_loss = relation_losses["total"] if relation_losses else zero
+            out = {
+                "fragment_graph": fragment,
+                "fragment_evidence": encoded["fragment_local"]["evidence"],
+                "fragment_relations": encoded["fragment_local"]["relations"],
+                "fragment_relation_loss": relation_loss,
+                "fragment_local_loss": relation_losses["local_total"] if relation_losses else zero,
+                "fragment_projection_loss": zero,
+                "fragment_relation_consistency_weight": relation_losses["relation_consistency_weight"] if relation_losses else zero.detach(),
+                "fragment_mapping_loss": relation_losses["mapping"] if relation_losses else zero,
+                "fragment_peak_presence_loss": relation_losses["peak_presence"] if relation_losses else zero,
+                "projection_presence_loss": zero,
+                "projection_type_loss": zero,
+                "projection_ranking_loss": zero,
+                "projection_presence_precision": zero.detach(),
+                "projection_presence_recall": zero.detach(),
+                "projection_presence_brier": zero.detach(),
+                "projection_pair_coverage": zero.detach(),
+                "projection_annotation_coverage": zero.detach(),
+                "projection_type_accuracy": zero.detach(),
+            }
+            anchor = sum(
+                (parameter.reshape(-1)[0] * 0.0 for parameter in self.parameters()
+                 if parameter.requires_grad), zero,
+            )
+            out["parameter_anchor"] = anchor
+            out["h_k"] = encoded["h_k"]
+            return out
+
         out = self.denoise(X, E, node_mask, t, encoded)
         relation_loss = out["base_logits"].sum() * 0.0
         if (supervision is not None
                 and self.ablation == "cascade_supervised"):
             with torch.autocast(device_type=X.device.type, enabled=False):
                 relation_losses = fragment_relation_loss(
-                    self.fragment_relation_encoder, out["fragment_graph"], supervision, self.cfg
+                    self.fragment_relation_encoder, out["fragment_graph"], supervision, self.cfg,
+                    compute_local=training_stage != "projection_corrector",
+                    compute_projection=True,
                 )
                 relation_loss = relation_losses["total"]
                 out["fragment_local_loss"] = relation_losses["local_total"]

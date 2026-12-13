@@ -11,7 +11,7 @@ if [[ "$ACTION" == "--continue-joint" ]]; then
   WORKER_FLAG="${5:-}"
 else
   RUN_ID="${1:-$(date +%Y%m%d_%H%M%S)}"
-  BASE36_MODE="${2:-train}"               # train | existing
+  BASE36_MODE="${2:-existing}"            # train | existing; reuse the locked Base36 by default
   JOINT_UNFREEZE_ENCODER="${3:-false}"
   JOINT_UNFREEZE_DIFFUSION="${4:-false}"
   WORKER_FLAG="${5:-}"
@@ -20,7 +20,7 @@ GPUS="${GPUS:-0,1}"
 IFS=',' read -r -a GPU_IDS <<< "$GPUS"
 GPU_COUNT="${#GPU_IDS[@]}"
 OUT="$ROOT/checkpoints/decoders/fragment_pipeline_${RUN_ID}"
-CFG="$ROOT/experiment_records/config_snapshots/base36_fragment_peak_async_20261210.yaml"
+CFG="$ROOT/experiment_records/config_snapshots/base36_fragment_staged_20261213.yaml"
 SUBSET="$ROOT/data/Processed data/NIST20_third_subset"
 RAW="$SUBSET/raw_data"
 ANNOTATIONS="$SUBSET/annotation_data"
@@ -193,8 +193,8 @@ run_fragment_stage() {
     --train-annotations "$ANNOTATIONS/train_annotation.jsonl.gz"
     --seed 43
     --epochs "$target_epoch"
-    --batch-size 16
-    --loader-workers 2
+    --batch-size 32
+    --loader-workers 4
     --prior-workers 8
     --checkpoint-every-steps 100
     --run-dir "$stage_dir"
