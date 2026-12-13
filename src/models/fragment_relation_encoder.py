@@ -974,6 +974,96 @@ def _candidate_local_bond_loss(
     return slot_losses, mapping_losses
 
 
+def _batched_candidate_local_losses(
+    prediction: dict,
+    parent_edges: torch.Tensor,
+    b: int,
+    k: int,
+    positive_weight: float,
+    mapping_scores_cpu: np.ndarray,
+    activity_cpu: np.ndarray,
+    active_weights: torch.Tensor,
+    candidates: list[list[int]],
+    mapping_loss_weight: float,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Compute the existing Hungarian local losses for many mappings together."""
+    count = len(candidates)
+    slot_logits = prediction["local_bond_logits"][b, k].float()
+    mapping_logits = prediction["mapping_logits"][b, k]
+    if mapping_loss_weight == 0.0:
+        mapping_logits = mapping_logits.detach()
+    mapping_logits = mapping_logits.float()
+    slots, local_nodes = slot_logits.shape[:2]
+    lengths = np.asarray([len(candidate) for candidate in candidates], dtype=np.int64)
+    max_size = int(lengths.max())
+    assignment_rows = np.zeros((count, slots, max_size), dtype=np.int64)
+    assignment_parents = np.zeros((count, slots, max_size), dtype=np.int64)
+
+    for candidate_index, candidate in enumerate(candidates):
+        if len(candidate) < 2:
+            continue
+        candidate_array = np.asarray(candidate, dtype=np.int64)
+        for slot_id in range(slots):
+            scores = (
+                mapping_scores_cpu[b, k, slot_id][:, candidate]
+                + np.log(np.clip(activity_cpu[b, k, slot_id], 1e-8, 1))[:, None]
+            )
+            local_rows, candidate_columns = linear_sum_assignment(-scores)
+            pair_count = len(local_rows)
+            assignment_rows[candidate_index, slot_id, :pair_count] = local_rows
+            assignment_parents[candidate_index, slot_id, :pair_count] = candidate_array[candidate_columns]
+
+    device = slot_logits.device
+    local_rows = torch.as_tensor(assignment_rows, dtype=torch.long, device=device)
+    parent_ids = torch.as_tensor(assignment_parents, dtype=torch.long, device=device)
+    lengths_t = torch.as_tensor(lengths, dtype=torch.long, device=device)
+    valid_position = torch.arange(max_size, device=device)[None, :] < lengths_t[:, None]
+    left, right = torch.triu_indices(max_size, max_size, offset=1, device=device)
+    valid_pair = (valid_position[:, left] & valid_position[:, right])[:, None, :]
+    slot_ids = torch.arange(slots, device=device)[None, :, None]
+    local_left, local_right = local_rows[:, :, left], local_rows[:, :, right]
+    parent_left, parent_right = parent_ids[:, :, left], parent_ids[:, :, right]
+
+    labels = parent_edges[parent_left, parent_right].argmax(-1)
+    pair_logits = slot_logits[slot_ids, local_left, local_right]
+    pair_loss = F.cross_entropy(
+        pair_logits.reshape(-1, pair_logits.shape[-1]),
+        labels.reshape(-1),
+        reduction="none",
+    ).reshape_as(labels)
+    valid_pair = valid_pair.expand_as(labels)
+    positive = (labels != 0) & valid_pair
+    negative = (~(labels != 0)) & valid_pair
+    positive_count = positive.sum(-1)
+    negative_count = negative.sum(-1)
+    positive_mean = (pair_loss * positive).sum(-1) / positive_count.clamp_min(1)
+    negative_mean = (pair_loss * negative).sum(-1) / negative_count.clamp_min(1)
+    both = (positive_count > 0) & (negative_count > 0)
+    balanced = positive_weight * positive_mean + (1 - positive_weight) * negative_mean
+    ordinary_mean = (pair_loss * valid_pair).sum(-1) / valid_pair.sum(-1).clamp_min(1)
+    bond_losses = torch.where(both, balanced, ordinary_mean)
+
+    row_logits = mapping_logits[
+        torch.arange(slots, device=device)[None, :, None], local_rows
+    ]
+    row_loss = F.cross_entropy(
+        row_logits.reshape(-1, row_logits.shape[-1]),
+        parent_ids.reshape(-1),
+        reduction="none",
+    ).reshape_as(parent_ids)
+    row_weight = active_weights[
+        torch.arange(slots, device=device)[None, :, None], local_rows
+    ]
+    row_weight = row_weight * valid_position[:, None, :]
+    mapping_losses = (row_loss * row_weight).sum(-1) / row_weight.sum(-1).clamp_min(1e-6)
+
+    has_pair = (lengths_t >= 2)[:, None]
+    bond_zero = slot_logits.sum(dim=(-1, -2, -3)) * 0.0
+    bond_losses = torch.where(has_pair, bond_losses, bond_zero[None, :])
+    mapping_losses = torch.where(has_pair, mapping_losses, mapping_logits.sum() * 0.0)
+    return bond_losses, mapping_losses
+
+
 def fragment_relation_loss(module, prediction, batch, cfg, *, compute_local=True, compute_projection=True):
     """Marginal local supervision plus optional direct parent-edge projection losses."""
     zero = prediction["evidence"].sum() * 0.0
@@ -1081,6 +1171,11 @@ def fragment_relation_loss(module, prediction, batch, cfg, *, compute_local=True
                             bond_dim, module.local_nodes,
                         )
                     )
+                    bond_losses, mapping_losses = _batched_candidate_local_losses(
+                        prediction, parent_edges_padded, b, k, positive_bond_weight,
+                        mapping_scores_cpu, activity_cpu, active_weights,
+                        [record[0] for record in mapping_records], mapping_weight,
+                    )
                     for record_index, (mapping, formula_target, quality, selected_count) in enumerate(mapping_records):
                         target_membership = target_memberships[record_index]
                         target_boundary = target_boundaries[record_index]
@@ -1110,13 +1205,10 @@ def fragment_relation_loss(module, prediction, batch, cfg, *, compute_local=True
                                 formula_target.view(1, -1).expand_as(formula_pred),
                                 reduction="none",
                             ).mean(-1)
-                        # Fixed-cardinality matching uses detached mapping scores;
-                        # predicted bond presence cannot remove a supervised pair.
-                        bond_loss, mapping_loss = _candidate_local_bond_loss(
-                            prediction, parent_edges_padded, b, k, positive_bond_weight,
-                            mapping_scores_cpu, activity_cpu, active_weights, mapping,
-                            mapping_weight,
-                        )
+                        # Assignment itself is unchanged; only post-assignment
+                        # bond/mapping loss evaluation is batched over mappings.
+                        bond_loss = bond_losses[record_index]
+                        mapping_loss = mapping_losses[record_index]
                         map_losses.append(
                             membership_loss + descriptor_loss + local_bond_weight * bond_loss
                             + mapping_weight * mapping_loss
