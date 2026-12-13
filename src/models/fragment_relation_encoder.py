@@ -1197,8 +1197,8 @@ def fragment_relation_loss(module, prediction, batch, cfg, *, compute_local=True
                     )
                     boundary_loss = boundary_bce.mean(-1)
                     descriptor_loss = F.smooth_l1_loss(
-                        descriptor_pred[None, :, :],
-                        target_descriptors[:, None, :],
+                        descriptor_pred[None, :, :].expand(record_count, -1, -1),
+                        target_descriptors[:, None, :].expand(-1, descriptor_pred.shape[0], -1),
                         reduction="none",
                     ).mean(-1)
 
@@ -1214,7 +1214,8 @@ def fragment_relation_loss(module, prediction, batch, cfg, *, compute_local=True
                         for _, formula_target, _, _ in mapping_records
                     ], dtype=torch.bool, device=formula_pred.device)
                     formula_loss = F.smooth_l1_loss(
-                        formula_pred[None, :, :], formula_targets[:, None, :],
+                        formula_pred[None, :, :].expand(record_count, -1, -1),
+                        formula_targets[:, None, :].expand(-1, formula_pred.shape[0], -1),
                         reduction="none",
                     ).mean(-1) * formula_valid[:, None]
 
