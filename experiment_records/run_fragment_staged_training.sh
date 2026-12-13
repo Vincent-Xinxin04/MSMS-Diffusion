@@ -95,16 +95,18 @@ if [[ "$BASE36_MODE" == "train" && ! -f "$BASE36_CFG" ]]; then
   exit 5
 fi
 if [[ "$ACTION" == "start" ]]; then
-  if [[ ! -f "$ENCODER" ]]; then
+  if [[ "$BASE36_MODE" == "train" && ! -f "$ENCODER" ]]; then
     echo "Missing pretrained spectrum encoder: $ENCODER" >&2
     exit 5
   fi
   mkdir -p "$OUT"
   git rev-parse HEAD > "$OUT/code_commit.txt"
-  sha256sum "$CFG" "$BASE36_CFG" "$ENCODER" \
-    "$RAW/train.json" "$RAW/validation.json" \
+  sha256sum "$CFG" "$RAW/train.json" "$RAW/validation.json" \
     "$ANNOTATIONS/train_annotation.jsonl.gz" \
     "$ANNOTATIONS/train_references.json.gz" > "$OUT/input_sha256.txt"
+  if [[ "$BASE36_MODE" == "train" ]]; then
+    sha256sum "$BASE36_CFG" "$ENCODER" >> "$OUT/input_sha256.txt"
+  fi
   nvidia-smi -q > "$OUT/gpu_before.txt"
   date -Is > "$OUT/pipeline_started.txt"
   printf 'running\n' > "$OUT/pipeline_status.txt"
@@ -282,7 +284,7 @@ if [[ "$ACTION" == "start" ]]; then
     --gpus "${GPU_IDS[@]}" \
     --split test --seed 42 --samples-per-input 100 \
     --final-step-attempts 32 --metric-workers 16 \
-    --legacy-condition-batch-encoding --skip-mces \
+    --skip-mces \
     >> "$EVAL_DIR/evaluation_manifest.txt"
   printf '\nstarted=%s\n' "$(date -Is)" >> "$EVAL_DIR/evaluation_manifest.txt"
   CUDA_VISIBLE_DEVICES="$GPUS" PYTHONNOUSERSITE=1 \
@@ -294,7 +296,7 @@ if [[ "$ACTION" == "start" ]]; then
       --gpus "${GPU_IDS[@]}" \
       --split test --seed 42 --samples-per-input 100 \
       --final-step-attempts 32 --metric-workers 16 \
-      --legacy-condition-batch-encoding --skip-mces \
+      --skip-mces \
       > "$EVAL_DIR/console.txt" 2>&1
   printf 'finished=%s\n' "$(date -Is)" >> "$EVAL_DIR/evaluation_manifest.txt"
   printf 'awaiting_joint_finetune_decision\n' > "$OUT/pipeline_status.txt"
