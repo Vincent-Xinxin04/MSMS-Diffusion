@@ -366,3 +366,10 @@ nohup setsid -f env PYTHONUNBUFFERED=1 OMP_NUM_THREADS=4 OPENBLAS_NUM_THREADS=4 
 - 机器清单字段名是 `code_commit`、`completed_stages`、`train_references`、`validation_references` 和 `phases`，不是 `commit`、`stages`、`references`。这些实际字段均有值；其中 `code_commit` 为 `70cbf44fd35c81d3ea6df83b39040f7c582f9884`，`phases` 记录四段的来源轮次、目标轮次、冻结状态和学习率，`completed_stages` 记录各阶段 checkpoint SHA，训练与验证 references 也含路径和哈希。因此清单对该次训练链是完整的；不要用不存在的简写字段名判定它缺失。
 
 审计产物位于 `checkpoints/decoder/base36_rebuild_batch512/input_parity_audit.json` 与 `prior_parity_audit.json`。它们支持继续以当前 raw split 入口开展实验，不支持把数据表示或边先验视为本次17/49/66与历史21/52/67差距的解释。
+
+## Base36 重建入口维护（2026-12-13）
+
+- `src/reproduce_base36.py` 已由 recipe `base24_attention_frozen_to32_joint_to36_v1` 调整为 `base24_attention_to30_frozen_to32_joint_to36_v2`。注意力阶段现在以总 epoch30 为目标，并将冻结阶段来源命名为 `attention_to30/checkpoint_epoch30.pt`；冻结至32和联合微调至36的边界不变。旧实现会把注意力阶段继续训练至 epoch33，但冻结阶段仍从 epoch30 checkpoint 分支，因此 epoch31–33 不进入最终权重。此次改动只缩短未来复现流程，没有训练或改写任何权重。
+- recipe v2 的阶段目录名不同，已完成或未完成的 v1 输出目录不会被自动迁移；新完整运行需指定新的 `--output-dir`。2026-11-30 保存的 17/49/66 权重仍按原 v1 清单记录，不应把旧清单改写成 v2。
+- 服务器 `checkpoints/decoders/base36/run_config.yaml` 的编码器路径元数据已修正。修改前文件 SHA-256 为 `55756a78eeb9a0a38ea38c2e2e9a64a142770b02b54b1eb236056cfc25b50c27`，其中路径误写为 `checkpoints/encoders/pretrained/best.pt`；实际使用的编码器路径是 `checkpoints/encoders/pretrained_rebuild_batch512/best.pt`，SHA-256 为 `26f7726c60b95bae5a81eef84e865cbcb899053225d2cdf39a99155ac7668dbc`。路径更正后 run_config SHA-256 为 `70fa23ec1c8a89b64350bef8b140f2b1834ff5d490bb17c9fa093cca2ff6c830`。原 SHA 保留于此作为修订前证据；`checkpoints/decoders/base36/checkpoint_epoch36.pt` 未修改，SHA-256 仍为 `25150b8a3dd90bcd6a9c2e81e3690268403dec42249d0966181a0d5f7f5e41f9`。
+- 代码提交 `0c2b93a` 已推送并由服务器 fast-forward 拉取。修改后通过 AST 语法解析、阶段引用搜索和 `git diff --check`；未启动训练或评测。
