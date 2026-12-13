@@ -1,69 +1,72 @@
 # Fragment stage diagnostics and evaluation protocol
 
-This protocol is attached to `run_fragment_staged_training.sh`. It covers only
-stage 2 (`fragment_pretrain`, 12 epochs) and stage 3 (`projection_corrector`,
-12 additional epochs). Stage 4 joint finetuning is not launched automatically.
+This protocol covers stage 2 (`fragment_pretrain`, 12 epochs) and stage 3
+(`projection_corrector`, 12 additional epochs). Stage 4 joint fine-tuning is
+not launched automatically.
 
 ## Per-epoch records
 
 Each stage writes `epoch_metrics.jsonl` inside its own stage directory. The
 file records the stage and epoch, optimizer step, per-sample training metrics,
-and the existing throughput, memory, and BF16-retry summaries. It does not
-consume a validation split.
+and throughput, memory, and BF16-retry summaries. Training does not use the
+validation split for checkpoint selection. Fragment supervision reports the
+aggregate objective and diagnostic components: graph marginal, membership,
+descriptor, local bond, formula, boundary, confidence, relation, mapping, and
+peak-presence losses. It also records supervised spectra, peaks, and mapping
+counts per training spectrum. These components are diagnostic views of terms
+already computed by the objective; they are not an additive decomposition of
+the marginal graph loss.
 
-Fragment supervision reports the aggregate objective and its diagnostic
-components: graph marginal, membership, descriptor, local bond, formula,
-boundary, confidence, relation, mapping, and peak-presence losses. It also
-records supervised spectra, peaks, and mapping counts per training spectrum.
-These component losses are diagnostic views of terms already computed by the
-objective; they are not an additive decomposition of the marginal graph loss. Existing
-mapping-collision, unmatched-mapping, local-bond probability, confidence,
-support, and projection metrics remain available.
-
-## Fixed phase-start and phase-end diagnostics
+## Fixed phase-start and phase-end training diagnostics
 
 At the beginning and end of each stage, run an eight-batch-per-rank,
-no-gradient diagnostic using the same deterministic stream from the training
-annotations. With two GPUs and batch size 32 per GPU, this covers up to 512
-spectra per pass. The data iterator is separate from the optimizer's training
+no-gradient diagnostic using the same deterministic stream from annotated
+training records. With two GPUs and batch size 32 per GPU, this covers up to
+512 spectra per pass. The iterator is separate from the optimizer's training
 loader; its RNG state is restored afterward. The same annotation source,
 epoch-zero ordering, diagnostic seed rule, and batch limit are used for the
 start/end comparison and across both stages.
 
-Results are saved in `stage_diagnostics.json`. This is a fit/learning
-diagnostic on the training split, not a held-out validation estimate. Compare
-phase-start and phase-end component losses and coverage; do not infer success
-from a single aggregate loss.
+Results are saved in `stage_diagnostics.json`. These are training-fit
+diagnostics, not held-out validation estimates. Compare phase-start and
+phase-end component losses and annotation coverage; do not infer success from
+one aggregate loss.
 
-## Stage 3 end-to-end evaluation
+## Overfit diagnostic
 
-After stage 3, sample both the preserved Base36 checkpoint and the stage-3
-checkpoint concurrently, one per GPU, on the same 885 test spectra. Both arms
-use seed 42, 100 candidates per spectrum, 32 final-step attempts, connectivity
-filtering, zero bond-presence bias, no formula-guided repair, and the cached
-single-condition encoding path. MCES is skipped for this pass; the remaining
-project metrics are calculated. The outputs and their progress files are kept
-under the experiment's `03_test_evaluation/` directory.
+After both training stages finish, run `src.diagnose_fragment_checkpoint` on
+the stage-2 and stage-3 checkpoints using the existing validation annotations.
+Use the same fixed seed, up to eight batches per rank, batch size 32 per GPU,
+and both available GPUs. This pass has no gradients and does not select a
+checkpoint or tune parameters. Compare each stage's validation losses and
+coverage with its fixed train diagnostic. Falling train loss alongside rising
+validation loss or collapsing validation annotation coverage indicates
+overfitting. If train and validation losses remain similarly high, the stage
+likely has not learned enough. Run this diagnostic after training so it does
+not slow the training job.
 
-`paired_candidate_audit.py` produces `paired_accuracy_vs_base36.json`,
-including Top-1/5/10/100 hit counts, per-spectrum gains and losses, and metric
-deltas. It also checks the live regenerated Base36 control against the recorded
-17/49/66 result; a mismatch is reported separately and prevents silently
-calling the fragment comparison an exact historical reproduction. The sampler
-now reports `candidate_pool_oracle_hits` and its
-`candidate_pool_oracle_accuracy` explicitly; the existing
-`candidate_exact_match` remains the fraction of all generated candidates
-that exactly match a reference.
+## Stage-3 end-to-end evaluation
+
+After stage 3, sample only the stage-3 checkpoint on the 885 test spectra. Do
+not regenerate Base36 candidates. Use seed 42, 100 candidates per spectrum,
+32 final-step attempts, connectivity filtering, zero bond-presence bias, no
+formula-guided repair, and the cached single-condition encoding path. Skip
+MCES for this pass and calculate the remaining project metrics. Compare
+aggregate Top-1/5/10 hit counts with saved historical Base36 17/49/66 and
+FRIGID 85/107/119. The sampler reports `candidate_pool_oracle_hits` and
+`candidate_pool_oracle_accuracy` to distinguish candidate recall from final
+ranking. Keep outputs and progress files under `03_test_evaluation/`.
 
 ## Interpretation
 
-- Stage 2 is learning when its direct supervised losses improve from phase
+- Stage 2 is learning when its direct supervision losses improve from phase
   start to phase end without annotation/mapping coverage collapsing. Top-k
   generation accuracy is not a stage-2 gate because the correction module is
   frozen in that stage.
 - Stage 3 is learning when projection losses and calibrated presence
-  diagnostics improve while diffusion loss remains controlled. Its final
-  utility is judged by the paired test result and candidate-pool oracle.
+  diagnostics improve while diffusion loss remains controlled. Check
+  overfitting using the held-out validation diagnostic; judge test utility
+  using final Top-k and candidate-pool oracle.
 - If pool oracle rises but Top-k does not, the remaining bottleneck is
   candidate ordering. If pool oracle falls, investigate evidence projection
   and correction before considering a reranker.
