@@ -64,7 +64,6 @@ fragment_evidence_tier_prior_decay: 0.5  # exp(-decay * ordinal priority); weak 
 mass_sigma_ppm: 10.0
 confidence_loss_weight: 0.2
 fragment_peak_presence_loss_weight: 0.0  # calibrate whether any slot on a peak contains fragment evidence
-fragment_sparse_pretraining: true  # stage-2 local heads only run on peaks with candidate mappings
 fragment_peak_presence_positive_weight: 0.5  # balance annotated and unannotated peaks
 fragment_formula_loss_weight: 0.25
 fragment_local_bond_loss_weight: 0.5

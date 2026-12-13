@@ -237,7 +237,6 @@ class FEGDiffModel(nn.Module):
         peak_mask: torch.Tensor,
         node_mask: torch.Tensor,
         conditions: dict | None = None,
-        supervision: dict | None = None,
     ) -> dict[str, torch.Tensor]:
         """Encode the fixed peak list and formula once for an entire reverse chain."""
         batch, peaks, _ = S.shape
@@ -251,32 +250,10 @@ class FEGDiffModel(nn.Module):
                 "evidence": h_k.new_zeros(batch, peaks, h_k.shape[-1]),
             }
         else:
-            local_peak_indices = None
-            if (
-                supervision is not None
-                and str(self.cfg_train.get("training_stage", "legacy"))
-                == "fragment_pretrain"
-                and bool(self.cfg.get("fragment_sparse_pretraining", True))
-                and float(self.cfg.get("fragment_peak_presence_loss_weight", 0.0))
-                == 0.0
-            ):
-                candidate_mappings = supervision.get("candidate_mappings", [])
-                if candidate_mappings:
-                    local_peak_indices = []
-                    for sample_index, sample_peaks in enumerate(candidate_mappings):
-                        row = []
-                        for peak_index, candidate_groups in enumerate(sample_peaks):
-                            if (
-                                peak_index < peaks
-                                and candidate_groups
-                            ):
-                                row.append(peak_index)
-                        local_peak_indices.append(row)
             fragment_graph = self.fragment_relation_encoder(
                 h_k, X, node_mask, peak_mask=peak_mask,
                 parent_formula_counts=conditions.get("formula_counts"),
                 use_relations=True,
-                local_peak_indices=local_peak_indices,
             )
         return {
             "h_k": h_k,
@@ -284,47 +261,6 @@ class FEGDiffModel(nn.Module):
             "peak_mask": peak_mask,
             "fragment_local": fragment_graph,
         }
-
-    @staticmethod
-    def _restore_sparse_fragment_peaks(
-        compact: dict[str, torch.Tensor],
-        full_local: dict[str, torch.Tensor],
-        batch_size: int,
-        peak_count: int,
-    ) -> dict[str, torch.Tensor]:
-        """Scatter compact stage-2 peak outputs back to the ordinary B x P layout."""
-        sample_index = compact["_sparse_batch_index"]
-        peak_index = compact["_sparse_peak_index"]
-        destination = sample_index * peak_count + peak_index
-        compact_batch = int(sample_index.numel())
-        full_context = {
-            "relations", "sparse_relations", "relation_logits", "relational_peaks"
-        }
-        sample_context = {"node_evidence", "edge_evidence", "edge_support"}
-        result: dict[str, torch.Tensor] = {}
-        for name, value in compact.items():
-            if name.startswith("_sparse_"):
-                continue
-            if name in full_context or name == "peak_mask":
-                result[name] = full_local[name]
-            elif name in sample_context:
-                result[name] = value.new_zeros((batch_size, *value.shape[1:]))
-            elif (
-                isinstance(value, torch.Tensor)
-                and value.ndim >= 2
-                and value.shape[0] == compact_batch
-                and value.shape[1] == 1
-            ):
-                flat_values = value[:, 0]
-                flat_output = value.new_zeros(
-                    (batch_size * peak_count, *value.shape[2:])
-                ).index_copy(0, destination, flat_values)
-                result[name] = flat_output.reshape(
-                    batch_size, peak_count, *value.shape[2:]
-                )
-            else:
-                result[name] = value
-        return result
 
     def _correct_edge_distribution(
         self,
@@ -824,11 +760,8 @@ class FEGDiffModel(nn.Module):
         supervision: dict | None = None,
     ) -> dict[str, torch.Tensor]:
         """Training forward with label-only fragment supervision."""
+        encoded = self.encode_condition(X, S, peak_mask, node_mask, conditions)
         training_stage = str(self.cfg_train.get("training_stage", "legacy"))
-        encoded = self.encode_condition(
-            X, S, peak_mask, node_mask, conditions,
-            supervision=supervision if training_stage == "fragment_pretrain" else None,
-        )
         if (training_stage == "fragment_pretrain"
                 and self.ablation == "cascade_supervised"):
             if supervision is None:
@@ -845,40 +778,10 @@ class FEGDiffModel(nn.Module):
                     spectrum_peak_mask=encoded["peak_mask"],
                     compute_edge_logits=False,
                 )
-            local_fragment = encoded["fragment_local"]
-            if "_sparse_batch_index" in local_fragment:
-                sparse_batch_index = local_fragment["_sparse_batch_index"]
-                compact_local = {
-                    name: value for name, value in local_fragment.items()
-                    if name not in {
-                        "relations", "sparse_relations", "relation_logits",
-                        "relational_peaks", "peak_mask",
-                    }
-                }
-                compact_local["relations"] = local_fragment["relations"]
-                compact_local["sparse_relations"] = local_fragment["sparse_relations"]
-                compact_local["relation_logits"] = local_fragment["relation_logits"]
-                compact_local["relational_peaks"] = local_fragment["relational_peaks"]
-                # The compact local branch already has one row per supervised
-                # peak, so its validity mask is all true.
-                compact_local["peak_mask"] = torch.ones(
-                    sparse_batch_index.numel(), 1, dtype=torch.bool, device=X.device
-                )
-                compact_parent_nodes = parent_nodes.index_select(0, sparse_batch_index)
-                compact_X = X.index_select(0, sparse_batch_index)
-                compact_node_mask = node_mask.index_select(0, sparse_batch_index)
-                compact_fragment = self.fragment_relation_encoder.map_to_parent(
-                    compact_local, compact_parent_nodes, compact_X,
-                    compact_node_mask, project_edges=False,
-                )
-                fragment = self._restore_sparse_fragment_peaks(
-                    compact_fragment, local_fragment, X.shape[0], peak_mask.shape[1]
-                )
-            else:
-                fragment = self.fragment_relation_encoder.map_to_parent(
-                    local_fragment, parent_nodes, X, node_mask,
-                    project_edges=False,
-                )
+            fragment = self.fragment_relation_encoder.map_to_parent(
+                encoded["fragment_local"], parent_nodes, X, node_mask,
+                project_edges=False,
+            )
             with torch.autocast(device_type=X.device.type, enabled=False):
                 relation_losses = fragment_relation_loss(
                     self.fragment_relation_encoder, fragment, supervision, self.cfg,
