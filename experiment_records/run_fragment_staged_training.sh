@@ -2,15 +2,33 @@
 set -Eeuo pipefail
 
 ROOT="/hpc2hdd/home/fye374/LDX/MSMS-Diffusion"
-ACTION="${1:-start}"                      # start | --continue-joint
-if [[ "$ACTION" == "--continue-joint" ]]; then
+FIRST_ARG="${1:-}"
+if [[ "$FIRST_ARG" == "--continue-joint" ]]; then
+  ACTION="--continue-joint"
   RUN_ID="${2:?Usage: $0 --continue-joint RUN_ID UNFREEZE_ENCODER UNFREEZE_DIFFUSION}"
   BASE36_MODE="continue"
   JOINT_UNFREEZE_ENCODER="${3:-false}"
   JOINT_UNFREEZE_DIFFUSION="${4:-false}"
   WORKER_FLAG="${5:-}"
+elif [[ -z "$FIRST_ARG" || "$FIRST_ARG" == "start" ]]; then
+  ACTION="start"
+  if [[ "$FIRST_ARG" == "start" ]]; then
+    RUN_ID="${2:-$(date +%Y%m%d_%H%M%S)}"
+    BASE36_MODE="${3:-existing}"
+    JOINT_UNFREEZE_ENCODER="${4:-false}"
+    JOINT_UNFREEZE_DIFFUSION="${5:-false}"
+    WORKER_FLAG="${6:-}"
+  else
+    RUN_ID="$(date +%Y%m%d_%H%M%S)"
+    BASE36_MODE="existing"
+    JOINT_UNFREEZE_ENCODER="false"
+    JOINT_UNFREEZE_DIFFUSION="false"
+    WORKER_FLAG=""
+  fi
 else
-  RUN_ID="${1:-$(date +%Y%m%d_%H%M%S)}"
+  # Backward-compatible shorthand: script RUN_ID [BASE36_MODE].
+  ACTION="start"
+  RUN_ID="$FIRST_ARG"
   BASE36_MODE="${2:-existing}"            # train | existing; reuse the locked Base36 by default
   JOINT_UNFREEZE_ENCODER="${3:-false}"
   JOINT_UNFREEZE_DIFFUSION="${4:-false}"
@@ -69,7 +87,7 @@ if [[ "$WORKER_FLAG" != "--worker" ]]; then
       "$JOINT_UNFREEZE_ENCODER" "$JOINT_UNFREEZE_DIFFUSION" --worker \
       > "$OUT/joint_finetune_console.txt" 2>&1 < /dev/null &
   else
-    nohup bash "$SCRIPT_PATH" "$RUN_ID" "$BASE36_MODE" \
+    nohup bash "$SCRIPT_PATH" start "$RUN_ID" "$BASE36_MODE" \
       "$JOINT_UNFREEZE_ENCODER" "$JOINT_UNFREEZE_DIFFUSION" --worker \
       > "$OUT/pipeline_console.txt" 2>&1 < /dev/null &
   fi
