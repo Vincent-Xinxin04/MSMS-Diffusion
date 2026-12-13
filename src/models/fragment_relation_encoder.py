@@ -831,6 +831,73 @@ def _source_graph_descriptor(x: torch.Tensor, edges: torch.Tensor, ids: torch.Te
     return torch.cat([atom_profile, bond_profile, degree_profile, cycle, size])
 
 
+def _batched_mapping_targets(
+    x: torch.Tensor,
+    edges: torch.Tensor,
+    adjacency: torch.Tensor,
+    mappings: list[list[int]],
+    bond_dim: int,
+    local_nodes: int,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Build membership, boundary, and source-graph targets for many maps at once.
+
+    The maps are padded to a common local width. Padding is excluded from every
+    reduction, preserving the per-map target definitions while avoiding dozens
+    of tiny GPU allocations and launches for each spectrum.
+    """
+    count = len(mappings)
+    atom_count = x.shape[0]
+    max_size = max(len(mapping) for mapping in mappings)
+    device = x.device
+    lengths = torch.as_tensor([len(mapping) for mapping in mappings], dtype=torch.long)
+    padded_ids = [
+        [int(atom) for atom in mapping] + [0] * (max_size - len(mapping))
+        for mapping in mappings
+    ]
+    ids = torch.as_tensor(padded_ids, dtype=torch.long, device=device)
+    valid = torch.arange(max_size, device=device).unsqueeze(0) < lengths.to(device).unsqueeze(1)
+
+    membership = torch.zeros((count, atom_count), dtype=torch.float32, device=device)
+    membership.scatter_add_(1, ids, valid.to(torch.float32))
+    membership.clamp_(max=1.0)
+    outside = 1.0 - membership
+    # This equals the original per-map boundary target: mapped atoms with at
+    # least one adjacent atom outside the mapped set.
+    boundary_hits = torch.bmm(adjacency.expand(count, -1, -1), outside.unsqueeze(-1)).squeeze(-1)
+    boundary = (boundary_hits > 0).to(torch.float32) * membership
+
+    x_float = x.float()
+    edge_float = edges.float()
+    gathered_x = x_float[ids]
+    valid_float = valid.unsqueeze(-1).to(torch.float32)
+    atom_profile = (gathered_x * valid_float).sum(1) / valid.sum(1, keepdim=True).clamp_min(1)
+
+    gathered_edges = edge_float[ids.unsqueeze(-1), ids.unsqueeze(-2)]
+    local_adjacency = gathered_edges[..., 1:].sum(-1)
+    local_pair_mask = valid.unsqueeze(1) & valid.unsqueeze(2)
+    local_adjacency = local_adjacency * local_pair_mask
+    degree = local_adjacency.sum(-1).round().long().clamp(max=5)
+    degree_profile = (
+        F.one_hot(degree, num_classes=6).float() * valid_float
+    ).sum(1) / valid.sum(1, keepdim=True).clamp_min(1)
+
+    left, right = torch.triu_indices(max_size, max_size, offset=1, device=device)
+    pair_valid = valid[:, left] & valid[:, right]
+    pair_bonds = gathered_edges[:, left, right].argmax(-1)
+    bond_one_hot = F.one_hot(pair_bonds, num_classes=bond_dim).float()
+    bond_profile = (bond_one_hot * pair_valid.unsqueeze(-1)).sum(1)
+    bond_profile = bond_profile / pair_valid.sum(1, keepdim=True).clamp_min(1)
+
+    edge_count = (
+        torch.triu(local_adjacency, diagonal=1)
+    ).sum((1, 2))
+    sizes = valid.sum(1).to(torch.float32)
+    cycle = ((edge_count - sizes + 1).clamp_min(0) / sizes.clamp_min(1)).unsqueeze(-1)
+    size_feature = (torch.log1p(sizes) / math.log1p(local_nodes)).unsqueeze(-1)
+    descriptor = torch.cat([atom_profile, bond_profile, degree_profile, cycle, size_feature], dim=-1)
+    return membership, boundary, descriptor
+
+
 def _candidate_local_bond_loss(
     prediction: dict, parent_edges: torch.Tensor,
     b: int, k: int, positive_weight: float, mapping_scores_cpu: np.ndarray,
@@ -950,29 +1017,6 @@ def fragment_relation_loss(module, prediction, batch, cfg, *, compute_local=True
     bond_dim = prediction["local_bond"].shape[-1]
 
     if compute_local:
-        # Pack the selected variable-length atom maps into one host-to-device
-        # transfer. Sending one tiny tensor per mapping creates launch/copy stalls.
-        packed_mapping_values: list[int] = []
-        mapping_offsets = []
-        for sample_peaks in candidate_mappings_batch:
-            sample_offsets = []
-            for peak in sample_peaks:
-                peak_offsets = []
-                for candidate in peak:
-                    candidate_offsets: list[tuple[int, int] | None] = [None] * len(candidate)
-                    for mapping_index in _loss_mapping_indices(len(candidate), loss_mapping_limit):
-                        mapping = candidate[mapping_index]
-                        start = len(packed_mapping_values)
-                        packed_mapping_values.extend(int(atom) for atom in mapping)
-                        candidate_offsets[mapping_index] = (start, len(mapping))
-                    peak_offsets.append(candidate_offsets)
-                sample_offsets.append(peak_offsets)
-            mapping_offsets.append(sample_offsets)
-        packed_mapping_indices = torch.tensor(
-            packed_mapping_values,
-            dtype=torch.long,
-            device=prediction["membership"].device,
-        )
         # One host transfer per batch avoids a GPU synchronization for every
         # candidate and slot in the non-differentiable assignment step.
         mapping_scores_cpu = prediction["mapping_scores"].float().cpu().numpy()
@@ -1009,6 +1053,7 @@ def fragment_relation_loss(module, prediction, batch, cfg, *, compute_local=True
                 formula_pred = prediction["fragment_formula_counts"][b, k].float()
                 active_weights = prediction["local_active"][b, k].detach().float()
                 map_losses, map_priors, map_qualities = [], [], []
+                mapping_records = []
                 for c, mappings in enumerate(candidate_groups):
                     meta = metadata[k][c] if k < len(metadata) and c < len(metadata[k]) else {}
                     if exclude_precursor and meta.get("candidate_role") == "precursor":
@@ -1024,18 +1069,22 @@ def fragment_relation_loss(module, prediction, batch, cfg, *, compute_local=True
                         if (not mapping or len(mapping) > module.local_nodes
                                 or min(mapping) < 0 or max(mapping) >= n):
                             continue
-                        start, length = mapping_offsets[b][k][c][mapping_index]
-                        ids = packed_mapping_indices.narrow(0, start, length)
                         coverage_mappings.append([int(atom) for atom in mapping])
-                        target_membership = x.new_zeros(n)
-                        target_membership[ids] = 1.0
-                        outside = target_membership == 0
-                        target_boundary = x.new_zeros(n)
-                        target_boundary[ids] = adjacency[ids][:, outside].sum(-1).gt(0).float()
-                        target_descriptor = _source_graph_descriptor(
-                            x, edges, ids, bond_dim, module.local_nodes
-                        )
+                        mapping_records.append((mapping, formula_target, quality,
+                                                len(selected_mapping_indices)))
 
+                if mapping_records:
+                    target_memberships, target_boundaries, target_descriptors = (
+                        _batched_mapping_targets(
+                            x, edges, adjacency,
+                            [record[0] for record in mapping_records],
+                            bond_dim, module.local_nodes,
+                        )
+                    )
+                    for record_index, (mapping, formula_target, quality, selected_count) in enumerate(mapping_records):
+                        target_membership = target_memberships[record_index]
+                        target_boundary = target_boundaries[record_index]
+                        target_descriptor = target_descriptors[record_index]
                         membership_loss = F.binary_cross_entropy(
                             pred_membership,
                             target_membership.view(1, -1).expand_as(pred_membership),
@@ -1075,7 +1124,7 @@ def fragment_relation_loss(module, prediction, batch, cfg, *, compute_local=True
                         )
                         mapping_terms.append(mapping_loss.mean())
                         map_priors.append(
-                            math.log(quality) - math.log(max(len(selected_mapping_indices), 1))
+                            math.log(quality) - math.log(max(selected_count, 1))
                         )
                         map_qualities.append(quality)
                 if not map_losses:
