@@ -281,3 +281,33 @@ wide batching, although throughput remains sensitive to GPU run conditions.
 Repeat artifacts are under
 `checkpoints/benchmarks/fragment_speed_allpeak_repeat_20261213_2340/` with no
 `.pt` files.
+
+## Per-batch CPU hot-path reductions (2026-12-13)
+
+Two exact behavior-preserving changes followed the spectrum batching:
+
+- Cache the three candidate-quality settings once per loss call instead of
+  resolving them through OmegaConf for every candidate.
+- Cache neutral-loss booleans for repeated ordered fragment-formula pairs
+  within a spectrum. The underlying formula differences and neutral-loss set
+  are unchanged.
+
+Parity checks confirmed candidate-quality values are identical for OmegaConf
+and plain-dict configuration values, and cached neutral-loss labels match the
+previous membership checks over neutral-loss and ordinary formula pairs.
+On the instrumented high-workload rank, candidate-quality cumulative time fell
+from about 0.283 s to 0.027 s; the two formula-difference generator loops fell
+from 2,275,848 calls each to 95,232 each. Stage-2 `fragment_relation_loss`
+cumulative profile time fell from 6.98 s to 5.65 s.
+
+The subsequent 12-update-per-stage run measured 7.4794 samples/s for stage 2,
+34.7577 for stage 3, and 7.6808 for stage 4. Relative to the original baseline
+rates (5.6021 / 39.8263 / 5.8203), raw stage-2/4 throughput rose by 33.5% and
+32.0%. The unchanged stage-3 control was 12.7% slower, so its control-adjusted
+stage-2/4-to-stage-3 ratios imply about 53% / 51% improvement; these normalized
+figures remain indicative rather than guaranteed. The raw-rate linear estimate
+for 12/12/4 epochs is about 12.84 h + 2.77 h + 4.17 h = 19.77 h, versus the
+earlier 25.08 h estimate. Artifacts are under
+`checkpoints/benchmarks/fragment_stage_profile_cpuopt_20261213_2345/` and
+`checkpoints/benchmarks/fragment_speed_cpuopt_20261213_2355/`; no `.pt`
+checkpoints were retained.
