@@ -537,3 +537,38 @@ but it points to repeated Python supervision/target construction as the next
 code-level optimization target. Keep the dynamic Hungarian assignment and
 loss targets intact while investigating whether static mapping targets can be
 cached or batched without changing the training objective.
+
+## Stage-2 relation-target vectorization (2026-12-14)
+
+The stage-2 call now aggregates each sample's ragged relation observations on
+the CPU into one padded NumPy array, transfers the resulting targets in a
+small number of tensors, then calculates all pairwise BCE terms together. The
+candidate/mapping selection, reliability weights, neutral-loss labels,
+known-label masks, and per-pair mean reduction are preserved. The
+consistency-weighted option continues through the original path; the
+vectorized path is enabled only by the `fragment_pretrain` call site. Code was
+changed locally, pushed, and pulled by the server at commit `a077f54`.
+
+A synthetic numerical/gradient comparison over 80 ragged relation groups gave
+maximum target difference `2.38e-7`, identical displayed loss, and maximum
+gradient difference `6.99e-10` against the previous per-pair Torch
+calculation.
+
+The two-GPU, 12-update speed runs used the same stage-2 defaults as the
+correctly keyed activation-recomputation comparison above: batch 32/GPU, seed
+42, BF16, sparse local heads, chunk 16, final activation recomputation on,
+third-subset annotations, and the same Base36 parent checkpoint.
+
+| Version | Runs (samples/s) | Mean throughput | Mean peak allocated memory | Mean `L_fragment_raw` |
+|---|---|---:|---:|---:|
+| Previous per-pair target construction | 15.6710, 15.7770 | 15.7240 samples/s | 16.4532 GB | 12.8163 |
+| Vectorized stage-2 targets | 32.7092, 32.9953, 33.6960 | 33.1335 samples/s | 16.4532 GB | 12.8159 |
+
+The short-run throughput increased by 110.7% (2.11x), with unchanged reported
+peak allocated memory and nearly identical raw loss. At this observed rate,
+12 stage-2 epochs over 28,842 training spectra estimate to about 2.9 hours,
+versus about 6.1 hours at the previous rate; full-epoch timing may differ with
+data-loader and GPU-sharing variability. These are speed/loss checks, not a
+test-accuracy result. The three new runs completed, their temporary model
+checkpoints were deleted, and no formal training was started. Artifacts are
+under `checkpoints/benchmarks/fragment_stage2_relation_vectorized_ab_20261214/`.
