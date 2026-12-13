@@ -282,6 +282,71 @@ Repeat artifacts are under
 `checkpoints/benchmarks/fragment_speed_allpeak_repeat_20261213_2340/` with no
 `.pt` files.
 
+## Stage-2 synchronized profile and memory/worker checks (2026-12-14)
+
+These checks used the two A800 80-GB GPUs, per-GPU batch 32, BF16, seed 42,
+the third-subset annotations and references, and Base36 checkpoint
+`checkpoints/decoders/base36/checkpoint_epoch36.pt` (SHA-256
+`25150b8a3dd90bcd6a9c2e81e3690268403dec42249d0966181a0d5f7f5e41f9`). The
+Base36 checkpoint was loaded with `--initialize-from-base --use-base-encoder`;
+it is `global_only`, so using `--resume` would be invalid. The training
+references were passed explicitly so the frozen Base36 bond prior matched the
+source checkpoint. No persistent training was started; short-run checkpoints
+were deleted after measuring, and no log directory was created.
+
+A synchronized three-update profile (four updates total; profiling synchronizes
+CUDA and therefore perturbs throughput) reported the following mean times per
+profiled update:
+
+| Region | Rank 0 / GPU 0 | Rank 1 / GPU 1 |
+|---|---:|---:|
+| Data-loader wait | 1.168 s | 0.927 s |
+| Batch transfer | <0.003 s | <0.003 s |
+| Augmentation/noise | 0.077 s | 0.076 s |
+| Model forward + losses | 3.527 s | 4.416 s |
+| Backward | 4.491 s | 3.845 s |
+| Gradient clip + optimizer | 0.017 s | 0.017 s |
+
+The main cost is the fragment model/loss forward and backward, not optimizer
+updates or host-to-device copies. Python profiling also showed thousands of
+small BCE/tensor operations, while SciPy assignment was a small part of the
+measured CPU self-time. The profile JSON and run configuration are retained in
+`checkpoints/benchmarks/fragment_stage2_gpu_profile_20261214_0030/`.
+
+Three 12-update throughput/memory checks were run sequentially from the same
+seed and Base36 initialization:
+
+| Setting | Throughput | Peak GPU memory | Observation |
+|---|---:|---:|---|
+| Default: 16 peaks/chunk, local-bond activation checkpoint on, 4 loader workers/GPU | 7.6580 samples/s | 29.90 GB | Reference short run; mean `L_fragment_raw=12.8148`. |
+| Activation checkpoint off, 16 peaks/chunk, 4 workers/GPU | — | OOM at 74.24 GB allocated/used on GPU 0 | Not viable at batch 32; failed while requesting another 3.88 GiB. |
+| 32 peaks/chunk, activation checkpoint on, 4 workers/GPU | 7.6343 samples/s | 56.41 GB | No speedup over default; nearly doubles peak memory. Mean `L_fragment_raw=12.8130`. |
+| 16 peaks/chunk, activation checkpoint on, 8 workers/GPU | 7.6459 samples/s | 29.90 GB | No measurable speedup; changing worker count rebuilt the shard cache. |
+
+The 16-peaks/chunk, checkpoint-on, 4-workers/GPU setting remains the measured
+best. Small loss differences between short runs are not a numerical parity test;
+these runs were throughput checks only and did not evaluate test accuracy. The
+temporary `.pt` files were removed; run configurations and synchronized profile
+summaries remain in their corresponding `checkpoints/benchmarks/fragment_stage2_*`
+directories.
+
+At 7.6580 samples/s, a linear estimate for 28,842 training spectra and 12
+epochs is about 12.6 h for stage 2. Using the latest pre-existing unprofiled
+stage-3 and stage-4 measurements (34.7577 and 7.6808 samples/s), the 12/12/4
+epoch plan estimates about 2.8 h for stage 3 and 4.2 h for stage 4, or roughly
+19.5 h total. These are throughput extrapolations, not completion guarantees.
+
+The next large, exact-preserving optimization candidate is to avoid materializing
+the full *second/final* local-bond tensor in `fragment_pretrain`: after the
+existing first local graph pass has produced the message-passing representation,
+the fragment loss only scores atom pairs selected by its unchanged Hungarian
+assignments. A staged implementation could decode those final selected pairs
+directly while retaining the first full pass, then compare logits/losses and
+gradients against the current full-tensor path before any training use. The
+current `fragment_message_passes=1` means the first full local-bond decode is
+still needed for message passing. This optimization has not yet been
+implemented.
+
 ## Per-batch CPU hot-path reductions (2026-12-13)
 
 Two exact behavior-preserving changes followed the spectrum batching:
