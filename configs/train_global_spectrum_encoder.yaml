@@ -45,4 +45,4 @@ train:
   early_stopping_min_delta: 0.002
 
 output:
-  directory: "checkpoints/encoders/pretrained"
+  directory: "checkpoints/encoders/pretrained_rebuild_batch512"

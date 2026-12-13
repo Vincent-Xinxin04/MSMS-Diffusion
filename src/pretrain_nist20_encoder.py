@@ -41,7 +41,7 @@ def main() -> None:
     parser.add_argument("--effective-batch-size", type=int, default=512)
     parser.add_argument(
         "--output-dir", type=Path,
-        default=ROOT / "checkpoints" / "encoders" / "pretrained",
+        default=ROOT / "checkpoints" / "encoders" / "pretrained_rebuild_batch512",
         help="共享预训练编码器目录；可覆盖，不按单个 decoder 实验分目录",
     )
     args = parser.parse_args()
