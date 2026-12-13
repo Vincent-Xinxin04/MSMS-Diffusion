@@ -1173,62 +1173,80 @@ def fragment_relation_loss(module, prediction, batch, cfg, *, compute_local=True
                     all_mappings, mapping_weight,
                 )
 
+                record_count = len(all_mapping_records)
+                peak_index_tensor = torch.as_tensor(
+                    peak_indices, dtype=torch.long,
+                    device=prediction["membership"].device,
+                )
+                pred_membership = prediction["membership"][b].index_select(
+                    0, peak_index_tensor
+                )[:, :, :n].float().clamp(1e-6, 1 - 1e-6)
+                pred_boundary = prediction["boundary"][b].index_select(
+                    0, peak_index_tensor
+                )[:, :, :n].float().clamp(1e-6, 1 - 1e-6)
+                descriptor_pred = prediction["slot_descriptor"][b].index_select(
+                    0, peak_index_tensor
+                ).float()
+                formula_pred = prediction["fragment_formula_counts"][b].index_select(
+                    0, peak_index_tensor
+                ).float()
+                membership_loss = F.binary_cross_entropy(
+                    pred_membership,
+                    target_memberships[:, None, :].expand(-1, pred_membership.shape[1], -1),
+                    reduction="none",
+                ).mean(-1)
+                boundary_pos = target_boundaries.sum(-1)
+                boundary_neg = n - boundary_pos
+                boundary_pos_weight = (
+                    boundary_neg / boundary_pos.clamp_min(1)
+                ).clamp(max=50.0)
+                boundary_bce = -(
+                    boundary_pos_weight[:, None, None]
+                    * target_boundaries[:, None, :]
+                    * pred_boundary.log()
+                    + (1 - target_boundaries[:, None, :])
+                    * torch.log1p(-pred_boundary)
+                )
+                boundary_loss = boundary_bce.mean(-1)
+                descriptor_loss = F.smooth_l1_loss(
+                    descriptor_pred, target_descriptors[:, None, :].expand_as(descriptor_pred),
+                    reduction="none",
+                ).mean(-1)
+                formula_dim = prediction["fragment_formula_counts"].shape[-1]
+                formula_targets = torch.stack([
+                    formula_target
+                    if formula_target is not None and formula_target.numel() == formula_dim
+                    else torch.zeros_like(formula_pred[0, 0])
+                    for _, _, formula_target, _, _ in all_mapping_records
+                ])
+                formula_valid = torch.as_tensor([
+                    formula_target is not None and formula_target.numel() == formula_dim
+                    for _, _, formula_target, _, _ in all_mapping_records
+                ], dtype=torch.bool, device=formula_pred.device)
+                formula_loss = F.smooth_l1_loss(
+                    formula_pred,
+                    formula_targets[:, None, :].expand_as(formula_pred),
+                    reduction="none",
+                ).mean(-1) * formula_valid[:, None]
+                all_map_losses = (
+                    membership_loss + descriptor_loss
+                    + local_bond_weight * bond_losses
+                    + mapping_weight * mapping_losses
+                    + formula_weight * formula_loss
+                    + boundary_weight * boundary_loss
+                )
+                mapping_terms.extend(mapping_losses.mean(-1).unbind(0))
+
                 for k, candidate_groups, start, end in peak_loss_records:
                     if start == end:
                         continue
-                    map_losses, map_priors, map_qualities = [], [], []
-                    pred_membership = prediction["membership"][b, k, :, :n].float().clamp(
-                        1e-6, 1 - 1e-6
-                    )
-                    pred_boundary = prediction["boundary"][b, k, :, :n].float().clamp(
-                        1e-6, 1 - 1e-6
-                    )
-                    descriptor_pred = prediction["slot_descriptor"][b, k].float()
-                    formula_pred = prediction["fragment_formula_counts"][b, k].float()
-                    for record_index in range(start, end):
-                        _, mapping, formula_target, quality, selected_count = all_mapping_records[record_index]
-                        target_membership = target_memberships[record_index]
-                        target_boundary = target_boundaries[record_index]
-                        target_descriptor = target_descriptors[record_index]
-                        membership_loss = F.binary_cross_entropy(
-                            pred_membership,
-                            target_membership.view(1, -1).expand_as(pred_membership),
-                            reduction="none",
-                        ).mean(-1)
-                        pos = target_boundary.sum()
-                        neg = n - pos
-                        pos_weight = (neg / pos.clamp_min(1)).clamp(max=50.0)
-                        boundary_bce = -(
-                            pos_weight * target_boundary * pred_boundary.log()
-                            + (1 - target_boundary) * torch.log1p(-pred_boundary)
-                        )
-                        boundary_loss = boundary_bce.mean(-1)
-                        descriptor_loss = F.smooth_l1_loss(
-                            descriptor_pred,
-                            target_descriptor.view(1, -1).expand_as(descriptor_pred),
-                            reduction="none",
-                        ).mean(-1)
-                        formula_loss = torch.zeros_like(descriptor_loss)
-                        if formula_target is not None and formula_target.numel() == prediction["fragment_formula_counts"].shape[-1]:
-                            formula_loss = F.smooth_l1_loss(
-                                formula_pred,
-                                formula_target.view(1, -1).expand_as(formula_pred),
-                                reduction="none",
-                            ).mean(-1)
-                        bond_loss = bond_losses[record_index]
-                        mapping_loss = mapping_losses[record_index]
-                        map_losses.append(
-                            membership_loss + descriptor_loss + local_bond_weight * bond_loss
-                            + mapping_weight * mapping_loss
-                            + formula_weight * formula_loss + boundary_weight * boundary_loss
-                        )
-                        mapping_terms.append(mapping_loss.mean())
-                        map_priors.append(
-                            math.log(quality) - math.log(max(selected_count, 1))
-                        )
-                        map_qualities.append(quality)
-
-                    losses = torch.stack(map_losses)
+                    records = all_mapping_records[start:end]
+                    map_priors = [
+                        math.log(quality) - math.log(max(selected_count, 1))
+                        for _, _, _, quality, selected_count in records
+                    ]
+                    map_qualities = [quality for _, _, _, quality, _ in records]
+                    losses = all_map_losses[start:end]
                     log_prior = x.new_tensor(map_priors).log_softmax(0)
                     log_choice = prediction["choice"][b, k].float()
                     joint = log_prior[:, None] + log_choice[None, :] - losses
