@@ -35,8 +35,8 @@ RECIPE = [
         "encoder_lr": None,
     },
     {
-        "name": "attention_to33",
-        "target_epoch": 33,
+        "name": "attention_to30",
+        "target_epoch": 30,
         "source": ["base24", "latest.pt"],
         "source_epoch": 24,
         "validation": True,
@@ -49,7 +49,7 @@ RECIPE = [
     {
         "name": "frozen32",
         "target_epoch": 32,
-        "source": ["attention_to33", "checkpoint_epoch30.pt"],
+        "source": ["attention_to30", "checkpoint_epoch30.pt"],
         "source_epoch": 30,
         "validation": False,
         "save_interval": 32,
@@ -105,7 +105,7 @@ def _checkpoint_state(path: Path) -> dict:
 def _stage_artifacts(stage_dir: Path, phase_name: str) -> dict:
     latest = stage_dir / "latest.pt"
     result = {"latest_sha256": _sha256(latest)}
-    if phase_name == "attention_to33":
+    if phase_name == "attention_to30":
         result["epoch30_sha256"] = _sha256(stage_dir / "checkpoint_epoch30.pt")
     return result
 
@@ -269,7 +269,7 @@ def main() -> None:
     )
     code_commit = git.stdout.strip() if git.returncode == 0 else "unknown"
     settings = {
-        "recipe": "base24_attention_frozen_to32_joint_to36_v1",
+        "recipe": "base24_attention_to30_frozen_to32_joint_to36_v2",
         "code_commit": code_commit,
         "seed": 42,
         "gpus": sorted(set(base_gpus) | set(continuation_gpus)),
@@ -384,7 +384,7 @@ def main() -> None:
             if epoch > target_epoch:
                 raise ValueError(f"阶段检查点已超过目标 epoch {target_epoch}: {latest}")
             if epoch == target_epoch and cursor == 0:
-                if phase["name"] == "attention_to33":
+                if phase["name"] == "attention_to30":
                     epoch30 = stage_dir / "checkpoint_epoch30.pt"
                     if (not epoch30.is_file()
                             or int(_checkpoint_state(epoch30).get("epoch", 0)) != 30):
@@ -478,7 +478,7 @@ def main() -> None:
         payload = _checkpoint_state(latest)
         if int(payload.get("epoch", 0)) != target_epoch or int(payload.get("batch_in_epoch", 0)):
             raise RuntimeError(f"阶段未完成到目标 epoch {target_epoch}: {latest}")
-        if phase["name"] == "attention_to33":
+        if phase["name"] == "attention_to30":
             epoch30 = stage_dir / "checkpoint_epoch30.pt"
             if not epoch30.is_file() or int(_checkpoint_state(epoch30).get("epoch", 0)) != 30:
                 raise RuntimeError("attention 阶段缺少历史分支所需的 epoch30 checkpoint")
