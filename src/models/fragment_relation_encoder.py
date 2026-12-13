@@ -1210,7 +1210,7 @@ def fragment_relation_loss(module, prediction, batch, cfg, *, compute_local=True
                     relation_weights = relation_weights / relation_weights.sum()
                     target = (
                         observation_tensor * relation_weights[:, None]
-                    ).sum(0)
+                    ).sum(0).clamp(0.0, 1.0)
                     relation_mask = torch.tensor(
                         [True, True, True, relation_known, relation_known],
                         device=x.device,

@@ -59,6 +59,7 @@ Use the historically tested 32/64 capacity. This keeps local bond work smaller t
 - The model and loss function now read the same live `cfg.train.training_stage` value. The unreachable duplicate `fragment_pretrain` loss branch was removed.
 - The launcher defaults to the retained Base36 checkpoint, uses 32 samples per GPU and four data-loader workers per GPU, and points to the new immutable run config `experiment_records/config_snapshots/base36_fragment_staged_20261213.yaml`. The historical 2026-12-10 experiment snapshot is unchanged.
 - All fragment phases pass `train_references.json.gz` explicitly when loading annotation data. This keeps the edge-class prior on the same unique-parent-molecule basis as Base36 instead of recomputing it over repeated spectra.
+- Relation targets are clamped to their mathematical `[0,1]` bounds after float32 reliability-weighted averaging, preventing round-off (observed maximum `1.000000238`) from tripping BCE's CUDA target assertion.
 - If Base36 retraining is explicitly requested, the launcher now passes and hashes `configs/config.yaml`; the manifest records when the requested GPU count differs from the historical eight-GPU continuation layout.
 - Python source compilation, `git diff --check`, and Bash syntax validation passed.
 - No unit suite, training, inference or evaluation was run in this pass.
