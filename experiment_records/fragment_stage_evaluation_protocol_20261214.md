@@ -43,7 +43,9 @@ coverage with its fixed train diagnostic. Falling train loss alongside rising
 validation loss or collapsing validation annotation coverage indicates
 overfitting. If train and validation losses remain similarly high, the stage
 likely has not learned enough. Run this diagnostic after training so it does
-not slow the training job.
+not slow the training job. Invoke it with `PYTHONNOUSERSITE=1` in the
+`dexinliu_MSDiffusion` environment, because the host user's NumPy can shadow
+the environment's compatible NumPy/SciPy versions.
 
 ## Stage-3 end-to-end evaluation
 
