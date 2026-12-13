@@ -1133,7 +1133,16 @@ def _batched_candidate_local_losses(
     return bond_losses, mapping_losses
 
 
-def fragment_relation_loss(module, prediction, batch, cfg, *, compute_local=True, compute_projection=True):
+def fragment_relation_loss(
+    module,
+    prediction,
+    batch,
+    cfg,
+    *,
+    compute_local=True,
+    compute_projection=True,
+    vectorize_relation_targets=False,
+):
     """Marginal local supervision plus optional direct parent-edge projection losses."""
     zero = prediction["evidence"].sum() * 0.0
     graph_terms, confidence_terms, peak_presence_terms, relation_terms = [], [], [], []
@@ -1152,6 +1161,12 @@ def fragment_relation_loss(module, prediction, batch, cfg, *, compute_local=True
     projection_coverage_by_sample: list[torch.Tensor] = []
     metadata_batch = batch.get("fragment_candidates", [])
     candidate_mappings_batch = batch.get("candidate_mappings", [])
+    relation_consistency_enabled = bool(
+        cfg.get("fragment_relation_consistency_weighting", False)
+    )
+    vectorize_relation_targets = (
+        bool(vectorize_relation_targets) and not relation_consistency_enabled
+    )
     formula_weight = float(cfg.get("fragment_formula_loss_weight", 0.25))
     boundary_weight = float(cfg.get("fragment_boundary_loss_weight", 0.5))
     local_bond_weight = float(cfg.get("fragment_local_bond_loss_weight", 0.5))
@@ -1414,6 +1429,10 @@ def fragment_relation_loss(module, prediction, batch, cfg, *, compute_local=True
                 and bool(spectrum_condition.get("ion_mode"))
             )
             neutral_loss_pair_cache = {}
+            relation_observation_rows = []
+            relation_observation_weight_rows = []
+            relation_peak_pairs = []
+            relation_known_rows = []
             for left_pos, (k, left_choices) in enumerate(supervised if train_relations else []):
                 for l, right_choices in supervised[left_pos + 1:]:
                     observations = []
@@ -1461,6 +1480,12 @@ def fragment_relation_loss(module, prediction, batch, cfg, *, compute_local=True
                     relation_known = any(
                         observation[5] > 0 for observation in observations
                     )
+                    if vectorize_relation_targets:
+                        relation_observation_rows.append(observations)
+                        relation_observation_weight_rows.append(observation_weights)
+                        relation_peak_pairs.append((k, l))
+                        relation_known_rows.append(relation_known)
+                        continue
                     observation_tensor = x.new_tensor(observations)
                     relation_weights = x.new_tensor(observation_weights).clamp_min(1e-12)
                     relation_weights = relation_weights / relation_weights.sum()
@@ -1472,7 +1497,7 @@ def fragment_relation_loss(module, prediction, batch, cfg, *, compute_local=True
                         device=x.device,
                     )
                     predicted = prediction["relations"][b, k, l].float().clamp(1e-6, 1 - 1e-6)
-                    if bool(cfg.get("fragment_relation_consistency_weighting", False)):
+                    if relation_consistency_enabled:
                         # Candidate/mapping disagreement makes this relation target
                         # uncertain. Normalize variance to [0, 1] for labels in
                         # [0, 1], so unanimous targets keep full weight and maximal
@@ -1495,6 +1520,78 @@ def fragment_relation_loss(module, prediction, batch, cfg, *, compute_local=True
                         relation_terms.append(F.binary_cross_entropy(
                             predicted[relation_mask], target[:5][relation_mask]
                         ))
+
+            if vectorize_relation_targets and relation_observation_rows:
+                row_count = len(relation_observation_rows)
+                observation_counts = np.asarray(
+                    [len(row) for row in relation_observation_rows], dtype=np.int64
+                )
+                max_observations = int(observation_counts.max())
+                observation_values = np.zeros(
+                    (row_count, max_observations, 6), dtype=np.float32
+                )
+                observation_weights = np.zeros(
+                    (row_count, max_observations), dtype=np.float32
+                )
+                for row_index, (values, weights) in enumerate(zip(
+                    relation_observation_rows, relation_observation_weight_rows
+                )):
+                    count = len(values)
+                    observation_values[row_index, :count] = np.asarray(
+                        values, dtype=np.float32
+                    )
+                    observation_weights[row_index, :count] = np.asarray(
+                        weights, dtype=np.float32
+                    )
+                valid_observations = (
+                    np.arange(max_observations)[None, :] < observation_counts[:, None]
+                )
+                observation_weights = np.where(
+                    valid_observations,
+                    np.maximum(observation_weights, 1e-12),
+                    0.0,
+                )
+                weight_sums = observation_weights.sum(axis=1, keepdims=True)
+                normalized_weights = observation_weights / np.maximum(
+                    weight_sums, 1e-12
+                )
+                target_values = np.sum(
+                    observation_values * normalized_weights[:, :, None],
+                    axis=1,
+                    dtype=np.float32,
+                )
+                target_values = np.clip(target_values, 0.0, 1.0)
+                target_tensor = torch.as_tensor(
+                    target_values[:, :5],
+                    dtype=torch.float32,
+                    device=prediction["relations"].device,
+                )
+                peak_pair_tensor = torch.as_tensor(
+                    relation_peak_pairs,
+                    dtype=torch.long,
+                    device=prediction["relations"].device,
+                )
+                known_tensor = torch.as_tensor(
+                    relation_known_rows,
+                    dtype=torch.bool,
+                    device=prediction["relations"].device,
+                )
+                relation_mask = torch.ones(
+                    (row_count, 5), dtype=torch.bool,
+                    device=prediction["relations"].device,
+                )
+                relation_mask[:, 3:] = known_tensor[:, None]
+                predicted = prediction["relations"][
+                    b, peak_pair_tensor[:, 0], peak_pair_tensor[:, 1]
+                ].float().clamp(1e-6, 1 - 1e-6)
+                relation_bce = F.binary_cross_entropy(
+                    predicted, target_tensor, reduction="none"
+                )
+                per_pair_loss = (
+                    (relation_bce * relation_mask).sum(-1)
+                    / relation_mask.sum(-1).clamp_min(1)
+                )
+                relation_terms.append(per_pair_loss)
 
     else:
         # Projection supervision only needs the union of atom pairs covered by
@@ -1665,7 +1762,10 @@ def fragment_relation_loss(module, prediction, batch, cfg, *, compute_local=True
     peak_presence_loss = (
         torch.stack(peak_presence_terms).mean() if peak_presence_terms else zero
     )
-    relation_loss = torch.stack(relation_terms).mean() if relation_terms else zero
+    relation_loss = (
+        torch.cat([term.reshape(-1) for term in relation_terms]).mean()
+        if relation_terms else zero
+    )
     relation_consistency_weight = (
         torch.stack(relation_consistency_weight_terms).mean()
         if relation_consistency_weight_terms else zero.detach()

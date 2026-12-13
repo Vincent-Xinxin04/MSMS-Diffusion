@@ -927,6 +927,7 @@ class FEGDiffModel(nn.Module):
                 relation_losses = fragment_relation_loss(
                     self.fragment_relation_encoder, fragment, supervision, self.cfg,
                     compute_local=True, compute_projection=False,
+                    vectorize_relation_targets=True,
                 )
             zero = encoded["fragment_local"]["evidence"].sum() * 0.0
             relation_loss = relation_losses["total"] if relation_losses else zero
