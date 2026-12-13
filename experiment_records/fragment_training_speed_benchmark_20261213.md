@@ -85,3 +85,54 @@ Artifacts are retained under:
 
 Both directories contain their speed reports, manifests, and GPU memory samples
 but no `.pt` files. The checkpoint-off failure excerpt is retained as evidence.
+
+## Stage 2/4 Python call profile (2026-12-13)
+
+Ran the existing lightweight Python profiler with both GPUs. For each stage it
+used one unprofiled warm-up update followed by one profiled update, batch 32 per
+GPU, seed 43, and the same staged config/data. Both stages initialized from the
+retained Base36 checkpoint; stage 4 did not have a stage-3 warm-start because
+this run was diagnostic only. No evaluation was run, and temporary training
+checkpoints were removed. Artifacts:
+`checkpoints/benchmarks/fragment_stage_profile_20261213_222843/`.
+
+| Stage/rank | `_candidate_local_bond_loss` calls | Hungarian calls | `_source_graph_descriptor` calls | `Tensor.new_tensor` calls | `torch.tensor` calls |
+|---|---:|---:|---:|---:|---:|
+| Stage 2, rank 0 | 1,684 | 6,736 | 1,684 | 10,127 | 5,658 |
+| Stage 2, rank 1 | 712 | 2,848 | 712 | 4,504 | 2,453 |
+| Stage 4, rank 0 | 1,684 | 6,736 | 1,684 | 10,127 | 5,658 |
+| Stage 4, rank 1 | 712 | 2,848 | 712 | 4,504 | 2,453 |
+
+The sampled rank-0 batch had 2.36 times as many selected candidate mappings as
+rank 1 in both stages. Each selected mapping invokes one local-bond/mapping
+loss and four slot-wise Hungarian assignments. The static full-epoch shard
+audit from 2026-12-10 found only 2.08% estimated total-load imbalance, so this
+profile demonstrates a costly individual global batch, not persistent
+whole-epoch shard skew.
+
+`fragment_relation_loss` cumulative Python-profiler time was 12.75 s vs 4.15 s
+for stage 2 (rank 0/rank 1), and 10.73 s vs 4.29 s for stage 4. These values
+include asynchronous CUDA waits and must not be interpreted as pure Python CPU
+time or added across ranks. `Tensor.item()` also appeared as a synchronization
+hotspot; caller-level attribution is required before changing it.
+
+### Interpretation
+
+- There is no evidence here of a wrong loss or incorrect model logic. The
+  measured hot path is the intended but expensive local-fragment supervision:
+  many small per-mapping tensor constructions, local-bond/mapping losses, and
+  slot assignments.
+- Stage 2 and stage 4 share this exact local-loss bottleneck. Stage 4 adds
+  diffusion/projection work; unfreezing Base diffusion or the spectrum encoder
+  would add more cost. The prior stage-4 speed benchmark kept both frozen.
+- Stage 3 is faster because it deliberately skips local graph matching, local
+  bond loss, and relation-pair enumeration; that difference is expected.
+- Keep the 32-node coverage, effective batch, and epoch counts unchanged for
+  now. The next code optimization should batch-build mapping targets and
+  vectorize membership/boundary/descriptor target calculations while retaining
+  the same mappings, Hungarian assignments, loss reductions, and gradients.
+  Measure loss/gradient parity and two-GPU throughput before adopting it.
+- Cost-balancing examples between ranks inside each existing global batch is a
+  secondary option if profiling confirms step stragglers across many batches.
+  It preserves the global batch set but can change rank-specific random noise,
+  so it requires a separate reproducibility/accuracy check.
