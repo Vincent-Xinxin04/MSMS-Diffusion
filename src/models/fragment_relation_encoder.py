@@ -1147,7 +1147,6 @@ def fragment_relation_loss(module, prediction, batch, cfg, *, compute_local=True
                         continue
                     quality = _candidate_quality(meta, mappings, candidate_quality_cfg)
                     formula_target = parse_fragment_formula(meta.get("formula"))
-                    formula_target = x.new_tensor(formula_target) if formula_target is not None else None
                     selected_mapping_indices = _loss_mapping_indices(
                         len(mappings), loss_mapping_limit
                     )
@@ -1221,16 +1220,18 @@ def fragment_relation_loss(module, prediction, batch, cfg, *, compute_local=True
                     reduction="none",
                 ).mean(-1)
                 formula_dim = prediction["fragment_formula_counts"].shape[-1]
-                formula_targets = torch.stack([
-                    formula_target
-                    if formula_target is not None and formula_target.numel() == formula_dim
-                    else torch.zeros_like(formula_pred[0, 0])
+                formula_valid_values = [
+                    formula_target is not None and len(formula_target) == formula_dim
                     for _, _, formula_target, _, _ in all_mapping_records
-                ])
-                formula_valid = torch.as_tensor([
-                    formula_target is not None and formula_target.numel() == formula_dim
-                    for _, _, formula_target, _, _ in all_mapping_records
-                ], dtype=torch.bool, device=formula_pred.device)
+                ]
+                formula_targets = torch.as_tensor([
+                    formula_target if valid else [0] * formula_dim
+                    for (_, _, formula_target, _, _), valid
+                    in zip(all_mapping_records, formula_valid_values)
+                ], dtype=formula_pred.dtype, device=formula_pred.device)
+                formula_valid = torch.as_tensor(
+                    formula_valid_values, dtype=torch.bool, device=formula_pred.device
+                )
                 formula_loss = F.smooth_l1_loss(
                     formula_pred,
                     formula_targets[:, None, :].expand_as(formula_pred),
