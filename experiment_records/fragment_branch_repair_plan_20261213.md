@@ -55,7 +55,10 @@ Use the historically tested 32/64 capacity. This keeps local bond work smaller t
 
 - Stage 2 now computes the frozen Base diffusion node representations required by atom mapping, while skipping its edge-logit head, dynamic edge projection, corrector, and diffusion objective.
 - Stage 3 retains the full denoising/correction path for `L_diff`, but projection supervision builds only annotation-pair coverage; it skips local graph matching, local-bond loss, and relation-pair loops.
+- The standalone `corrector_train` route now skips fragment-loss construction while retaining denoising/correction for `L_diff`; the active four-stage launcher still uses `projection_corrector` as stage 3.
+- The model and loss function now read the same live `cfg.train.training_stage` value. The unreachable duplicate `fragment_pretrain` loss branch was removed.
 - The launcher defaults to the retained Base36 checkpoint, uses 32 samples per GPU and four data-loader workers per GPU, and points to the new immutable run config `experiment_records/config_snapshots/base36_fragment_staged_20261213.yaml`. The historical 2026-12-10 experiment snapshot is unchanged.
+- If Base36 retraining is explicitly requested, the launcher now passes and hashes `configs/config.yaml`; the manifest records when the requested GPU count differs from the historical eight-GPU continuation layout.
 - Python source compilation, `git diff --check`, and Bash syntax validation passed.
 - No unit suite, training, inference or evaluation was run in this pass.
 

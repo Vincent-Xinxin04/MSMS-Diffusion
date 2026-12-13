@@ -300,15 +300,7 @@ def compute_losses(
         )
     local_fragment_loss = out.get("fragment_local_loss", loss_diffusion * 0)
     projection_loss = out.get("fragment_projection_loss", loss_diffusion * 0)
-    if training_stage == "fragment_pretrain":
-        if not use_fragment_supervision or "fragment_relation_loss" not in out:
-            raise ValueError("fragment_pretrain 要求 cascade_supervised 碎片监督输出")
-        # Exclude L_diff so no denoising gradient flows through correction into
-        # the fragment branch during this stage.
-        total = local_fragment_loss + out.get(
-            "parameter_anchor", local_fragment_loss * 0
-        )
-    elif training_stage == "corrector_train":
+    if training_stage == "corrector_train":
         # The spectrum encoder, backbone, and fragment branch are frozen by
         # --training-stage; L_diff updates the correction module only.
         total = loss_diffusion

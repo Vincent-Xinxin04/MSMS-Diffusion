@@ -31,7 +31,7 @@ class FEGDiffModel(nn.Module):
         super().__init__()
         self.cfg = config.model
         self.cfg_dataset = config.dataset
-        self.training_stage = str(config.train.get("training_stage", "legacy"))
+        self.cfg_train = config.train
         self.device = device
 
         hidden = int(self.cfg.hidden_dim)
@@ -761,7 +761,7 @@ class FEGDiffModel(nn.Module):
     ) -> dict[str, torch.Tensor]:
         """Training forward with label-only fragment supervision."""
         encoded = self.encode_condition(X, S, peak_mask, node_mask, conditions)
-        training_stage = self.training_stage
+        training_stage = str(self.cfg_train.get("training_stage", "legacy"))
         if (training_stage == "fragment_pretrain"
                 and self.ablation == "cascade_supervised"):
             if supervision is None:
@@ -820,7 +820,8 @@ class FEGDiffModel(nn.Module):
         out = self.denoise(X, E, node_mask, t, encoded)
         relation_loss = out["base_logits"].sum() * 0.0
         if (supervision is not None
-                and self.ablation == "cascade_supervised"):
+                and self.ablation == "cascade_supervised"
+                and training_stage != "corrector_train"):
             with torch.autocast(device_type=X.device.type, enabled=False):
                 relation_losses = fragment_relation_loss(
                     self.fragment_relation_encoder, out["fragment_graph"], supervision, self.cfg,

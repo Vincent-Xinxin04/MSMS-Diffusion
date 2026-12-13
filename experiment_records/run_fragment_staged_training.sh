@@ -21,6 +21,7 @@ IFS=',' read -r -a GPU_IDS <<< "$GPUS"
 GPU_COUNT="${#GPU_IDS[@]}"
 OUT="$ROOT/checkpoints/decoders/fragment_pipeline_${RUN_ID}"
 CFG="$ROOT/experiment_records/config_snapshots/base36_fragment_staged_20261213.yaml"
+BASE36_CFG="$ROOT/configs/config.yaml"
 SUBSET="$ROOT/data/Processed data/NIST20_third_subset"
 RAW="$SUBSET/raw_data"
 ANNOTATIONS="$SUBSET/annotation_data"
@@ -88,6 +89,10 @@ if [[ ! -f "$CFG" ]]; then
   echo "Missing fragment config." >&2
   exit 5
 fi
+if [[ "$BASE36_MODE" == "train" && ! -f "$BASE36_CFG" ]]; then
+  echo "Missing explicit Base36 config: $BASE36_CFG" >&2
+  exit 5
+fi
 if [[ "$ACTION" == "start" ]]; then
   if [[ ! -f "$ENCODER" ]]; then
     echo "Missing pretrained spectrum encoder: $ENCODER" >&2
@@ -95,7 +100,7 @@ if [[ "$ACTION" == "start" ]]; then
   fi
   mkdir -p "$OUT"
   git rev-parse HEAD > "$OUT/code_commit.txt"
-  sha256sum "$CFG" "$ENCODER" \
+  sha256sum "$CFG" "$BASE36_CFG" "$ENCODER" \
     "$RAW/train.json" "$RAW/validation.json" \
     "$ANNOTATIONS/train_annotation.jsonl.gz" \
     "$ANNOTATIONS/train_references.json.gz" > "$OUT/input_sha256.txt"
@@ -104,6 +109,13 @@ if [[ "$ACTION" == "start" ]]; then
   printf 'running\n' > "$OUT/pipeline_status.txt"
   printf 'base36_mode=%s\n' "$BASE36_MODE" > "$OUT/pipeline_plan.txt"
   printf 'gpus=%s\n' "$GPUS" >> "$OUT/pipeline_plan.txt"
+  printf 'fragment_config=%s\n' "$CFG" >> "$OUT/pipeline_plan.txt"
+  if [[ "$BASE36_MODE" == "train" ]]; then
+    printf 'base36_config=%s\n' "$BASE36_CFG" >> "$OUT/pipeline_plan.txt"
+    if [[ "$GPU_COUNT" -ne 8 ]]; then
+      printf 'base36_gpu_layout_warning=historical continuation used 8 GPUs; this run requests %s GPU(s)\n' "$GPU_COUNT" >> "$OUT/pipeline_plan.txt"
+    fi
+  fi
 else
   BASE36_CKPT="$EXISTING_BASE36"
   stage3_ckpt="$OUT/03_projection_corrector/latest.pt"
@@ -139,11 +151,14 @@ if [[ "$BASE36_MODE" == "train" ]]; then
     --train-references "$ANNOTATIONS/train_references.json.gz"
     --val-references "$ANNOTATIONS/validation_references.json.gz"
     --output-dir "$BASE36_DIR"
+    --config "$BASE36_CFG"
     --seed 42
     --loader-workers 2
   )
   printf 'command=python -m src.reproduce_base36 ' > "$BASE36_DIR/stage_manifest.txt"
   printf '%q ' "${base36_args[@]}" >> "$BASE36_DIR/stage_manifest.txt"
+  printf '\nconfig_sha256=' >> "$BASE36_DIR/stage_manifest.txt"
+  sha256sum "$BASE36_CFG" >> "$BASE36_DIR/stage_manifest.txt"
   printf '\nstarted=%s\n' "$(date -Is)" >> "$BASE36_DIR/stage_manifest.txt"
   PYTHONNOUSERSITE=1 python -m src.reproduce_base36 "${base36_args[@]}" \
     > "$BASE36_DIR/console.txt" 2>&1

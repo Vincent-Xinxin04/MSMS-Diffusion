@@ -294,6 +294,8 @@ def main() -> None:
             "initialize-from-checkpoint resets AdamW state and preserves global_step, "
             "matching the historical training entry point"
         ),
+        "training_config": str(config),
+        "training_config_sha256": _sha256(config),
         "encoder_checkpoint": str(encoder),
         "encoder_sha256": _sha256(encoder),
         "historical_alignment": {},
