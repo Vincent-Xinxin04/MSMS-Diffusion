@@ -938,6 +938,17 @@ class FEGDiffModel(nn.Module):
                 "fragment_relation_loss": relation_loss,
                 "fragment_local_loss": relation_losses["local_total"] if relation_losses else zero,
                 "fragment_projection_loss": zero,
+                "fragment_graph_loss": relation_losses.get("graph", zero) if relation_losses else zero,
+                "fragment_confidence_loss": relation_losses.get("confidence", zero) if relation_losses else zero,
+                "fragment_relation_component_loss": relation_losses.get("relation", zero) if relation_losses else zero,
+                "fragment_membership_loss": relation_losses.get("component_membership", zero) if relation_losses else zero,
+                "fragment_descriptor_loss": relation_losses.get("component_descriptor", zero) if relation_losses else zero,
+                "fragment_local_bond_component_loss": relation_losses.get("component_local_bond", zero) if relation_losses else zero,
+                "fragment_formula_component_loss": relation_losses.get("component_formula", zero) if relation_losses else zero,
+                "fragment_boundary_component_loss": relation_losses.get("component_boundary", zero) if relation_losses else zero,
+                "fragment_supervised_spectra": relation_losses.get("supervised_spectra", zero) if relation_losses else zero,
+                "fragment_supervised_peaks": relation_losses.get("supervised_peaks", zero) if relation_losses else zero,
+                "fragment_supervised_mappings": relation_losses.get("supervised_mappings", zero) if relation_losses else zero,
                 "fragment_relation_consistency_weight": relation_losses["relation_consistency_weight"] if relation_losses else zero.detach(),
                 "fragment_mapping_loss": relation_losses["mapping"] if relation_losses else zero,
                 "fragment_peak_presence_loss": relation_losses["peak_presence"] if relation_losses else zero,
@@ -973,6 +984,17 @@ class FEGDiffModel(nn.Module):
                 relation_loss = relation_losses["total"]
                 out["fragment_local_loss"] = relation_losses["local_total"]
                 out["fragment_projection_loss"] = relation_losses["projection_total"]
+                out["fragment_graph_loss"] = relation_losses["graph"]
+                out["fragment_confidence_loss"] = relation_losses["confidence"]
+                out["fragment_relation_component_loss"] = relation_losses["relation"]
+                out["fragment_membership_loss"] = relation_losses["component_membership"]
+                out["fragment_descriptor_loss"] = relation_losses["component_descriptor"]
+                out["fragment_local_bond_component_loss"] = relation_losses["component_local_bond"]
+                out["fragment_formula_component_loss"] = relation_losses["component_formula"]
+                out["fragment_boundary_component_loss"] = relation_losses["component_boundary"]
+                out["fragment_supervised_spectra"] = relation_losses["supervised_spectra"]
+                out["fragment_supervised_peaks"] = relation_losses["supervised_peaks"]
+                out["fragment_supervised_mappings"] = relation_losses["supervised_mappings"]
                 out["fragment_relation_consistency_weight"] = relation_losses[
                     "relation_consistency_weight"
                 ]

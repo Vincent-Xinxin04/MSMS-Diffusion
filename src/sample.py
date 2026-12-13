@@ -1346,6 +1346,13 @@ def main():
         compute_mces=not args.skip_mces,
         workers=args.metric_workers,
     ))
+    reference_count = sum(bool(reference) for reference in references)
+    metrics["candidate_pool_oracle_accuracy"] = topk_exact_match
+    metrics["candidate_pool_oracle_hits"] = (
+        int(round(float(topk_exact_match) * reference_count))
+        if topk_exact_match is not None else None
+    )
+    metrics["candidate_pool_oracle_budget"] = budget
     metrics.update(raw_generation_metrics(
         raw_candidate_groups, references, target_formulas,
         workers=args.metric_workers,
@@ -1369,13 +1376,23 @@ def main():
         chain_path = Path(str(output_path) + ".chain_summary.json")
         _atomic_write_json(chain_path, chain_summary)
         print(f"反向链统计已保存至 {chain_path}")
+    condition_encoding_mode = (
+        "legacy_repeated_candidate_batch"
+        if args.legacy_condition_batch_encoding
+        else "cached_single_condition_expanded"
+    )
     _atomic_write_json(output_path, {
         "experiment": experiment_signature(cfg),
-        "condition_encoding_mode": (
-            "legacy_repeated_candidate_batch"
-            if args.legacy_condition_batch_encoding
-            else "cached_single_condition_expanded"
-        ),
+        "condition_encoding_mode": condition_encoding_mode,
+        "sampling_protocol": {
+            "seed": int(cfg.general.seed),
+            "samples_per_input": int(budget),
+            "final_step_attempts": int(args.final_step_attempts),
+            "require_connected": bool(args.require_connected),
+            "formula_guided_edge_repair": bool(args.formula_guided_edge_repair),
+            "bond_presence_logit_bias": float(args.bond_presence_logit_bias),
+            "condition_encoding_mode": condition_encoding_mode,
+        },
         "task": "spectrum_conditioned_graph_diffusion_sampling",
         "ablation_mode": str(cfg.model.ablation),
         "seed": int(cfg.general.seed),

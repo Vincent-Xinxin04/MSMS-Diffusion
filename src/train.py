@@ -229,6 +229,17 @@ def compute_losses(
             "L_relation": local_loss.detach(),
             "L_fragment_raw": out["fragment_relation_loss"].detach(),
             "L_fragment_local": local_loss.detach(),
+            "L_fragment_graph": out.get("fragment_graph_loss", zero).detach(),
+            "L_fragment_confidence": out.get("fragment_confidence_loss", zero).detach(),
+            "L_fragment_membership": out.get("fragment_membership_loss", zero).detach(),
+            "L_fragment_descriptor": out.get("fragment_descriptor_loss", zero).detach(),
+            "L_fragment_local_bond": out.get("fragment_local_bond_component_loss", zero).detach(),
+            "L_fragment_formula": out.get("fragment_formula_component_loss", zero).detach(),
+            "L_fragment_boundary": out.get("fragment_boundary_component_loss", zero).detach(),
+            "L_fragment_relation_component": out.get("fragment_relation_component_loss", zero).detach(),
+            "fragment_supervised_spectra_per_sample": out.get("fragment_supervised_spectra", zero).detach(),
+            "fragment_supervised_peaks_per_sample": out.get("fragment_supervised_peaks", zero).detach(),
+            "fragment_supervised_mappings_per_sample": out.get("fragment_supervised_mappings", zero).detach(),
             "L_fragment_projection": zero,
             "L_mapping": out.get("fragment_mapping_loss", zero).detach(),
             "L_total": total.detach(),
@@ -358,6 +369,17 @@ def compute_losses(
             "fragment_relation_loss", loss_diffusion * 0
         ).detach(),
         "L_fragment_local": local_fragment_loss.detach(),
+        "L_fragment_graph": out.get("fragment_graph_loss", loss_diffusion * 0).detach(),
+        "L_fragment_confidence": out.get("fragment_confidence_loss", loss_diffusion * 0).detach(),
+        "L_fragment_membership": out.get("fragment_membership_loss", loss_diffusion * 0).detach(),
+        "L_fragment_descriptor": out.get("fragment_descriptor_loss", loss_diffusion * 0).detach(),
+        "L_fragment_local_bond": out.get("fragment_local_bond_component_loss", loss_diffusion * 0).detach(),
+        "L_fragment_formula": out.get("fragment_formula_component_loss", loss_diffusion * 0).detach(),
+        "L_fragment_boundary": out.get("fragment_boundary_component_loss", loss_diffusion * 0).detach(),
+        "L_fragment_relation_component": out.get("fragment_relation_component_loss", loss_diffusion * 0).detach(),
+        "fragment_supervised_spectra_per_sample": out.get("fragment_supervised_spectra", loss_diffusion * 0).detach(),
+        "fragment_supervised_peaks_per_sample": out.get("fragment_supervised_peaks", loss_diffusion * 0).detach(),
+        "fragment_supervised_mappings_per_sample": out.get("fragment_supervised_mappings", loss_diffusion * 0).detach(),
         "L_fragment_projection": projection_loss.detach(),
         "L_relation_consistency_weight": out.get(
             "fragment_relation_consistency_weight", loss_diffusion * 0
@@ -907,6 +929,12 @@ def run_epoch(
             "bond_presence_precision", "bond_presence_recall", "bond_type_accuracy",
             "true_bonds_per_molecule", "pred_bonds_per_molecule",
             "expected_bonds_per_molecule", "L_relation", "L_fragment_raw",
+            "L_fragment_graph", "L_fragment_confidence", "L_fragment_membership",
+            "L_fragment_descriptor", "L_fragment_local_bond", "L_fragment_formula",
+            "L_fragment_boundary", "L_fragment_relation_component",
+            "fragment_supervised_spectra_per_sample",
+            "fragment_supervised_peaks_per_sample",
+            "fragment_supervised_mappings_per_sample",
             "L_relation_consistency_weight",
             "L_correction_focus", "correction_focus_pairs",
             "L_fragment_peak_presence",
@@ -1100,6 +1128,10 @@ def main():
     parser.add_argument("--max-train-batches", type=int, default=None)
     parser.add_argument("--max-val-batches", type=int, default=None)
     parser.add_argument(
+        "--diagnostic-batches", type=int, default=8,
+        help="阶段诊断固定样本的每 rank batch 数；0 表示关闭阶段开始/结束对照",
+    )
+    parser.add_argument(
         "--profile-steps", type=int, default=0,
         help="可选：对训练开头的N个batch记录分段CPU/CUDA计时JSON；默认关闭",
     )
@@ -1198,6 +1230,8 @@ def main():
         args.max_train_batches, args.max_val_batches,
     )):
         parser.error("--max-train-batches 和 --max-val-batches 必须大于 0")
+    if args.diagnostic_batches < 0:
+        parser.error("--diagnostic-batches 不能小于 0")
 
     config_dir = os.path.dirname(args.config) or "configs"
     config_name = os.path.basename(args.config)
@@ -1417,6 +1451,21 @@ def main():
     train_loader = make_loader(train_ds, train_sampler, keep_workers=True)
     val_loader = make_loader(val_ds, val_sampler) if val_ds is not None else None
     test_loader = make_loader(test_ds, test_sampler) if test_ds is not None else None
+    diagnostic_ds = None
+    diagnostic_loader = None
+    if (training_stage in ("fragment_pretrain", "projection_corrector")
+            and args.diagnostic_batches > 0):
+        # A separate, deterministic stream prevents the diagnostic pass from
+        # advancing the training loader's workers or changing optimizer RNG.
+        diagnostic_ds = _make_annotation_dataset(
+            train_source, cfg, rank, world_size, shuffle=True,
+            reference_path=train_references,
+        )
+        diagnostic_ds.retain_unannotated = False
+        diagnostic_loader = DataLoader(
+            diagnostic_ds, batch_size=batch_size, shuffle=False,
+            num_workers=0, collate_fn=collate_fn,
+        )
 
     base_payload = (
         torch.load(args.initialize_from_base, map_location="cpu")
@@ -1766,6 +1815,72 @@ def main():
         else dict(resume_state.get("best_validation_losses", {}))
     )
     num_epochs = int(cfg.train.num_epochs)
+
+    def run_stage_diagnostic(label: str) -> None:
+        if diagnostic_loader is None or diagnostic_ds is None:
+            return
+        saved_rng_state = capture_rng_state(device)
+        diagnostic_ds.set_epoch(0)
+        try:
+            set_seed(int(cfg.general.seed) + rank + 871_921)
+            values = run_epoch(
+                train_model, diagnostic_loader, schedule, transition, None,
+                device, cfg, training=False, rank=rank, distributed=distributed,
+                description=f"Diagnostic {label}",
+                progress_total=args.diagnostic_batches,
+                max_batches=args.diagnostic_batches,
+                precision_state=dict(precision_state),
+            )
+        finally:
+            restore_rng_state(saved_rng_state, device)
+        if is_main:
+            diagnostics_path = Path(run_dir) / "stage_diagnostics.json"
+            if diagnostics_path.is_file():
+                payload = json.loads(diagnostics_path.read_text(encoding="utf-8"))
+            else:
+                payload = {
+                    "schema_version": 1,
+                    "stage": training_stage,
+                    "seed": int(cfg.general.seed),
+                    "diagnostic_split": "fixed deterministic subset of annotated training records; not a held-out validation set",
+                    "annotated_records_only": True,
+                    "annotation_source": str(train_source),
+                    "batches_per_rank": int(args.diagnostic_batches),
+                    "batch_size_per_rank": int(batch_size),
+                    "world_size": int(world_size),
+                    "dataset_epoch": 0,
+                    "initialization_checkpoint": (
+                        args.initialize_from_checkpoint
+                        or args.initialize_from_base
+                        or args.resume
+                    ),
+                    "diagnostics": {},
+                }
+            payload["diagnostics"][label] = {
+                "epoch": int(start_epoch if label == "phase_start" else num_epochs),
+                "global_step": int(global_step),
+                "seed_rule": "general.seed + 871921 + rank",
+                "metrics": values,
+            }
+            temporary = diagnostics_path.with_suffix(".json.tmp")
+            temporary.write_text(
+                json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            os.replace(temporary, diagnostics_path)
+            _log_line(
+                log_path,
+                f"固定训练注释诊断已写入 {diagnostics_path}: "
+                f"{label}, n={values['n_samples']:.0f}, "
+                f"L_total={values['L_total']:.5f}",
+            )
+        if distributed:
+            dist.barrier()
+
+    if diagnostic_loader is not None:
+        run_stage_diagnostic("phase_start")
+
+    epoch_metrics_path = Path(run_dir) / "epoch_metrics.jsonl"
     def progress_batches(dataset):
         records = dataset._prepared_record_count or (
             dataset._manifest_total_records if dataset.retain_unannotated
@@ -1882,6 +1997,15 @@ def main():
             log.update({f"val/{key}": value for key, value in val_losses.items()})
             log_str = "  ".join(f"{key}={value:.4f}" for key, value in log.items())
             _log_line(log_path, f"[epoch {epoch + 1}/{num_epochs}] {log_str}")
+            epoch_record = {
+                "stage": training_stage,
+                "epoch": int(epoch + 1),
+                "global_step": int(global_step),
+                "train": train_losses,
+                "validation": val_losses or None,
+            }
+            with epoch_metrics_path.open("a", encoding="utf-8") as stream:
+                stream.write(json.dumps(epoch_record, ensure_ascii=False) + "\n")
             val_total = val_losses.get("L_total", float("inf"))
             if skip_validation or val_total < best_val:
                 if not skip_validation:
@@ -1933,6 +2057,9 @@ def main():
                 _log_line(log_path, f"检查点已保存: {ckpt}")
         if distributed:
             dist.barrier()
+
+    if diagnostic_loader is not None:
+        run_stage_diagnostic("phase_end")
 
     if test_loader is not None:
         best_checkpoint = os.path.join(run_dir, "best.pt")

@@ -1146,9 +1146,16 @@ def fragment_relation_loss(
     """Marginal local supervision plus optional direct parent-edge projection losses."""
     zero = prediction["evidence"].sum() * 0.0
     graph_terms, confidence_terms, peak_presence_terms, relation_terms = [], [], [], []
+    component_terms = {
+        "membership": [], "descriptor": [], "local_bond": [],
+        "formula": [], "boundary": [],
+    }
     mapping_terms, projection_ranking_terms = [], []
     relation_consistency_weight_terms = []
     projection_presence_terms, projection_type_terms = [], []
+    supervised_spectrum_count = 0
+    supervised_peak_count = 0
+    supervised_mapping_count = 0
     projection_true_positive = zero.detach().clone()
     projection_predicted_positive = zero.detach().clone()
     projection_target_positive = zero.detach().clone()
@@ -1247,6 +1254,8 @@ def fragment_relation_loss(
                 peak_loss_records.append((k, candidate_groups, start, len(all_mapping_records)))
 
             if all_mapping_records:
+                supervised_spectrum_count += 1
+                supervised_mapping_count += len(all_mapping_records)
                 all_mappings = [record[1] for record in all_mapping_records]
                 peak_indices = [record[0] for record in all_mapping_records]
                 target_memberships, target_boundaries, target_descriptors = (
@@ -1321,6 +1330,23 @@ def fragment_relation_loss(
                     formula_targets[:, None, :].expand_as(formula_pred),
                     reduction="none",
                 ).mean(-1) * formula_valid[:, None]
+                component_terms["membership"].append(
+                    membership_loss.detach().reshape(-1)
+                )
+                component_terms["descriptor"].append(
+                    descriptor_loss.detach().reshape(-1)
+                )
+                component_terms["local_bond"].append(
+                    bond_losses.detach().reshape(-1)
+                )
+                component_terms["boundary"].append(
+                    boundary_loss.detach().reshape(-1)
+                )
+                valid_formula_slots = formula_valid[:, None].expand_as(formula_loss)
+                if any(formula_valid_values):
+                    component_terms["formula"].append(
+                        formula_loss.detach()[valid_formula_slots].reshape(-1)
+                    )
                 all_map_losses = (
                     membership_loss + descriptor_loss
                     + local_bond_weight * bond_losses
@@ -1333,6 +1359,7 @@ def fragment_relation_loss(
                 for k, candidate_groups, start, end in peak_loss_records:
                     if start == end:
                         continue
+                    supervised_peak_count += 1
                     records = all_mapping_records[start:end]
                     map_priors = [
                         math.log(quality) - math.log(max(selected_count, 1))
@@ -1780,6 +1807,10 @@ def fragment_relation_loss(
         torch.stack(projection_ranking_terms).mean()
         if projection_ranking_terms else zero
     )
+    component_losses = {
+        name: (torch.cat(values).mean() if values else zero.detach())
+        for name, values in component_terms.items()
+    }
     projection_presence_precision = projection_true_positive / projection_predicted_positive.clamp_min(1)
     projection_presence_recall = projection_true_positive / projection_target_positive.clamp_min(1)
     projection_type_accuracy = projection_type_correct / projection_type_count.clamp_min(1)
@@ -1810,6 +1841,26 @@ def fragment_relation_loss(
         "total": total,
         "local_total": local_total,
         "projection_total": projection_total,
+        "graph": graph_loss.detach(),
+        "confidence": confidence_loss.detach(),
+        "relation": relation_loss.detach(),
+        "component_membership": component_losses["membership"],
+        "component_descriptor": component_losses["descriptor"],
+        "component_local_bond": component_losses["local_bond"],
+        "component_formula": component_losses["formula"],
+        "component_boundary": component_losses["boundary"],
+        "supervised_spectra": torch.tensor(
+            float(supervised_spectrum_count), dtype=torch.float32,
+            device=zero.device,
+        ),
+        "supervised_peaks": torch.tensor(
+            float(supervised_peak_count), dtype=torch.float32,
+            device=zero.device,
+        ),
+        "supervised_mappings": torch.tensor(
+            float(supervised_mapping_count), dtype=torch.float32,
+            device=zero.device,
+        ),
         "mapping": mapping_loss,
         "relation_consistency_weight": relation_consistency_weight,
         "peak_presence": peak_presence_loss,

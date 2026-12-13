@@ -28,6 +28,7 @@ RAW="$SUBSET/raw_data"
 ANNOTATIONS="$SUBSET/annotation_data"
 ENCODER="$ROOT/checkpoints/encoders/pretrained_rebuild_batch512/best.pt"
 EXISTING_BASE36="$ROOT/checkpoints/decoders/base36/checkpoint_epoch36.pt"
+BASE36_EVAL_CFG="$(dirname "$EXISTING_BASE36")/run_config.yaml"
 
 if [[ "$BASE36_MODE" != "train" && "$BASE36_MODE" != "existing" ]]; then
   if [[ "$BASE36_MODE" != "continue" ]]; then
@@ -94,7 +95,15 @@ if [[ "$BASE36_MODE" == "train" && ! -f "$BASE36_CFG" ]]; then
   echo "Missing explicit Base36 config: $BASE36_CFG" >&2
   exit 5
 fi
+if [[ "$BASE36_MODE" == "existing" && ! -f "$BASE36_EVAL_CFG" ]]; then
+  echo "Missing saved Base36 evaluation config: $BASE36_EVAL_CFG" >&2
+  exit 5
+fi
 if [[ "$ACTION" == "start" ]]; then
+  if [[ ! -f "$EXISTING_BASE36" || ! -f "$BASE36_EVAL_CFG" ]]; then
+    echo "The preserved Base36 checkpoint and its run_config.yaml are required for paired evaluation." >&2
+    exit 5
+  fi
   if [[ "$BASE36_MODE" == "train" && ! -f "$ENCODER" ]]; then
     echo "Missing pretrained spectrum encoder: $ENCODER" >&2
     exit 5
@@ -103,9 +112,13 @@ if [[ "$ACTION" == "start" ]]; then
   git rev-parse HEAD > "$OUT/code_commit.txt"
   sha256sum "$CFG" "$RAW/train.json" "$RAW/validation.json" \
     "$ANNOTATIONS/train_annotation.jsonl.gz" \
-    "$ANNOTATIONS/train_references.json.gz" > "$OUT/input_sha256.txt"
+    "$ANNOTATIONS/train_references.json.gz" \
+    "$RAW/test_inputs.jsonl.gz" \
+    "$ANNOTATIONS/test_references.json.gz" > "$OUT/input_sha256.txt"
   if [[ "$BASE36_MODE" == "train" ]]; then
     sha256sum "$BASE36_CFG" "$ENCODER" >> "$OUT/input_sha256.txt"
+  else
+    sha256sum "$BASE36_EVAL_CFG" "$EXISTING_BASE36" >> "$OUT/input_sha256.txt"
   fi
   nvidia-smi -q > "$OUT/gpu_before.txt"
   date -Is > "$OUT/pipeline_started.txt"
@@ -217,6 +230,7 @@ run_fragment_stage() {
     --loader-workers 4
     --prior-workers 8
     --checkpoint-every-steps 100
+    --diagnostic-batches 8
     --run-dir "$stage_dir"
     --ablation cascade_supervised
     --training-stage "$stage"
@@ -275,29 +289,68 @@ if [[ "$ACTION" == "start" ]]; then
   stage3_ckpt="$OUT/03_projection_corrector/latest.pt"
   EVAL_DIR="$OUT/03_test_evaluation"
   mkdir -p "$EVAL_DIR"
-  printf 'command=python -u -m src.run_top10_nist20 ' > "$EVAL_DIR/evaluation_manifest.txt"
-  printf '%q ' \
-    --stage "$OUT/03_projection_corrector" \
-    --checkpoint "$stage3_ckpt" \
-    --data-dir "$SUBSET" \
-    --output-dir "$EVAL_DIR" \
-    --gpus "${GPU_IDS[@]}" \
-    --split test --seed 42 --samples-per-input 100 \
-    --final-step-attempts 32 --metric-workers 16 \
-    --skip-mces \
+  if [[ "$GPU_COUNT" -lt 2 ]]; then
+    echo "Paired Base36/stage-3 evaluation requires at least two GPUs." >&2
+    exit 7
+  fi
+  BASE36_TEST_OUT="$EVAL_DIR/base36_test_samples.json"
+  FRAGMENT_TEST_OUT="$EVAL_DIR/fragment_stage3_test_samples.json"
+  cat > "$EVAL_DIR/evaluation_manifest.txt" <<EOF
+protocol=paired_full_test_sampling
+seed=$SEED
+samples_per_input=100
+final_step_attempts=32
+require_connected=true
+formula_guided_edge_repair=false
+bond_presence_logit_bias=0
+condition_encoding_mode=cached_single_condition_expanded
+mces=skipped
+historical_base36_hits_top1_top5_top10=17/49/66
+base36_config=$BASE36_EVAL_CFG
+base36_checkpoint=$EXISTING_BASE36
+fragment_config=$OUT/03_projection_corrector/run_config.yaml
+fragment_checkpoint=$stage3_ckpt
+EOF
+  sha256sum "$BASE36_EVAL_CFG" "$EXISTING_BASE36" \
+    "$OUT/03_projection_corrector/run_config.yaml" "$stage3_ckpt" \
+    "$RAW/test_inputs.jsonl.gz" "$ANNOTATIONS/test_references.json.gz" \
+    "$ROOT/experiment_records/base36_17_49_66_annotation_pairs_20261201.json" \
     >> "$EVAL_DIR/evaluation_manifest.txt"
-  printf '\nstarted=%s\n' "$(date -Is)" >> "$EVAL_DIR/evaluation_manifest.txt"
-  CUDA_VISIBLE_DEVICES="$GPUS" PYTHONNOUSERSITE=1 \
-    python -u -m src.run_top10_nist20 \
-      --stage "$OUT/03_projection_corrector" \
-      --checkpoint "$stage3_ckpt" \
-      --data-dir "$SUBSET" \
-      --output-dir "$EVAL_DIR" \
-      --gpus "${GPU_IDS[@]}" \
-      --split test --seed 42 --samples-per-input 100 \
-      --final-step-attempts 32 --metric-workers 16 \
-      --skip-mces \
-      > "$EVAL_DIR/console.txt" 2>&1
+  printf 'started=%s\n' "$(date -Is)" >> "$EVAL_DIR/evaluation_manifest.txt"
+  common_eval_args=(
+    --samples "$RAW/test_inputs.jsonl.gz"
+    --reference-file "$ANNOTATIONS/test_references.json.gz"
+    --seed "$SEED" --samples-per-input 100 --final-step-attempts 32
+    --bond-presence-logit-bias 0 --require-connected
+    --skip-mces --metric-workers 8 --no-progress
+  )
+  CUDA_VISIBLE_DEVICES="${GPU_IDS[0]}" PYTHONNOUSERSITE=1 \
+    python -u -m src.sample --config "$BASE36_EVAL_CFG" \
+      --checkpoint "$EXISTING_BASE36" --output "$BASE36_TEST_OUT" \
+      --device cuda "${common_eval_args[@]}" \
+      > "$EVAL_DIR/base36_console.txt" 2>&1 &
+  base36_eval_pid=$!
+  CUDA_VISIBLE_DEVICES="${GPU_IDS[1]}" PYTHONNOUSERSITE=1 \
+    python -u -m src.sample --config "$OUT/03_projection_corrector/run_config.yaml" \
+      --checkpoint "$stage3_ckpt" --output "$FRAGMENT_TEST_OUT" \
+      --device cuda "${common_eval_args[@]}" \
+      > "$EVAL_DIR/fragment_console.txt" 2>&1 &
+  fragment_eval_pid=$!
+  base36_eval_status=0
+  fragment_eval_status=0
+  wait "$base36_eval_pid" || base36_eval_status=$?
+  wait "$fragment_eval_pid" || fragment_eval_status=$?
+  if [[ "$base36_eval_status" -ne 0 || "$fragment_eval_status" -ne 0 ]]; then
+    printf 'base36_exit_code=%s\nfragment_exit_code=%s\n' \
+      "$base36_eval_status" "$fragment_eval_status" \
+      >> "$EVAL_DIR/evaluation_manifest.txt"
+    exit 7
+  fi
+  python -u -m src.paired_candidate_audit \
+    --control "$BASE36_TEST_OUT" --treatment "$FRAGMENT_TEST_OUT" \
+    --historical-reference "$ROOT/experiment_records/base36_17_49_66_annotation_pairs_20261201.json" \
+    --output "$EVAL_DIR/paired_accuracy_vs_base36.json" \
+    > "$EVAL_DIR/paired_audit_console.txt" 2>&1
   printf 'finished=%s\n' "$(date -Is)" >> "$EVAL_DIR/evaluation_manifest.txt"
   printf 'awaiting_joint_finetune_decision\n' > "$OUT/pipeline_status.txt"
   date -Is > "$OUT/stage3_finished.txt"

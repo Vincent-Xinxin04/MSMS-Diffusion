@@ -37,14 +37,31 @@ def _hit_flags(row: dict, ranks: tuple[int, ...]) -> dict[int, bool]:
             for rank in ranks}
 
 
-def audit(control_path: Path, treatment_path: Path) -> dict:
+def audit(control_path: Path, treatment_path: Path,
+          historical_reference_path: Path | None = None) -> dict:
     control, left = _read(control_path)
     treatment, right = _read(treatment_path)
     if len(left) != len(right):
         raise ValueError("Arms contain different numbers of spectra")
+    for field in ("seed", "condition_encoding_mode"):
+        if control.get(field) != treatment.get(field):
+            raise ValueError(f"Arms use different {field}: {control.get(field)} != {treatment.get(field)}")
     budget = int(control["metrics"]["samples_per_input"])
     if budget != int(treatment["metrics"]["samples_per_input"]) or budget < 10:
         raise ValueError("Arms must share a candidate budget of at least 10")
+    control_protocol = control.get("sampling_protocol")
+    treatment_protocol = treatment.get("sampling_protocol")
+    if control_protocol is not None and treatment_protocol is not None:
+        for field in (
+            "seed", "samples_per_input", "final_step_attempts",
+            "require_connected", "formula_guided_edge_repair",
+            "bond_presence_logit_bias", "condition_encoding_mode",
+        ):
+            if control_protocol.get(field) != treatment_protocol.get(field):
+                raise ValueError(
+                    f"Arms use different {field}: "
+                    f"{control_protocol.get(field)} != {treatment_protocol.get(field)}"
+                )
     ranks = (1, 5, 10, budget)
     flags = {"control": [], "treatment": []}
     for index, (a, b) in enumerate(zip(left, right)):
@@ -80,13 +97,45 @@ def audit(control_path: Path, treatment_path: Path) -> dict:
                       and isinstance(b, (int, float)) and not isinstance(b, bool) else None)
         metrics[name] = {"control": a, "treatment": b, "difference": difference}
     sha = lambda path: hashlib.sha256(path.read_bytes()).hexdigest()
-    return {
+    report = {
         "protocol": "same ordered spectra, full InChIKey, original candidate ranks; invalid candidates remain failures",
         "spectra": len(left), "candidate_budget": budget,
         "control": {"path": str(control_path), "sha256": sha(control_path)},
         "treatment": {"path": str(treatment_path), "sha256": sha(treatment_path)},
         "exact": exact, "metrics": metrics,
     }
+    if historical_reference_path is not None:
+        historical_payload = json.loads(
+            historical_reference_path.read_text(encoding="utf-8")
+        )
+        historical = historical_payload[
+            "post_training_evaluation_dispatch"
+        ]["saved_base36_reference"]
+        historical_hits = historical["hits"]
+        live_base36_metrics = control["metrics"]
+        report["historical_base36_reference"] = {
+            "path": str(historical_reference_path),
+            "sha256": sha(historical_reference_path),
+            "spectra": int(historical["test_samples"]),
+            "candidate_budget": int(historical["candidates_per_spectrum"]),
+            "hits": historical_hits,
+            "accuracy": historical["accuracy"],
+            "live_base36_delta_vs_history": {
+                f"top{k}": {
+                    "live_hits": exact[f"top{k}"]["control_hits"],
+                    "historical_hits": int(historical_hits[f"top{k}"]),
+                    "hit_delta": (
+                        exact[f"top{k}"]["control_hits"]
+                        - int(historical_hits[f"top{k}"])
+                    ),
+                    "live_accuracy": live_base36_metrics.get(f"Accuracy@{k}"),
+                    "historical_accuracy": historical["accuracy"][f"top{k}"],
+                }
+                for k in (1, 5, 10)
+            },
+            "note": "A nonzero live-vs-history delta means the regenerated Base36 control did not reproduce the recorded candidate ranking exactly.",
+        }
+    return report
 
 
 def main() -> None:
@@ -94,8 +143,9 @@ def main() -> None:
     parser.add_argument("--control", type=Path, required=True)
     parser.add_argument("--treatment", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--historical-reference", type=Path, default=None)
     args = parser.parse_args()
-    report = audit(args.control, args.treatment)
+    report = audit(args.control, args.treatment, args.historical_reference)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     print(json.dumps({"spectra": report["spectra"], "exact": report["exact"]}, ensure_ascii=False))
