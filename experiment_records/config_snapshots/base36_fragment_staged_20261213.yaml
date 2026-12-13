@@ -87,7 +87,7 @@ model:
   projection_peak_chunk: 8
   fragment_local_bond_chunk: 16
   fragment_local_bond_checkpoint: true
-  fragment_local_bond_final_checkpoint: true
+  fragment_local_bond_final_activation_checkpoint: true
   fragment_local_bond_factorized: true
   fragment_hypothesis_topk: 0
   candidate_weights: composite
@@ -95,6 +95,7 @@ model:
   mass_sigma_ppm: 10.0
   confidence_loss_weight: 0.2
   fragment_peak_presence_loss_weight: 0.0
+  fragment_sparse_pretraining: false
   fragment_peak_presence_positive_weight: 0.5
   fragment_formula_loss_weight: 0.25
   fragment_local_bond_loss_weight: 0.5

@@ -376,3 +376,38 @@ earlier 25.08 h estimate. Artifacts are under
 `checkpoints/benchmarks/fragment_stage_profile_cpuopt_20261213_2345/` and
 `checkpoints/benchmarks/fragment_speed_cpuopt_20261213_2355/`; no `.pt`
 checkpoints were retained.
+
+## Final local-bond activation checkpoint A/B (2026-12-14)
+
+This is a compute-only optimization check, not a model training run. Both arms
+used the same frozen Base36 initialization, third-subset annotations and
+references, seed 42, two A800 GPUs, batch 32/GPU, BF16, 4 loader workers/GPU,
+and 12 updates. The first local-bond decode remained checkpointed in both
+arms; only the final decode after local message passing changed. The decoder
+has no stochastic layers, and activation checkpointing changes whether its
+activations are retained or recomputed during backward, not the forward
+function or loss.
+
+Two paired runs were performed in opposite orders to reduce order/cache bias:
+
+| Order | Final activation recomputation on | Final activation recomputation off | Speed change | Peak allocated memory on → off | `L_fragment_raw` on / off |
+|---|---:|---:|---:|---:|---:|
+| On then off | 7.5959 samples/s | 8.1217 samples/s | +6.9% | 29.90 → 50.33 GB | 12.8146 / 12.8149 |
+| Off then on | 7.6600 samples/s | 8.2565 samples/s | +7.8% | 29.90 → 50.33 GB | 12.8158 / 12.8134 |
+| Mean | 7.6280 samples/s | 8.1891 samples/s | +7.4% | 29.90 → 50.33 GB | — |
+
+Both settings completed all 12 updates without OOM. The peak-memory increase
+is substantial, so disable final-decode activation recomputation only in stage 2, where
+the measured peak leaves about 30 GB of the 80 GB GPU capacity unused. Keep the
+first decode activation recomputation enabled and retain it in stage 4 until its joint
+backpropagation memory use is measured. This change does not alter the training
+objective, data, candidate mappings, loss weights, or optimizer schedule; it is
+not evidence of an accuracy improvement. The short benchmark did not evaluate
+test accuracy.
+
+Artifacts are under
+`checkpoints/benchmarks/fragment_final_checkpoint_ab_20261214/` and
+`checkpoints/benchmarks/fragment_final_checkpoint_ab_20261214_repeat/`.
+Both retain per-arm run configs, console output, status, and launch commands;
+temporary `.pt`/`.pth` files were removed. The tracked launcher applies the
+setting only to `fragment_pretrain`.

@@ -56,8 +56,8 @@ fragment_mapping_unmatched_bias: 0.0
 fragment_message_passes: 1  # reuse the local message layer; no new parameters
 projection_peak_chunk: 8
 fragment_local_bond_chunk: 16  # A800 80G 起始值；仅改变局部键解码分块
-fragment_local_bond_checkpoint: true  # batch 32/GPU 下保留激活检查点，避免局部键解码峰值显存溢出
-fragment_local_bond_final_checkpoint: true  # 默认也重算最终局部键解码；关闭只用于测速度/显存
+fragment_local_bond_checkpoint: true  # 第一轮局部键解码的激活重计算；不是模型权重检查点
+fragment_local_bond_final_activation_checkpoint: true  # 激活重计算开关，不是模型权重检查点
 fragment_local_bond_factorized: true  # 分解共享节点投影，并只解码无向原子对；不改变参数形状
 fragment_hypothesis_topk: 0  # 0=all peak/interpretation hypotheses; >0 keeps highest-confidence hypotheses for parent projection
 candidate_weights: composite  # uniform | mass | composite
@@ -65,6 +65,7 @@ fragment_evidence_tier_prior_decay: 0.5  # exp(-decay * ordinal priority); weak 
 mass_sigma_ppm: 10.0
 confidence_loss_weight: 0.2
 fragment_peak_presence_loss_weight: 0.0  # calibrate whether any slot on a peak contains fragment evidence
+fragment_sparse_pretraining: false  # stage-2 experiment: skip local heads without usable mapped supervision
 fragment_peak_presence_positive_weight: 0.5  # balance annotated and unannotated peaks
 fragment_formula_loss_weight: 0.25
 fragment_local_bond_loss_weight: 0.5

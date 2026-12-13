@@ -222,6 +222,7 @@ run_fragment_stage() {
 
   if [[ "$stage" == "fragment_pretrain" ]]; then
     command+=(--set
+      model.fragment_local_bond_final_activation_checkpoint=false
       model.projected_edge_presence_loss_weight=0.0
       model.projected_edge_type_loss_weight=0.0
       model.projected_edge_ranking_loss_weight=0.0)

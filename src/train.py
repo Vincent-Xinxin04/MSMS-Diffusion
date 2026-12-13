@@ -1751,8 +1751,8 @@ def main():
             log_path,
             "局部碎片键预测分块: "
             f"{model.fragment_relation_encoder.local_bond_peak_chunk} peaks/chunk, "
-            f"checkpoint_first={model.fragment_relation_encoder.checkpoint_local_bond}, "
-            f"checkpoint_final={model.fragment_relation_encoder.checkpoint_local_bond_final}, "
+            f"activation_checkpoint_first={model.fragment_relation_encoder.checkpoint_local_bond}, "
+            f"activation_checkpoint_final={model.fragment_relation_encoder.activation_checkpoint_local_bond_final}, "
             f"factorized={model.fragment_relation_encoder.factorized_local_bond_decoder}",
         )
 

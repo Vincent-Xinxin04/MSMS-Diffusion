@@ -17,11 +17,13 @@ Status: implementation prepared locally; no training or evaluation launched.
 | Stage | Initialization and trainable modules | Objective and schedule |
 |---|---|---|
 | 1. Base36 | Reuse the retained `17/49/66` checkpoint as the immutable parent. Full Base36 retraining is an explicit opt-in only. | No training by default; record checkpoint hash and evaluation reference as the anchor. |
-| 2. Fragment branch | Initialize from the stage-1 Base36 checkpoint. Freeze the spectrum encoder and Base diffusion. Train fragment graph, local bonds, mapping and evidence modules for 12 epochs. | `fragment_pretrain`: fragment-supervision objective only; no denoising loss or projection loss. Base learning rate is the configured `train.lr`; optimizer is fresh. |
+| 2. Fragment branch | Initialize from the stage-1 Base36 checkpoint. Freeze the spectrum encoder and Base diffusion. Train fragment graph, local bonds, mapping and evidence modules for 12 epochs. | `fragment_pretrain`: fragment-supervision objective only; no denoising loss or projection loss. Base learning rate is the configured `train.lr`; optimizer is fresh. Keep activation recomputation enabled for the first local-bond decode used by message passing; disable it only for the final local-bond decode, which measured 7.4% higher throughput at a 20.4 GB increase in peak allocated memory. |
 | 3. Mapping, projection and corrector | Warm-start stage 2; freeze the encoder and Base diffusion. Train local-to-parent query/key mapping projections, peak gate and edge corrector for 12 additional epochs; keep the learned local-fragment structure fixed. | `projection_corrector`: `L_diff + L_projection`, where projection presence is supervised only on atom pairs covered by retained annotated fragment mappings, and bond type only on supported true bonds. Optimizer is fresh. After training, run the fixed 885-spectrum test comparison and pause. |
 | 4. Joint fine-tuning | Warm-start stage 3 for four additional epochs. Always train fragment branch and corrector. Independently choose whether to unfreeze the spectrum encoder, Base diffusion, both, or neither after reviewing stage-3 evidence. | `joint_finetune`: diffusion objective + weighted local-fragment objective + projection objectives. Fragment/corrector LR follows `train.lr`; optional Base diffusion and encoder use separate configured LRs. Optimizer is fresh. |
 
 Every phase transition initializes model weights from the preceding checkpoint and resets AdamW state. The LR warmup counter is therefore reset too and is computed from the remaining epochs in the current phase, rather than cumulative epoch number. Mid-phase resume restores optimizer state and the separate warmup counter.
+
+Stage 4 retains final local-bond activation recomputation until its larger joint-backpropagation memory footprint is separately measured. This preserves headroom while stage 2 uses the measured faster setting.
 
 ## Loss and mapping decisions
 

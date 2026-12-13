@@ -87,7 +87,7 @@ class FragmentRelationEncoder(nn.Module):
         confidence_temperature: float = 1.0,
         local_bond_peak_chunk: int = 16,
         checkpoint_local_bond: bool = False,
-        checkpoint_local_bond_final: bool = True,
+        activation_checkpoint_local_bond_final: bool = True,
         factorized_local_bond_decoder: bool = True,
         hypothesis_topk: int = 0,
         mapping_temperature: float = 1.0,
@@ -115,7 +115,9 @@ class FragmentRelationEncoder(nn.Module):
         self.projection_peak_chunk = max(1, int(projection_peak_chunk))
         self.local_bond_peak_chunk = max(1, int(local_bond_peak_chunk))
         self.checkpoint_local_bond = bool(checkpoint_local_bond)
-        self.checkpoint_local_bond_final = bool(checkpoint_local_bond_final)
+        self.activation_checkpoint_local_bond_final = bool(
+            activation_checkpoint_local_bond_final
+        )
         self.factorized_local_bond_decoder = bool(factorized_local_bond_decoder)
         self.hypothesis_topk = max(0, int(hypothesis_topk))
         self.mapping_temperature = float(mapping_temperature)
@@ -336,6 +338,7 @@ class FragmentRelationEncoder(nn.Module):
         peak_mask: torch.Tensor | None = None,
         parent_formula_counts: torch.Tensor | None = None,
         use_relations: bool = True,
+        local_peak_indices: list[list[int]] | None = None,
     ) -> dict[str, torch.Tensor]:
         batch, count, hidden = peaks.shape
         n = parent_atom_types.shape[1]
@@ -346,6 +349,42 @@ class FragmentRelationEncoder(nn.Module):
             sparse_relations = torch.zeros_like(sparse_relations)
             relations = torch.zeros_like(relations)
             relational_peaks = peaks * peak_mask.unsqueeze(-1)
+
+        # Keep the complete spectrum relation graph, then compact only the
+        # independent per-peak local heads whose labels enter stage-2 loss.
+        sparse_batch_index = sparse_peak_index = None
+        full_relations = relations
+        full_sparse_relations = sparse_relations
+        full_relation_logits = relation_logits
+        full_relational_peaks = relational_peaks
+        full_peak_mask = peak_mask
+        if local_peak_indices is not None:
+            pairs = [
+                (sample_index, int(peak_index))
+                for sample_index, sample_peaks in enumerate(local_peak_indices)
+                for peak_index in sample_peaks
+                if 0 <= int(peak_index) < count
+            ]
+            if pairs:
+                sparse_batch_index = torch.as_tensor(
+                    [sample_index for sample_index, _ in pairs],
+                    dtype=torch.long, device=peaks.device,
+                )
+                sparse_peak_index = torch.as_tensor(
+                    [peak_index for _, peak_index in pairs],
+                    dtype=torch.long, device=peaks.device,
+                )
+                relational_peaks = relational_peaks[
+                    sparse_batch_index, sparse_peak_index
+                ].unsqueeze(1)
+                peak_mask = peak_mask[
+                    sparse_batch_index, sparse_peak_index
+                ].unsqueeze(1)
+                if parent_formula_counts is not None:
+                    parent_formula_counts = parent_formula_counts.index_select(
+                        0, sparse_batch_index
+                    )
+                batch, count = len(pairs), 1
 
         slot = self.slot_query(relational_peaks).unsqueeze(2) + self.slot_seed
         choice_logits = self.choice_head(slot).squeeze(-1)
@@ -368,7 +407,7 @@ class FragmentRelationEncoder(nn.Module):
             checkpoint_override=(
                 self.checkpoint_local_bond
                 if self.message_passes > 0
-                else self.checkpoint_local_bond_final
+                else self.activation_checkpoint_local_bond_final
             ),
         )
         local_bond_logits = (local_bond_logits + local_bond_logits.transpose(3, 4)) / 2
@@ -405,7 +444,7 @@ class FragmentRelationEncoder(nn.Module):
                 checkpoint_override=(
                     self.checkpoint_local_bond
                     if message_pass < self.message_passes - 1
-                    else self.checkpoint_local_bond_final
+                    else self.activation_checkpoint_local_bond_final
                 ),
             )
             local_bond_logits = (
@@ -461,10 +500,10 @@ class FragmentRelationEncoder(nn.Module):
             local_bond[..., upper_i, upper_j, :], -2, gather_index
         )
 
-        return {
-            "relations": relations,
-            "sparse_relations": sparse_relations,
-            "relation_logits": relation_logits,
+        result = {
+            "relations": full_relations,
+            "sparse_relations": full_sparse_relations,
+            "relation_logits": full_relation_logits,
             "slot_embedding": slot,
             "choice": choice,
             "confidence": confidence,
@@ -482,9 +521,13 @@ class FragmentRelationEncoder(nn.Module):
             "fragment_formula_counts": formula_counts,
             "evidence": evidence,
             "slot_descriptor": slot_descriptor,
-            "relational_peaks": relational_peaks,
-            "peak_mask": peak_mask,
+            "relational_peaks": full_relational_peaks,
+            "peak_mask": full_peak_mask,
         }
+        if sparse_batch_index is not None:
+            result["_sparse_batch_index"] = sparse_batch_index
+            result["_sparse_peak_index"] = sparse_peak_index
+        return result
 
     def map_to_parent(
         self,
