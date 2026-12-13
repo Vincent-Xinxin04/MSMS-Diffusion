@@ -136,3 +136,52 @@ hotspot; caller-level attribution is required before changing it.
   secondary option if profiling confirms step stragglers across many batches.
   It preserves the global batch set but can change rank-specific random noise,
   so it requires a separate reproducibility/accuracy check.
+
+## Exact-parity fragment-loss batching (2026-12-13)
+
+Two local-loss construction optimizations were applied in code revision
+`4a87da8`:
+
+- Membership, boundary, and source-graph descriptor targets are now constructed
+  in a padded batch per spectrum/peak instead of issuing separate small tensor
+  operations for each mapping.
+- SciPy Hungarian assignment remains unchanged and is still solved separately
+  for every mapping and slot. The resulting assignments are packed and the
+  local bond and atom-mapping losses are evaluated as batched GPU operations.
+
+No mapping selection, precursor filtering, 32-atom limit, loss coefficient,
+loss reduction, model layer, inference behavior, or training schedule changed.
+
+Before the throughput run, direct checks compared the new target tensors with
+the previous per-map construction on CUDA for parent graph sizes 8, 19, and 64
+and mapping sizes 1, 2, 7, and 32. Membership and boundary targets were exactly
+equal; source descriptors were equal within `rtol=1e-6, atol=1e-7`. Representative
+membership/descriptor loss and gradient checks passed. A second check compared
+old and batched Hungarian bond/mapping losses for mapping sizes 1, 2, 3, 7, 16,
+31, and 32, with mapping loss weight 0 and 0.5. Loss values and gradients with
+respect to local bond logits and mapping logits matched within
+`rtol=1e-6, atol=1e-7`.
+
+The same two-A800, seed-43, BF16, per-GPU batch-32, 12-update-per-stage
+benchmark was then rerun, using the same config, Base36 initialization,
+annotations, and references as the previous benchmark. All three stages
+completed successfully; no evaluation was run and the temporary stage
+checkpoints were removed.
+
+| Stage | Previous samples/s | Batched samples/s | Change | Batched wall time |
+|---|---:|---:|---:|---:|
+| Fragment supervision | 5.6021 | 7.0666 | +26.1% | 115.566 s |
+| Projection/corrector | 39.8263 | 40.2070 | +1.0% | 26.351 s |
+| Joint fine-tuning | 5.8203 | 7.1457 | +22.8% | 114.570 s |
+
+The stage-3 change is within expected short-run noise because its objective
+does not use these local losses. Based on the 12-update measurements, estimated
+training time for the planned 12/12/4 epochs is about 13.60 hours for stage 2,
+2.39 hours for stage 3, and 4.48 hours for stage 4 (about 20.47 hours total),
+compared with the earlier estimate of 25.08 hours. These are throughput
+estimates, not a model-quality result; longer runs may differ due to data
+complexity and shared-GPU load.
+
+Benchmark artifacts are under
+`checkpoints/benchmarks/fragment_speed_target_batch_20261213_2250/` and retain
+the report, launch script, and GPU snapshots, with no `.pt` checkpoints.
