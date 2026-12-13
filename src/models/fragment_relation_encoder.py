@@ -993,7 +993,7 @@ def _batched_candidate_local_losses(
     if mapping_loss_weight == 0.0:
         mapping_logits = mapping_logits.detach()
     mapping_logits = mapping_logits.float()
-    slots, local_nodes = slot_logits.shape[:2]
+    _, slots, local_nodes = slot_logits.shape[:3]
     lengths = np.asarray([len(candidate) for candidate in candidates], dtype=np.int64)
     max_size = int(lengths.max())
     assignment_rows = np.zeros((count, slots, max_size), dtype=np.int64)
