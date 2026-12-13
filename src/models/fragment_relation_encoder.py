@@ -1343,6 +1343,7 @@ def fragment_relation_loss(module, prediction, batch, cfg, *, compute_local=True
                 bool(spectrum_condition.get("precursor_type"))
                 and bool(spectrum_condition.get("ion_mode"))
             )
+            neutral_loss_pair_cache = {}
             for left_pos, (k, left_choices) in enumerate(supervised if train_relations else []):
                 for l, right_choices in supervised[left_pos + 1:]:
                     observations = []
@@ -1364,8 +1365,19 @@ def fragment_relation_loss(module, prediction, batch, cfg, *, compute_local=True
                         ]
                         loss_left = loss_right = 0.0
                         if left_formula is not None and right_formula is not None and same_precursor_state:
-                            loss_left = float(tuple(a_i - z_i for a_i, z_i in zip(left_formula, right_formula)) in NEUTRAL_LOSS_SET)
-                            loss_right = float(tuple(z_i - a_i for a_i, z_i in zip(left_formula, right_formula)) in NEUTRAL_LOSS_SET)
+                            formula_pair = (left_formula, right_formula)
+                            cached_losses = neutral_loss_pair_cache.get(formula_pair)
+                            if cached_losses is None:
+                                difference = tuple(
+                                    a_i - z_i for a_i, z_i in zip(left_formula, right_formula)
+                                )
+                                reverse_difference = tuple(-value for value in difference)
+                                cached_losses = (
+                                    difference in NEUTRAL_LOSS_SET,
+                                    reverse_difference in NEUTRAL_LOSS_SET,
+                                )
+                                neutral_loss_pair_cache[formula_pair] = cached_losses
+                            loss_left, loss_right = map(float, cached_losses)
                         loss_relation_known = (
                             left_formula is not None and right_formula is not None and same_precursor_state
                         )
