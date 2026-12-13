@@ -2,7 +2,7 @@
 
 ## Status
 
-Implementation is being prepared as the default for all new fragment-cascade training. The existing tier-prior paired validation inference must finish first. This protocol does not alter that running process or any preserved Base36 checkpoint.
+The staged workflow is implemented as the default for new fragment-cascade training. The tier-prior paired validation inference finished before training began. The immutable Base36 checkpoint remains unchanged.
 
 ## Why stage the optimization
 
@@ -28,10 +28,16 @@ For any new cascade run, omitting `--training-stage` selects `fragment_pretrain`
 
 ## Default launch (after the active paired inference is complete)
 
-Use the canonical persistent launcher with a unique run ID. It writes outputs under `checkpoints/decoders/fragment_staged_training_<run-id>/`, runs both GPUs sequentially through all three stages, and uses validation to select each stage's checkpoint. The configured durations are 12 fragment-pretrain epochs, 12 corrector epochs, then 4 joint epochs; because checkpoints store cumulative epoch numbers, the expected targets from Base36 epoch 36 are 48, 60, and 64. It does not load test annotations. Example:
+Use the canonical persistent launcher with a unique run ID. It writes outputs under `checkpoints/decoders/fragment_staged_training_<run-id>/`, runs both GPUs sequentially through all three stages, and uses validation to select each stage's checkpoint. The configured durations are 12 fragment-pretrain epochs, 12 corrector epochs, then 4 joint epochs. `--initialize-from-base` starts the new stage's epoch counter at zero, so stage 1 targets epoch 12; later phases target 12 and 4 epochs beyond their selected warm-start checkpoint. It does not load test annotations. Example:
 
 ```bash
 bash experiment_records/run_fragment_staged_training.sh <run-id>
+```
+
+To resume after stage 1 has a validation-selected checkpoint, pass it as the optional second argument to continue with stages 2 and 3 in a new output directory:
+
+```bash
+bash experiment_records/run_fragment_staged_training.sh <new-run-id> <stage1-best.pt>
 ```
 
 When initializing from an epoch checkpoint, `--epochs` is the target cumulative epoch number; the launcher reads each selected checkpoint epoch and adds the configured stage duration. It records source checkpoint/data hashes, GPU snapshot, exact commands, process IDs, runtimes, and stage status. The parent launcher is detached with `nohup`; after a failure, use the recorded `latest.pt` and the exact command in that stage's manifest to resume with a fresh run directory and `--initialize-from-checkpoint`.

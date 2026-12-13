@@ -3,6 +3,7 @@ set -Eeuo pipefail
 
 ROOT="/hpc2hdd/home/fye374/LDX/MSMS-Diffusion"
 RUN_ID="${1:-$(date +%Y%m%d_%H%M%S)}"
+STAGE1_CHECKPOINT="${2:-}"
 OUT="$ROOT/checkpoints/decoders/fragment_staged_training_${RUN_ID}"
 CFG="$ROOT/experiment_records/config_snapshots/base36_fragment_peak_async_20261210.yaml"
 BASE="$ROOT/checkpoints/archive/base36_17_49_66_immutable_20261130/joint36/checkpoint_epoch36.pt"
@@ -98,16 +99,27 @@ run_stage() {
 stage1="$OUT/01_fragment_pretrain"
 stage2="$OUT/02_corrector_train"
 stage3="$OUT/03_joint_finetune"
-base_epoch=$(epoch_from_checkpoint "$BASE")
-
-# --epochs is the checkpoint's cumulative epoch target. Base36 is at epoch 36,
-# so a 12-epoch fragment pretrain must finish at target epoch 48.
-if ! run_stage fragment_pretrain "$stage1" "$((base_epoch + 12))" base; then
-  echo "stopped_after_fragment_pretrain_failure" > "$OUT/pipeline_status.txt"
-  exit 1
+if [ -n "$STAGE1_CHECKPOINT" ]; then
+  if [ ! -f "$STAGE1_CHECKPOINT" ]; then
+    echo "Stage-1 checkpoint not found: $STAGE1_CHECKPOINT" >&2
+    echo "stopped_before_corrector_train_missing_stage1_checkpoint" > "$OUT/pipeline_status.txt"
+    exit 5
+  fi
+  source_stage1="$STAGE1_CHECKPOINT"
+  printf 'stage1_checkpoint=%s\n' "$source_stage1" > "$OUT/inherited_stage1_checkpoint.txt"
+  sha256sum "$source_stage1" >> "$OUT/inherited_stage1_checkpoint.txt"
+else
+  # initialize-from-base loads weights but resets the epoch counter; stage 1
+  # therefore targets 12, not Base36's checkpoint epoch plus 12.
+  if ! run_stage fragment_pretrain "$stage1" 12 base; then
+    echo "stopped_after_fragment_pretrain_failure" > "$OUT/pipeline_status.txt"
+    exit 1
+  fi
+  source_stage1="$stage1/best.pt"
 fi
-e1=$(epoch_from_checkpoint "$stage1/best.pt")
-if ! run_stage corrector_train "$stage2" "$((e1 + 12))" checkpoint "$stage1/best.pt"; then
+
+e1=$(epoch_from_checkpoint "$source_stage1")
+if ! run_stage corrector_train "$stage2" "$((e1 + 12))" checkpoint "$source_stage1"; then
   echo "stopped_after_corrector_train_failure" > "$OUT/pipeline_status.txt"
   exit 1
 fi
