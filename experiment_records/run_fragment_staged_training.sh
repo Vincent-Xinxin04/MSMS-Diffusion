@@ -206,6 +206,7 @@ run_fragment_stage() {
     --nproc_per_node="$GPU_COUNT" -m src.train
     --config "$CFG"
     --train-annotations "$ANNOTATIONS/train_annotation.jsonl.gz"
+    --train-references "$ANNOTATIONS/train_references.json.gz"
     --seed 43
     --epochs "$target_epoch"
     --batch-size 32
