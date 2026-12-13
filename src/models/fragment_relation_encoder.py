@@ -324,6 +324,7 @@ class FragmentRelationEncoder(nn.Module):
         peak_mask: torch.Tensor | None = None,
         parent_formula_counts: torch.Tensor | None = None,
         use_relations: bool = True,
+        local_peak_indices: list[list[int]] | None = None,
     ) -> dict[str, torch.Tensor]:
         batch, count, hidden = peaks.shape
         n = parent_atom_types.shape[1]
@@ -334,6 +335,45 @@ class FragmentRelationEncoder(nn.Module):
             sparse_relations = torch.zeros_like(sparse_relations)
             relations = torch.zeros_like(relations)
             relational_peaks = peaks * peak_mask.unsqueeze(-1)
+
+        # Fragment-pretraining losses only consume local graph predictions for
+        # peaks with at least one retained candidate mapping. The peak relation
+        # graph above still uses the complete spectrum; compacting after that
+        # graph is therefore equivalent for every supervised peak while avoiding
+        # local graph decoding for unannotated peaks.
+        sparse_batch_index = sparse_peak_index = None
+        full_relations = relations
+        full_sparse_relations = sparse_relations
+        full_relation_logits = relation_logits
+        full_relational_peaks = relational_peaks
+        full_peak_mask = peak_mask
+        if local_peak_indices is not None:
+            pairs = [
+                (sample_index, int(peak_index))
+                for sample_index, sample_peaks in enumerate(local_peak_indices)
+                for peak_index in sample_peaks
+                if 0 <= int(peak_index) < count
+            ]
+            if pairs:
+                sparse_batch_index = torch.as_tensor(
+                    [sample_index for sample_index, _ in pairs],
+                    dtype=torch.long, device=peaks.device,
+                )
+                sparse_peak_index = torch.as_tensor(
+                    [peak_index for _, peak_index in pairs],
+                    dtype=torch.long, device=peaks.device,
+                )
+                relational_peaks = relational_peaks[
+                    sparse_batch_index, sparse_peak_index
+                ].unsqueeze(1)
+                peak_mask = peak_mask[
+                    sparse_batch_index, sparse_peak_index
+                ].unsqueeze(1)
+                if parent_formula_counts is not None:
+                    parent_formula_counts = parent_formula_counts.index_select(
+                        0, sparse_batch_index
+                    )
+                batch, count = len(pairs), 1
 
         slot = self.slot_query(relational_peaks).unsqueeze(2) + self.slot_seed
         choice_logits = self.choice_head(slot).squeeze(-1)
@@ -435,10 +475,10 @@ class FragmentRelationEncoder(nn.Module):
             local_bond[..., upper_i, upper_j, :], -2, gather_index
         )
 
-        return {
-            "relations": relations,
-            "sparse_relations": sparse_relations,
-            "relation_logits": relation_logits,
+        result = {
+            "relations": full_relations,
+            "sparse_relations": full_sparse_relations,
+            "relation_logits": full_relation_logits,
             "slot_embedding": slot,
             "choice": choice,
             "confidence": confidence,
@@ -456,9 +496,13 @@ class FragmentRelationEncoder(nn.Module):
             "fragment_formula_counts": formula_counts,
             "evidence": evidence,
             "slot_descriptor": slot_descriptor,
-            "relational_peaks": relational_peaks,
-            "peak_mask": peak_mask,
+            "relational_peaks": full_relational_peaks,
+            "peak_mask": full_peak_mask,
         }
+        if sparse_batch_index is not None:
+            result["_sparse_batch_index"] = sparse_batch_index
+            result["_sparse_peak_index"] = sparse_peak_index
+        return result
 
     def map_to_parent(
         self,
