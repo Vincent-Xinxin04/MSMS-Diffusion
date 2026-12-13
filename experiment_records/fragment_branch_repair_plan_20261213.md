@@ -6,6 +6,7 @@ Status: implementation prepared locally; no training or evaluation launched.
 ## Locked starting point and intent
 
 - Keep the existing Base36 checkpoint (`17/49/66`) immutable as the comparison and fallback.
+- Use seed 42 in every fragment stage, matching the tracked run config, the recent speed benchmarks, and the Base36 project baseline.
 - Use only the NIST20 third-subset data. Stage 1 reuses the retained Base36 checkpoint by default; optional retraining is explicit and writes under the new experiment directory without replacing the retained checkpoint.
 - Fragment stages 2–4 do not use validation for model selection. Stage 1 follows the historical Base36 reproduction recipe, including its configured checkpoint selection. Stage 3 automatically runs the established full-test comparison (885 spectra, 100 candidates, 32 final-step attempts, connected candidates, seed 42; MCES skipped) and pauses so the effect can be compared with locked Base36. Record that test results are being used during development.
 - Do not start any process until explicitly instructed. Stage 3 is the decision boundary: inspect its test result against locked Base36 before deciding whether stage 4 unfreezes either or both Base36 modules.

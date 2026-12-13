@@ -17,6 +17,7 @@ else
   WORKER_FLAG="${5:-}"
 fi
 GPUS="${GPUS:-0,1}"
+SEED=42
 IFS=',' read -r -a GPU_IDS <<< "$GPUS"
 GPU_COUNT="${#GPU_IDS[@]}"
 OUT="$ROOT/checkpoints/decoders/fragment_pipeline_${RUN_ID}"
@@ -109,6 +110,7 @@ if [[ "$ACTION" == "start" ]]; then
   printf 'running\n' > "$OUT/pipeline_status.txt"
   printf 'base36_mode=%s\n' "$BASE36_MODE" > "$OUT/pipeline_plan.txt"
   printf 'gpus=%s\n' "$GPUS" >> "$OUT/pipeline_plan.txt"
+  printf 'seed=%s\n' "$SEED" >> "$OUT/pipeline_plan.txt"
   printf 'fragment_config=%s\n' "$CFG" >> "$OUT/pipeline_plan.txt"
   if [[ "$BASE36_MODE" == "train" ]]; then
     printf 'base36_config=%s\n' "$BASE36_CFG" >> "$OUT/pipeline_plan.txt"
@@ -207,7 +209,7 @@ run_fragment_stage() {
     --config "$CFG"
     --train-annotations "$ANNOTATIONS/train_annotation.jsonl.gz"
     --train-references "$ANNOTATIONS/train_references.json.gz"
-    --seed 43
+    --seed "$SEED"
     --epochs "$target_epoch"
     --batch-size 32
     --loader-workers 4

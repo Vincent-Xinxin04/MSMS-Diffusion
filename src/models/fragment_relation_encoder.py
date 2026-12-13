@@ -87,6 +87,7 @@ class FragmentRelationEncoder(nn.Module):
         confidence_temperature: float = 1.0,
         local_bond_peak_chunk: int = 16,
         checkpoint_local_bond: bool = False,
+        checkpoint_local_bond_final: bool = True,
         factorized_local_bond_decoder: bool = True,
         hypothesis_topk: int = 0,
         mapping_temperature: float = 1.0,
@@ -114,6 +115,7 @@ class FragmentRelationEncoder(nn.Module):
         self.projection_peak_chunk = max(1, int(projection_peak_chunk))
         self.local_bond_peak_chunk = max(1, int(local_bond_peak_chunk))
         self.checkpoint_local_bond = bool(checkpoint_local_bond)
+        self.checkpoint_local_bond_final = bool(checkpoint_local_bond_final)
         self.factorized_local_bond_decoder = bool(factorized_local_bond_decoder)
         self.hypothesis_topk = max(0, int(hypothesis_topk))
         self.mapping_temperature = float(mapping_temperature)
@@ -202,7 +204,13 @@ class FragmentRelationEncoder(nn.Module):
         relational_peaks = relational_peaks * peak_mask.unsqueeze(-1)
         return sparse, probabilities, logits, relational_peaks
 
-    def _local_bond_logits(self, nodes: torch.Tensor, slot: torch.Tensor) -> torch.Tensor:
+    def _local_bond_logits(
+        self,
+        nodes: torch.Tensor,
+        slot: torch.Tensor,
+        *,
+        checkpoint_override: bool | None = None,
+    ) -> torch.Tensor:
         """Decode local atom pairs in peak chunks to bound the MLP activation size."""
         batch, peaks, slots, local_count, _ = nodes.shape
 
@@ -220,7 +228,11 @@ class FragmentRelationEncoder(nn.Module):
             stop = min(peaks, start + self.local_bond_peak_chunk)
             node_chunk = nodes[:, start:stop]
             slot_chunk = slot[:, start:stop]
-            if self.checkpoint_local_bond and self.training and torch.is_grad_enabled():
+            checkpoint_enabled = (
+                self.checkpoint_local_bond
+                if checkpoint_override is None else checkpoint_override
+            )
+            if checkpoint_enabled and self.training and torch.is_grad_enabled():
                 chunks.append(checkpoint(decode, node_chunk, slot_chunk, use_reentrant=False))
             else:
                 chunks.append(decode(node_chunk, slot_chunk))
@@ -351,14 +363,21 @@ class FragmentRelationEncoder(nn.Module):
         local_active = self.local_active_head(local_nodes).squeeze(-1).sigmoid()
         local_boundary = self.local_boundary_head(local_nodes).squeeze(-1).sigmoid()
 
-        local_bond_logits = self._local_bond_logits(local_nodes, slot)
+        local_bond_logits = self._local_bond_logits(
+            local_nodes, slot,
+            checkpoint_override=(
+                self.checkpoint_local_bond
+                if self.message_passes > 0
+                else self.checkpoint_local_bond_final
+            ),
+        )
         local_bond_logits = (local_bond_logits + local_bond_logits.transpose(3, 4)) / 2
         local_bond = local_bond_logits.softmax(-1)
 
         off = ~torch.eye(self.local_nodes, device=peaks.device, dtype=torch.bool)
         # Alternate local message passing and edge decoding. The layer is reused,
         # so enabling more passes does not change checkpoint tensor shapes.
-        for _ in range(self.message_passes):
+        for message_pass in range(self.message_passes):
             local_adj = (
                 local_bond[..., 1:].sum(-1)
                 * local_active.unsqueeze(-1)
@@ -381,7 +400,14 @@ class FragmentRelationEncoder(nn.Module):
             local_boundary = (
                 self.local_boundary_head(local_nodes).squeeze(-1).sigmoid()
             )
-            local_bond_logits = self._local_bond_logits(local_nodes, slot)
+            local_bond_logits = self._local_bond_logits(
+                local_nodes, slot,
+                checkpoint_override=(
+                    self.checkpoint_local_bond
+                    if message_pass < self.message_passes - 1
+                    else self.checkpoint_local_bond_final
+                ),
+            )
             local_bond_logits = (
                 local_bond_logits + local_bond_logits.transpose(3, 4)
             ) / 2

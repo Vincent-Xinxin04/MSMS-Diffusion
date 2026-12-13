@@ -145,6 +145,9 @@ class FEGDiffModel(nn.Module):
             projection_peak_chunk=int(self.cfg.get("projection_peak_chunk", 8)),
             local_bond_peak_chunk=int(self.cfg.get("fragment_local_bond_chunk", 16)),
             checkpoint_local_bond=bool(self.cfg.get("fragment_local_bond_checkpoint", False)),
+            checkpoint_local_bond_final=bool(
+                self.cfg.get("fragment_local_bond_final_checkpoint", True)
+            ),
             factorized_local_bond_decoder=bool(
                 self.cfg.get("fragment_local_bond_factorized", True)
             ),
