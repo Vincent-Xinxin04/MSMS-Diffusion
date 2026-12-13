@@ -433,7 +433,10 @@ measurement. BF16 shape changes can slightly perturb mappings and gradients.
 The compute path preserves all labelled mappings and losses; it only omits
 unlabelled local-head rows. A raw-data scan had estimated that about 73.4% of
 peak rows could be skipped; this estimate is approximate because it did not
-replay every loader cap and permutation.
+replay every loader cap and permutation. Both arms disabled final activation
+recomputation; the current plan now changes only the sparse-head setting and
+leaves activation recomputation at its configured default, so the 48.8% result
+is a reference rather than a direct prediction of the full-run speedup.
 
 An attempted batch-64/GPU run was stopped at update 6/12 when physical memory
 reached about 79 GB on one GPU. It produced no usable throughput result and
@@ -449,10 +452,9 @@ retained Base36 checkpoint and kept the Base diffusion and spectrum encoder
 frozen, matching the default joint stage. Disabling activation recomputation
 only for the final local-bond decode changed throughput from 9.9796 to 10.6755
 samples/s (+7.0%) and allocated memory from 29.9099 to 50.3307 GB. The raw
-fragment losses were 15.5406 and 15.5394. Both completed without OOM. Since
-this leaves roughly 30 GB below the 80 GB device capacity, the launcher uses
-the faster setting only when both base modules are frozen; when either is
-unfrozen, it retains recomputation. This short benchmark is not an accuracy
+fragment losses were 15.5406 and 15.5394. Both completed without OOM. This
+optimization is not enabled in the current plan; final activation
+recomputation remains at its configured default. This short benchmark is not an accuracy
 test. Artifacts are under
 `checkpoints/benchmarks/fragment_stage4_checkpoint_ab_20261214/`.
 

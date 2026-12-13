@@ -222,7 +222,6 @@ run_fragment_stage() {
 
   if [[ "$stage" == "fragment_pretrain" ]]; then
     command+=(--set
-      model.fragment_local_bond_final_activation_checkpoint=false
       model.fragment_sparse_pretraining=true
       model.projected_edge_presence_loss_weight=0.0
       model.projected_edge_type_loss_weight=0.0
@@ -231,9 +230,6 @@ run_fragment_stage() {
   if [[ "$stage" == "joint_finetune" ]]; then
     [[ "$JOINT_UNFREEZE_ENCODER" == "true" ]] && command+=(--joint-unfreeze-spectrum-encoder)
     [[ "$JOINT_UNFREEZE_DIFFUSION" == "true" ]] && command+=(--joint-unfreeze-base-diffusion)
-    if [[ "$JOINT_UNFREEZE_ENCODER" == "false" && "$JOINT_UNFREEZE_DIFFUSION" == "false" ]]; then
-      command+=(--set model.fragment_local_bond_final_activation_checkpoint=false)
-    fi
   fi
   if [[ "$source_mode" == "base" ]]; then
     command+=(--initialize-from-base "$BASE36_CKPT" --use-base-encoder)
