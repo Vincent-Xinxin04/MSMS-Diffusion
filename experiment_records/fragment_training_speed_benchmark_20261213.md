@@ -463,3 +463,36 @@ samples/s), and the stage-4 frozen-base rate (10.6755 samples/s), a linear
 estimate for 12/12/4 epochs is about 6.0 + 2.8 + 3.0 = 11.8 hours. Actual time
 will vary with mapping density, data loading, and any decision to unfreeze
 stage-4 base modules.
+
+## Two-GPU rank-balance profile with the active stage-2 defaults (2026-12-14)
+
+To check whether annotation-mapping count causes a persistent DDP straggler,
+the active stage-2 setup was profiled for 12 updates: sparse local heads on,
+final activation recomputation on, 32 samples/GPU, seed 42, BF16, and the same
+Base36 parent and third-subset data. Profile timers synchronize CUDA, so these
+measurements are for rank comparison rather than raw throughput estimation.
+
+| Per-update region | Rank 0 / GPU 0 | Rank 1 / GPU 1 |
+|---|---:|---:|
+| Data-loader wait | 0.2896 s | 0.2108 s |
+| Batch transfer | 0.0016 s | 0.0022 s |
+| Augmentation/noise | 0.0208 s | 0.0236 s |
+| Model forward + loss | 2.0101 s | 2.1878 s |
+| Backward | 1.6945 s | 1.5920 s |
+| Gradient check/clip + optimizer | 0.0094 s | 0.0097 s |
+| **Total measured regions** | **4.0260 s** | **4.0261 s** |
+
+The ranks' mean measured work per update is effectively equal. Rank 1 spends
+more time in forward/loss, while rank 0 spends more time in backward; the
+differences offset. Loader wait differs by about 0.08 s and is small relative
+to the roughly 4.03 s update. Thus the previously observed 2.36x mapping-count
+difference in one profiled batch does not justify complexity-aware batch
+rebalancing by itself. The 12-step aggregate cannot rule out occasional
+outlier batches; per-step rank timings would be needed to establish that.
+
+The instrumented run reported 15.7044 samples/s, peak allocated memory
+16.4532 GB, and `L_fragment_raw=12.8141`; synchronization makes the throughput
+lower than an unprofiled run. Artifacts, including per-rank timing JSONs and
+the summary, are under
+`checkpoints/benchmarks/fragment_sparse_load_balance_20261214/`. No training
+checkpoint was retained and no formal training was started.
