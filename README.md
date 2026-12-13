@@ -4,7 +4,7 @@
 
 ## 当前默认配置与目录约定
 
-`configs/config.yaml` 组合数据、模型、训练和采样设置。当前默认模型对应已重建的 Base36 最终联合阶段，当前项目基线为 885 张 test 上 **17/49/66**；历史结果 **21/52/67** 保留作比较，不代表当前权重。默认阶段参数为 seed 42、`global_only`、门控逐峰注意力开启、谱图编码器解冻、decoder/encoder 学习率 `2e-5`/`2e-6`、BF16、双卡每卡 batch 16（有效 batch 32）。这不是完整的从头训练命令；复现整条 Base36 链必须使用 `src.reproduce_base36`，它会逐阶段设置 Base24→attention→frozen32→joint36 参数。推理默认每张谱图生成 100 个候选、末步最多尝试 32 次并要求单连通分子；分子式修复关闭、额外成键偏置为 0。
+`configs/config.yaml` 组合数据、模型、训练和采样设置。当前默认模型对应已重建的 Base36 最终联合阶段，当前项目基线为 885 张 test 上 **17/49/66**；历史结果 **21/52/67** 保留作比较，不代表当前权重。默认阶段参数为 seed 42、`global_only`、门控逐峰注意力开启、谱图编码器解冻、decoder/encoder 学习率 `2e-5`/`2e-6`、BF16、双卡每卡 batch 16（有效 batch 32），并跳过验证以匹配 epoch36 阶段。若显式提供验证文件，训练入口会运行验证，除非传入 `--skip-validation`。这不是完整的从头训练命令；复现整条 Base36 链必须使用 `src.reproduce_base36`，它会逐阶段设置 Base24→attention→frozen32→joint36 参数。推理默认每张谱图生成 100 个候选、末步最多尝试 32 次并要求单连通分子；分子式修复关闭、额外成键偏置为 0。
 
 原始数据、处理后数据、共享编码器和 decoder 实验产物分别放在 data/Raw data/、data/Processed data/、checkpoints/encoders/ 和用户指定的实验目录。Base36 默认数据包是 `data/Processed data/NIST20_third_subset/`；`raw_data/` 保存基础训练输入，`annotation_data/` 保存碎片注释与评测参考。当前 Base36 使用的共享预训练编码器默认位于 `checkpoints/encoders/pretrained_rebuild_batch512/best.pt`，可用命令行覆盖；Base36 launcher 要求显式指定输出目录，并在该目录中按阶段保存权重。完整训练过程和实测结果见[实验记录](experiment_records/experiment_history.md)。
 

@@ -6,6 +6,7 @@ name: train_default
 # explicitly overrides these values at each stage.
 batch_size: 16  # Two available GPUs: global batch 32
 num_epochs: 36
+skip_validation: true  # Reproduced joint36 phase; earlier phases override this in src.reproduce_base36.
 lr: 2e-5
 encoder_lr: 2e-6
 warmup_steps: 1000

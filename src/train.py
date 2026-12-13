@@ -1022,8 +1022,11 @@ def main():
     parser.add_argument("--train-annotations", type=str, default=None)
     parser.add_argument("--val-annotations", type=str, default=None)
     parser.add_argument(
-        "--skip-validation", action="store_true",
-        help="不加载或评估验证集；每轮将 latest.pt 同步保存为 best.pt",
+        "--skip-validation", action=argparse.BooleanOptionalAction, default=None,
+        help=(
+            "是否跳过验证集；默认读取 train.skip_validation，"
+            "显式提供验证数据时默认运行验证；跳过时每轮将 latest.pt 同步保存为 best.pt"
+        ),
     )
     parser.add_argument("--test-annotations", type=str, default=None)
     parser.add_argument(
@@ -1147,6 +1150,20 @@ def main():
     config_dir = os.path.dirname(args.config) or "configs"
     config_name = os.path.basename(args.config)
     cfg = load_config(config_dir, config_name, overrides=args.set)
+    validation_source_provided = any((
+        args.val_data,
+        args.val_annotations,
+        cfg.dataset.get("val_data"),
+        cfg.dataset.get("val_annotations"),
+    ))
+    if args.skip_validation is None:
+        skip_validation = (
+            bool(cfg.train.get("skip_validation", False))
+            and not validation_source_provided
+        )
+    else:
+        skip_validation = bool(args.skip_validation)
+    cfg.train.skip_validation = skip_validation
     if "ablation" not in cfg.model:
         cfg.model.ablation = "global_only"
     if args.ablation is not None:
@@ -1210,7 +1227,7 @@ def main():
         train_source, use_raw_train_data = cfg.dataset.train_data, True
     else:
         train_source, use_raw_train_data = cfg.dataset.get("train_annotations"), False
-    if args.skip_validation:
+    if skip_validation:
         val_source, use_raw_val_data = None, False
     elif args.val_data:
         val_source, use_raw_val_data = args.val_data, True
@@ -1226,7 +1243,7 @@ def main():
     cfg.dataset.train_annotations = None if use_raw_train_data else train_source
     cfg.dataset.val_annotations = None if use_raw_val_data else val_source
     cfg.dataset.test_annotations = test_annotation
-    if not train_source or (not args.skip_validation and not val_source):
+    if not train_source or (not skip_validation and not val_source):
         raise ValueError(
             "必须提供 --train-data 或 --train-annotations；除非使用 --skip-validation，"
             "否则还必须提供 --val-data 或 --val-annotations。"
@@ -1629,12 +1646,12 @@ def main():
         )
 
     best_val = (
-        float("inf") if args.skip_validation
+        float("inf") if skip_validation
         else float(resume_state.get("best_val", float("inf")))
     )
     best_epoch = int(resume_state.get("best_epoch", start_epoch))
     best_validation_losses: dict[str, float] = (
-        {} if args.skip_validation
+        {} if skip_validation
         else dict(resume_state.get("best_validation_losses", {}))
     )
     num_epochs = int(cfg.train.num_epochs)
@@ -1749,11 +1766,11 @@ def main():
             log_str = "  ".join(f"{key}={value:.4f}" for key, value in log.items())
             _log_line(log_path, f"[epoch {epoch + 1}/{num_epochs}] {log_str}")
             val_total = val_losses.get("L_total", float("inf"))
-            if args.skip_validation or val_total < best_val:
-                if not args.skip_validation:
+            if skip_validation or val_total < best_val:
+                if not skip_validation:
                     best_val = val_total
                 best_epoch = epoch + 1
-                best_validation_losses = dict(val_losses) if not args.skip_validation else {}
+                best_validation_losses = dict(val_losses) if not skip_validation else {}
                 best_state = {
                     "model": model.state_dict(),
                     "optimizer": optimizer.state_dict(),
@@ -1820,7 +1837,7 @@ def main():
             "ablation_mode": str(cfg.model.ablation),
             "seed": int(cfg.general.seed),
             "best_epoch": best_epoch,
-            "best_validation_loss": None if args.skip_validation else best_val,
+            "best_validation_loss": None if skip_validation else best_val,
             "metrics": best_validation_losses,
             "test_metrics": test_losses,
             "checkpoint": "best.pt",

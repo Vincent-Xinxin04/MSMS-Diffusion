@@ -450,8 +450,9 @@ def main() -> None:
                     or source_artifacts.get(source_hash_key) != _sha256(source)):
                 raise ValueError(f"阶段来源 checkpoint 与完成清单哈希不一致: {source}")
             command += ["--initialize-from-checkpoint", str(source)]
-        if not phase["validation"]:
-            command.append("--skip-validation")
+        command.append(
+            "--no-skip-validation" if phase["validation"] else "--skip-validation"
+        )
         overrides = [
             "model.ablation=global_only",
             f"model.freeze_spectrum_encoder={str(phase['freeze_encoder']).lower()}",
