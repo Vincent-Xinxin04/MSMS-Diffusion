@@ -377,38 +377,21 @@ earlier 25.08 h estimate. Artifacts are under
 `checkpoints/benchmarks/fragment_speed_cpuopt_20261213_2355/`; no `.pt`
 checkpoints were retained.
 
-## Final local-bond activation checkpoint A/B (2026-12-14)
+## Invalid final local-bond activation-checkpoint A/B (2026-12-14)
 
-This is a compute-only optimization check, not a model training run. Both arms
-used the same frozen Base36 initialization, third-subset annotations and
-references, seed 42, two A800 GPUs, batch 32/GPU, BF16, 4 loader workers/GPU,
-and 12 updates. The first local-bond decode remained checkpointed in both
-arms; only the final decode after local message passing changed. The decoder
-has no stochastic layers, and activation checkpointing changes whether its
-activations are retained or recomputed during backward, not the forward
-function or loss.
+The initial A/B benchmark recorded 7.4% higher throughput with the nominal
+"off" arm, but its override used the wrong configuration key:
+`model.fragment_local_bond_final_checkpoint`. The implementation reads
+`model.fragment_local_bond_final_activation_checkpoint`. The saved run configs
+confirm that only the unused key changed, so the experiment did not establish
+that the activation-recomputation setting changed. Its throughput and memory
+differences are retained as raw observations, not as evidence for disabling
+recomputation. The prior claim that these results justified disabling it in
+stage 2 is withdrawn. A correctly keyed stage-2 comparison is recorded below.
 
-Two paired runs were performed in opposite orders to reduce order/cache bias:
-
-| Order | Final activation recomputation on | Final activation recomputation off | Speed change | Peak allocated memory on → off | `L_fragment_raw` on / off |
-|---|---:|---:|---:|---:|---:|
-| On then off | 7.5959 samples/s | 8.1217 samples/s | +6.9% | 29.90 → 50.33 GB | 12.8146 / 12.8149 |
-| Off then on | 7.6600 samples/s | 8.2565 samples/s | +7.8% | 29.90 → 50.33 GB | 12.8158 / 12.8134 |
-| Mean | 7.6280 samples/s | 8.1891 samples/s | +7.4% | 29.90 → 50.33 GB | — |
-
-Both settings completed all 12 updates without OOM. The peak-memory increase
-is substantial. The first decode activation recomputation remains enabled in
-all stages. Stage 2 disables final-decode recomputation; stage 4 does so only
-when both Base diffusion and spectrum encoder are frozen, based on the separate
-stage-4 benchmark below. These settings do not alter the training objective,
-data, candidate mappings, loss weights, or optimizer schedule; they are not
-evidence of an accuracy improvement. The short benchmark did not evaluate test
-accuracy.
-
-Artifacts are under
+The original artifacts remain under
 `checkpoints/benchmarks/fragment_final_checkpoint_ab_20261214/` and
-`checkpoints/benchmarks/fragment_final_checkpoint_ab_20261214_repeat/`.
-Both retain per-arm run configs, console output, status, and launch commands;
+`checkpoints/benchmarks/fragment_final_checkpoint_ab_20261214_repeat/`;
 temporary `.pt`/`.pth` files were removed.
 
 ## Sparse local-head computation A/B (2026-12-14)
@@ -496,3 +479,61 @@ lower than an unprofiled run. Artifacts, including per-rank timing JSONs and
 the summary, are under
 `checkpoints/benchmarks/fragment_sparse_load_balance_20261214/`. No training
 checkpoint was retained and no formal training was started.
+
+## Correctly keyed stage-2 activation-recomputation A/B (2026-12-14)
+
+The earlier A/B was repeated with the key actually read by the model. Both
+settings used sparse local heads, batch 32/GPU, seed 42, BF16, two A800 GPUs,
+the same Base36 checkpoint and third-subset training annotations, 12 updates,
+four loader workers/GPU, and final local-bond activation recomputation set
+explicitly for every run. The order was on/off, then off/on. The runs differed
+only in
+`model.fragment_local_bond_final_activation_checkpoint`.
+
+| Setting | Run A | Run B | Mean throughput | Mean peak allocated memory | Mean `L_fragment_raw` |
+|---|---:|---:|---:|---:|---:|
+| Recompute on | 15.6710 | 15.7770 | 15.7240 samples/s | 16.4532 GB | 12.8163 |
+| Recompute off | 16.0630 | 15.9489 | 16.0059 samples/s | 16.4222 GB | 12.8159 |
+
+Disabling recomputation was 1.79% faster in this short paired run and did not
+materially change allocated memory. The gain is small enough to be within
+short-run variability; it does not support the earlier 7.4% claim. Keep the
+stage-2 default unchanged until a longer profile confirms a useful gain. This
+benchmark checks training speed and loss only, not test accuracy. Its artifacts
+and per-run configs are under
+`checkpoints/benchmarks/fragment_stage2_sparse_recompute_ab_valid_20261214_retry/`;
+the first launch attempt failed before training because of a shell line-break
+error, and the completed retry is the authoritative result. No checkpoints
+were retained.
+
+## Stage-2 sparse local-bond chunk-size A/B (2026-12-14)
+
+With sparse local heads and the active final activation-recomputation default
+enabled, local-bond decode chunk size 16 was compared with 32. Both settings
+used batch 32/GPU, seed 42, BF16, the same Base36 checkpoint and annotations,
+two A800 GPUs, and 12 updates; order was 16/32, then 32/16.
+
+| Chunk size | Run A | Run B | Mean throughput | Mean peak allocated memory | Mean `L_fragment_raw` |
+|---|---:|---:|---:|---:|---:|
+| 16 | 15.8687 | 16.0424 | 15.9556 samples/s | 16.4532 GB | 12.8157 |
+| 32 | 15.9103 | 15.6270 | 15.7687 samples/s | 16.4532 GB | 12.8138 |
+
+Chunk 32 was 1.17% slower and did not increase allocated memory. Keep chunk 16.
+The existing sparse batch-48 run measured 15.9030 samples/s versus about 16.0
+at batch 32, while batch 64 was stopped near 79 GB physical memory before
+completion. Larger batch or chunk settings therefore have not shown a useful
+speed gain under the sparse stage-2 path. The new artifacts are under
+`checkpoints/benchmarks/fragment_stage2_sparse_chunk_ab_20261214/`; temporary
+model checkpoints were removed.
+
+## Stage-2 Python-profile focus
+
+In the one-update per-rank Python profile from the sparse stage-2 run,
+`fragment_relation_loss` accounted for about 0.66 s self CPU time per profiled
+update. The profile also counted thousands of `new_tensor`/`torch.tensor`
+constructions and about 3,400 SciPy linear-sum-assignment calls per rank for
+one batch. This is a small, profiled sample rather than a full-run breakdown,
+but it points to repeated Python supervision/target construction as the next
+code-level optimization target. Keep the dynamic Hungarian assignment and
+loss targets intact while investigating whether static mapping targets can be
+cached or batched without changing the training objective.
