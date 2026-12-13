@@ -9,6 +9,7 @@ num_epochs: 36
 skip_validation: true  # Reproduced joint36 phase; earlier phases override this in src.reproduce_base36.
 lr: 2e-5
 encoder_lr: 2e-6
+base_diffusion_lr: 2e-6  # used only when joint_finetune explicitly unfreezes the Base36 backbone
 warmup_steps: 1000
 num_workers: 2
 save_interval: 36

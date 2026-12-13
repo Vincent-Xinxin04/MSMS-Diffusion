@@ -25,7 +25,7 @@ bond_positive_weight: 1.0  # 真实键的扩散 CE 权重；1.0 保持原训练�
 high_noise_bond_positive_weight: null  # 留空则沿用 bond_positive_weight；可单独覆盖高噪声权重
 high_noise_bond_threshold: 0.5  # 归一化时间 t 达到该阈值后使用高噪声真实键权重
 freeze_unused_baseline: true
-cascade_valence_projection: false
+cascade_valence_projection: true
 cascade_fragment_weight: 0.1
 
 # 离散扩散
@@ -45,13 +45,14 @@ stable_film: true  # 归一化谱图条件及 FiLM 后节点，防止多层条�
 spectrum_peak_cross_attention: true  # Base36 epoch36 default; disabled in Base24 phases
 edge_input_residual: false  # 消融开关：在键 logits 上加回输入的加噪键 one-hot；新模型需重新训练
 fragment_slots: 4
-fragment_local_nodes: 32
-fragment_local_edges: 64
+fragment_local_nodes: 48
+fragment_local_edges: 160
 relation_neighbors: 8
 mapping_topk: 4
 fragment_mapping_temperature: 1.0  # <1 sharpens competition among top-k parent mappings
-fragment_mapping_assignment: independent  # independent | sinkhorn
+fragment_mapping_assignment: partial_sinkhorn  # per-slot capacity-constrained partial assignment with unmatched mass
 fragment_mapping_sinkhorn_iterations: 8
+fragment_mapping_unmatched_bias: 0.0
 fragment_message_passes: 1  # reuse the local message layer; no new parameters
 projection_peak_chunk: 8
 fragment_local_bond_chunk: 16  # A800 80G 起始值；仅改变局部键解码分块
@@ -59,7 +60,7 @@ fragment_local_bond_checkpoint: false  # 80G 显存保留激活，减少反向�
 fragment_local_bond_factorized: true  # 分解共享节点投影，并只解码无向原子对；不改变参数形状
 fragment_hypothesis_topk: 0  # 0=all peak/interpretation hypotheses; >0 keeps highest-confidence hypotheses for parent projection
 candidate_weights: composite  # uniform | mass | composite
-fragment_evidence_tier_prior_decay: 0.0  # Soft ordinal prior; 0 preserves historical candidate weighting
+fragment_evidence_tier_prior_decay: 0.5  # exp(-decay * ordinal priority); weak hypotheses receive less supervision
 mass_sigma_ppm: 10.0
 confidence_loss_weight: 0.2
 fragment_peak_presence_loss_weight: 0.0  # calibrate whether any slot on a peak contains fragment evidence
@@ -69,17 +70,14 @@ fragment_local_bond_loss_weight: 0.5
 fragment_positive_bond_weight: 0.5  # 匹配槽位中真实键与无键两类损失的平衡系数
 fragment_boundary_loss_weight: 0.5
 fragment_relation_loss_weight: 0.2
-fragment_supervision_exclude_precursor: false  # training-only ablation; keep peak and spectrum inputs unchanged
+fragment_supervision_exclude_precursor: true  # precursor spectra do not supervise fragment hypotheses
 correction_error_focus_weight: 0.0  # opt-in balanced correction loss on supported Base errors and hard no-bond pairs
-# The mapping-CE screen was rejected for reducing projection coverage; keep it
-# opt-in so routine cascade training does not silently enable it.
-fragment_mapping_loss_weight: 0.0  # direct CE from local slots to annotated parent atoms
-# Directly supervise projected parent-edge presence and conditional bond type
-# during cascade training; keep disabled until an experiment enables them.
-projected_edge_presence_loss_weight: 0.0
-projected_edge_type_loss_weight: 0.0
+fragment_mapping_loss_weight: 0.5  # direct CE from local slots to annotated parent atoms
+projected_edge_presence_loss_weight: 0.5
+projected_edge_type_loss_weight: 0.5
 projected_edge_ranking_loss_weight: 0.0  # multi-positive listwise ranking on covered parent pairs
-projected_edge_presence_loss_scope: all_pairs  # all_pairs | projected_pairs | annotation_pairs; last uses mapped-fragment coverage
+projected_edge_presence_loss_scope: annotation_pairs  # only pairs observed within an annotated mapped fragment
+fragment_relation_consistency_weighting: true  # weight ambiguous peak-pair targets by candidate reliability and agreement
 loss_max_mappings_per_candidate: 4  # 每个候选参与损失的映射数；超出的映射仍保留在数据中
 relation_pair_limit: 64
 guidance: structured  # none | structured edge-distribution correction
@@ -91,5 +89,7 @@ correction_trust_gate_enabled: false  # Learned per-edge trust for time-varying 
 correction_trust_gate_train_only: false  # Fail unless only the trust gate remains trainable
 freeze_fragment_relation_encoder: false
 freeze_edge_corrector: false
+freeze_base_diffusion: true  # cascade stages keep Base36 fixed until optional joint finetuning
+fragment_support_gate_enabled: true  # continuous support gate; unlike a hard threshold it preserves gradients at zero
 
 confidence_temperature: 1.0

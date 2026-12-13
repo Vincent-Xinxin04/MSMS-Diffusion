@@ -481,7 +481,6 @@ def main() -> None:
                     "model.timesteps=500", "general.device=cuda",
                     "model.freeze_spectrum_encoder=true",
                     "model.freeze_unused_baseline=true",
-                    "model.cascade_valence_projection=false",
                     "model.cascade_fragment_weight=0.1",
                     *args.config_overrides,
                 ]

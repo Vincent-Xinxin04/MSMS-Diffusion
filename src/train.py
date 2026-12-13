@@ -51,12 +51,19 @@ from src.utils import (
 EPS = 1e-8
 
 
-def _load_initial_model_state(model, state) -> None:
+def _load_initial_model_state(model, state, ignore_prefixes: tuple[str, ...] = ()) -> None:
     """Require complete weights, except explicitly enabled zero-init modules."""
+    state = {
+        name: value for name, value in state.items()
+        if not any(name.startswith(prefix) for prefix in ignore_prefixes)
+    }
     target = model.state_dict()
     missing = set(target) - set(state)
     unexpected = set(state) - set(target)
-    allowed = set()
+    allowed = {
+        name for name in target
+        if any(name.startswith(prefix) for prefix in ignore_prefixes)
+    }
     if model.ablation == "global_only" and bool(model.cfg.get("spectrum_peak_cross_attention", False)):
         allowed.update(name for name in target if (
             ".spectrum_cross_attention." in name or ".spectrum_peak_attention_gate" in name
@@ -274,18 +281,30 @@ def compute_losses(
             out, clean_edges, node_pair_mask, edge_nll
         )
     training_stage = str(cfg.train.get("training_stage", "legacy"))
+    local_fragment_loss = out.get("fragment_local_loss", loss_diffusion * 0)
+    projection_loss = out.get("fragment_projection_loss", loss_diffusion * 0)
     if training_stage == "fragment_pretrain":
         if not use_fragment_supervision or "fragment_relation_loss" not in out:
             raise ValueError("fragment_pretrain 要求 cascade_supervised 碎片监督输出")
         # Exclude L_diff so no denoising gradient flows through correction into
         # the fragment branch during this stage.
-        total = out["fragment_relation_loss"] + out.get(
-            "parameter_anchor", out["fragment_relation_loss"] * 0
+        total = local_fragment_loss + out.get(
+            "parameter_anchor", local_fragment_loss * 0
         )
     elif training_stage == "corrector_train":
         # The spectrum encoder, backbone, and fragment branch are frozen by
         # --training-stage; L_diff updates the correction module only.
         total = loss_diffusion
+    elif training_stage == "projection_corrector":
+        total = loss_diffusion + projection_loss
+    elif training_stage == "joint_finetune":
+        total = (
+            loss_diffusion
+            + float(cfg.model.get("cascade_fragment_weight", 0.1))
+            * local_fragment_loss
+            + projection_loss
+            + focus_weight * focus_loss
+        )
     else:
         total = loss_diffusion + loss_relation + focus_weight * focus_loss
     base_nll = -(clean_edges * torch.log(out.get("base_probs", out["guided_probs"]).float() + EPS)).sum(-1)
@@ -294,6 +313,8 @@ def compute_losses(
     fragment_confidence = loss_diffusion.new_zeros(())
     fragment_bond_probability = loss_diffusion.new_zeros(())
     fragment_support = loss_diffusion.new_zeros(())
+    mapping_collision_mass = loss_diffusion.new_zeros(())
+    mapping_unmatched_fraction = loss_diffusion.new_zeros(())
     if "local_edge_prob" in fragment:
         valid_peaks = batch["peak_mask"].float()
         confidence = fragment["confidence"].detach().float()
@@ -306,6 +327,12 @@ def compute_losses(
         )
         fragment_support = ((fragment["edge_support"].detach().squeeze(-1) * node_pair_mask).sum()
                             / node_pair_mask.sum().clamp_min(1))
+        mapping_collision_mass = fragment.get(
+            "mapping_collision_mass", mapping_collision_mass
+        ).detach()
+        mapping_unmatched_fraction = fragment.get(
+            "mapping_unmatched_fraction", mapping_unmatched_fraction
+        ).detach()
     return total, {
         "L_base": base_loss.detach(),
         "L_diff": loss_diffusion.detach(),
@@ -321,6 +348,8 @@ def compute_losses(
         "L_fragment_raw": out.get(
             "fragment_relation_loss", loss_diffusion * 0
         ).detach(),
+        "L_fragment_local": local_fragment_loss.detach(),
+        "L_fragment_projection": projection_loss.detach(),
         "L_relation_consistency_weight": out.get(
             "fragment_relation_consistency_weight", loss_diffusion * 0
         ).detach(),
@@ -346,6 +375,8 @@ def compute_losses(
         "fragment_valid_confidence": fragment_confidence,
         "fragment_local_bond_probability": fragment_bond_probability,
         "fragment_support_per_pair": fragment_support,
+        "mapping_collision_mass": mapping_collision_mass,
+        "mapping_unmatched_fraction": mapping_unmatched_fraction,
         "correction_trust_scale_mean": out[
             "correction_trust_scale"
         ].detach().float().mean(),
@@ -1080,13 +1111,25 @@ def main():
     )
     parser.add_argument(
         "--training-stage",
-        choices=("legacy", "fragment_pretrain", "corrector_train", "joint_finetune"),
+        choices=(
+            "legacy", "fragment_pretrain", "corrector_train",
+            "projection_corrector", "joint_finetune",
+        ),
         default=None,
         help=(
             "碎片级联训练阶段；省略时，级联训练默认进入 fragment_pretrain，非级联训练使用 legacy。"
             "legacy 保留历史目标；fragment_pretrain 只优化碎片监督；"
-            "corrector_train 冻结碎片分支、只优化 L_diff；joint_finetune 联合优化碎片分支和纠错器。"
+            "corrector_train 保留旧式只训练修正器；projection_corrector 联合训练母体投影和修正器；"
+            "joint_finetune 联合优化碎片、映射和修正器。"
         ),
+    )
+    parser.add_argument(
+        "--joint-unfreeze-spectrum-encoder", action="store_true",
+        help="仅 joint_finetune 阶段解冻谱图编码器；默认冻结",
+    )
+    parser.add_argument(
+        "--joint-unfreeze-base-diffusion", action="store_true",
+        help="仅 joint_finetune 阶段解冻 Base diffusion backbone；默认冻结",
     )
     parser.add_argument("--set", nargs="*", default=[], help="配置覆盖，如 model.backbone=mpnn")
     parser.add_argument("--resume", type=str, default=None, help="检查点路径")
@@ -1173,18 +1216,27 @@ def main():
         cascade and (args.resume or args.initialize_from_checkpoint)
     ):
         parser.error("级联新训练必须提供 --initialize-from-base；该参数仅用于级联模式")
-    if cascade:
-        cfg.model.cascade_valence_projection = False
     training_stage = args.training_stage or (
         "fragment_pretrain" if cascade else "legacy"
     )
+    if ((args.joint_unfreeze_spectrum_encoder or args.joint_unfreeze_base_diffusion)
+            and training_stage != "joint_finetune"):
+        parser.error("Base diffusion/谱图编码器解冻选项仅适用于 joint_finetune")
     cfg.train.training_stage = training_stage
     if training_stage != "legacy":
         if str(cfg.model.ablation) != "cascade_supervised":
             parser.error("分阶段碎片训练要求 --ablation cascade_supervised")
-        # Keep the archived Base36 encoder and denoising backbone fixed in all
-        # explicit stages. Select which fragment/correction modules can learn.
-        cfg.model.freeze_spectrum_encoder = True
+        # Keep Base36 fixed until joint finetuning. Even there, the spectrum
+        # encoder and base diffusion can be enabled independently by explicit
+        # flags after stage-three results justify the extra adaptation.
+        cfg.model.freeze_spectrum_encoder = not (
+            training_stage == "joint_finetune"
+            and args.joint_unfreeze_spectrum_encoder
+        )
+        cfg.model.freeze_base_diffusion = not (
+            training_stage == "joint_finetune"
+            and args.joint_unfreeze_base_diffusion
+        )
         if training_stage == "fragment_pretrain":
             cfg.model.freeze_fragment_relation_encoder = False
             cfg.model.freeze_edge_corrector = True
@@ -1193,6 +1245,12 @@ def main():
             cfg.model.freeze_fragment_relation_encoder = True
             cfg.model.freeze_edge_corrector = False
             cfg.model.freeze_fragment_peak_time_gate = True
+        elif training_stage == "projection_corrector":
+            # Only the dynamic parent-mapping projections, peak gate, and
+            # correction head learn; local fragment structure stays fixed.
+            cfg.model.freeze_fragment_relation_encoder = False
+            cfg.model.freeze_edge_corrector = False
+            cfg.model.freeze_fragment_peak_time_gate = False
         else:  # joint_finetune
             cfg.model.freeze_fragment_relation_encoder = False
             cfg.model.freeze_edge_corrector = False
@@ -1439,7 +1497,14 @@ def main():
                 saved = base_state["model"].get(f"global_spectrum_encoder.{name}")
                 if saved is None or not torch.equal(saved.cpu(), value.cpu()):
                     raise ValueError("基础检查点使用的谱图编码器与本次指定的检查点不同")
-        _load_initial_model_state(model, base_state["model"])
+        _load_initial_model_state(
+            model,
+            base_state["model"],
+            ignore_prefixes=(
+                "fragment_relation_encoder.", "edge_corrector.",
+                "fragment_peak_time_gate.", "correction_trust_gate.",
+            ),
+        )
         torch.nn.init.zeros_(model.edge_corrector[-1].weight)
         torch.nn.init.zeros_(model.edge_corrector[-1].bias)
     if warm_start_payload is not None:
@@ -1468,9 +1533,14 @@ def main():
         model.fragment_relation_encoder.requires_grad_(False)
         model.edge_corrector.requires_grad_(False)
     if cascade:
-        model.backbone.requires_grad_(False)
+        if bool(cfg.model.get("freeze_base_diffusion", True)):
+            model.backbone.requires_grad_(False)
         if str(cfg.model.ablation) == "cascade_masked":
             model.fragment_relation_encoder.requires_grad_(False)
+    if training_stage == "projection_corrector":
+        model.fragment_relation_encoder.requires_grad_(False)
+        model.fragment_relation_encoder.local_query.requires_grad_(True)
+        model.fragment_relation_encoder.parent_key.requires_grad_(True)
     if bool(cfg.model.get("correction_trust_gate_train_only", False)):
         trainable_names = [
             name for name, parameter in model.named_parameters()
@@ -1485,14 +1555,44 @@ def main():
                 f"实际可训练参数={trainable_names[:20]}"
             )
     encoder_lr = cfg.train.get("encoder_lr")
-    if encoder_lr is not None and not bool(cfg.model.get("freeze_spectrum_encoder", False)):
+    base_lr = float(cfg.train.lr)
+    if cascade:
+        encoder_ids = {id(p) for p in model.global_spectrum_encoder.parameters()}
+        backbone_ids = {id(p) for p in model.backbone.parameters()}
+        trainable = [p for p in model.parameters() if p.requires_grad]
+        base_params = [
+            p for p in trainable
+            if id(p) not in encoder_ids and id(p) not in backbone_ids
+        ]
+        optimizer_params = [{"params": base_params}]
+        backbone_params = [p for p in model.backbone.parameters() if p.requires_grad]
+        if backbone_params:
+            backbone_lr = float(cfg.train.get("base_diffusion_lr", 2e-6))
+            if not 0 < backbone_lr <= base_lr:
+                raise ValueError("train.base_diffusion_lr 必须在 (0, train.lr] 内")
+            optimizer_params.append({
+                "params": backbone_params,
+                "lr": backbone_lr,
+                "lr_scale": backbone_lr / base_lr,
+            })
+        encoder_params = [
+            p for p in model.global_spectrum_encoder.parameters() if p.requires_grad
+        ]
+        if encoder_params:
+            if encoder_lr is None:
+                raise ValueError("级联阶段解冻谱图编码器时必须设置 train.encoder_lr")
+            encoder_lr = float(encoder_lr)
+            if not 0 < encoder_lr <= base_lr:
+                raise ValueError("train.encoder_lr 必须在 (0, train.lr] 内")
+            optimizer_params.append({
+                "params": encoder_params,
+                "lr": encoder_lr,
+                "lr_scale": encoder_lr / base_lr,
+            })
+    elif encoder_lr is not None and not bool(cfg.model.get("freeze_spectrum_encoder", False)):
         encoder_lr = float(encoder_lr)
-        base_lr = float(cfg.train.lr)
-        if (str(cfg.model.ablation) != "global_only" and not cascade) or not 0 < encoder_lr <= base_lr:
-            raise ValueError(
-                "train.encoder_lr 仅支持 global_only 或级联模式的未冻结编码器，"
-                "且须在 (0, train.lr] 内"
-            )
+        if str(cfg.model.ablation) != "global_only" or not 0 < encoder_lr <= base_lr:
+            raise ValueError("train.encoder_lr 仅支持 global_only 未冻结编码器，且须在 (0, train.lr] 内")
         encoder_ids = {id(p) for p in model.global_spectrum_encoder.parameters()}
         base_params = [p for p in model.parameters() if p.requires_grad and id(p) not in encoder_ids]
         encoder_params = [p for p in model.global_spectrum_encoder.parameters() if p.requires_grad]
@@ -1506,7 +1606,7 @@ def main():
         optimizer_params, lr=float(cfg.train.lr),
         weight_decay=float(cfg.train.get("weight_decay", 1e-4)),
     )
-    start_epoch = resume_batch_in_epoch = global_step = 0
+    start_epoch = resume_batch_in_epoch = global_step = lr_step = 0
     resume_state = {}
     if warm_start_payload is not None:
         start_epoch = int(warm_start_payload.get("epoch", 0))
@@ -1550,6 +1650,7 @@ def main():
         else:
             start_epoch = int(saved_epoch or 0)
         global_step = int(resume_state.get("global_step", 0))
+        lr_step = int(resume_state.get("lr_step", global_step))
         rank_rng_states = resume_state.get("rng_state_by_rank")
         if (isinstance(rank_rng_states, list)
                 and len(rank_rng_states) == world_size
@@ -1674,7 +1775,11 @@ def main():
     planned_batches = min(train_progress_total, args.max_train_batches) if (
         train_progress_total is not None and args.max_train_batches is not None
     ) else train_progress_total or args.max_train_batches
-    warmup_steps = min(requested_warmup, max(1, round(planned_batches * num_epochs * 0.05))) if planned_batches else requested_warmup
+    remaining_epochs = max(1, num_epochs - start_epoch)
+    warmup_steps = min(
+        requested_warmup,
+        max(1, round(planned_batches * remaining_epochs * 0.05)),
+    ) if planned_batches else requested_warmup
     if args.resume and "lr_policy" not in resume_state:
         # Old checkpoints were trained at a fixed learning rate. Keep their
         # continuation behavior; fresh runs use the configured warmup.
@@ -1698,6 +1803,7 @@ def main():
                 "epoch": epoch,
                 "batch_in_epoch": batch_cursor,
                 "global_step": step,
+                "lr_step": lr_step + batches_processed,
                 "precision_state": dict(precision_state),
                 "lr_policy": {"warmup_steps": warmup_steps},
                 "ablation_mode": str(cfg.model.ablation),
@@ -1727,7 +1833,7 @@ def main():
             step_callback=save_step_checkpoint,
             max_batches=args.max_train_batches,
             precision_state=precision_state,
-            global_step_start=global_step,
+            global_step_start=lr_step,
             warmup_steps=warmup_steps,
             profile_steps=args.profile_steps,
             profile_summary_path=(
@@ -1741,6 +1847,7 @@ def main():
             ),
         )
         global_step += int(train_losses["n_batches"])
+        lr_step += int(train_losses["n_batches"])
         resume_batch_in_epoch = 0
         val_losses = {}
         if val_loader is not None:
@@ -1777,6 +1884,7 @@ def main():
                     "epoch": epoch + 1,
                     "batch_in_epoch": 0,
                     "global_step": global_step,
+                    "lr_step": lr_step,
                     "precision_state": dict(precision_state),
                     "lr_policy": {"warmup_steps": warmup_steps},
                     "ablation_mode": str(cfg.model.ablation),
@@ -1795,6 +1903,7 @@ def main():
                 "epoch": epoch + 1,
                 "batch_in_epoch": 0,
                 "global_step": global_step,
+                "lr_step": lr_step,
                 "precision_state": dict(precision_state),
                 "lr_policy": {"warmup_steps": warmup_steps},
                 "ablation_mode": str(cfg.model.ablation),

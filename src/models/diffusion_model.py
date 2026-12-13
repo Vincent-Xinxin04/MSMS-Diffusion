@@ -137,10 +137,10 @@ class FEGDiffModel(nn.Module):
             atom_dim=atom_dim,
             bond_dim=bond_dim,
             slots=int(self.cfg.get("fragment_slots", 4)),
-            local_nodes=int(self.cfg.get("fragment_local_nodes", 32)),
+            local_nodes=int(self.cfg.get("fragment_local_nodes", 48)),
             relation_neighbors=int(self.cfg.get("relation_neighbors", 8)),
             mapping_topk=int(self.cfg.get("mapping_topk", 4)),
-            max_local_edges=int(self.cfg.get("fragment_local_edges", 64)),
+            max_local_edges=int(self.cfg.get("fragment_local_edges", 160)),
             projection_peak_chunk=int(self.cfg.get("projection_peak_chunk", 8)),
             local_bond_peak_chunk=int(self.cfg.get("fragment_local_bond_chunk", 16)),
             checkpoint_local_bond=bool(self.cfg.get("fragment_local_bond_checkpoint", False)),
@@ -156,6 +156,9 @@ class FEGDiffModel(nn.Module):
             ),
             mapping_sinkhorn_iterations=int(
                 self.cfg.get("fragment_mapping_sinkhorn_iterations", 8)
+            ),
+            mapping_unmatched_bias=float(
+                self.cfg.get("fragment_mapping_unmatched_bias", 0.0)
             ),
             message_passes=int(self.cfg.get("fragment_message_passes", 1)),
             confidence_temperature=float(self.cfg.get("confidence_temperature", 1.0)),
@@ -219,7 +222,8 @@ class FEGDiffModel(nn.Module):
             self.fragment_relation_encoder.eval()
         if self.cfg.get("freeze_edge_corrector", False):
             self.edge_corrector.eval()
-        if self.ablation in CASCADE_MODES:
+        if (self.ablation in CASCADE_MODES
+                and self.cfg.get("freeze_base_diffusion", True)):
             self.backbone.eval()
         if self.ablation == "cascade_masked":
             self.fragment_relation_encoder.eval()
@@ -395,12 +399,22 @@ class FEGDiffModel(nn.Module):
                     and local_active is not None):
                 weights = mapping_weights.float().clamp_min(0)
                 topk = weights.shape[-1]
+                row_mass = weights.sum(-1, keepdim=True).clamp(0, 1)
+                conditional_weights = weights / row_mass.clamp_min(1e-8)
                 if topk > 1:
-                    local_entropy = -(
-                        weights * weights.clamp_min(1e-8).log()
+                    conditional_entropy = -(
+                        conditional_weights
+                        * conditional_weights.clamp_min(1e-8).log()
                     ).sum(-1) / math.log(topk)
                 else:
-                    local_entropy = weights.new_zeros(weights.shape[:-1])
+                    conditional_entropy = weights.new_zeros(weights.shape[:-1])
+                # Missing mass is the explicit unmatched/dustbin probability.
+                # Treat it as uncertainty instead of applying entropy to a
+                # sub-stochastic vector as though it were a probability row.
+                local_entropy = (
+                    1.0 - row_mass.squeeze(-1)
+                    * (1.0 - conditional_entropy)
+                ).clamp(0, 1)
                 peak_mask = fragment.get("peak_mask")
                 if peak_mask is None:
                     peak_mask = torch.ones_like(fragment["choice"], dtype=torch.bool)
@@ -491,6 +505,14 @@ class FEGDiffModel(nn.Module):
             # Only projected local edges may receive a learned correction.
             supported = fragment["edge_support"].float() > 0
             delta = delta * supported.to(delta.dtype)
+        if (bool(self.cfg.get("fragment_support_gate_enabled", True))
+                and str(self.cfg.get("correction_fusion", "logit")) != "evidence"):
+            # A continuous Poisson-union gate suppresses unsupported residuals
+            # while retaining a gradient at zero support. Do not use a detached
+            # threshold here: an unprojected true edge must be able to gain mass.
+            raw_support = fragment["edge_support"].float().clamp_min(0)
+            reliability_gate = (-torch.expm1(-raw_support)).clamp(0, 1)
+            delta = delta * reliability_gate
         strength = float(self.cfg.get("lambda0", 1.0)) * (1 - t.float()).clamp(0, 1).pow(
             float(self.cfg.get("gamma", 2.0))
         )
@@ -741,13 +763,14 @@ class FEGDiffModel(nn.Module):
         out = self.denoise(X, E, node_mask, t, encoded)
         relation_loss = out["base_logits"].sum() * 0.0
         if (supervision is not None
-                and self.ablation == "cascade_supervised"
-                and not bool(self.cfg.get("freeze_fragment_relation_encoder", False))):
+                and self.ablation == "cascade_supervised"):
             with torch.autocast(device_type=X.device.type, enabled=False):
                 relation_losses = fragment_relation_loss(
                     self.fragment_relation_encoder, out["fragment_graph"], supervision, self.cfg
                 )
                 relation_loss = relation_losses["total"]
+                out["fragment_local_loss"] = relation_losses["local_total"]
+                out["fragment_projection_loss"] = relation_losses["projection_total"]
                 out["fragment_relation_consistency_weight"] = relation_losses[
                     "relation_consistency_weight"
                 ]

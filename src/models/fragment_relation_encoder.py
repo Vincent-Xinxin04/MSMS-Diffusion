@@ -89,8 +89,9 @@ class FragmentRelationEncoder(nn.Module):
         factorized_local_bond_decoder: bool = True,
         hypothesis_topk: int = 0,
         mapping_temperature: float = 1.0,
-        mapping_assignment: str = "independent",
+        mapping_assignment: str = "partial_sinkhorn",
         mapping_sinkhorn_iterations: int = 8,
+        mapping_unmatched_bias: float = 0.0,
         message_passes: int = 1,
     ):
         super().__init__()
@@ -99,10 +100,10 @@ class FragmentRelationEncoder(nn.Module):
         if mapping_temperature <= 0 or not math.isfinite(mapping_temperature):
             raise ValueError("mapping_temperature 必须是有限正数")
         if mapping_assignment not in (
-            "independent", "sinkhorn", "capacity_constrained"
+            "independent", "sinkhorn", "capacity_constrained", "partial_sinkhorn"
         ):
             raise ValueError(
-                "mapping_assignment 必须为 independent、sinkhorn 或 capacity_constrained"
+                "mapping_assignment 必须为 independent、sinkhorn、capacity_constrained 或 partial_sinkhorn"
             )
         self.slots = max(1, int(slots))
         self.local_nodes = max(2, int(local_nodes))
@@ -119,6 +120,9 @@ class FragmentRelationEncoder(nn.Module):
         self.mapping_sinkhorn_iterations = max(
             1, int(mapping_sinkhorn_iterations)
         )
+        if not math.isfinite(mapping_unmatched_bias):
+            raise ValueError("mapping_unmatched_bias 必须为有限数")
+        self.mapping_unmatched_bias = float(mapping_unmatched_bias)
         self.message_passes = max(1, int(message_passes))
         self.temperature = float(confidence_temperature)
         self.atom_types = tuple(atom_types or FORMULA_ATOM_TYPES)
@@ -476,6 +480,7 @@ class FragmentRelationEncoder(nn.Module):
         ).clamp_min(1e-8)
         scores = scores + atom_compatibility.log()
         scores = scores.masked_fill(~node_mask[:, None, None, None, :], -1e4)
+        partial_assignment = None
         if self.mapping_assignment == "sinkhorn":
             # Candidate fragments are injective parent-subgraph occurrences:
             # distinct local atoms should not all collapse onto one parent atom.
@@ -485,17 +490,52 @@ class FragmentRelationEncoder(nn.Module):
                 scores = scores - torch.logsumexp(scores, dim=3, keepdim=True)
                 # Column normalization can otherwise bring padded atoms back.
                 scores = scores.masked_fill(~node_mask[:, None, None, None, :], -1e4)
+        elif self.mapping_assignment == "partial_sinkhorn":
+            # Partial entropic matching with an explicit unmatched destination.
+            # Column dual prices are updated per peak/slot so active local atoms
+            # compete for parent capacity; mass sent to the dustbin (and mass
+            # removed by the final capacity projection) stays unmatched.
+            active = fragment["local_active"].float().clamp(0, 1)
+            logits = scores.float() / self.mapping_temperature
+            dual = logits.new_zeros(batch, peaks, slots, n)
+            dustbin = logits.new_full(
+                (*logits.shape[:-1], 1), self.mapping_unmatched_bias
+            )
+            for _ in range(self.mapping_sinkhorn_iterations):
+                augmented = torch.cat(
+                    [logits - dual.unsqueeze(-2), dustbin], dim=-1
+                )
+                assignment = augmented.softmax(-1)[..., :n]
+                occupancy = (
+                    assignment * active.unsqueeze(-1)
+                ).sum(-2)
+                dual = dual + occupancy.clamp_min(1.0).log()
+            augmented = torch.cat(
+                [logits - dual.unsqueeze(-2), dustbin], dim=-1
+            )
+            partial_assignment = augmented.softmax(-1)[..., :n]
+            occupancy = (
+                partial_assignment * active.unsqueeze(-1)
+            ).sum(-2)
+            capacity_scale = occupancy.clamp_min(1.0).reciprocal()
+            partial_assignment = partial_assignment * capacity_scale.unsqueeze(-2)
         # The full scores are used only to align annotated candidate atoms to
         # unordered local slots during training. Matching is non-differentiable.
         mapping_scores = scores.detach()
         mapping_logits, mapping_indices = scores.topk(topk, dim=-1)
-        mapping_weights = (
-            mapping_logits / self.mapping_temperature
-        ).softmax(-1)
+        if partial_assignment is None:
+            mapping_weights = (
+                mapping_logits / self.mapping_temperature
+            ).softmax(-1)
+        else:
+            mapping_weights = partial_assignment.gather(-1, mapping_indices)
         mapping_weights = mapping_weights * node_mask.gather(
             1, mapping_indices.reshape(batch, -1)
         ).reshape_as(mapping_indices).to(mapping_weights.dtype)
-        mapping_weights = mapping_weights / mapping_weights.sum(-1, keepdim=True).clamp_min(1e-8)
+        if partial_assignment is None:
+            mapping_weights = mapping_weights / mapping_weights.sum(
+                -1, keepdim=True
+            ).clamp_min(1e-8)
 
         local_active = fragment["local_active"]
         if self.mapping_assignment == "capacity_constrained":
@@ -520,6 +560,20 @@ class FragmentRelationEncoder(nn.Module):
             mapping_weights = mapping_weights * capacity_scale_for_mapping.to(
                 mapping_weights.dtype
             )
+
+        active_mapping = local_active.float().unsqueeze(-1) * mapping_weights.float()
+        parent_occupancy = parent_nodes.new_zeros(
+            batch, peaks, slots, n, dtype=torch.float32
+        )
+        parent_occupancy.scatter_add_(
+            -1, mapping_indices.flatten(-2), active_mapping.flatten(-2)
+        )
+        mapping_collision_mass = (parent_occupancy - 1.0).clamp_min(0).sum(-1).mean()
+        active_mass = local_active.float().sum().clamp_min(1e-8)
+        mapping_unmatched_fraction = (
+            local_active.float()
+            * (1.0 - mapping_weights.float().sum(-1)).clamp(0, 1)
+        ).sum() / active_mass
 
         peak_mask = fragment.get("peak_mask")
         if peak_mask is None:
@@ -657,6 +711,8 @@ class FragmentRelationEncoder(nn.Module):
             "mapping_weights": mapping_weights,
             "mapping_scores": mapping_scores,
             "mapping_logits": scores,
+            "mapping_collision_mass": mapping_collision_mass,
+            "mapping_unmatched_fraction": mapping_unmatched_fraction,
             "membership": membership,
             "boundary": boundary,
             "node_evidence": node_evidence,
@@ -1044,13 +1100,21 @@ def fragment_relation_loss(module, prediction, batch, cfg):
                 if exclude_precursor and meta.get("candidate_role") == "precursor":
                     continue
                 ion_formula = parse_fragment_formula(meta.get("ion_formula"))
-                relation_choices.extend(
-                    (set(mappings[mapping_index]), ion_formula)
+                selected = [
+                    mapping_index
                     for mapping_index in _loss_mapping_indices(
                         len(mappings), loss_mapping_limit
                     )
                     if (0 < len(mappings[mapping_index]) <= module.local_nodes
+                        and min(mappings[mapping_index]) >= 0
                         and max(mappings[mapping_index]) < n)
+                ]
+                if not selected:
+                    continue
+                quality = _candidate_quality(meta, mappings, cfg) / len(selected)
+                relation_choices.extend(
+                    (set(mappings[mapping_index]), ion_formula, quality)
+                    for mapping_index in selected
                 )
             if relation_choices:
                 supervised.append((k, relation_choices))
@@ -1107,6 +1171,7 @@ def fragment_relation_loss(module, prediction, batch, cfg):
         for left_pos, (k, left_choices) in enumerate(supervised if train_relations else []):
             for l, right_choices in supervised[left_pos + 1:]:
                 observations = []
+                observation_weights = []
                 total = len(left_choices) * len(right_choices)
                 if total == 0:
                     continue
@@ -1116,8 +1181,12 @@ def fragment_relation_loss(module, prediction, batch, cfg):
                     [round(i * (total - 1) / max(count - 1, 1)) for i in range(count)]
                 )
                 for position in positions:
-                    a, left_formula = left_choices[position // len(right_choices)]
-                    z, right_formula = right_choices[position % len(right_choices)]
+                    a, left_formula, left_weight = left_choices[
+                        position // len(right_choices)
+                    ]
+                    z, right_formula, right_weight = right_choices[
+                        position % len(right_choices)
+                    ]
                     loss_left = loss_right = 0.0
                     if left_formula is not None and right_formula is not None and same_precursor_state:
                         loss_left = float(tuple(a_i - z_i for a_i, z_i in zip(left_formula, right_formula)) in NEUTRAL_LOSSES.values())
@@ -1131,11 +1200,16 @@ def fragment_relation_loss(module, prediction, batch, cfg):
                         loss_left, loss_right,
                         float(loss_relation_known),
                     ])
+                    observation_weights.append(left_weight * right_weight)
                 relation_known = any(
                     observation[5] > 0 for observation in observations
                 )
                 observation_tensor = x.new_tensor(observations)
-                target = observation_tensor.mean(0)
+                relation_weights = x.new_tensor(observation_weights).clamp_min(1e-12)
+                relation_weights = relation_weights / relation_weights.sum()
+                target = (
+                    observation_tensor * relation_weights[:, None]
+                ).sum(0)
                 relation_mask = torch.tensor(
                     [True, True, True, relation_known, relation_known],
                     device=x.device,
@@ -1150,9 +1224,10 @@ def fragment_relation_loss(module, prediction, batch, cfg):
                         predicted[relation_mask], target[:5][relation_mask],
                         reduction="none",
                     )
-                    target_variance = observation_tensor[:, :5].var(
-                        dim=0, unbiased=False
-                    )
+                    target_variance = (
+                        relation_weights[:, None]
+                        * (observation_tensor[:, :5] - target[:5]).square()
+                    ).sum(0)
                     consistency_weight = (1.0 - 4.0 * target_variance).clamp(0, 1)
                     active_consistency = consistency_weight[relation_mask]
                     relation_terms.append((relation_bce * active_consistency).mean())
@@ -1339,17 +1414,22 @@ def fragment_relation_loss(module, prediction, batch, cfg):
         projection_annotation_pair_count
         / projection_presence_pair_count.clamp_min(1)
     )
-    total = (
+    local_total = (
         graph_loss
         + float(cfg.get("confidence_loss_weight", 0.2)) * confidence_loss
         + peak_presence_weight * peak_presence_loss
         + float(cfg.get("fragment_relation_loss_weight", 0.2)) * relation_loss
-        + projection_presence_weight * projection_presence_loss
+    )
+    projection_total = (
+        projection_presence_weight * projection_presence_loss
         + projection_type_weight * projection_type_loss
         + projection_ranking_weight * projection_ranking_loss
     )
+    total = local_total + projection_total
     return {
         "total": total,
+        "local_total": local_total,
+        "projection_total": projection_total,
         "mapping": mapping_loss,
         "relation_consistency_weight": relation_consistency_weight,
         "peak_presence": peak_presence_loss,

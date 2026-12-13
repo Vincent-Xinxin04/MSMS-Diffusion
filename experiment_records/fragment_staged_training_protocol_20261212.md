@@ -2,7 +2,7 @@
 
 ## Status
 
-The staged workflow is implemented as the default for new fragment-cascade training. The tier-prior paired validation inference finished before training began. The immutable Base36 checkpoint remains unchanged.
+**Superseded on 2026-12-13** by [the four-stage repair plan](fragment_branch_repair_plan_20261213.md). This file preserves the earlier three-stage, validation-based protocol as historical context; do not use it to launch new work. The immutable Base36 checkpoint remains unchanged.
 
 ## Why stage the optimization
 

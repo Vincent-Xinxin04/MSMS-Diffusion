@@ -2,7 +2,7 @@ dataset:
   name: fegdif
   train_data: null
   val_data: null
-  train_annotations: /hpc2hdd/home/fye374/LDX/MSMS-Diffusion/data/Processed data/NIST20_third_subset/annotation_data/train_annotation.jsonl.gz
+  train_annotations: null
   val_annotations: null
   test_annotations: null
   atom_types:
@@ -61,7 +61,7 @@ model:
   high_noise_bond_positive_weight: null
   high_noise_bond_threshold: 0.5
   freeze_unused_baseline: true
-  cascade_valence_projection: false
+  cascade_valence_projection: true
   cascade_fragment_weight: 0.1
   timesteps: 500
   noise_schedule: cosine
@@ -75,13 +75,14 @@ model:
   spectrum_peak_cross_attention: true
   edge_input_residual: false
   fragment_slots: 4
-  fragment_local_nodes: 32
-  fragment_local_edges: 64
+  fragment_local_nodes: 48
+  fragment_local_edges: 160
   relation_neighbors: 8
   mapping_topk: 4
   fragment_mapping_temperature: 1.0
-  fragment_mapping_assignment: independent
+  fragment_mapping_assignment: partial_sinkhorn
   fragment_mapping_sinkhorn_iterations: 8
+  fragment_mapping_unmatched_bias: 0.0
   fragment_message_passes: 1
   projection_peak_chunk: 8
   fragment_local_bond_chunk: 16
@@ -89,6 +90,7 @@ model:
   fragment_local_bond_factorized: true
   fragment_hypothesis_topk: 0
   candidate_weights: composite
+  fragment_evidence_tier_prior_decay: 0.5
   mass_sigma_ppm: 10.0
   confidence_loss_weight: 0.2
   fragment_peak_presence_loss_weight: 0.0
@@ -98,13 +100,14 @@ model:
   fragment_positive_bond_weight: 0.5
   fragment_boundary_loss_weight: 0.5
   fragment_relation_loss_weight: 0.2
-  fragment_supervision_exclude_precursor: false
+  fragment_supervision_exclude_precursor: true
   correction_error_focus_weight: 0.0
-  fragment_mapping_loss_weight: 0.0
+  fragment_mapping_loss_weight: 0.5
   projected_edge_presence_loss_weight: 0.5
   projected_edge_type_loss_weight: 0.5
   projected_edge_ranking_loss_weight: 0.0
-  projected_edge_presence_loss_scope: projected_pairs
+  projected_edge_presence_loss_scope: annotation_pairs
+  fragment_relation_consistency_weighting: true
   loss_max_mappings_per_candidate: 4
   relation_pair_limit: 64
   guidance: structured
@@ -112,6 +115,8 @@ model:
   confidence_temperature: 1.0
   freeze_fragment_relation_encoder: false
   freeze_edge_corrector: false
+  freeze_base_diffusion: true
+  fragment_support_gate_enabled: true
   correction_trust_gate_enabled: false
   correction_time_gate_enabled: false
   fragment_peak_time_gate_enabled: true
@@ -122,6 +127,7 @@ train:
   num_epochs: 12
   lr: 2.0e-05
   encoder_lr: 2.0e-06
+  base_diffusion_lr: 2.0e-06
   warmup_steps: 1000
   num_workers: 4
   save_interval: 36
