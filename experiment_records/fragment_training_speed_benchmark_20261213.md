@@ -397,17 +397,67 @@ Two paired runs were performed in opposite orders to reduce order/cache bias:
 | Mean | 7.6280 samples/s | 8.1891 samples/s | +7.4% | 29.90 → 50.33 GB | — |
 
 Both settings completed all 12 updates without OOM. The peak-memory increase
-is substantial, so disable final-decode activation recomputation only in stage 2, where
-the measured peak leaves about 30 GB of the 80 GB GPU capacity unused. Keep the
-first decode activation recomputation enabled and retain it in stage 4 until its joint
-backpropagation memory use is measured. This change does not alter the training
-objective, data, candidate mappings, loss weights, or optimizer schedule; it is
-not evidence of an accuracy improvement. The short benchmark did not evaluate
-test accuracy.
+is substantial. The first decode activation recomputation remains enabled in
+all stages. Stage 2 disables final-decode recomputation; stage 4 does so only
+when both Base diffusion and spectrum encoder are frozen, based on the separate
+stage-4 benchmark below. These settings do not alter the training objective,
+data, candidate mappings, loss weights, or optimizer schedule; they are not
+evidence of an accuracy improvement. The short benchmark did not evaluate test
+accuracy.
 
 Artifacts are under
 `checkpoints/benchmarks/fragment_final_checkpoint_ab_20261214/` and
 `checkpoints/benchmarks/fragment_final_checkpoint_ab_20261214_repeat/`.
 Both retain per-arm run configs, console output, status, and launch commands;
-temporary `.pt`/`.pth` files were removed. The tracked launcher applies the
-setting only to `fragment_pretrain`.
+temporary `.pt`/`.pth` files were removed.
+
+## Sparse local-head computation A/B (2026-12-14)
+
+This two-GPU microbenchmark compared dense local heads against computing local
+heads only for spectrum peaks with at least one valid mapping selected by the
+same mapping cap and 32-node limit used by the stage-2 loss. The complete
+peak-relation graph and spectrum context were computed for every peak in both
+arms. Both used seed 42, batch 32/GPU, BF16, the same Base36 parent and
+annotations, and final local-bond activation recomputation disabled. The runs
+were ordered dense/sparse and then sparse/dense to reduce order bias.
+
+| Arm | Run 1 | Run 2 | Mean throughput | Peak allocated memory | Mean `L_fragment_raw` |
+|---|---:|---:|---:|---:|---:|
+| Dense local heads | 10.7340 | 10.7675 | 10.7508 samples/s | 50.3283 GB | 12.8147 |
+| Sparse local heads | 16.2814 | 15.7085 | 15.9950 samples/s | 16.4222 GB | 12.8163 |
+
+Sparse computation improved measured throughput by 48.8% and reduced peak
+allocated memory by 67.4%. The raw local-loss mean differed by 0.0016
+(approximately 0.013%); this is a short-run loss comparison, not an accuracy
+measurement. BF16 shape changes can slightly perturb mappings and gradients.
+The compute path preserves all labelled mappings and losses; it only omits
+unlabelled local-head rows. A raw-data scan had estimated that about 73.4% of
+peak rows could be skipped; this estimate is approximate because it did not
+replay every loader cap and permutation.
+
+An attempted batch-64/GPU run was stopped at update 6/12 when physical memory
+reached about 79 GB on one GPU. It produced no usable throughput result and
+was terminated before OOM. A batch-48/GPU run completed at 15.9030 samples/s
+with 25.2762 GB peak allocated memory, no faster than batch 32, so the launcher
+keeps batch 32/GPU. Artifacts and partial-run status are under
+`checkpoints/benchmarks/fragment_sparse_local_heads_ab_20261214/`.
+
+## Stage-4 final activation recomputation A/B (2026-12-14)
+
+Two 12-update, batch-32/GPU, two-A800 microbenchmarks initialized from the same
+retained Base36 checkpoint and kept the Base diffusion and spectrum encoder
+frozen, matching the default joint stage. Disabling activation recomputation
+only for the final local-bond decode changed throughput from 9.9796 to 10.6755
+samples/s (+7.0%) and allocated memory from 29.9099 to 50.3307 GB. The raw
+fragment losses were 15.5406 and 15.5394. Both completed without OOM. Since
+this leaves roughly 30 GB below the 80 GB device capacity, the launcher uses
+the faster setting only when both base modules are frozen; when either is
+unfrozen, it retains recomputation. This short benchmark is not an accuracy
+test. Artifacts are under
+`checkpoints/benchmarks/fragment_stage4_checkpoint_ab_20261214/`.
+
+Using the observed stage-2 sparse rate, the prior stage-3 rate (34.7577
+samples/s), and the stage-4 frozen-base rate (10.6755 samples/s), a linear
+estimate for 12/12/4 epochs is about 6.0 + 2.8 + 3.0 = 11.8 hours. Actual time
+will vary with mapping density, data loading, and any decision to unfreeze
+stage-4 base modules.
