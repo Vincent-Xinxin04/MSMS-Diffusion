@@ -4,7 +4,9 @@ name: fegdif
 # Base36 global-only stages train directly from the fixed raw split. This keeps
 # the base model independent of fragment annotation availability.
 train_data: "data/Processed data/NIST20_third_subset/raw_data/train.json"
-val_data: "data/Processed data/NIST20_third_subset/raw_data/validation.json"
+# The reproduced epoch36 joint phase skips validation. The full-chain launcher
+# passes this file explicitly for the earlier phases that use validation.
+val_data: null
 # Annotation-based cascade experiments pass --train-annotations/--val-annotations.
 train_annotations: null
 val_annotations: null
