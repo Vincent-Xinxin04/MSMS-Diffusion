@@ -95,6 +95,7 @@ class FragmentRelationEncoder(nn.Module):
         mapping_sinkhorn_iterations: int = 8,
         mapping_unmatched_bias: float = 0.0,
         message_passes: int = 1,
+        signed_evidence_enabled: bool = False,
     ):
         super().__init__()
         if confidence_temperature <= 0 or not math.isfinite(confidence_temperature):
@@ -129,6 +130,7 @@ class FragmentRelationEncoder(nn.Module):
             raise ValueError("mapping_unmatched_bias 必须为有限数")
         self.mapping_unmatched_bias = float(mapping_unmatched_bias)
         self.message_passes = max(1, int(message_passes))
+        self.signed_evidence_enabled = bool(signed_evidence_enabled)
         self.temperature = float(confidence_temperature)
         self.atom_types = tuple(atom_types or FORMULA_ATOM_TYPES)
         if self.atom_types != FORMULA_ATOM_TYPES:
@@ -732,7 +734,7 @@ class FragmentRelationEncoder(nn.Module):
 
         edge_evidence = parent_nodes.new_zeros(batch, n * n, self.bond_dim)
         edge_support = parent_nodes.new_zeros(batch, n * n, 1)
-        signed_evidence = bool(self.cfg.get("signed_fragment_evidence_enabled", False))
+        signed_evidence = self.signed_evidence_enabled
         edge_negative_support = parent_nodes.new_zeros(batch, n * n, 1)
         edge_total_support = parent_nodes.new_zeros(batch, n * n, 1)
         if compute_reliability:

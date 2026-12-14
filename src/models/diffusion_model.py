@@ -165,6 +165,9 @@ class FEGDiffModel(nn.Module):
                 self.cfg.get("fragment_mapping_unmatched_bias", 0.0)
             ),
             message_passes=int(self.cfg.get("fragment_message_passes", 1)),
+            signed_evidence_enabled=bool(
+                self.cfg.get("signed_fragment_evidence_enabled", False)
+            ),
             confidence_temperature=float(self.cfg.get("confidence_temperature", 1.0)),
             atom_types=self.atom_types,
         )
