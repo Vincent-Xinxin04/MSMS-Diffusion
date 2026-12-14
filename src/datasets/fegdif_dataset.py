@@ -895,6 +895,8 @@ class FEGDiffAnnotationDataset(IterableDataset):
             "fragment_candidates": fragment_candidates,
             "formula": formula,
             "sample_id": record.get("sample_id", row.get("spectrum_index")),
+            "source_spectrum_id": record.get("id"),
+            "inchikey": inchikey,
             # Training-only labels for auxiliary condition tasks and reliable
             # relation-target construction. They are not part of `conditions`.
             "supervision_metadata": {

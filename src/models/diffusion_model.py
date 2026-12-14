@@ -241,14 +241,15 @@ class FEGDiffModel(nn.Module):
         node_mask: torch.Tensor,
         conditions: dict | None = None,
         supervision: dict | None = None,
+        skip_fragment_encoder: bool = False,
     ) -> dict[str, torch.Tensor]:
         """Encode the fixed peak list and formula once for an entire reverse chain."""
         batch, peaks, _ = S.shape
         conditions = conditions or {}
         raw_formula = conditions.get("raw_formula", S.new_zeros(batch, 120))
         h_k, g_s = self.global_spectrum_encoder(S, peak_mask, raw_formula)
-        if self.ablation in ("global_only", "cascade_masked"):
-            # The baseline consumes only g_S. Avoid decoding unused local graphs.
+        if self.ablation in ("global_only", "cascade_masked") or skip_fragment_encoder:
+            # Baselines and explicit oracle diagnostics must not decode local graphs.
             fragment_graph = {
                 "relations": h_k.new_zeros(batch, peaks, peaks, 5),
                 "evidence": h_k.new_zeros(batch, peaks, h_k.shape[-1]),
@@ -775,8 +776,9 @@ class FEGDiffModel(nn.Module):
         node_mask: torch.Tensor,
         t: torch.Tensor,
         encoded: dict[str, torch.Tensor],
+        fragment_override: dict[str, torch.Tensor] | None = None,
     ) -> dict[str, torch.Tensor]:
-        """Re-map fixed local fragment graphs and correct the current edge matrix."""
+        """Project fragment evidence and correct edges; optional validation oracle override."""
         parent_nodes, _, base_logits = self.backbone(
             X, E, node_mask, t,
             global_cond=encoded["g_S"],
@@ -784,7 +786,11 @@ class FEGDiffModel(nn.Module):
             spectrum_peak_mask=encoded["peak_mask"],
         )
         local = encoded["fragment_local"]
-        if self.ablation in ("global_only", "cascade_masked"):
+        if fragment_override is not None:
+            # Explicitly bypass fragment prediction and mapping heads. This input
+            # is reserved for annotation-leakage upper-bound diagnostics.
+            fragment = {**fragment_override, "parent_atom_types": X}
+        elif self.ablation in ("global_only", "cascade_masked"):
             batch, n, _, de = base_logits.shape
             fragment = {
                 **local,
@@ -840,7 +846,8 @@ class FEGDiffModel(nn.Module):
             fragment["parent_atom_types"] = X
 
         control = str(self.cfg.get("fragment_evidence_control", "normal"))
-        if control != "normal" and self.ablation in ("cascade_unsupervised", "cascade_supervised"):
+        if (fragment_override is None and control != "normal"
+                and self.ablation in ("cascade_unsupervised", "cascade_supervised")):
             fields = ("edge_evidence", "edge_support", "node_evidence",
                       "parent_membership", "parent_boundary")
             if control == "zero":

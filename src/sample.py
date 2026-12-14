@@ -13,6 +13,7 @@ import os
 import re
 import time
 from collections import Counter, defaultdict
+from itertools import islice
 from pathlib import Path
 from typing import Callable
 
@@ -40,9 +41,13 @@ from src.metrics.molecular_metrics import (
     smiles_inchikey,
 )
 from src.datasets.condition_vocab import collate_formula_features
-from src.datasets.fegdif_dataset import _iter_json_object
+from src.datasets.fegdif_dataset import (
+    FEGDiffAnnotationDataset,
+    _iter_json_object,
+)
 from src.datasets.spectra_dataset import select_peaks
-from src.models.diffusion_model import ABLATION_MODES, FEGDiffModel
+from src.models.diffusion_model import ABLATION_MODES, CASCADE_MODES, FEGDiffModel
+from src.oracle_fragment import build_oracle_fragment
 from src.utils import (
     training_run_name, experiment_signature, get_device, get_sampling_defaults,
     load_checkpoint, load_config, set_seed,
@@ -182,6 +187,52 @@ def load_reference_smiles(path: str) -> dict[str, str]:
         if isinstance(smiles, str) and smiles:
             references[str(inchikey).strip().upper()] = smiles
     return references
+
+
+def load_oracle_annotation_samples(
+    annotation_path: str,
+    cfg,
+    count: int,
+) -> list[dict]:
+    """Read aligned validation annotations for the explicit oracle diagnostic."""
+    path = Path(annotation_path)
+    reference_path = path.with_name("validation_references.json.gz")
+    dataset = FEGDiffAnnotationDataset(
+        str(path), list(cfg.dataset.atom_types),
+        num_bond_types=int(cfg.dataset.num_bond_types),
+        max_peaks=int(cfg.dataset.max_peaks),
+        max_candidates_per_peak=int(cfg.dataset.get("max_candidates_per_peak", 16)),
+        max_mappings_per_candidate=int(cfg.dataset.get("max_mappings_per_candidate", 16)),
+        shuffle=False, retain_unannotated=True,
+        kekulize_aromatic_bonds=bool(cfg.dataset.get("kekulize_aromatic_bonds", False)),
+        reference_path=reference_path if reference_path.is_file() else None,
+    )
+    rows = list(islice(dataset.iter_all(), count))
+    if len(rows) != count:
+        raise ValueError(
+            f"oracle annotations contain {len(rows)} usable spectra; expected {count}"
+        )
+    return rows
+
+
+def validate_oracle_alignment(inference_sample: dict, annotation_sample: dict) -> None:
+    """Require exact spectrum identity and aligned selected peak lists."""
+    input_id = inference_sample.get("id")
+    annotation_id = annotation_sample.get("source_spectrum_id")
+    if input_id is None or annotation_id is None or str(input_id) != str(annotation_id):
+        raise ValueError(
+            f"raw/annotation spectrum ID mismatch: {input_id!r} != {annotation_id!r}"
+        )
+    if str(inference_sample.get("formula")) != str(annotation_sample.get("formula")):
+        raise ValueError(f"formula mismatch for oracle spectrum {input_id}")
+    if (str(inference_sample.get("inchikey", "")).upper()
+            != str(annotation_sample.get("inchikey", "")).upper()):
+        raise ValueError(f"InChIKey mismatch for oracle spectrum {input_id}")
+    input_peaks = np.asarray(inference_sample["S"], dtype=np.float64)
+    annotation_peaks = np.asarray(annotation_sample["S"], dtype=np.float64)
+    if (input_peaks.shape != annotation_peaks.shape
+            or not np.allclose(input_peaks, annotation_peaks, rtol=1e-5, atol=1e-5)):
+        raise ValueError(f"selected raw peaks do not align with annotations for {input_id}")
 
 
 def _file_signature(path: str | None) -> dict | None:
@@ -414,6 +465,7 @@ def sample_molecules(
     trace_callback: Callable[[int, torch.Tensor, dict, torch.Tensor], None] | None = None,
     bond_presence_logit_bias: float = 0.0,
     common_random_generator: torch.Generator | None = None,
+    fragment_override: dict[str, torch.Tensor] | None = None,
 ) -> torch.Tensor:
     """反向采样；固定谱图/碎片表征在整条链中只编码一次。"""
     bs, n, _ = X.shape
@@ -436,7 +488,9 @@ def sample_molecules(
     )
     for t_int in timesteps:
         t = torch.full((bs,), t_int / T, device=X.device)
-        out = model.denoise(X, E, node_mask, t, encoded)
+        out = model.denoise(
+            X, E, node_mask, t, encoded, fragment_override=fragment_override
+        )
         p_clean = out["guided_probs"]
 
         idx = torch.full((bs,), t_int, device=X.device, dtype=torch.long)
@@ -689,6 +743,10 @@ def main():
     parser.add_argument("--checkpoint", type=str, required=True)
     parser.add_argument("--samples", type=str, required=True, help="推理样本 .json[.gz] 或 .jsonl[.gz]")
     parser.add_argument(
+        "--fragment-oracle-annotations", type=str, default=None,
+        help="仅用于 validation oracle 上限诊断：绕过碎片网络并注入标注局部图/mapping",
+    )
+    parser.add_argument(
         "--reference-file", type=str, default=None,
         help="预先从 SDF 生成的 split 真实结构表；仅用于生成后的指标计算，不输入模型",
     )
@@ -808,6 +866,17 @@ def main():
     samples = load_inference_samples(
         args.samples, int(cfg.dataset.max_peaks), args.max_samples, atom_types
     )
+    oracle_samples = None
+    if args.fragment_oracle_annotations:
+        if str(cfg.model.ablation) not in CASCADE_MODES:
+            parser.error("真实碎片 oracle 需要 cascade 模型 checkpoint")
+        if args.legacy_condition_batch_encoding:
+            parser.error("oracle 诊断要求 cached single-condition encoding")
+        oracle_samples = load_oracle_annotation_samples(
+            args.fragment_oracle_annotations, cfg, len(samples)
+        )
+        for raw_sample, annotation_sample in zip(samples, oracle_samples):
+            validate_oracle_alignment(raw_sample, annotation_sample)
     if args.num_shards < 1 or not 0 <= args.shard_index < args.num_shards:
         parser.error("要求 0 <= shard-index < num-shards")
     if args.num_shards > 1:
@@ -861,6 +930,11 @@ def main():
     run_signature = {
         "samples": _file_signature(args.samples),
         "references": _file_signature(args.reference_file),
+        "fragment_oracle_annotations": _file_signature(args.fragment_oracle_annotations),
+        "fragment_evidence_protocol": (
+            "gold_mapping_induced_positive_local_bonds_v1"
+            if args.fragment_oracle_annotations else "predicted_fragment_branch"
+        ),
         "checkpoint": _file_signature(args.checkpoint),
         "seed": int(cfg.general.seed),
         "samples_per_input": budget,
@@ -983,6 +1057,21 @@ def main():
                 torch.cuda.synchronize()
             sample_started = time.perf_counter()
             batch, ref_smiles, formulas = collate_inference([sample], atom_types, device)
+            oracle_fragment_single = None
+            oracle_coverage = None
+            if oracle_samples is not None:
+                annotation_sample = oracle_samples[input_index]
+                oracle_fragment_single, oracle_coverage = build_oracle_fragment(
+                    annotation_sample,
+                    batch["X"],
+                    hidden_dim=int(cfg.model.hidden_dim),
+                    bond_dim=int(cfg.dataset.num_bond_types),
+                    max_local_nodes=int(cfg.model.get("fragment_local_nodes", 32)),
+                    exclude_precursor=bool(
+                        cfg.model.get("fragment_supervision_exclude_precursor", False)
+                    ),
+                    device=device,
+                )
             if args.legacy_condition_batch_encoding:
                 # Reproduce the historical inference order: first construct a
                 # candidate-sized batch, then encode the repeated conditions.
@@ -999,6 +1088,7 @@ def main():
                 single_encoded = model.encode_condition(
                     batch["X"], batch["S"], batch["peak_mask"],
                     batch["node_mask"], batch["conditions"],
+                    skip_fragment_encoder=oracle_samples is not None,
                 )
                 batch, ref_smiles, formulas, _ = repeat_inference_batch(
                     batch, ref_smiles, formulas, budget
@@ -1007,6 +1097,10 @@ def main():
                 pm, nm = batch["peak_mask"], batch["node_mask"]
                 cond = batch["conditions"]
                 encoded = repeat_encoded_condition(single_encoded, budget)
+            oracle_fragment = (
+                repeat_encoded_condition(oracle_fragment_single, budget)
+                if oracle_fragment_single is not None else None
+            )
             chain_trace = []
             common_rng = None
             if args.common_random_numbers:
@@ -1030,6 +1124,7 @@ def main():
                 trace_callback=record_chain_step if trace_steps else None,
                 bond_presence_logit_bias=args.bond_presence_logit_bias,
                 common_random_generator=common_rng,
+                fragment_override=oracle_fragment,
             )
             final_attempt_uniforms = None
             if common_rng is not None:
@@ -1039,7 +1134,8 @@ def main():
                     generator=common_rng,
                 ).to(device)
             final = model.denoise(
-                x, edges, nm, torch.zeros(x.shape[0], device=device), encoded
+                x, edges, nm, torch.zeros(x.shape[0], device=device), encoded,
+                fragment_override=oracle_fragment,
             )
             final_probs = _apply_bond_presence_logit_bias(
                 final["guided_probs"].float(), args.bond_presence_logit_bias
@@ -1267,6 +1363,7 @@ def main():
                 "input_index": input_index,
                 "formula": formulas[0],
                 "reference": ref_smiles[0],
+                "fragment_oracle_coverage": oracle_coverage,
                 "ranked_candidates": rows,
                 "sampled_candidates": sampled_candidates,
                 "sample_inference_seconds": sample_elapsed,
@@ -1281,6 +1378,7 @@ def main():
                 )
                 progress_stream.flush()
                 os.fsync(progress_stream.fileno())
+            progress_records.append(progress_record)
             inference_seconds_total += sample_elapsed
 
             reference, formula = ref_smiles[0], formulas[0]
@@ -1391,10 +1489,27 @@ def main():
             "require_connected": bool(args.require_connected),
             "formula_guided_edge_repair": bool(args.formula_guided_edge_repair),
             "bond_presence_logit_bias": float(args.bond_presence_logit_bias),
+            "common_random_numbers": bool(args.common_random_numbers),
             "condition_encoding_mode": condition_encoding_mode,
         },
         "task": "spectrum_conditioned_graph_diffusion_sampling",
         "ablation_mode": str(cfg.model.ablation),
+        "fragment_oracle": ({
+            "enabled": True,
+            "protocol": "gold mappings and induced local graph; fragment prediction network bypassed; only positive local bond evidence is projected; labels are restricted to annotated coverage",
+            "spectra": len(oracle_samples),
+            "coverage": {
+                key: int(sum(
+                    int(record.get("fragment_oracle_coverage", {}).get(key, 0))
+                    for record in progress_records
+                ))
+                for key in (
+                    "annotated_peaks", "mapped_parent_atoms", "covered_parent_pairs",
+                    "covered_positive_pairs", "covered_no_bond_pairs",
+                    "projected_positive_pairs",
+                )
+            },
+        } if oracle_samples is not None else {"enabled": False}),
         "seed": int(cfg.general.seed),
         "results": results,
         "metrics": metrics,
