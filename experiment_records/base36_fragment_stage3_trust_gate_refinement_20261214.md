@@ -16,7 +16,7 @@ The current staged checkpoint uses a trained per-peak time gate but leaves the p
 
 ## Launch note
 
-The first launch attempt did not train: `--epochs 16` was interpreted as a cumulative endpoint below the parent checkpoint's epoch 24, so the epoch loop was empty. A separate launcher attempt also exposed that the shell's `torchrun` entry point used a user-local Python without PyTorch. The empty metrics artifact was removed; no model checkpoint was written or altered. The corrected launch uses the Conda environment's `python -m torch.distributed.run` and `--epochs 40`. It was verified alive at 2026-12-14 13:50 CST (two workers, both GPUs active, roughly 31–33 GiB allocated per GPU). No training logs are written on the server.
+The first launch attempt did not train: `--epochs 16` was interpreted as a cumulative endpoint below the parent checkpoint's epoch 24, so the epoch loop was empty. A separate launcher attempt also exposed that the shell's `torchrun` entry point used a user-local Python without PyTorch. The empty metrics artifact was removed; no model checkpoint was written or altered. The corrected launch used the Conda environment's `python -m torch.distributed.run` and `--epochs 40`. It reached the epoch-25 checkpoint (`global_step=11300`, 16 additional epochs planned), with both GPUs active. Per user instruction, this follow-up was stopped before completion and all `.pt` files in its training directory were deleted; its run config and metrics record remain for audit. The untouched stage-2 and stage-3 parent checkpoints remain preserved. No server console logs were written.
 
 ## Evaluation and decision gate
 
