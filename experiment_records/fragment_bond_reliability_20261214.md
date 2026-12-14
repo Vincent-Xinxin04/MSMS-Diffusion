@@ -91,6 +91,15 @@ For the interrupted checkpoint, conditional order P/R was single 0.863/0.929, do
 
 On positive-support pairs, the interrupted Stage 2 checkpoint has mean mapping confidence 0.210, local bond confidence 0.809, candidate margin 0.0145, cross-peak consistency 0.927, support coverage 0.970, and diagnostic composite 0.194. The low mapping confidence and especially small candidate margin support using a learned trust gate rather than raw support, but this Stage 2 checkpoint does not include a trained Stage 3 trust gate, and the summary statistics alone do not prove calibration.
 
-The interrupted run was not completed and did not produce a new test-set accuracy. No claim of improvement over Base36 or FRIGID is made. The next step is a small, controlled presence-calibration screen on the retained Stage 2 checkpoint; only if it improves the 100-record diagnostic should Stage 3 receive a short pilot. Full 12+12 training remains deferred until that gate passes.
+The interrupted run was not completed and did not produce a new test-set accuracy. No claim of improvement over Base36 or FRIGID is made. Full 12+12 training remains deferred.
 
-The diagnostic also now reports a fixed presence-logit threshold sweep from -4 to +4, labeled diagnostic-only. It is used to check whether low recall is mainly a decision-threshold issue; it does not select or apply a test-time threshold.
+The diagnostic also reports a fixed presence-logit threshold sweep from -4 to +4, labeled diagnostic-only. It is used to check whether low recall is mainly a decision-threshold issue; it does not select or apply a test-time threshold. On the 100-spectrum slice, the interrupted Stage 2 checkpoint's default-threshold presence F1 was 0.183, while its best grid point was 0.296 at threshold -1.0 (P/R 0.193/0.638). The prior fully trained Stage 2 reached F1 0.295 at threshold 0 and 0.297 at -0.5; prior Stage 3 reached 0.240 at threshold 0 and 0.266 at -0.5. These validation-slice optima are diagnostics only and cannot be treated as a selected operating threshold.
+
+A bounded Stage 3 micro-pilot was then run from the Stage 2 epoch-7 boundary checkpoint (step 3164), for 100 updates only, on both GPUs. Its resulting step-3264 checkpoint was audited on the same 100 validation spectra and a 100-spectrum teacher-forced correction audit:
+
+- Separate presence at threshold 0 changed from source Stage 2 P/R/F1 0.265/0.203/0.230 to Stage 3 pilot 0.269/0.206/0.234; projected-global F1 changed 0.223→0.226. This is a small difference, not evidence of a meaningful gain.
+- Conditional bond-order accuracy was 0.886→0.885; double-bond recall was 0.100→0.075 and triple-bond recall stayed 0. The gate did not solve local bond-order coverage.
+- The learned trust scale averaged 1.0066 on positive-support pairs, nearly neutral after 100 updates. Teacher-forced correction changed 6/23,796 pairs at t=300 (4 fixed, 1 harmed; wrong pairs 1841→1838), 1 at t=100 (1 fixed; 262→261), and 0 at t=20. This remains weak correction leverage.
+- The Stage 3 pilot's best grid F1 was 0.298 at threshold -0.5, only 0.001 above the Stage 2 epoch-7 boundary's 0.297 at the same threshold. Because both are the same validation slice, do not interpret that as a model-selection win.
+
+The micro-pilot does not justify scaling to 12 Stage 3 epochs. The next action is to use a separately defined calibration/training screen for the presence head and projection gate, with fixed diagnostic metrics and a strict short-run stop gate before any long run.
