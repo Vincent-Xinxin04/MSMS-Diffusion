@@ -30,7 +30,7 @@
 
 ## 下一步诊断（不加训）
 
-阶段三逐候选文件已保存，但旧 Base36 单谱图输出不存在。为补齐成对比较，已启动一次**只做评测、不训练**的 Base36 当前代码对照：使用保留的 Base36 checkpoint/config、相同 885 条输入与 references、seed42、100 候选、32 次末步尝试、连通性过滤、无公式修复、键偏置 0、cached single-condition，跳过 MCES；2 张 GPU 各负责一个 shard。入口为 `python -m src.run_top10_nist20`，输出在 `checkpoints/decoders/fragment_pipeline_20261214_stage2_stage3_diag/05_base36_paired_evaluation/`，进程已脱离 SSH 会话且不写 server console log。运行完成后将按谱图 InChIKey 对比 Base36 与阶段三的 Top1/5/10 新增、丢失、共同命中和 pool oracle。拿到逐谱图迁移集合前，不继续训练门控、投影或修正器，也不启动 reranker。
+阶段三逐候选文件已保存，但旧 Base36 单谱图输出不存在。曾启动一次**只做评测、不训练**的 Base36 当前代码对照：同 885 条输入/references、seed42、100 候选、32 次末步尝试、连通性过滤、无公式修复、键偏置 0、cached single-condition、跳过 MCES，2 张 GPU 分片。用户随后要求停止并删除该对照；在 `40/885`（shard0 19 条、shard1 21 条）时停止，未产出完整指标；整个 `05_base36_paired_evaluation/` 输出目录已删除，Base36 与阶段二/三权重哈希均核验未变。故逐谱图新增/丢失命中目前仍无证据，不能补算或声称已得到。除非用户重新要求，否则不重启此评测；不继续训练门控、投影或修正器，也不启动 reranker。
 
 ## 数据位置
 
