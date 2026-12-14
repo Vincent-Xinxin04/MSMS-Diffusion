@@ -849,7 +849,10 @@ class FEGDiffModel(nn.Module):
                 local, parent_nodes, X, node_mask,
                 project_edges=str(self.cfg.get("guidance", "structured")) != "none",
                 peak_evidence_weight=peak_evidence_weight,
-                compute_reliability=self.correction_trust_gate is not None,
+                compute_reliability=(
+                    self.correction_trust_gate is not None
+                    or bool(getattr(self, "projection_reliability_diagnostics", False))
+                ),
             )
             slot_weight = (fragment["choice"].exp() * fragment["confidence"]
                            * fragment["peak_mask"].unsqueeze(-1))

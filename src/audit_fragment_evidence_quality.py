@@ -129,6 +129,9 @@ def main() -> None:
     payload = torch.load(args.checkpoint, map_location="cpu", weights_only=False)
     model = FEGDiffModel(cfg, payload["model"]["marginals"], device).to(device)
     load_checkpoint(model, str(args.checkpoint))
+    # Read the same confidence ingredients for old checkpoints without enabling
+    # or changing their correction path.
+    model.projection_reliability_diagnostics = True
     model.eval()
     total_steps = int(cfg.model.timesteps)
     if not 1 <= args.timestep <= total_steps:

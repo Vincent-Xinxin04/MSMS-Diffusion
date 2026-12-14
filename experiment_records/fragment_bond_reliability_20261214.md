@@ -43,6 +43,8 @@ No required checkpoint was removed. The server inventory contains Base36, the cu
 - Synthetic calibrated correction forward check passed with the new 12-feature gate input.
 - The local Windows environment lacks `omegaconf`, so a full config-driven model load was not available locally. Server-side config loading passed in `dexinliu_MSDiffusion`.
 - The two-GPU pilot completed 100 Stage-2 batches from Base36. Stage 3 initially stopped on batch 1 because the square-root confidence factor had an infinite derivative at zero. The stage-2 checkpoint was retained; the reliability factor now clamps zero-valued inputs and explicitly gates unsupported pairs back to zero. A Stage-3-only retry launcher reuses that Stage-2 checkpoint, so it does not repeat Stage 2 or overwrite Base36.
+- The 100-batch Stage-2 pilot predicts no local bonds on the 100-record audit (presence precision/recall 0/0). On the same records and timestep, the prior fully trained Stage-2 checkpoint has local presence F1 0.265. This is evidence that the pilot checkpoint is undertrained; it cannot be used to judge the split objective's final quality.
+- In the 100-record calibrated Stage-3 pilot, positive-support pairs have mean mapping confidence 0.058, mean local bond-order confidence 0.567, mean candidate margin 0.0019, mean cross-peak consistency 0.755, and mean calibrated reliability 0.076. Projected presence precision/recall at the legacy support threshold are 0.193/0.008. The very low candidate margin and mapping confidence dominate the attenuation; cross-peak agreement is comparatively strong. These values motivate measuring the same features on the prior fully trained checkpoint before deciding whether the calibration formula is too conservative.
 
 ## New experiment config
 
