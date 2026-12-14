@@ -31,7 +31,7 @@ def build_oracle_fragment(
     annotated no-bond pairs are counted for coverage but are not encoded as
     negative evidence.
     """
-    if target_atom_types.ndim != 2 or target_atom_types.shape[0] != 1:
+    if target_atom_types.ndim != 3 or target_atom_types.shape[0] != 1:
         raise ValueError("oracle projection requires a single unpadded parent X")
     source_x = torch.as_tensor(sample["X"], dtype=torch.float32)
     source_a = torch.as_tensor(sample["A"], dtype=torch.float32)
