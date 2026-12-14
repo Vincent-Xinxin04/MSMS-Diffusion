@@ -7,7 +7,7 @@ CFG="$ROOT/experiment_records/config_snapshots/base36_fragment_bond_reliability_
 SUBSET="$ROOT/data/Processed data/NIST20_third_subset"
 ANNOTATIONS="$SUBSET/annotation_data"
 STAGE2="$OUT/02_fragment_branch/latest.pt"
-STAGE3="$OUT/03_projection_corrector_retry"
+STAGE3="$OUT/03_projection_corrector_learned_trust"
 
 cd "$ROOT"
 source /opt/miniconda3/etc/profile.d/conda.sh
@@ -42,7 +42,7 @@ printf 'completed=%s\n' "$(date -Is)" >> "$STAGE3/stage_manifest.txt"
 
 for stage_pair in \
   "02_fragment_branch $OUT/02_fragment_branch/latest.pt" \
-  "03_projection_corrector_retry $STAGE3/latest.pt"; do
+  "03_projection_corrector_learned_trust $STAGE3/latest.pt"; do
   read -r stage checkpoint <<< "$stage_pair"
   CUDA_VISIBLE_DEVICES=0 PYTHONNOUSERSITE=1 python -m src.audit_fragment_evidence_quality \
     --config "$CFG" --checkpoint "$checkpoint" \

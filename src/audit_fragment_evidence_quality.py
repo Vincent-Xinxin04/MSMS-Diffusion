@@ -168,6 +168,8 @@ def main() -> None:
     local_order_confusion = np.zeros((4, 4), dtype=np.int64)
     reliability_values: dict[str, list[np.ndarray]] = defaultdict(list)
     supported_reliability_values: dict[str, list[np.ndarray]] = defaultdict(list)
+    learned_trust_all: list[np.ndarray] = []
+    learned_trust_supported: list[np.ndarray] = []
     mapped_candidate_count = 0
     collision_mass_sum = 0.0
     unmatched_sum = 0.0
@@ -313,13 +315,20 @@ def main() -> None:
                     "candidate_margin": margin_conf,
                     "cross_peak_consistency": consensus,
                     "supporting_peak_coverage": peak_coverage,
-                    "calibrated_reliability": calibrated,
+                    "heuristic_confidence_composite": calibrated,
                 }
                 for name, values in values_by_name.items():
                     reliability_values[name].append(values[valid].detach().cpu().numpy())
                     supported_reliability_values[name].append(
                         values[valid & (support > 0)].detach().cpu().numpy()
                     )
+            trust_scale = result.get("correction_trust_scale")
+            if trust_scale is not None:
+                trust_values = trust_scale[0, :n, :n].float().clamp(0, 2)
+                learned_trust_all.append(trust_values[valid].detach().cpu().numpy())
+                learned_trust_supported.append(
+                    trust_values[valid & (support > 0)].detach().cpu().numpy()
+                )
             projected_presence = (-torch.expm1(-(support + 1e-6))).clamp(max=1 - 1e-6)
             projected_positive = projected_presence >= 0.5
             target_positive = truth != 0
@@ -396,7 +405,7 @@ def main() -> None:
     }
     if reliability_values:
         output["metrics"]["projection_reliability"] = {
-            "calibrated_reliability_definition": (
+            "heuristic_confidence_composite_definition_not_used_as_a_multiplier": (
                 "sqrt(mapping_confidence*local_bond_confidence) * "
                 "(0.5+0.5*candidate_margin) * (0.5+0.5*cross_peak_consistency) * "
                 "sqrt(supporting_peak_coverage), set to zero without positive projected support"
@@ -408,6 +417,12 @@ def main() -> None:
             "pairs_with_positive_support": {
                 name: _value_summary(np.concatenate(values))
                 for name, values in supported_reliability_values.items()
+            },
+            "learned_trust_scale": {
+                "all_valid_pairs": _value_summary(np.concatenate(learned_trust_all)),
+                "pairs_with_positive_support": _value_summary(
+                    np.concatenate(learned_trust_supported)
+                ),
             },
         }
 

@@ -639,37 +639,8 @@ class FEGDiffModel(nn.Module):
             # Only projected local edges may receive a learned correction.
             supported = fragment["edge_support"].float() > 0
             delta = delta * supported.to(delta.dtype)
-        if self.correction_trust_gate is not None:
-            # Replace the raw cumulative-support gate with factorized calibrated
-            # confidence. Multiple weak hypotheses cannot raise this reliability
-            # merely by accumulating mass.
-            peak_coverage = fragment.get(
-                "edge_supporting_peak_count", torch.zeros_like(support)
-            ).float().squeeze(-1).clamp(0, 1)
-            mapping_confidence = fragment.get(
-                "edge_mapping_confidence", torch.zeros_like(support)
-            ).float().squeeze(-1).clamp(0, 1)
-            local_bond_confidence = fragment.get(
-                "edge_local_bond_confidence", torch.zeros_like(support)
-            ).float().squeeze(-1).clamp(0, 1)
-            candidate_margin = fragment.get(
-                "edge_candidate_margin", torch.zeros_like(support)
-            ).float().squeeze(-1).clamp(0, 1)
-            cross_peak_consistency = fragment.get(
-                "edge_cross_peak_consistency", torch.zeros_like(support)
-            ).float().squeeze(-1).clamp(0, 1)
-            evidence_present = (fragment["edge_support"].detach().squeeze(-1) > 0).to(
-                mapping_confidence.dtype
-            )
-            calibrated_reliability = (
-                (mapping_confidence * local_bond_confidence).clamp_min(1e-6).sqrt()
-                * (0.5 + 0.5 * candidate_margin)
-                * (0.5 + 0.5 * cross_peak_consistency)
-                * peak_coverage.clamp_min(1e-6).sqrt()
-                * evidence_present
-            ).clamp(0, 1)
-            delta = delta * calibrated_reliability.unsqueeze(-1)
-        elif (bool(self.cfg.get("fragment_support_gate_enabled", True))
+        if (self.correction_trust_gate is None
+                and bool(self.cfg.get("fragment_support_gate_enabled", True))
                 and str(self.cfg.get("correction_fusion", "logit")) != "evidence"):
             # A continuous Poisson-union gate suppresses unsupported residuals
             # while retaining a gradient at zero support. Do not use a detached
