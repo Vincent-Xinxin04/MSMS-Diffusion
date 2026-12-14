@@ -165,4 +165,25 @@ The new diagnostic reports exact bond-class precision in ascending confidence qu
 
 The 452-update teacher-forced audit on 100 validation spectra found at t=300: 13/23,796 pairs changed, 7 fixed and 3 harmed (wrong 1841→1837; NLL sum 6266.202→6263.174); at t=100: 5 changed, 3 fixed and 2 harmed (wrong 262→261; NLL 920.478→917.438); at t=20: 1 changed and harmed (wrong 15→16; NLL 65.763→63.431). The small average NLL decrease does not amount to a strong or consistent edge-accuracy gain.
 
-The previously rejected `correction_error_focus_weight=0.2` loss is not being revived. A separate no-harm objective is now available as an opt-in Stage 3 experiment: it applies KL preservation only to supported pairs where Base36 is correct but the projected fragment class is wrong. It does not amplify fragment support or push corrections on all supported edges. The next bounded pilot uses `correction_no_harm_weight=0.1` for 100 updates from the completed Stage 2 checkpoint, with a fresh optimizer, two GPUs, and the same post-forward validation diagnostics only. The default remains zero; do not scale this pilot or run the 885 test unless the paired correction audit shows fewer harms without losing fixes and the evidence/projection diagnostics do not regress.
+The previously rejected `correction_error_focus_weight=0.2` loss is not being revived. A separate no-harm objective was tested with `correction_no_harm_weight=0.1` for 100 updates from the completed Stage 2 checkpoint, with a fresh optimizer and two GPUs. It applies KL preservation only to supported pairs where Base36 is correct but the projected fragment class is wrong.
+
+The same 100 validation spectra show no measurable gain over the 100-update Stage 3 pilot without no-harm:
+
+| Audit timestep | No-harm off: changed / fixed / harmed; wrong after | No-harm on: changed / fixed / harmed; wrong after |
+| --- | ---: | ---: |
+| 300 | 7 / 5 / 1; 1837 | 6 / 4 / 1; 1838 |
+| 100 | 2 / 1 / 1; 262 | 2 / 1 / 1; 262 |
+| 20 | 0 / 0 / 0; 15 | 0 / 0 / 0; 15 |
+
+The no-harm term averaged `1.06e-5`, with about 1,685 protected pairs per sample. Its small value and unchanged edge outcomes mean it did not materially alter training or correction behavior. The no-harm pilot is retained as a negative result; its weight remains opt-in and the default stays zero. Checkpoint metadata records `lr_policy.warmup_steps=5` for these bounded runs: the configured 1,000-step warmup was automatically shortened by `train.py` for the pilot budget, so warmup did not explain the weak correction. At 100 updates, the RMS parameter change from Stage 2 was `4.2e-4` for `edge_corrector` and `2.1e-4` for `correction_trust_gate`; at 452 updates it was `2.13e-3` and `5.23e-3`, respectively. The corrector is learning, but the learned changes still produce very few argmax flips.
+
+### Next controlled screen: singleton mapping supervision
+
+The full Stage 2 config currently disables `fragment_mapping_singleton_loss_enabled`. In the existing loss implementation, one-atom fragment mappings are therefore omitted from direct mapping cross-entropy even though their parent atom is known. This is a targeted gap for the measured weak mapping localization (Top1 `.438`, Top4 `.879`). The next experiment isolates this factor:
+
+1. Start both arms from the exact completed Stage 2 checkpoint `02_stage2/latest.pt` (global step 5424), resetting optimizer state in each arm.
+2. Run a matched one-epoch continuation (452 updates) on both A800 GPUs with seed 42, per-GPU batch 32, unchanged fragment model and all other loss weights. Arm A keeps singleton mapping supervision off; arm B enables only `fragment_mapping_singleton_loss_enabled=true`.
+3. Keep validation out of training and model selection. After each arm, run the same 100-record, timestep-100 post-forward evidence audit and compare mapping Top1/Top4, unmatched fraction, local bond-presence F1, and projected-global/annotation-covered metrics.
+4. If the singleton arm improves mapping and does not degrade local bond or projection quality, use it in a clean Stage 2 retrain from the frozen Base36 parent, then evaluate a bounded Stage 3 screen. If it does not, reject the change and inspect local bond supervision or projection calibration next. Do not launch the 885 test or full Stage 3 based on a single unpaired metric.
+
+The paired run command is saved in `experiment_records/run_fragment_singleton_mapping_screen_20261214.sh`. It writes checkpoints and audit JSON under `checkpoints/decoders/fragment_reliability/`; stdout is discarded and no `logs/` directory is created. Existing Base36, Stage 2, and Stage 3 checkpoints remain untouched.
