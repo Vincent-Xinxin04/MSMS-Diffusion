@@ -187,3 +187,26 @@ The full Stage 2 config currently disables `fragment_mapping_singleton_loss_enab
 4. If the singleton arm improves mapping and does not degrade local bond or projection quality, use it in a clean Stage 2 retrain from the frozen Base36 parent, then evaluate a bounded Stage 3 screen. If it does not, reject the change and inspect local bond supervision or projection calibration next. Do not launch the 885 test or full Stage 3 based on a single unpaired metric.
 
 The paired run command is saved in `experiment_records/run_fragment_singleton_mapping_screen_20261214.sh`. It writes checkpoints and audit JSON under `checkpoints/decoders/fragment_reliability/`; stdout is discarded and no `logs/` directory is created. Existing Base36, Stage 2, and Stage 3 checkpoints remain untouched.
+
+## 2026-12-15 singleton-mapping screen result
+
+Both one-epoch arms completed on GPUs 0 and 1, each with 452 updates, seed 42, per-GPU batch 32, and a fresh optimizer initialized from the same Stage 2 global-step-5424 checkpoint. The control kept singleton mapping supervision off; the treatment enabled only `fragment_mapping_singleton_loss_enabled=true`. Training throughput was 40.36 versus 40.66 samples/s; peak allocated memory reported by training was 25.34 GB in both.
+
+On the same 100 validation records at timestep 100:
+
+| Metric | 12-epoch Stage 2 source | 13-epoch matched control | Singleton-map treatment | Treatment minus control |
+| --- | ---: | ---: | ---: | ---: |
+| Mapping Top1 | .4375 | .4263 | .4271 | +.0008 |
+| Mapping Top4 | .8794 | .8856 | .8855 | -.0001 |
+| Unmatched mapping fraction | .2743 | .2932 | .2933 | +.0001 (worse) |
+| Local bond-presence F1 | .2106 | .2347 | .2378 | +.0031 |
+| Projected-global presence F1 | .2318 | .2346 | .2351 | +.0005 |
+| Annotation-covered projection F1 | .2733 | .2754 | .2756 | +.0002 |
+
+The one-epoch continued training raised local presence F1 in both arms, but singleton supervision did not improve mapping localization beyond the matched control. The Top1 difference is negligible, Top4 is unchanged, and unmatched mass is unchanged. **Reject singleton-only supervision as a demonstrated mapping fix; do not launch a full Stage 2 retrain with this option enabled.** These are diagnostics on 100 records, not final structure accuracy or evidence of beating FRIGID.
+
+## Next Stage 3 screen: rank projected evidence
+
+The remaining direct bottleneck is the broad projected support: on the 100-record audit, projected-global precision is about `.151` against recall `.534`, while annotation-covered F1 is about `.276`. Stage 3 already trains balanced edge-presence/type objectives, but raw support still ranks many false edges as plausible and the correction gate changes few final edge argmaxes. The code already contains an opt-in listwise ranking loss over annotated covered parent pairs (`projected_edge_ranking_loss_weight`), currently zero. This screen compares weight `0.0` versus `0.1`, each for one matched epoch (452 updates) from the same Stage 2 checkpoint, seed 42, two GPUs, per-GPU batch 32, fresh optimizer, and warmup fixed to 5 updates to match the existing short Stage 3 protocol. No Base36 weights are changed; no validation is used during training and no 885 test is run.
+
+After both arms, run the same 100-record evidence audit and teacher-forced correction audit at timesteps 300/100/20. Continue Stage 3 only if the ranking arm improves covered/global evidence precision or exact bond-class quality **and** reduces correction harms without losing fixes. Otherwise leave ranking disabled and focus next on mapping/local bond prediction rather than scaling this objective. The run command is `experiment_records/run_fragment_projection_ranking_screen_20261215.sh`.
