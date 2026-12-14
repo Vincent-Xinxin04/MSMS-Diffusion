@@ -22,3 +22,36 @@ This deliberately leaks validation labels and provides an upper-bound diagnostic
 ## Execution
 
 Run with `experiment_records/run_fragment_oracle300.sh` after its code commit has been pulled to the server. The runner writes a manifest, arm status files, final metrics, and resumable per-spectrum output. The oracle run uses the validated validation annotation file; the Base36 arm receives no annotation mappings or graph labels.
+
+## Completed result — 2026-12-15
+
+Both arms exited successfully (`exit=0`). The Base36 arm completed at 2026-12-15 04:05:59 +08:00 and the oracle arm at 04:19:20 +08:00. They used GPUs 0 and 1 concurrently. Each generated 100 candidates for the same 300 validation spectra with seed 42 and common random numbers. The paired reference/annotation alignment check passed for all 300 inputs. MCES was skipped as specified.
+
+| Metric | Base36 | Gold-fragment oracle | Change |
+|---|---:|---:|---:|
+| Exact Accuracy@1 | 0/300 | 1/300 | +1 |
+| Exact Accuracy@5 | 13/300 | 13/300 | 0 |
+| Exact Accuracy@10 | 17/300 | 15/300 | -2 |
+| Exact candidate-pool oracle@100 | 23/300 | 25/300 | +2 |
+| Validity | 0.6147 | 0.6250 | +0.0104 |
+| Uniqueness | 0.9136 | 0.9099 | -0.0036 |
+| All-candidate formula match | 0.3244 | 0.3371 | +0.0128 |
+| Top-10 formula consistency | 0.9310 | 0.9347 | +0.0037 |
+| Morgan Tanimoto@1 / @5 / @10 | 0.1824 / 0.2804 / 0.3070 | 0.1848 / 0.2789 / 0.3038 | mixed |
+| FGSim | 0.6375 | 0.6348 | -0.0027 |
+| MRR@10 | 0.0172 | 0.0183 | +0.0010 |
+| Inference seconds per spectrum | 34.667 | 37.337 | +7.7% time |
+
+Paired exact-hit transitions across the 300 spectra were: Top-1, 0 Base36-only versus 1 oracle-only; Top-5, 1 versus 1; Top-10, 3 versus 1. At candidate-pool level, 23 spectra were hits in both arms, none were lost by the oracle, and 2 additional spectra gained a correct candidate. The Top-1 structure changed on 177/300 spectra; mean Top-10 candidate-set Jaccard was 0.385. Thus the intervention is active and changes generations, but it adds little candidate recall and does not improve ranking consistently. The Top-10 loss is not evidence that gold labels themselves are harmful in general: this diagnostic injects only positive local bonds, uses the existing learned corrector, and does not encode annotated non-bond pairs as negative constraints.
+
+### Interpretation and decision
+
+This is a **diagnostic, not a benchmark result**: it deliberately uses validation labels and 300 spectra, so it must not be compared numerically with the 885-spectrum test scores or used to tune a final model. The oracle moved the candidate-pool ceiling from 23 to 25, while the ranked Top-5 stayed flat and Top-10 fell from 17 to 15. The strongest supported conclusion is that the current end-to-end correction interface does not turn even high-quality local positive-edge evidence into a reliable accuracy gain. The evidence path is not being ignored (most Top-1 structures changed), and candidate generation has a small recall gain; ranking and/or the way local evidence is projected into parent-edge decisions remain ineffective.
+
+This result should be interpreted together with the already completed stage audits: local bond-presence F1 is about 0.21–0.27, global projected-edge precision is about 0.15, and teacher-forced support precision is only about 0.09–0.10 despite high recall. The main failure is therefore evidence precision and its downstream use, rather than lack of training epochs alone. Do not start stage 4 or reranking from this result. Preserve the Base36 default and existing stage checkpoints. The next small experiment should isolate evidence application from evidence prediction on a fixed validation slice, using the same Stage-3 checkpoint and candidate budget, and report per-spectrum edge fixes/harms plus exact hits; retain a no-evidence Stage-3 control and an oracle-evidence arm. Any new correction must explicitly use calibrated positive and negative pair evidence and protect Base36-correct edges before spending on longer training.
+
+### Artifact hashes
+
+- Base36 result JSON: SHA-256 `55223315165869412d2154e2c76b9e5175c9ed7e65c1c51c1673cb308b37c3e7`.
+- Oracle result JSON: SHA-256 `0343ab29bfdb2c64bb892cb40f64f87a4303e6bcf8cce9c35ae789796d7aaa90`.
+- Server output directory: `checkpoints/decoders/fragments/oracle300/`.

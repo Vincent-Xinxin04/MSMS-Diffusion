@@ -44,6 +44,8 @@ The previously scored non-MCES columns matched exactly after MCES was added. The
 
 ## Existing completed records
 
+- `fragment_oracle300.md`: paired 300-spectrum validation diagnostic comparing the immutable Base36 decoder with the Stage-3 corrector supplied annotation-derived gold fragment evidence. Gold evidence changed many candidates and added two candidate-pool exact hits, but Top-5 tied and Top-10 fell by two; this shows the current projection/correction path does not yet use evidence reliably. The oracle intentionally leaks validation labels and is diagnostic only.
+- `fragment_pipeline_stage2_stage3_20261214_results.md`, `fragment_opt_screen_20261214.md`, and `fragment_bond_reliability_20261214.md`: staged Stage-2/3 training, controlled one-epoch follow-up screens, and evidence-quality audits. Together they show low local/projected edge precision, no proven end-to-end gain over Base36, and insufficient candidate-pool recall to beat FRIGID through reranking alone.
 - `base36_fragment_capacity_mapping_screen_20261212.json`: completed paired 64-spectrum validation screen for capacity-constrained fragment mapping. Top1/5/10 tied the saved independent-mapping control (1/3/6); no gained or lost spectra. The pre-registered gate failed, so the method was stopped without a full-validation or test run; all outputs and metrics remain on HPC.
 
 - `graph_conditioned_trust_20261124.json`: paired 200-spectrum validation screen; no exact-hit gain, lower similarity and validity, so the optional gate was removed from main.

@@ -13,6 +13,7 @@ from src.datasets.fegdif_dataset import FEGDiffAnnotationDataset, collate_fegdif
 from src.diffusion.diffusion_utils import apply_noise
 from src.diffusion.noise_schedule import build_edge_transition
 from src.models.diffusion_model import FEGDiffModel
+from src.oracle_fragment import build_oracle_fragment
 from src.utils import experiment_signature, load_checkpoint, load_config
 
 
@@ -53,6 +54,10 @@ def main() -> None:
     parser.add_argument("--num-shards", type=int, required=True)
     parser.add_argument("--max-samples", type=int, default=200)
     parser.add_argument("--timesteps", type=int, nargs="+", default=[300, 100, 20])
+    parser.add_argument(
+        "--oracle-evidence", action="store_true",
+        help="诊断时用 annotation 的真实局部正键证据替换预测碎片分支；仅限验证诊断",
+    )
     parser.add_argument("--set", nargs="*", default=[],
                         help="临时覆盖模型配置；例如 model.correction_time_gate_enabled=true")
     args = parser.parse_args()
@@ -68,6 +73,10 @@ def main() -> None:
     model = FEGDiffModel(cfg, marginals, device).to(device)
     load_checkpoint(model, str(args.checkpoint))
     model.eval()
+    if args.oracle_evidence and str(cfg.model.ablation) not in (
+        "cascade_unsupervised", "cascade_supervised"
+    ):
+        parser.error("--oracle-evidence requires a cascade checkpoint")
     schedule, transition = build_edge_transition(str(cfg.model.noise_schedule), total_steps, model.marginals)
     dataset = FEGDiffAnnotationDataset(
         str(args.annotations), list(cfg.dataset.atom_types),
@@ -98,11 +107,35 @@ def main() -> None:
                 torch.manual_seed(42 + index * 503 + step)
                 t_int = torch.tensor([step], device=device)
                 noisy = apply_noise(batch["A"], schedule.get_alpha_bar_int(t_int), transition, batch["node_mask"])
-                result = model(
-                    batch["X"], noisy, batch["S"], batch["peak_mask"],
-                    batch["node_mask"], t_int.float() / total_steps,
-                    conditions=batch["conditions"], supervision=None,
-                )
+                if args.oracle_evidence:
+                    encoded = model.encode_condition(
+                        batch["X"], batch["S"], batch["peak_mask"],
+                        batch["node_mask"], batch["conditions"],
+                        skip_fragment_encoder=True,
+                    )
+                    oracle_fragment, oracle_coverage = build_oracle_fragment(
+                        sample,
+                        batch["X"],
+                        hidden_dim=int(cfg.model.hidden_dim),
+                        bond_dim=int(cfg.dataset.num_bond_types),
+                        max_local_nodes=int(cfg.model.get("fragment_local_nodes", 32)),
+                        exclude_precursor=bool(
+                            cfg.model.get("fragment_supervision_exclude_precursor", False)
+                        ),
+                        device=device,
+                    )
+                    result = model.denoise(
+                        batch["X"], noisy, batch["node_mask"],
+                        t_int.float() / total_steps, encoded,
+                        fragment_override=oracle_fragment,
+                    )
+                else:
+                    oracle_coverage = None
+                    result = model(
+                        batch["X"], noisy, batch["S"], batch["peak_mask"],
+                        batch["node_mask"], t_int.float() / total_steps,
+                        conditions=batch["conditions"], supervision=None,
+                    )
                 base = result["base_probs"][0, :n, :n][valid].float()
                 guided = result["guided_probs"][0, :n, :n][valid].float()
                 support = result["fragment_graph"]["edge_support"][0, :n, :n, 0][valid].float()
@@ -214,12 +247,18 @@ def main() -> None:
                     "guided_nll_mean": float(guided_nll.mean()),
                     "tv_mean": float(tv.mean()),
                     "support_auc": auc,
+                    "oracle_coverage": oracle_coverage,
                     "changed_edges": edge_changes,
                 })
     output = {
-        "protocol": "Teacher-forced noisy parent graphs; validation labels used only for post-forward audit; no annotation mappings passed to model inference.",
+        "protocol": (
+            "Teacher-forced noisy parent graphs; validation labels used only for post-forward audit; "
+            + ("oracle true-mapping positive local bonds passed as an explicit diagnostic override."
+               if args.oracle_evidence else "no annotation mappings passed to model inference.")
+        ),
         "checkpoint": str(args.checkpoint), "max_samples": args.max_samples,
         "shard_index": args.shard_index, "num_shards": args.num_shards,
+        "oracle_evidence": bool(args.oracle_evidence),
         "experiment": experiment_signature(cfg),
         "timesteps": {str(step): dict(totals[step]) for step in args.timesteps},
         "per_spectrum": per_spectrum,
