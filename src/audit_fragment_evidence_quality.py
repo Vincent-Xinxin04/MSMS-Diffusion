@@ -1,0 +1,280 @@
+"""Audit local fragment bonds, parent-atom mapping, and projected edge support.
+
+This is an inference-only diagnostic. Annotation mappings are used only after
+the model forward pass to score predictions; they are never passed as model
+inputs. The local-bond metric conditions on the true parent-atom set so it can
+separate fragment bond prediction from parent-atom localization.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+from collections import defaultdict
+from pathlib import Path
+
+import numpy as np
+import torch
+from scipy.optimize import linear_sum_assignment
+
+from src.datasets.fegdif_dataset import FEGDiffAnnotationDataset, collate_fegdif_batch
+from src.diffusion.diffusion_utils import apply_noise
+from src.diffusion.noise_schedule import build_edge_transition
+from src.models.diffusion_model import FEGDiffModel
+from src.models.fragment_relation_encoder import _loss_mapping_indices
+from src.utils import experiment_signature, load_checkpoint, load_config
+
+
+def _move(value, device):
+    if isinstance(value, torch.Tensor):
+        return value.to(device)
+    if isinstance(value, dict):
+        return {key: _move(item, device) for key, item in value.items()}
+    return value
+
+
+def _binary_metrics(tp: int, fp: int, fn: int) -> dict[str, float]:
+    return {
+        "precision": tp / max(tp + fp, 1),
+        "recall": tp / max(tp + fn, 1),
+        "f1": 2 * tp / max(2 * tp + fp + fn, 1),
+    }
+
+
+def _finish_edge_counts(row: dict[str, float]) -> dict[str, float]:
+    result = dict(row)
+    result["presence"] = _binary_metrics(
+        int(row.get("tp", 0)), int(row.get("fp", 0)), int(row.get("fn", 0))
+    )
+    result["accuracy"] = row.get("correct", 0) / max(row.get("pairs", 0), 1)
+    result["bond_type_accuracy_on_true_bonds"] = row.get("type_correct", 0) / max(
+        row.get("true_bonds", 0), 1
+    )
+    return result
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", type=Path, required=True)
+    parser.add_argument("--checkpoint", type=Path, required=True)
+    parser.add_argument("--annotations", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--max-samples", type=int, default=0,
+                        help="0 means all annotation records")
+    parser.add_argument("--timestep", type=int, default=100)
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--device", default="cuda:0")
+    args = parser.parse_args()
+
+    cfg = load_config(str(args.config.parent), args.config.name)
+    device = torch.device(args.device if torch.cuda.is_available() else "cpu")
+    payload = torch.load(args.checkpoint, map_location="cpu", weights_only=False)
+    model = FEGDiffModel(cfg, payload["model"]["marginals"], device).to(device)
+    load_checkpoint(model, str(args.checkpoint))
+    model.eval()
+    total_steps = int(cfg.model.timesteps)
+    if not 1 <= args.timestep <= total_steps:
+        parser.error(f"--timestep must be within [1, {total_steps}]")
+    schedule, transition = build_edge_transition(
+        str(cfg.model.noise_schedule), total_steps, model.marginals
+    )
+
+    dataset = FEGDiffAnnotationDataset(
+        str(args.annotations), list(cfg.dataset.atom_types),
+        num_bond_types=int(cfg.dataset.num_bond_types),
+        max_peaks=int(cfg.dataset.max_peaks),
+        max_candidates_per_peak=int(cfg.dataset.get("max_candidates_per_peak", 16)),
+        max_mappings_per_candidate=int(cfg.dataset.get("max_mappings_per_candidate", 16)),
+        shuffle=False, retain_unannotated=True,
+        kekulize_aromatic_bonds=bool(cfg.dataset.get("kekulize_aromatic_bonds", False)),
+    )
+    mapping_limit = int(cfg.model.get("loss_max_mappings_per_candidate", 4))
+    exclude_precursor = bool(cfg.model.get("fragment_supervision_exclude_precursor", False))
+
+    counters: dict[str, defaultdict[str, float]] = {
+        name: defaultdict(float) for name in (
+            "local_bonds_given_true_atom_set", "mapping_localization",
+            "predicted_membership_on_true_mapping", "projected_global",
+            "projected_annotation_covered", "projected_uncovered",
+        )
+    }
+    sample_count = 0
+    mapped_candidate_count = 0
+    collision_mass_sum = 0.0
+    unmatched_sum = 0.0
+
+    with torch.inference_mode():
+        for index, sample in enumerate(dataset.iter_all()):
+            if args.max_samples and sample_count >= args.max_samples:
+                break
+            batch = _move(collate_fegdif_batch([sample]), device)
+            n = int(batch["num_atoms"][0])
+            t = torch.tensor([args.timestep], device=device)
+            torch.manual_seed(args.seed + index * 503 + args.timestep)
+            noisy = apply_noise(
+                batch["A"], schedule.get_alpha_bar_int(t), transition,
+                batch["node_mask"],
+            )
+            result = model(
+                batch["X"], noisy, batch["S"], batch["peak_mask"],
+                batch["node_mask"], t.float() / total_steps,
+                conditions=batch["conditions"], supervision=None,
+            )
+            graph = result["fragment_graph"]
+            parent_edges = batch["A"][0, :n, :n].float()
+            truth = parent_edges.argmax(-1)
+            valid = torch.triu(torch.ones((n, n), dtype=torch.bool, device=device), diagonal=1)
+            annotation_pairs = torch.zeros((n, n), dtype=torch.bool, device=device)
+            metadata = sample.get("fragment_candidates", [])
+            mappings_by_peak = sample.get("candidate_mappings", [])
+            local_counts = counters["local_bonds_given_true_atom_set"]
+            map_counts = counters["mapping_localization"]
+            member_counts = counters["predicted_membership_on_true_mapping"]
+
+            for peak, candidate_groups in enumerate(mappings_by_peak):
+                if not candidate_groups:
+                    continue
+                slot_mass = (
+                    graph["choice"][0, peak].float()
+                    * graph["confidence"][0, peak].float()
+                )
+                slot = int(slot_mass.argmax())
+                for candidate_index, mappings in enumerate(candidate_groups):
+                    meta = (metadata[peak][candidate_index]
+                            if peak < len(metadata) and candidate_index < len(metadata[peak])
+                            else {})
+                    if exclude_precursor and meta.get("candidate_role") == "precursor":
+                        continue
+                    for mapping_index in _loss_mapping_indices(len(mappings), mapping_limit):
+                        atom_ids_list = mappings[mapping_index]
+                        if not atom_ids_list or len(atom_ids_list) > graph["local_nodes"].shape[-2]:
+                            continue
+                        if min(atom_ids_list) < 0 or max(atom_ids_list) >= n:
+                            continue
+                        atom_ids = np.asarray(atom_ids_list, dtype=np.int64)
+                        atom_tensor = torch.as_tensor(atom_ids, device=device, dtype=torch.long)
+                        mapped_candidate_count += 1
+                        if len(atom_ids) >= 2:
+                            annotation_pairs[atom_tensor[:, None], atom_tensor[None, :]] = True
+
+                        # Use the same latent-slot-to-unordered-atom alignment as
+                        # training, but restrict the target atom set to the true
+                        # annotated fragment. This isolates local bond prediction.
+                        scores = graph["mapping_scores"][0, peak, slot, :, atom_tensor]
+                        active = graph["local_active"][0, peak, slot].float()
+                        scores = scores.detach().float().cpu().numpy()
+                        scores += np.log(np.clip(active.detach().cpu().numpy(), 1e-8, 1.0))[:, None]
+                        rows, columns = linear_sum_assignment(-scores)
+                        parent_ids = atom_ids[columns]
+
+                        # Parent-atom localization: rank each assigned true atom
+                        # among all parent atoms using that local row's logits.
+                        all_scores = graph["mapping_scores"][0, peak, slot].detach().float()
+                        for local_row, parent_id in zip(rows.tolist(), parent_ids.tolist()):
+                            row_scores = all_scores[local_row, :n]
+                            target_score = row_scores[parent_id]
+                            rank = int((row_scores > target_score).sum().item()) + 1
+                            map_counts["atoms"] += 1
+                            map_counts["rank_sum"] += rank
+                            map_counts["top1"] += int(rank == 1)
+                            map_counts["top4"] += int(rank <= 4)
+
+                        membership = graph["membership"][0, peak, slot, :n].float()
+                        predicted_atoms = membership >= 0.5
+                        target_atoms = torch.zeros(n, dtype=torch.bool, device=device)
+                        target_atoms[atom_tensor] = True
+                        member_counts["tp"] += int((predicted_atoms & target_atoms).sum())
+                        member_counts["fp"] += int((predicted_atoms & ~target_atoms).sum())
+                        member_counts["fn"] += int((~predicted_atoms & target_atoms).sum())
+
+                        if len(rows) >= 2:
+                            row_ids = torch.as_tensor(rows, device=device, dtype=torch.long)
+                            parent_ids_t = torch.as_tensor(parent_ids, device=device, dtype=torch.long)
+                            left, right = torch.triu_indices(len(rows), len(rows), 1, device=device)
+                            local_logits = graph["local_bond_logits"][0, peak, slot]
+                            predicted_bond = local_logits[row_ids[left], row_ids[right]].argmax(-1)
+                            target_bond = parent_edges[parent_ids_t[left], parent_ids_t[right]].argmax(-1)
+                            positive_pred = predicted_bond != 0
+                            positive_true = target_bond != 0
+                            local_counts["pairs"] += len(left)
+                            local_counts["correct"] += int((predicted_bond == target_bond).sum())
+                            local_counts["tp"] += int((positive_pred & positive_true).sum())
+                            local_counts["fp"] += int((positive_pred & ~positive_true).sum())
+                            local_counts["fn"] += int((~positive_pred & positive_true).sum())
+                            local_counts["true_bonds"] += int(positive_true.sum())
+                            local_counts["type_correct"] += int(
+                                ((predicted_bond == target_bond) & positive_true).sum()
+                            )
+
+            support = graph["edge_support"][0, :n, :n, 0].float().clamp_min(0)
+            projected_presence = (-torch.expm1(-(support + 1e-6))).clamp(max=1 - 1e-6)
+            projected_positive = projected_presence >= 0.5
+            target_positive = truth != 0
+            regions = {
+                "projected_global": valid,
+                "projected_annotation_covered": valid & annotation_pairs,
+                "projected_uncovered": valid & ~annotation_pairs,
+            }
+            for name, region in regions.items():
+                row = counters[name]
+                pred = projected_positive[region]
+                actual = target_positive[region]
+                row["pairs"] += int(region.sum())
+                row["tp"] += int((pred & actual).sum())
+                row["fp"] += int((pred & ~actual).sum())
+                row["fn"] += int((~pred & actual).sum())
+                row["correct"] += int((pred == actual).sum())
+                row["true_bonds"] += int(actual.sum())
+                edge_type = graph["edge_evidence"][0, :n, :n, 1:].argmax(-1) + 1
+                row["type_correct"] += int(((edge_type == truth) & actual & pred).sum())
+
+            collision_mass_sum += float(graph["mapping_collision_mass"].item())
+            unmatched_sum += float(graph["mapping_unmatched_fraction"].item())
+            sample_count += 1
+
+    output = {
+        "protocol": (
+            "Inference-only validation audit. Annotations are not passed into the model. "
+            "Local bond prediction is scored after restricting alignment to each true mapped atom set; "
+            "mapping localization is scored by rank among all parent atoms."
+        ),
+        "checkpoint": str(args.checkpoint),
+        "config": str(args.config),
+        "annotations": str(args.annotations),
+        "experiment": experiment_signature(cfg),
+        "seed": args.seed,
+        "timestep": args.timestep,
+        "samples": sample_count,
+        "annotated_mapping_count": mapped_candidate_count,
+        "mapping_collision_mass_mean": collision_mass_sum / max(sample_count, 1),
+        "mapping_unmatched_fraction_mean": unmatched_sum / max(sample_count, 1),
+        "metrics": {},
+    }
+    for name, row in counters.items():
+        if name == "mapping_localization":
+            output["metrics"][name] = {
+                "aligned_local_atoms": int(row["atoms"]),
+                "mean_rank": row["rank_sum"] / max(row["atoms"], 1),
+                "top1": row["top1"] / max(row["atoms"], 1),
+                "top4": row["top4"] / max(row["atoms"], 1),
+            }
+        elif name == "predicted_membership_on_true_mapping":
+            output["metrics"][name] = _binary_metrics(
+                int(row["tp"]), int(row["fp"]), int(row["fn"])
+            ) | {"tp": int(row["tp"]), "fp": int(row["fp"]), "fn": int(row["fn"])}
+        else:
+            output["metrics"][name] = _finish_edge_counts(row)
+
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    args.output.write_text(json.dumps(output, indent=2) + "\n", encoding="utf-8")
+    print(json.dumps({
+        "samples": sample_count,
+        "annotated_mappings": mapped_candidate_count,
+        "mapping": output["metrics"]["mapping_localization"],
+        "local_bonds_given_true_atom_set": output["metrics"]["local_bonds_given_true_atom_set"],
+        "projected_annotation_covered": output["metrics"]["projected_annotation_covered"],
+        "projected_uncovered": output["metrics"]["projected_uncovered"],
+    }))
+
+
+if __name__ == "__main__":
+    main()
