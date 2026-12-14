@@ -11,7 +11,7 @@ The current staged checkpoint uses a trained per-peak time gate but leaves the p
 - Parent: stage-3 `latest.pt` from `checkpoints/decoders/fragment_pipeline_20261214_stage2_stage3_diag/03_projection_corrector/`, SHA-256 `ed9dbf64a5a4a21516e56b3fad776c5e45f6bcf8f16a243ca1f7acbdd57191d0`.
 - Enable `model.correction_trust_gate_enabled=true` and `model.correction_trust_gate_train_only=true`.
 - Train only `correction_trust_gate`; freeze Base36 diffusion, spectrum encoder, fragment encoder, per-peak time gate, and edge corrector. The gate's zero-initialized final layer makes initialization an identity correction multiplier.
-- Train on third-subset raw `train.json` with `train_references.json.gz`, seed 42, two GPUs, batch 32/GPU, 16 epochs, AdamW LR `1e-4`, warmup 90 steps. No validation split or test data enters training. Save epoch checkpoints and sparse step checkpoints; write no server logs.
+- Train on third-subset raw `train.json` with `train_references.json.gz`, seed 42, two GPUs, batch 32/GPU, **16 additional epochs** (the parent is at cumulative epoch 24, so the CLI target `--epochs` must be 40), AdamW LR `1e-4`, warmup 90 steps. The CLI's `--epochs` is a cumulative endpoint, not an increment. No validation split or test data enters training. Save epoch checkpoints and sparse step checkpoints; write no server logs.
 - Preserve the parent stage-3 checkpoint and Base36 checkpoint unchanged. Use one experiment directory with separate training and test-evaluation subdirectories.
 
 ## Evaluation and decision gate
