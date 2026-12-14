@@ -14,6 +14,10 @@ The current staged checkpoint uses a trained per-peak time gate but leaves the p
 - Train on third-subset raw `train.json` with `train_references.json.gz`, seed 42, two GPUs, batch 32/GPU, **16 additional epochs** (the parent is at cumulative epoch 24, so the CLI target `--epochs` must be 40), AdamW LR `1e-4`, warmup 90 steps. The CLI's `--epochs` is a cumulative endpoint, not an increment. No validation split or test data enters training. Save epoch checkpoints and sparse step checkpoints; write no server logs.
 - Preserve the parent stage-3 checkpoint and Base36 checkpoint unchanged. Use one experiment directory with separate training and test-evaluation subdirectories.
 
+## Launch note
+
+The first launch attempt did not train: `--epochs 16` was interpreted as a cumulative endpoint below the parent checkpoint's epoch 24, so the epoch loop was empty. A separate launcher attempt also exposed that the shell's `torchrun` entry point used a user-local Python without PyTorch. The empty metrics artifact was removed; no model checkpoint was written or altered. The corrected launch uses the Conda environment's `python -m torch.distributed.run` and `--epochs 40`. It was verified alive at 2026-12-14 13:50 CST (two workers, both GPUs active, roughly 31–33 GiB allocated per GPU). No training logs are written on the server.
+
 ## Evaluation and decision gate
 
 After the predeclared epoch-16 checkpoint is fixed, evaluate once on all 885 third-subset test spectra: seed 42, 100 candidates per spectrum, up to 32 final-step attempts, connected filtering on, formula-guided repair off, bond-presence bias 0, cached single-condition encoding, and MCES skipped. Compare Top1/5/10 and candidate-pool oracle with both this parent stage-3 result (13/36/61; oracle 90) and immutable Base36 (17/49/66; prior oracle 85). FRIGID-FT is 85/107/119 on the full 885 denominator, with 499 unsupported spectra counted as failures.
