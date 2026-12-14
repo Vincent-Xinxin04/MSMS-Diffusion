@@ -658,11 +658,15 @@ class FEGDiffModel(nn.Module):
             cross_peak_consistency = fragment.get(
                 "edge_cross_peak_consistency", torch.zeros_like(support)
             ).float().squeeze(-1).clamp(0, 1)
+            evidence_present = (fragment["edge_support"].detach().squeeze(-1) > 0).to(
+                mapping_confidence.dtype
+            )
             calibrated_reliability = (
-                (mapping_confidence * local_bond_confidence).clamp_min(0).sqrt()
+                (mapping_confidence * local_bond_confidence).clamp_min(1e-6).sqrt()
                 * (0.5 + 0.5 * candidate_margin)
                 * (0.5 + 0.5 * cross_peak_consistency)
-                * peak_coverage.sqrt()
+                * peak_coverage.clamp_min(1e-6).sqrt()
+                * evidence_present
             ).clamp(0, 1)
             delta = delta * calibrated_reliability.unsqueeze(-1)
         elif (bool(self.cfg.get("fragment_support_gate_enabled", True))

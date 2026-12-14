@@ -755,7 +755,7 @@ class FragmentRelationEncoder(nn.Module):
             pair_mapping_confidence = (
                 src_map_w.float()[..., :, None]
                 * dst_map_w.float()[..., None, :]
-            ).clamp(0, 1).sqrt()
+            ).clamp_min(1e-8).clamp_max(1).sqrt()
             choice_probability = fragment["choice"].float().exp()
             if slots > 1:
                 top_choice = choice_probability.topk(2, dim=-1).values

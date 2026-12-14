@@ -41,7 +41,8 @@ No required checkpoint was removed. The server inventory contains Base36, the cu
 - Synthetic Stage 2 loss forward/backward check passed and returned finite presence, type, mapping, and atom-type terms. Atom-type weight was zero in the check.
 - Synthetic projection forward/backward check passed; each new confidence tensor was finite, bounded in `[0,1]`, symmetric, and had shape `[batch, atoms, atoms, 1]`.
 - Synthetic calibrated correction forward check passed with the new 12-feature gate input.
-- The local Windows environment lacks `omegaconf`, so a full config-driven model load was not available locally. A two-GPU, 100-batch-per-stage pilot launcher is prepared; it writes only experiment checkpoints, metrics, hashes and failure details (no server `logs/` directory).
+- The local Windows environment lacks `omegaconf`, so a full config-driven model load was not available locally. Server-side config loading passed in `dexinliu_MSDiffusion`.
+- The two-GPU pilot completed 100 Stage-2 batches from Base36. Stage 3 initially stopped on batch 1 because the square-root confidence factor had an infinite derivative at zero. The stage-2 checkpoint was retained; the reliability factor now clamps zero-valued inputs and explicitly gates unsupported pairs back to zero. A Stage-3-only retry launcher reuses that Stage-2 checkpoint, so it does not repeat Stage 2 or overwrite Base36.
 
 ## New experiment config
 
