@@ -21,9 +21,18 @@ for path in "$BASE/run_config.yaml" "$BASE/checkpoint_epoch36.pt" \
             "$TRAIN_DATA" "$TRAIN_REFS" "$INPUTS" "$REFS"; do
   [[ -s "$path" ]] || { echo "Missing input: $path" >&2; exit 2; }
 done
-[[ ! -e "$OUT" ]] || { echo "Refusing to overwrite $OUT" >&2; exit 3; }
 mapfile -t GPU_IDS < <(nvidia-smi --query-gpu=index --format=csv,noheader | sed 's/[[:space:]]//g')
 [[ "${#GPU_IDS[@]}" -eq 2 ]] || { echo "Expected two GPUs, found ${#GPU_IDS[@]}" >&2; exit 4; }
+GPU_CSV=$(IFS=,; printf '%s' "${GPU_IDS[*]}")
+if [[ -e "$OUT" ]]; then
+  if [[ -s "$OUT/manifest.txt" && ! -s "$TRAIN_OUT/latest.pt" ]] \
+      && grep -q '^status=training_failed$' "$OUT/manifest.txt"; then
+    mv "$OUT/manifest.txt" "$OUT/launch_attempt_1.txt"
+  else
+    echo "Refusing to overwrite existing experiment artifacts in $OUT" >&2
+    exit 3
+  fi
+fi
 mkdir -p "$TRAIN_OUT" "$EVAL_OUT"
 printf 'status=training\ngpus=%s\nsource_epoch=24\ntarget_epoch=25\nseed=42\ntrain_only=correction_trust_gate\n' \
   "${GPU_IDS[*]}" > "$OUT/manifest.txt"
@@ -60,7 +69,7 @@ TRAIN_CMD=(python -m torch.distributed.run --standalone --nproc_per_node=2 -m sr
   printf 'train_command='; printf '%q ' "${TRAIN_CMD[@]}"; printf '\n'
 } >> "$OUT/manifest.txt"
 set +e
-CUDA_VISIBLE_DEVICES="${GPU_IDS[*]// /,}" PYTHONNOUSERSITE=1 OMP_NUM_THREADS=8 MKL_NUM_THREADS=8 \
+CUDA_VISIBLE_DEVICES="$GPU_CSV" PYTHONNOUSERSITE=1 OMP_NUM_THREADS=8 MKL_NUM_THREADS=8 \
   "${TRAIN_CMD[@]}" >/dev/null 2>&1
 train_status=$?
 set -e
