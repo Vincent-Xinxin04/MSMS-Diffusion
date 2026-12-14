@@ -93,6 +93,20 @@ def _order_report(confusion: np.ndarray) -> dict:
     }
 
 
+def _value_summary(values: np.ndarray) -> dict[str, float]:
+    values = np.asarray(values, dtype=np.float64)
+    values = values[np.isfinite(values)]
+    if not values.size:
+        return {"count": 0, "mean": 0.0, "p50": 0.0, "p90": 0.0, "p99": 0.0}
+    return {
+        "count": int(values.size),
+        "mean": float(values.mean()),
+        "p50": float(np.quantile(values, 0.50)),
+        "p90": float(np.quantile(values, 0.90)),
+        "p99": float(np.quantile(values, 0.99)),
+    }
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, required=True)
@@ -149,6 +163,8 @@ def main() -> None:
                      "projected_annotation_covered", "projected_uncovered")
     }
     local_order_confusion = np.zeros((4, 4), dtype=np.int64)
+    reliability_values: dict[str, list[np.ndarray]] = defaultdict(list)
+    supported_reliability_values: dict[str, list[np.ndarray]] = defaultdict(list)
     mapped_candidate_count = 0
     collision_mass_sum = 0.0
     unmatched_sum = 0.0
@@ -270,6 +286,37 @@ def main() -> None:
                                 ).reshape(4, 4)
 
             support = graph["edge_support"][0, :n, :n, 0].float().clamp_min(0)
+            reliability_names = (
+                "edge_mapping_confidence", "edge_local_bond_confidence",
+                "edge_candidate_margin", "edge_cross_peak_consistency",
+                "edge_supporting_peak_count",
+            )
+            if all(name in graph for name in reliability_names):
+                mapping_conf = graph["edge_mapping_confidence"][0, :n, :n, 0].float().clamp(0, 1)
+                local_conf = graph["edge_local_bond_confidence"][0, :n, :n, 0].float().clamp(0, 1)
+                margin_conf = graph["edge_candidate_margin"][0, :n, :n, 0].float().clamp(0, 1)
+                consensus = graph["edge_cross_peak_consistency"][0, :n, :n, 0].float().clamp(0, 1)
+                peak_coverage = graph["edge_supporting_peak_count"][0, :n, :n, 0].float().clamp(0, 1)
+                calibrated = (
+                    (mapping_conf * local_conf).clamp_min(1e-6).sqrt()
+                    * (0.5 + 0.5 * margin_conf)
+                    * (0.5 + 0.5 * consensus)
+                    * peak_coverage.clamp_min(1e-6).sqrt()
+                    * (support > 0).float()
+                ).clamp(0, 1)
+                values_by_name = {
+                    "mapping_confidence": mapping_conf,
+                    "local_bond_confidence": local_conf,
+                    "candidate_margin": margin_conf,
+                    "cross_peak_consistency": consensus,
+                    "supporting_peak_coverage": peak_coverage,
+                    "calibrated_reliability": calibrated,
+                }
+                for name, values in values_by_name.items():
+                    reliability_values[name].append(values[valid].detach().cpu().numpy())
+                    supported_reliability_values[name].append(
+                        values[valid & (support > 0)].detach().cpu().numpy()
+                    )
             projected_presence = (-torch.expm1(-(support + 1e-6))).clamp(max=1 - 1e-6)
             projected_positive = projected_presence >= 0.5
             target_positive = truth != 0
@@ -344,6 +391,22 @@ def main() -> None:
     output["metrics"]["local_bonds_given_true_atom_set"]["bond_order_conditional_on_both_positive"] = {
         **_order_report(local_order_confusion),
     }
+    if reliability_values:
+        output["metrics"]["projection_reliability"] = {
+            "calibrated_reliability_definition": (
+                "sqrt(mapping_confidence*local_bond_confidence) * "
+                "(0.5+0.5*candidate_margin) * (0.5+0.5*cross_peak_consistency) * "
+                "sqrt(supporting_peak_coverage), set to zero without positive projected support"
+            ),
+            "all_valid_pairs": {
+                name: _value_summary(np.concatenate(values))
+                for name, values in reliability_values.items()
+            },
+            "pairs_with_positive_support": {
+                name: _value_summary(np.concatenate(values))
+                for name, values in supported_reliability_values.items()
+            },
+        }
 
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(output, indent=2) + "\n", encoding="utf-8")
