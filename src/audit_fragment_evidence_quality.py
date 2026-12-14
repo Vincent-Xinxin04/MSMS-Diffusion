@@ -323,13 +323,16 @@ def main() -> None:
 
             support = graph["edge_support"][0, :n, :n, 0].float().clamp_min(0)
             reliability_names = (
-                "edge_mapping_confidence", "edge_local_bond_confidence",
+                "edge_mapping_confidence", "edge_local_bond_presence_confidence",
+                "edge_local_bond_confidence", "edge_local_bond_type_confidence",
                 "edge_candidate_margin", "edge_cross_peak_consistency",
                 "edge_supporting_peak_count",
             )
             if all(name in graph for name in reliability_names):
                 mapping_conf = graph["edge_mapping_confidence"][0, :n, :n, 0].float().clamp(0, 1)
+                presence_conf = graph["edge_local_bond_presence_confidence"][0, :n, :n, 0].float().clamp(0, 1)
                 local_conf = graph["edge_local_bond_confidence"][0, :n, :n, 0].float().clamp(0, 1)
+                type_conf = graph["edge_local_bond_type_confidence"][0, :n, :n, 0].float().clamp(0, 1)
                 margin_conf = graph["edge_candidate_margin"][0, :n, :n, 0].float().clamp(0, 1)
                 consensus = graph["edge_cross_peak_consistency"][0, :n, :n, 0].float().clamp(0, 1)
                 peak_coverage = graph["edge_supporting_peak_count"][0, :n, :n, 0].float().clamp(0, 1)
@@ -342,7 +345,9 @@ def main() -> None:
                 ).clamp(0, 1)
                 values_by_name = {
                     "mapping_confidence": mapping_conf,
+                    "local_bond_presence_confidence": presence_conf,
                     "local_bond_confidence": local_conf,
+                    "local_bond_type_confidence": type_conf,
                     "candidate_margin": margin_conf,
                     "cross_peak_consistency": consensus,
                     "supporting_peak_coverage": peak_coverage,

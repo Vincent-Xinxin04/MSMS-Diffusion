@@ -575,6 +575,9 @@ class FEGDiffModel(nn.Module):
             mapping_confidence = fragment.get(
                 "edge_mapping_confidence", torch.zeros_like(support)
             ).float().squeeze(-1).clamp(0, 1)
+            local_bond_presence_confidence = fragment.get(
+                "edge_local_bond_presence_confidence", torch.zeros_like(support)
+            ).float().squeeze(-1).clamp(0, 1)
             local_bond_confidence = fragment.get(
                 "edge_local_bond_confidence", torch.zeros_like(support)
             ).float().squeeze(-1).clamp(0, 1)
@@ -584,12 +587,9 @@ class FEGDiffModel(nn.Module):
             cross_peak_consistency = fragment.get(
                 "edge_cross_peak_consistency", torch.zeros_like(support)
             ).float().squeeze(-1).clamp(0, 1)
-            supporting_peaks = fragment.get(
-                "edge_supporting_peak_count", torch.zeros_like(support)
-            ).float().squeeze(-1).clamp(0, 1)
             gate_features = torch.stack((
                 t.float().view(batch, 1, 1).expand(-1, n, n),
-                supporting_peaks,
+                local_bond_presence_confidence,
                 cross_boundary,
                 evidence_entropy,
                 evidence_max,

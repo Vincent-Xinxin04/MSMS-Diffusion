@@ -103,3 +103,11 @@ A bounded Stage 3 micro-pilot was then run from the Stage 2 epoch-7 boundary che
 - The Stage 3 pilot's best grid F1 was 0.298 at threshold -0.5, only 0.001 above the Stage 2 epoch-7 boundary's 0.297 at the same threshold. Because both are the same validation slice, do not interpret that as a model-selection win.
 
 The micro-pilot does not justify scaling to 12 Stage 3 epochs. The next action is to use a separately defined calibration/training screen for the presence head and projection gate, with fixed diagnostic metrics and a strict short-run stop gate before any long run.
+
+## Trust-feature correction before the next micro-pilot
+
+Code inspection after the micro-pilot found a feature-definition mismatch: `edge_local_bond_confidence` was the maximum bond-order probability after normalizing only over positive bond types. It therefore measured conditional bond-order certainty, not whether a bond existed. The trust gate also received supporting-peak coverage in that feature slot, while no explicit local presence probability reached the gate. This can let a confident order prediction appear reliable even when the separate presence classifier is uncertain.
+
+The correction keeps the gate input width unchanged for checkpoint compatibility, but gives its existing local-confidence slot a joint score: the maximum joint probability among the four bond classes, averaged over mapped evidence including no-bond mass. A separate `edge_local_bond_presence_confidence` is passed to the gate in place of supporting-peak count; supporting-peak coverage remains available in diagnostics. Conditional order confidence is retained separately as `edge_local_bond_type_confidence`. The audit reports all three quantities. Raw cumulative support remains an evidence-volume input to the existing corrector, but is not used as the gate's trust score.
+
+The next experiment is only a 100-update Stage 3 micro-pilot from the retained Stage 2 epoch-7 boundary checkpoint, followed by the same 100-record evidence and teacher-forced audits. It will be compared with the immediately preceding 100-update Stage 3 pilot. No full training is scheduled unless the new gate meaningfully increases correct corrections without increasing harms.

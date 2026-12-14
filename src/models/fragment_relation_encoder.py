@@ -732,8 +732,15 @@ class FragmentRelationEncoder(nn.Module):
         edge_support = parent_nodes.new_zeros(batch, n * n, 1)
         if compute_reliability:
             edge_quality_weight = parent_nodes.new_zeros(batch, n * n, 1, dtype=torch.float32)
+            edge_mapping_weight = parent_nodes.new_zeros(batch, n * n, 1, dtype=torch.float32)
             edge_mapping_confidence = parent_nodes.new_zeros(batch, n * n, 1, dtype=torch.float32)
+            edge_local_bond_presence_confidence = parent_nodes.new_zeros(
+                batch, n * n, 1, dtype=torch.float32
+            )
             edge_local_bond_confidence = parent_nodes.new_zeros(batch, n * n, 1, dtype=torch.float32)
+            edge_local_bond_type_confidence = parent_nodes.new_zeros(
+                batch, n * n, 1, dtype=torch.float32
+            )
             edge_candidate_margin = parent_nodes.new_zeros(batch, n * n, 1, dtype=torch.float32)
             cross_peak_vector = parent_nodes.new_zeros(batch, n * n, self.bond_dim - 1, dtype=torch.float32)
             cross_peak_vector_sq = parent_nodes.new_zeros(batch, n * n, dtype=torch.float32)
@@ -792,19 +799,34 @@ class FragmentRelationEncoder(nn.Module):
             support_flat.scatter_add_(1, reverse_pair_ids.reshape(batch, -1), support_values.reshape(batch, -1))
 
             if compute_reliability:
-                # Reliability statistics are weighted by positive-bond mass, but
-                # are kept separate from cumulative support, which is evidence
-                # volume rather than a correctness probability.
+                # Keep bond existence, joint bond-class confidence, and
+                # conditional bond-order confidence distinct. Cumulative
+                # support remains evidence volume, not a correctness score.
                 positive_mass = bond_prob.sum(-1).clamp_min(0)
                 normalized_type = bond_prob / positive_mass.unsqueeze(-1).clamp_min(1e-8)
                 local_type_confidence = normalized_type.max(-1).values
                 quality_values = support_values.float()
                 mapping_quality = quality_values * pair_mapping_confidence[:, start:stop]
-                bond_quality = quality_values * local_type_confidence[..., None, None]
+                pair_weight_float = pair_weight.float()
+                presence_quality = pair_weight_float * positive_mass[..., None, None]
+                joint_bond_quality = pair_weight_float * bond_prob.max(-1).values[..., None, None]
+                bond_type_quality = quality_values * local_type_confidence[..., None, None]
                 margin_quality = quality_values * peak_candidate_margin[:, start:stop, None, None, None, None]
                 for quality, accumulator in (
+                    (pair_weight_float, edge_mapping_weight),
+                    (presence_quality, edge_local_bond_presence_confidence),
+                    (joint_bond_quality, edge_local_bond_confidence),
+                ):
+                    flat_accumulator = accumulator.reshape(batch, -1)
+                    flat_accumulator.scatter_add_(
+                        1, pair_ids.reshape(batch, -1), quality.reshape(batch, -1)
+                    )
+                    flat_accumulator.scatter_add_(
+                        1, reverse_pair_ids.reshape(batch, -1), quality.reshape(batch, -1)
+                    )
+                for quality, accumulator in (
                     (mapping_quality, edge_mapping_confidence),
-                    (bond_quality, edge_local_bond_confidence),
+                    (bond_type_quality, edge_local_bond_type_confidence),
                     (margin_quality, edge_candidate_margin),
                 ):
                     flat_accumulator = accumulator.reshape(batch, -1)
@@ -849,8 +871,15 @@ class FragmentRelationEncoder(nn.Module):
         reliability_features = {}
         if compute_reliability:
             quality_denominator = edge_quality_weight.clamp_min(1e-8)
+            mapping_denominator = edge_mapping_weight.clamp_min(1e-8)
             mapping_confidence = (edge_mapping_confidence / quality_denominator).clamp(0, 1)
-            local_bond_confidence = (edge_local_bond_confidence / quality_denominator).clamp(0, 1)
+            local_bond_presence_confidence = (
+                edge_local_bond_presence_confidence / mapping_denominator
+            ).clamp(0, 1)
+            local_bond_confidence = (edge_local_bond_confidence / mapping_denominator).clamp(0, 1)
+            local_bond_type_confidence = (
+                edge_local_bond_type_confidence / quality_denominator
+            ).clamp(0, 1)
             candidate_margin = (edge_candidate_margin / quality_denominator).clamp(0, 1)
             vector_norm_sq = cross_peak_vector.square().sum(-1)
             pair_weight_denominator = (
@@ -865,17 +894,33 @@ class FragmentRelationEncoder(nn.Module):
                 -cross_peak_count_total.reshape(batch, n, n, 1).clamp_min(0)
             )).clamp(0, 1)
             mapping_confidence = mapping_confidence.reshape(batch, n, n, 1)
+            local_bond_presence_confidence = local_bond_presence_confidence.reshape(
+                batch, n, n, 1
+            )
             local_bond_confidence = local_bond_confidence.reshape(batch, n, n, 1)
+            local_bond_type_confidence = local_bond_type_confidence.reshape(
+                batch, n, n, 1
+            )
             candidate_margin = candidate_margin.reshape(batch, n, n, 1)
             cross_peak_consistency = cross_peak_consistency.reshape(batch, n, n, 1)
             mapping_confidence = (mapping_confidence + mapping_confidence.transpose(1, 2)) / 2
+            local_bond_presence_confidence = (
+                local_bond_presence_confidence
+                + local_bond_presence_confidence.transpose(1, 2)
+            ) / 2
             local_bond_confidence = (local_bond_confidence + local_bond_confidence.transpose(1, 2)) / 2
+            local_bond_type_confidence = (
+                local_bond_type_confidence
+                + local_bond_type_confidence.transpose(1, 2)
+            ) / 2
             candidate_margin = (candidate_margin + candidate_margin.transpose(1, 2)) / 2
             cross_peak_consistency = (cross_peak_consistency + cross_peak_consistency.transpose(1, 2)) / 2
             cross_peak_count = (cross_peak_count + cross_peak_count.transpose(1, 2)) / 2
             reliability_features = {
                 "edge_mapping_confidence": mapping_confidence,
+                "edge_local_bond_presence_confidence": local_bond_presence_confidence,
                 "edge_local_bond_confidence": local_bond_confidence,
+                "edge_local_bond_type_confidence": local_bond_type_confidence,
                 "edge_candidate_margin": candidate_margin,
                 "edge_cross_peak_consistency": cross_peak_consistency,
                 "edge_supporting_peak_count": cross_peak_count,
