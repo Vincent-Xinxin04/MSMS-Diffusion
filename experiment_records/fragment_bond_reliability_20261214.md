@@ -56,6 +56,15 @@ The server inventory contains Base36, the prior fully trained Stage 2/3 checkpoi
 
 `config_snapshots/base36_fragment_bond_reliability_20261214.yaml` is a new snapshot derived from the staged Base36 recipe. It enables the calibrated trust gate and explicitly keeps `fragment_local_atom_type_loss_weight=0.0`; the historical 2026-12-13 snapshot is unchanged.
 
+## Full Stage 2/3 run protocol
+
+The full run is launched by `run_fragment_reliability_full_20261214.sh`; its output directory can be overridden with `FRAGMENT_RUN_DIR`. It uses the existing Base36 epoch-36 checkpoint and the fixed one-third NIST20 training split (28,842 spectra), seed 42, two visible GPUs, per-GPU batch 32 (global batch 64), BF16, AdamW, LR `2e-5`, warmup 1,000 updates, weight decay `1e-4`, gradient clipping 1.0, 4 data workers per GPU, and 8 prior workers. No Base36/encoder finetuning is included.
+
+- Stage 2 trains the sparse fragment branch for epochs 1–12 from Base36. It freezes the Base36 diffusion and spectrum encoder, excludes projection losses, uses separate local bond-presence BCE and positive-only bond-order CE, and keeps atom-type mapping loss at zero.
+- Stage 3 initializes from Stage 2 and continues global epoch numbering through epoch 24. It freezes the Base36 diffusion and spectrum encoder and trains the parent-mapping projections, peak-time gate, edge corrector, and learned trust gate using the projected presence/type objectives.
+- Validation is not used for checkpoint selection. After each phase, a fixed 100-record validation evidence audit at timestep 100 is run for diagnosis only. After Stage 3, a fixed 100-record teacher-forced correction audit checks timesteps 300/100/20. The full 885-spectrum test is evaluated only after these checks, using the project's unified evaluator and preserving the all-885 denominator.
+- The existing FRIGID-FT full-test reference is 85/107/119 on 885 spectra; strict improvement in all three hit counts requires at least 86/108/120. The current Base36 candidate-pool oracle is 85/885, so exceeding FRIGID requires the fragment path to increase exact-structure coverage, not just reorder the existing pool. This is a target, not a promised outcome.
+
 ## Interpretation limits
 
 These changes address concrete measurement and reliability problems; they do not establish that either module will improve Top-k accuracy. The next run should compare the new stage-2 class metrics and stage-3 correction audit against the saved prior run before scaling to a full 885-spectrum test. Keep the Base36 checkpoint and 17/49/66 result as the fixed reference.
