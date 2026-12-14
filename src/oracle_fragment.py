@@ -20,16 +20,15 @@ def build_oracle_fragment(
     max_local_nodes: int,
     exclude_precursor: bool,
     device: torch.device,
+    include_negative_evidence: bool = False,
 ) -> tuple[dict[str, torch.Tensor], dict[str, int]]:
     """Project exact annotated local bonds through exact atom mappings.
 
     Atom indices in the annotation follow the source molecule's SMILES order;
     diffusion nodes follow the formula inventory order. The returned mapping
     preserves element identity and uses a deterministic within-element
-    permutation. Uncovered parent pairs receive no evidence. As in the current
-    model projection, only positive bond evidence is sent to the corrector;
-    annotated no-bond pairs are counted for coverage but are not encoded as
-    negative evidence.
+    permutation. Uncovered parent pairs receive no evidence. Negative evidence
+    is included only for the explicit signed-evidence diagnostic.
     """
     if target_atom_types.ndim != 3 or target_atom_types.shape[0] != 1:
         raise ValueError("oracle projection requires a single unpadded parent X")
@@ -72,6 +71,7 @@ def build_oracle_fragment(
     # Count each mapped positive parent edge once per independent peak, even
     # when several candidate occurrences from that peak include the edge.
     support_counts: dict[tuple[int, int], int] = defaultdict(int)
+    negative_support_counts: dict[tuple[int, int], int] = defaultdict(int)
     class_counts: dict[tuple[int, int], dict[int, int]] = defaultdict(lambda: defaultdict(int))
     covered_pairs: set[tuple[int, int]] = set()
     positive_pairs: set[tuple[int, int]] = set()
@@ -94,24 +94,48 @@ def build_oracle_fragment(
                     target_i, target_j = sorted((source_to_target[source_i], source_to_target[source_j]))
                     covered_pairs.add((target_i, target_j))
                     bond_class = int(source_bonds[source_i, source_j])
-                    if bond_class > 0:
+                    if include_negative_evidence:
+                        previous = peak_bonds.get((target_i, target_j))
+                        if previous is not None and previous != bond_class:
+                            raise ValueError("conflicting gold bond classes for one mapped pair")
+                        peak_bonds[(target_i, target_j)] = bond_class
+                    elif bond_class > 0:
                         previous = peak_bonds.get((target_i, target_j))
                         if previous is not None and previous != bond_class:
                             raise ValueError("conflicting gold bond classes for one mapped pair")
                         peak_bonds[(target_i, target_j)] = bond_class
         for pair, bond_class in peak_bonds.items():
-            support_counts[pair] += 1
-            class_counts[pair][bond_class] += 1
-            positive_pairs.add(pair)
+            if bond_class > 0:
+                support_counts[pair] += 1
+                class_counts[pair][bond_class] += 1
+                positive_pairs.add(pair)
+            elif include_negative_evidence:
+                negative_support_counts[pair] += 1
 
     edge_evidence = torch.zeros((1, n, n, bond_dim), dtype=torch.float32, device=device)
     edge_support = torch.zeros((1, n, n, 1), dtype=torch.float32, device=device)
-    for (i, j), count in support_counts.items():
-        edge_support[0, i, j, 0] = count
-        edge_support[0, j, i, 0] = count
+    edge_negative_support = torch.zeros((1, n, n, 1), dtype=torch.float32, device=device)
+    edge_total_support = torch.zeros((1, n, n, 1), dtype=torch.float32, device=device)
+    all_pairs = set(support_counts) | set(negative_support_counts)
+    for i, j in all_pairs:
+        positive_count = support_counts.get((i, j), 0)
+        negative_count = negative_support_counts.get((i, j), 0)
+        total_count = positive_count + negative_count
+        edge_support[0, i, j, 0] = positive_count
+        edge_support[0, j, i, 0] = positive_count
+        edge_negative_support[0, i, j, 0] = negative_count
+        edge_negative_support[0, j, i, 0] = negative_count
+        edge_total_support[0, i, j, 0] = total_count
+        edge_total_support[0, j, i, 0] = total_count
+        denominator = total_count if include_negative_evidence else positive_count
+        if denominator <= 0:
+            continue
+        if include_negative_evidence and negative_count:
+            edge_evidence[0, i, j, 0] = negative_count / denominator
+            edge_evidence[0, j, i, 0] = negative_count / denominator
         for bond_class, class_count in class_counts[(i, j)].items():
-            edge_evidence[0, i, j, bond_class] = class_count / count
-            edge_evidence[0, j, i, bond_class] = class_count / count
+            edge_evidence[0, i, j, bond_class] = class_count / denominator
+            edge_evidence[0, j, i, bond_class] = class_count / denominator
 
     parent_membership = membership.unsqueeze(0)
     fragment = {
@@ -121,8 +145,10 @@ def build_oracle_fragment(
         "node_evidence": torch.zeros((1, n, hidden_dim), dtype=torch.float32, device=device),
         "edge_evidence": edge_evidence,
         "edge_support": edge_support,
+        "edge_negative_support": edge_negative_support,
+        "edge_total_support": edge_total_support,
     }
-    supported = edge_support > 0
+    supported = edge_total_support > 0 if include_negative_evidence else edge_support > 0
     # If a checkpoint enables the learned trust gate, supply oracle confidence
     # features instead of treating gold labels as uncertain predictions.
     for name in (
@@ -142,5 +168,6 @@ def build_oracle_fragment(
         "covered_positive_pairs": len(positive_pairs),
         "covered_no_bond_pairs": len(covered_pairs - positive_pairs),
         "projected_positive_pairs": len(support_counts),
+        "projected_negative_pairs": len(negative_support_counts),
     }
     return fragment, counts

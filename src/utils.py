@@ -214,6 +214,8 @@ def experiment_signature(cfg):
     selective = str(cfg.model.get("selective_fragment_guidance", "none"))
     if selective != "none":
         signature["selective_fragment_guidance"] = selective
+    if bool(cfg.model.get("signed_fragment_evidence_enabled", False)):
+        signature["signed_fragment_evidence"] = "positive_and_no_bond_v1"
     if bool(cfg.model.get("correction_time_gate_enabled", False)):
         signature["correction_time_gate"] = {
             "type": "gaussian",

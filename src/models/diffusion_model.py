@@ -352,7 +352,10 @@ class FEGDiffModel(nn.Module):
         full_context = {
             "relations", "sparse_relations", "relation_logits", "relational_peaks",
         }
-        sample_context = {"node_evidence", "edge_evidence", "edge_support"}
+        sample_context = {
+            "node_evidence", "edge_evidence", "edge_support",
+            "edge_negative_support", "edge_total_support",
+        }
         result: dict[str, torch.Tensor] = {}
         for name, value in compact.items():
             if name.startswith("_sparse_"):
@@ -468,7 +471,18 @@ class FEGDiffModel(nn.Module):
             )
 
         evidence = fragment["edge_evidence"].float()
-        support = torch.log1p(fragment["edge_support"].float())
+        signed_evidence = bool(self.cfg.get("signed_fragment_evidence_enabled", False))
+        positive_support = fragment["edge_support"].float().clamp_min(0)
+        negative_support = fragment.get(
+            "edge_negative_support", torch.zeros_like(positive_support)
+        ).float().clamp_min(0)
+        total_support = fragment.get(
+            "edge_total_support", positive_support + negative_support
+        ).float().clamp_min(0)
+        if signed_evidence:
+            support = torch.log1p(positive_support) - torch.log1p(negative_support)
+        else:
+            support = torch.log1p(positive_support)
         membership = fragment["parent_membership"].float().clamp(0, 1)
         boundary = fragment["parent_boundary"].float().clamp(0, 1)
         cross_boundary = (
@@ -561,7 +575,10 @@ class FEGDiffModel(nn.Module):
             base_entropy = -(
                 base_probs.clamp_min(1e-8) * base_probs.clamp_min(1e-8).log()
             ).sum(-1) / math.log(max(de, 2))
-            presence = (-torch.expm1(-fragment["edge_support"].float().clamp_min(0))).clamp(0, 1)
+            if signed_evidence:
+                presence = positive_support / total_support.clamp_min(1e-8)
+            else:
+                presence = (-torch.expm1(-positive_support)).clamp(0, 1)
             fragment_probs = torch.cat(
                 [(1 - presence), presence * bond_types], dim=-1
             ).clamp_min(1e-8)
@@ -638,7 +655,8 @@ class FEGDiffModel(nn.Module):
                                + positive_scale * bond_odds.clamp_min(0)], dim=-1)
         elif selective != "none":
             # Only projected local edges may receive a learned correction.
-            supported = fragment["edge_support"].float() > 0
+            supported_mass = total_support if signed_evidence else positive_support
+            supported = supported_mass > 0
             delta = delta * supported.to(delta.dtype)
         if (self.correction_trust_gate is None
                 and bool(self.cfg.get("fragment_support_gate_enabled", True))
@@ -646,7 +664,8 @@ class FEGDiffModel(nn.Module):
             # A continuous Poisson-union gate suppresses unsupported residuals
             # while retaining a gradient at zero support. Do not use a detached
             # threshold here: an unprojected true edge must be able to gain mass.
-            raw_support = fragment["edge_support"].float().clamp_min(0)
+            raw_support = total_support if signed_evidence else positive_support
+            raw_support = raw_support.clamp_min(0)
             reliability_gate = (-torch.expm1(-raw_support)).clamp(0, 1)
             delta = delta * reliability_gate
         strength = float(self.cfg.get("lambda0", 1.0)) * (1 - t.float()).clamp(0, 1).pow(
@@ -665,9 +684,10 @@ class FEGDiffModel(nn.Module):
             strength = torch.zeros_like(strength)
         fusion = str(self.cfg.get("correction_fusion", "logit"))
         if fusion == "evidence":
-            presence = torch.expm1(
-                -fragment["edge_support"].float().clamp_min(0)
-            ).neg().clamp(0, 1)
+            if signed_evidence:
+                presence = positive_support / total_support.clamp_min(1e-8)
+            else:
+                presence = torch.expm1(-positive_support).neg().clamp(0, 1)
             bond_types = evidence[..., 1:]
             bond_types = bond_types / bond_types.sum(
                 -1, keepdim=True
@@ -802,6 +822,8 @@ class FEGDiffModel(nn.Module):
                 "node_evidence": parent_nodes.new_zeros(batch, n, parent_nodes.shape[-1]),
                 "edge_evidence": base_logits.new_zeros(batch, n, n, de),
                 "edge_support": base_logits.new_zeros(batch, n, n, 1),
+                "edge_negative_support": base_logits.new_zeros(batch, n, n, 1),
+                "edge_total_support": base_logits.new_zeros(batch, n, n, 1),
             }
         else:
             peak_evidence_weight = None
@@ -848,7 +870,8 @@ class FEGDiffModel(nn.Module):
         control = str(self.cfg.get("fragment_evidence_control", "normal"))
         if (fragment_override is None and control != "normal"
                 and self.ablation in ("cascade_unsupervised", "cascade_supervised")):
-            fields = ("edge_evidence", "edge_support", "node_evidence",
+            fields = ("edge_evidence", "edge_support", "edge_negative_support",
+                      "edge_total_support", "node_evidence",
                       "parent_membership", "parent_boundary")
             if control == "zero":
                 fragment = {**fragment, **{key: torch.zeros_like(fragment[key]) for key in fields}}
@@ -867,7 +890,8 @@ class FEGDiffModel(nn.Module):
                 shuffled = {}
                 for key in ("node_evidence", "parent_membership", "parent_boundary"):
                     shuffled[key] = fragment[key][row, shifted]
-                for key in ("edge_evidence", "edge_support"):
+                for key in ("edge_evidence", "edge_support", "edge_negative_support",
+                            "edge_total_support"):
                     shuffled[key] = fragment[key][square, shifted[:, :, None], shifted[:, None, :]]
                 fragment = {**fragment, **shuffled}
 

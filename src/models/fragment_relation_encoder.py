@@ -704,6 +704,8 @@ class FragmentRelationEncoder(nn.Module):
                 "node_evidence": parent_nodes.new_zeros(batch, n, self.hidden_dim),
                 "edge_evidence": parent_nodes.new_zeros(batch, n, n, self.bond_dim),
                 "edge_support": parent_nodes.new_zeros(batch, n, n, 1),
+                "edge_negative_support": parent_nodes.new_zeros(batch, n, n, 1),
+                "edge_total_support": parent_nodes.new_zeros(batch, n, n, 1),
             }
 
         node_evidence = parent_nodes.new_zeros(batch, n, self.hidden_dim)
@@ -730,6 +732,9 @@ class FragmentRelationEncoder(nn.Module):
 
         edge_evidence = parent_nodes.new_zeros(batch, n * n, self.bond_dim)
         edge_support = parent_nodes.new_zeros(batch, n * n, 1)
+        signed_evidence = bool(self.cfg.get("signed_fragment_evidence_enabled", False))
+        edge_negative_support = parent_nodes.new_zeros(batch, n * n, 1)
+        edge_total_support = parent_nodes.new_zeros(batch, n * n, 1)
         if compute_reliability:
             edge_quality_weight = parent_nodes.new_zeros(batch, n * n, 1, dtype=torch.float32)
             edge_mapping_weight = parent_nodes.new_zeros(batch, n * n, 1, dtype=torch.float32)
@@ -797,6 +802,30 @@ class FragmentRelationEncoder(nn.Module):
             support_flat = edge_support.reshape(batch, -1)
             support_flat.scatter_add_(1, pair_ids.reshape(batch, -1), support_values.reshape(batch, -1))
             support_flat.scatter_add_(1, reverse_pair_ids.reshape(batch, -1), support_values.reshape(batch, -1))
+            if signed_evidence:
+                no_bond_values = pair_weight * local_edge_prob[:, start:stop, ..., 0][..., None, None]
+                no_bond_ids = pair_ids * self.bond_dim
+                flat.scatter_add_(
+                    1, no_bond_ids.reshape(batch, -1), no_bond_values.reshape(batch, -1)
+                )
+                reverse_no_bond_ids = reverse_pair_ids * self.bond_dim
+                flat.scatter_add_(
+                    1, reverse_no_bond_ids.reshape(batch, -1), no_bond_values.reshape(batch, -1)
+                )
+                negative_flat = edge_negative_support.reshape(batch, -1)
+                negative_flat.scatter_add_(
+                    1, pair_ids.reshape(batch, -1), no_bond_values.reshape(batch, -1)
+                )
+                negative_flat.scatter_add_(
+                    1, reverse_pair_ids.reshape(batch, -1), no_bond_values.reshape(batch, -1)
+                )
+                total_flat = edge_total_support.reshape(batch, -1)
+                total_flat.scatter_add_(
+                    1, pair_ids.reshape(batch, -1), pair_weight.reshape(batch, -1)
+                )
+                total_flat.scatter_add_(
+                    1, reverse_pair_ids.reshape(batch, -1), pair_weight.reshape(batch, -1)
+                )
 
             if compute_reliability:
                 # Keep bond existence, joint bond-class confidence, and
@@ -865,9 +894,20 @@ class FragmentRelationEncoder(nn.Module):
 
         edge_evidence = edge_evidence.reshape(batch, n, n, self.bond_dim)
         edge_support = edge_support.reshape(batch, n, n, 1)
-        edge_evidence = edge_evidence / edge_support.clamp_min(1e-6)
+        edge_negative_support = edge_negative_support.reshape(batch, n, n, 1)
+        edge_total_support = edge_total_support.reshape(batch, n, n, 1)
+        evidence_normalizer = (
+            edge_total_support if signed_evidence else edge_support
+        )
+        edge_evidence = edge_evidence / evidence_normalizer.clamp_min(1e-6)
         edge_evidence = (edge_evidence + edge_evidence.transpose(1, 2)) / 2
         edge_support = (edge_support + edge_support.transpose(1, 2)) / 2
+        edge_negative_support = (
+            edge_negative_support + edge_negative_support.transpose(1, 2)
+        ) / 2
+        edge_total_support = (edge_total_support + edge_total_support.transpose(1, 2)) / 2
+        if not signed_evidence:
+            edge_total_support = edge_support
         reliability_features = {}
         if compute_reliability:
             quality_denominator = edge_quality_weight.clamp_min(1e-8)
@@ -939,6 +979,8 @@ class FragmentRelationEncoder(nn.Module):
             "node_evidence": node_evidence,
             "edge_evidence": edge_evidence,
             "edge_support": edge_support,
+            "edge_negative_support": edge_negative_support,
+            "edge_total_support": edge_total_support,
             **reliability_features,
         }
 

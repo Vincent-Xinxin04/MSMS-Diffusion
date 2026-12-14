@@ -932,8 +932,11 @@ def main():
         "references": _file_signature(args.reference_file),
         "fragment_oracle_annotations": _file_signature(args.fragment_oracle_annotations),
         "fragment_evidence_protocol": (
-            "gold_mapping_induced_positive_local_bonds_v1"
-            if args.fragment_oracle_annotations else "predicted_fragment_branch"
+            (
+                "gold_mapping_induced_signed_local_bonds_v1"
+                if bool(cfg.model.get("signed_fragment_evidence_enabled", False))
+                else "gold_mapping_induced_positive_local_bonds_v1"
+            ) if args.fragment_oracle_annotations else "predicted_fragment_branch"
         ),
         "checkpoint": _file_signature(args.checkpoint),
         "seed": int(cfg.general.seed),
@@ -1071,6 +1074,9 @@ def main():
                         cfg.model.get("fragment_supervision_exclude_precursor", False)
                     ),
                     device=device,
+                    include_negative_evidence=bool(
+                        cfg.model.get("signed_fragment_evidence_enabled", False)
+                    ),
                 )
             if args.legacy_condition_batch_encoding:
                 # Reproduce the historical inference order: first construct a
