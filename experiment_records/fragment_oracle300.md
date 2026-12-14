@@ -48,7 +48,7 @@ Paired exact-hit transitions across the 300 spectra were: Top-1, 0 Base36-only v
 
 This is a **diagnostic, not a benchmark result**: it deliberately uses validation labels and 300 spectra, so it must not be compared numerically with the 885-spectrum test scores or used to tune a final model. Important checkpoint caveat: `03_stage3_projection_rank_13ep/latest.pt` is a **one-epoch Stage-3 pilot** (cumulative epoch 13 from the Stage-2 checkpoint), not the fully trained 12-epoch Stage-3 checkpoint. The latter is `checkpoints/decoders/fragment_pipeline_20261214_stage2_stage3_diag/03_projection_corrector/latest.pt` (cumulative epoch 24; SHA-256 `ed9dbf64a5a4a21516e56b3fad776c5e45f6bcf8f16a243ca1f7acbdd57191d0`). Thus these generation results establish only that the one-epoch pilot failed to use gold positive-edge evidence consistently; they do not settle whether the fully trained corrector can. The oracle moved the candidate-pool ceiling from 23 to 25, while the ranked Top-5 stayed flat and Top-10 fell from 17 to 15. The evidence path is active (most Top-1 structures changed), and candidate generation has a small recall gain, but ranking did not improve consistently.
 
-This result should be interpreted together with the full-stage audits: local bond-presence F1 is about 0.21–0.27 and global projected-edge precision about 0.15. Do not start stage 4 or reranking from the one-epoch pilot result. Preserve the Base36 default and all existing checkpoints. The next gate is a teacher-forced gold-evidence edge audit using the fully trained Stage-3 checkpoint on the same 300 spectra and timesteps. Only if that checkpoint shows consistent net fixes and lower NLL should a further structural change to signed positive/negative projection be trained.
+The one-epoch pilot result must not be generalized to the full Stage-3 model. Full-stage local bond-presence F1 remains about 0.21–0.27 and global projected-edge precision about 0.15, so predicted evidence quality is still weak. The full 12-epoch Stage-3 gold-evidence audit now shows consistent edge-level gains at t=300 and t=100. Preserve the Base36 default and all existing checkpoints; do not start stage 4 or reranking from edge-level evidence alone. The next gate is the paired molecule-level generation screen below.
 
 ### Artifact hashes
 
@@ -72,6 +72,22 @@ The oracle mappings covered on average 134.13 unordered parent pairs per spectru
 
 ### Decision
 
-Do not extend the current Stage 3 recipe or start joint fine-tuning yet. Preserve the Base36 and current Stage-2/3 weights. First run a teacher-forced gold-evidence audit with the **fully trained** Stage-3 checkpoint using the same 300 spectra, seed, and timesteps. If the full corrector also shows negligible or harmful changes, test a signed local-pair evidence pathway: project both bond and no-bond probabilities, keep positive bond support distinct from total evidence coverage, and normalize votes within each peak. That pilot should not change Base36 weights and should first be evaluated by fixes/harms and NLL; do not run full candidate generation unless the edge audit shows consistent net correction.
+Do not extend the current Stage 3 recipe or start joint fine-tuning yet. Preserve the Base36 and current Stage-2/3 weights. First complete the 100-spectrum molecule-level screen with the fully trained Stage-3 corrector and gold evidence. If edge-level gains translate to candidate-pool and Top-k gains, prioritize Stage 2 evidence precision; if not, test a signed positive/negative projection before any longer training. No 885-test run is authorized by this diagnostic.
 
 The audit implementation was added to `src.audit_fragment_correction` under `--oracle-evidence`; the durable two-GPU runner is `experiment_records/run_oracle_edge_audit.sh`. It was added in commit `bfcc635` and pulled to the server before execution. Summary JSON SHA-256: `8858fbe700e8d27be6bc714447db318743f8ea58543841c29b30599999b86807`; details are under `checkpoints/decoders/fragments/oracle300/edge_audit/`.
+
+## Full Stage-3 gold-evidence edge audit — 2026-12-15
+
+The full Stage-3 checkpoint (`epoch=24`, `global_step=10848`, SHA-256 `ed9dbf64a5a4a21516e56b3fad776c5e45f6bcf8f16a243ca1f7acbdd57191d0`) was audited on the same 300 spectra and noise draws. Before inference, exact tensor equality was confirmed for the Base36 backbone, global spectrum encoder, and edge marginals. Both GPU shards exited 0 and produced 900 records.
+
+| Timestep | Changed pairs | Fixed / harmed | Wrong pairs, base → guided | NLL/pair, base → guided | Mean TV/pair |
+|---:|---:|---:|---:|---:|---:|
+| 300 | 41 | 32 / 4 | 5,748 → 5,720 | 0.267519 → 0.265916 | 0.000496 |
+| 100 | 16 | 12 / 3 | 801 → 792 | 0.039105 → 0.038982 | 0.000221 |
+| 20 | 1 | 0 / 1 | 45 → 46 | 0.002988 → 0.002910 | 0.000053 |
+
+Paired per-spectrum bootstrap 95% intervals for the net edge-fix rate were t=300 `[0.000256, 0.000849]`, t=100 `[0.000050, 0.000664]`, and t=20 `[-0.000023, 0]`. With the fully trained corrector, gold positive evidence produces a consistent edge-level gain at high and middle noise; this is substantially stronger than the one-epoch pilot. The correction still changes very few atom pairs, and low-noise argmax errors do not improve. Edge-level gains are promising, but they do not prove higher molecular Top-k accuracy.
+
+### Next gate: molecule-level paired screen
+
+Run 100 fixed validation spectra with 20 candidates per spectrum, seed 42, common random numbers, connected filtering, and 32 final-step attempts. Compare the immutable Base36 checkpoint against the **fully trained** Stage-3 checkpoint supplied gold mappings/local graphs. This is a fast screening budget, not a replacement for the locked 100-candidate evaluation. Report paired Top-1/5/10, candidate-pool exact hits, and all inexpensive unified metrics; MCES remains skipped. If the oracle arm improves candidate-pool recall and ranked exact hits, focus the next Stage-2 experiment on raising predicted evidence quality. If teacher-forced edges improve but molecule-level metrics do not, focus Stage 3 on propagating local corrections through reverse sampling without harming Base36-correct structure decisions. The runner is `experiment_records/run_full_stage3_oracle_generation_screen.sh`; it preserves all earlier outputs and writes to `checkpoints/decoders/fragments/oracle300/full_stage3_gen100/`.
