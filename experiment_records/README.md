@@ -6,6 +6,10 @@ This directory is the lightweight, version-controlled index for reusable experim
 
 ## Current Base36 comparison, unified 885-spectrum test scorer
 
+### Current fragment evidence diagnosis (2026-12-15)
+
+The fully trained Stage 3 model with annotation-derived gold fragments was paired against Base36 on the first 100 validation spectra (20 candidates each, seed 42, two GPUs). Top1 was 0/100→1/100, but Top5/Top10 stayed 3/100 and candidate-pool exact coverage stayed 3/100. This is only a small diagnostic and does not establish a gain. See [`full_stage3_gold_generation_screen_20261215.md`](full_stage3_gold_generation_screen_20261215.md) and the server output under `checkpoints/decoders/fragments/oracle300/full_stage3_gen100/`. The next step is the matched predicted-fragment versus Base36 screen to measure whether fragment/mapping prediction noise cancels the small gold-evidence effect.
+
 **Current default checkpoint:** Base36 epoch36 rebuild, 17/49/66 hits. The historical 21/52/67 checkpoint was deleted; its result remains a historical comparator, not the current model. The current epoch36 decoder checkpoint is at `checkpoints/decoders/base36/checkpoint_epoch36.pt` (SHA-256 `25150b8a3dd90bcd6a9c2e81e3690268403dec42249d0966181a0d5f7f5e41f9`). The phase checkpoints that previously accompanied it were removed during the 2026-12-13 cleanup by mistake; only their recorded hashes and training details remain. No copy was found in the checked server project, user recycle area, or accessible snapshot paths. See [`checkpoint_directory_cleanup_20261213.md`](checkpoint_directory_cleanup_20261213.md) for the correction and remaining files.
 
 | Model | Status | Top-1/5/10 hits (885) |
