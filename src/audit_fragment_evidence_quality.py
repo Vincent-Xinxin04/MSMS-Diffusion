@@ -169,6 +169,8 @@ def main() -> None:
     local_presence_confusion = np.zeros((2, 2), dtype=np.int64)
     local_order_confusion = np.zeros((4, 4), dtype=np.int64)
     local_order_both_positive_confusion = np.zeros((4, 4), dtype=np.int64)
+    local_presence_scores: list[np.ndarray] = []
+    local_presence_targets: list[np.ndarray] = []
     reliability_values: dict[str, list[np.ndarray]] = defaultdict(list)
     supported_reliability_values: dict[str, list[np.ndarray]] = defaultdict(list)
     learned_trust_all: list[np.ndarray] = []
@@ -272,6 +274,12 @@ def main() -> None:
                             presence_logit = (
                                 torch.logsumexp(pair_logits[..., 1:], dim=-1)
                                 - pair_logits[..., 0]
+                            )
+                            local_presence_scores.append(
+                                presence_logit.detach().float().cpu().numpy().reshape(-1)
+                            )
+                            local_presence_targets.append(
+                                (target_bond != 0).detach().cpu().numpy().astype(bool).reshape(-1)
                             )
                             positive_pred = presence_logit >= 0
                             positive_true = target_bond != 0
@@ -435,6 +443,23 @@ def main() -> None:
         **_order_report(local_order_both_positive_confusion),
         "decision": "legacy five-class argmax, evaluated only when both target and prediction are bonded",
     }
+    if local_presence_scores:
+        presence_scores = np.concatenate(local_presence_scores)
+        presence_targets = np.concatenate(local_presence_targets)
+        threshold_rows = []
+        for threshold in (-4.0, -3.0, -2.0, -1.0, -0.5, 0.0, 0.5, 1.0, 2.0, 3.0, 4.0):
+            predicted = presence_scores >= threshold
+            tp = int(np.count_nonzero(predicted & presence_targets))
+            fp = int(np.count_nonzero(predicted & ~presence_targets))
+            fn = int(np.count_nonzero(~predicted & presence_targets))
+            threshold_rows.append({"logit_threshold": threshold, **_binary_metrics(tp, fp, fn)})
+        output["metrics"]["local_bonds_given_true_atom_set"][
+            "presence_threshold_sweep_diagnostic_only"
+        ] = {
+            "note": "Thresholds are reported for diagnosis on this validation slice; no threshold is selected for test evaluation.",
+            "pairs": int(presence_scores.size),
+            "thresholds": threshold_rows,
+        }
     if reliability_values:
         output["metrics"]["projection_reliability"] = {
             "heuristic_confidence_composite_definition_not_used_as_a_multiplier": (
