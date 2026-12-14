@@ -225,7 +225,9 @@ def main() -> None:
                 row["correct"] += int((pred == actual).sum())
                 row["true_bonds"] += int(actual.sum())
                 edge_type = graph["edge_evidence"][0, :n, :n, 1:].argmax(-1) + 1
-                row["type_correct"] += int(((edge_type == truth) & actual & pred).sum())
+                row["type_correct"] += int(
+                    ((edge_type[region] == truth[region]) & actual & pred).sum()
+                )
 
             collision_mass_sum += float(graph["mapping_collision_mass"].item())
             unmatched_sum += float(graph["mapping_unmatched_fraction"].item())
