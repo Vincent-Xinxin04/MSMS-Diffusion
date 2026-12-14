@@ -944,6 +944,7 @@ class FEGDiffModel(nn.Module):
                 "fragment_membership_loss": relation_losses.get("component_membership", zero) if relation_losses else zero,
                 "fragment_descriptor_loss": relation_losses.get("component_descriptor", zero) if relation_losses else zero,
                 "fragment_local_bond_component_loss": relation_losses.get("component_local_bond", zero) if relation_losses else zero,
+                "fragment_local_atom_type_component_loss": relation_losses.get("component_local_atom_type", zero) if relation_losses else zero,
                 "fragment_formula_component_loss": relation_losses.get("component_formula", zero) if relation_losses else zero,
                 "fragment_boundary_component_loss": relation_losses.get("component_boundary", zero) if relation_losses else zero,
                 "fragment_supervised_spectra": relation_losses.get("supervised_spectra", zero) if relation_losses else zero,
@@ -990,6 +991,7 @@ class FEGDiffModel(nn.Module):
                 out["fragment_membership_loss"] = relation_losses["component_membership"]
                 out["fragment_descriptor_loss"] = relation_losses["component_descriptor"]
                 out["fragment_local_bond_component_loss"] = relation_losses["component_local_bond"]
+                out["fragment_local_atom_type_component_loss"] = relation_losses["component_local_atom_type"]
                 out["fragment_formula_component_loss"] = relation_losses["component_formula"]
                 out["fragment_boundary_component_loss"] = relation_losses["component_boundary"]
                 out["fragment_supervised_spectra"] = relation_losses["supervised_spectra"]

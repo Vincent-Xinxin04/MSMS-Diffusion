@@ -1047,6 +1047,7 @@ def _candidate_local_bond_loss(
 def _batched_candidate_local_losses(
     prediction: dict,
     parent_edges: torch.Tensor,
+    parent_atom_types: torch.Tensor,
     b: int,
     peak_indices: list[int],
     positive_weight: float,
@@ -1055,11 +1056,14 @@ def _batched_candidate_local_losses(
     active_weights: torch.Tensor,
     candidates: list[list[int]],
     mapping_loss_weight: float,
-) -> tuple[torch.Tensor, torch.Tensor]:
+    atom_type_loss_weight: float,
+    supervise_singleton_mappings: bool,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Compute unchanged Hungarian local losses across mappings and peaks."""
     count = len(candidates)
     slot_logits = prediction["local_bond_logits"][b, peak_indices].float()
     mapping_logits = prediction["mapping_logits"][b, peak_indices]
+    atom_logits = prediction["local_atom_logits"][b, peak_indices].float()
     if mapping_loss_weight == 0.0:
         mapping_logits = mapping_logits.detach()
     mapping_logits = mapping_logits.float()
@@ -1070,7 +1074,11 @@ def _batched_candidate_local_losses(
     assignment_parents = np.zeros((count, slots, max_size), dtype=np.int64)
 
     for candidate_index, candidate in enumerate(candidates):
-        if len(candidate) < 2:
+        if len(candidate) < 1 or (
+            len(candidate) == 1
+            and not supervise_singleton_mappings
+            and atom_type_loss_weight <= 0
+        ):
             continue
         candidate_array = np.asarray(candidate, dtype=np.int64)
         k = peak_indices[candidate_index]
@@ -1126,11 +1134,29 @@ def _batched_candidate_local_losses(
     mapping_losses = (row_loss * row_weight).sum(-1) / row_weight.sum(-1).clamp_min(1e-6)
 
     has_pair = (lengths_t >= 2)[:, None]
+    has_mapping = (lengths_t >= (1 if supervise_singleton_mappings else 2))[:, None]
     bond_zero = slot_logits.sum(dim=(-1, -2, -3)) * 0.0
     bond_losses = torch.where(has_pair, bond_losses, bond_zero)
     mapping_zero = mapping_logits.sum(dim=(-1, -2, -3)) * 0.0
-    mapping_losses = torch.where(has_pair, mapping_losses, mapping_zero[:, None])
-    return bond_losses, mapping_losses
+    mapping_losses = torch.where(has_mapping, mapping_losses, mapping_zero[:, None])
+
+    if atom_type_loss_weight > 0:
+        atom_targets = parent_atom_types[parent_ids].argmax(-1)
+        atom_ce = F.cross_entropy(
+            atom_logits[map_ids, slot_ids, local_rows].reshape(-1, atom_logits.shape[-1]),
+            atom_targets.reshape(-1), reduction="none",
+        ).reshape_as(atom_targets)
+        atom_weights = active_weights[map_ids, slot_ids, local_rows] * valid_position[:, None, :]
+        atom_type_losses = (
+            (atom_ce * atom_weights).sum(-1)
+            / atom_weights.sum(-1).clamp_min(1e-6)
+        )
+        atom_type_losses = torch.where(
+            lengths_t[:, None] > 0, atom_type_losses, mapping_zero[:, None]
+        )
+    else:
+        atom_type_losses = mapping_zero[:, None].expand(-1, slots)
+    return bond_losses, mapping_losses, atom_type_losses
 
 
 def fragment_relation_loss(
@@ -1148,7 +1174,7 @@ def fragment_relation_loss(
     graph_terms, confidence_terms, peak_presence_terms, relation_terms = [], [], [], []
     component_terms = {
         "membership": [], "descriptor": [], "local_bond": [],
-        "formula": [], "boundary": [],
+        "local_atom_type": [], "formula": [], "boundary": [],
     }
     mapping_terms, projection_ranking_terms = [], []
     relation_consistency_weight_terms = []
@@ -1178,6 +1204,10 @@ def fragment_relation_loss(
     boundary_weight = float(cfg.get("fragment_boundary_loss_weight", 0.5))
     local_bond_weight = float(cfg.get("fragment_local_bond_loss_weight", 0.5))
     mapping_weight = float(cfg.get("fragment_mapping_loss_weight", 0.5))
+    local_atom_type_weight = float(cfg.get("fragment_local_atom_type_loss_weight", 0.0))
+    supervise_singleton_mappings = bool(
+        cfg.get("fragment_mapping_singleton_loss_enabled", False)
+    )
     peak_presence_weight = float(
         cfg.get("fragment_peak_presence_loss_weight", 0.0)
     )
@@ -1189,6 +1219,8 @@ def fragment_relation_loss(
         raise ValueError("fragment_positive_bond_weight 必须在 0 与 1 之间")
     if peak_presence_weight < 0:
         raise ValueError("fragment_peak_presence_loss_weight 必须为非负数")
+    if local_atom_type_weight < 0:
+        raise ValueError("fragment_local_atom_type_loss_weight 必须为非负数")
     if not 0 < peak_presence_positive_weight < 1:
         raise ValueError("fragment_peak_presence_positive_weight 必须在 0 与 1 之间")
     loss_mapping_limit = int(cfg.get("loss_max_mappings_per_candidate", 4))
@@ -1267,10 +1299,11 @@ def fragment_relation_loss(
                     prediction["local_active"][b, k].detach().float()
                     for k in peak_indices
                 ])
-                bond_losses, mapping_losses = _batched_candidate_local_losses(
-                    prediction, parent_edges_padded, b, peak_indices, positive_bond_weight,
+                bond_losses, mapping_losses, atom_type_losses = _batched_candidate_local_losses(
+                    prediction, parent_edges_padded, x, b, peak_indices, positive_bond_weight,
                     mapping_scores_cpu, activity_cpu, active_weights,
-                    all_mappings, mapping_weight,
+                    all_mappings, mapping_weight, local_atom_type_weight,
+                    supervise_singleton_mappings,
                 )
 
                 record_count = len(all_mapping_records)
@@ -1339,6 +1372,9 @@ def fragment_relation_loss(
                 component_terms["local_bond"].append(
                     bond_losses.detach().reshape(-1)
                 )
+                component_terms["local_atom_type"].append(
+                    atom_type_losses.detach().reshape(-1)
+                )
                 component_terms["boundary"].append(
                     boundary_loss.detach().reshape(-1)
                 )
@@ -1351,6 +1387,7 @@ def fragment_relation_loss(
                     membership_loss + descriptor_loss
                     + local_bond_weight * bond_losses
                     + mapping_weight * mapping_losses
+                    + local_atom_type_weight * atom_type_losses
                     + formula_weight * formula_loss
                     + boundary_weight * boundary_loss
                 )
@@ -1847,6 +1884,7 @@ def fragment_relation_loss(
         "component_membership": component_losses["membership"],
         "component_descriptor": component_losses["descriptor"],
         "component_local_bond": component_losses["local_bond"],
+        "component_local_atom_type": component_losses["local_atom_type"],
         "component_formula": component_losses["formula"],
         "component_boundary": component_losses["boundary"],
         "supervised_spectra": torch.tensor(
