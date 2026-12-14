@@ -117,3 +117,30 @@ The next experiment was a 100-update Stage 3 micro-pilot from the retained Stage
 - The learned trust multiplier still averaged 1.0066 on supported pairs. Teacher-forced corrections changed 6/23,796 pairs at t=300 (4 fixed, 1 harmed), 1 at t=100 (1 fixed), and none at t=20. The corrected feature semantics did not produce a measurable change after 100 updates.
 
 To distinguish insufficient update count from a weak learning signal, the same pilot will be extended to one epoch's total of 452 updates (352 more updates) and audited again. This remains a short diagnostic run; no 885 test evaluation or full 12-epoch Stage 3 run is started. If the trust multiplier remains near neutral and correction impact remains negligible after the extension, the learned-gate formulation will be revised rather than scaled up.
+
+## 2026-12-14 452-update Stage 3 extension and corrected-environment audit
+
+The Stage 3 extension completed on GPUs 0 and 1: 352 additional updates, 452 cumulative updates from the Stage 2 epoch-7 boundary, ending at global step 3616. It did not run validation for checkpoint selection and did not run the 885-spectrum test. Artifacts are under `checkpoints/decoders/fragment_reliability/03_stage3_pilot_jointpresence_extend_to452/`.
+
+The first attempts to rerun the audits did not execute successfully: importing SciPy picked up the user-site NumPy 2.2.6 instead of the Conda environment's NumPy 1.23.0, and direct `python src/audit_*.py` invocation failed to resolve the project `src` package. The audits below were rerun successfully with `PYTHONNOUSERSITE=1` and `python -m src...`; output is retained under `checkpoints/decoders/fragment_reliability/04_diagnostics/step452_envfix/`. This was an audit-launch issue, not a training failure.
+
+The same 100 annotated validation spectra, seed 42, timestep 100 were used for raw Stage 2 (`02_stage2/latest.pt`), the 100-update Stage 3 checkpoint, and the final 452-update Stage 3 checkpoint:
+
+| Checkpoint | Local bond presence P/R/F1 at threshold 0 | Mapping Top1 / Top4 | Unmatched mapping fraction | Projected-global presence P/R/F1 | Annotated-covered projection P/R/F1 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Raw Stage 2, ~7.5/12 epochs | .274/.137/.183 | .417/.856 | .263 | .142/.491/.221 | .175/.541/.264 |
+| Stage 3, 100 updates | .269/.206/.234 | .405/.859 | .303 | .146/.500/.226 | .178/.551/.269 |
+| Stage 3, 452 cumulative updates | .265/.201/.229 | .381/.843 | .342 | .157/.417/.228 | .190/.468/.270 |
+
+Conditional bond-order accuracy on true local bonds is .886/.885/.880 for the three checkpoints. On projected-global positive pairs it is .425/.427/.362; on annotation-covered projected pairs it is .471/.473/.408. Projection outside annotated coverage is much weaker (final F1 .136). Thus the local bond head is conservative at the default zero threshold, mapping quality is imperfect, and projected evidence is noisy—especially outside annotated coverage. The 452-update extension gives only a +.002 projected-global F1 over the 100-update pilot, while local presence F1, mapping localization, and projected recall decline. More Stage 3 updates alone are not a justified fix.
+
+The final Stage 3 presence-threshold scan is diagnostic only: at threshold 0, P/R/F1=.265/.201/.229; at -0.5, .219/.449/.294; at -1, .118/.679/.287. This shows substantial decision-calibration sensitivity, not proof that threshold changes improve molecule-generation accuracy; no threshold was changed or selected.
+
+The final teacher-forced correction audit on the same 100 spectra found: at t=300, 13/23,796 pair argmaxes changed (7 fixed, 4 harmed; wrong 1841→1838); at t=100, 4 changed (3 fixed, 1 harmed; 262→260); at t=20, 1 changed and it was harmed (wrong 15→16). This confirms that Stage 3 currently has very weak leverage on the denoiser's bond decisions.
+
+### Current diagnosis and next gate
+
+1. Stage 2 is incomplete: its 12-epoch plan stopped at epoch 7 plus 236 batches (global step 3400, about 7.5/12 epochs). The raw Stage 2 checkpoint is not evidence of a fully trained fragment branch.
+2. The clearest measured weaknesses are local bond-presence under-recall at the default decision boundary, imperfect atom mapping/localization (Top1 .417, Top4 .856, unmatched fraction .263 at raw Stage 2), and broad/noisy projection (global presence precision .142, versus recall .491).
+3. Stage 3's corrector barely changes denoiser argmaxes even after 452 updates. Scaling the same Stage 3 recipe is unlikely to address the measured bottleneck.
+4. These audits localize failure to fragment bond-presence/mapping and the projection-to-corrector interface; they do not yet prove which single component causes the largest loss in final candidate accuracy. The next experiment should be a bounded, controlled screen that separates presence-logit calibration from mapping/projection quality, while keeping the Base36 checkpoint fixed. No 885 test evaluation should be launched until that small screen shows a measurable improvement.
