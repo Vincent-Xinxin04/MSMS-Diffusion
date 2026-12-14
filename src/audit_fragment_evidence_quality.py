@@ -108,6 +108,38 @@ def _value_summary(values: np.ndarray) -> dict[str, float]:
     }
 
 
+def _confidence_bin_report(
+    scores: np.ndarray,
+    true_bond: np.ndarray,
+    correct_bond_type: np.ndarray,
+) -> list[dict[str, float | int]]:
+    """Report bond precision by score quintile for projected positive edges."""
+    scores = np.asarray(scores, dtype=np.float64).reshape(-1)
+    true_bond = np.asarray(true_bond, dtype=bool).reshape(-1)
+    correct_bond_type = np.asarray(correct_bond_type, dtype=bool).reshape(-1)
+    if not scores.size:
+        return []
+    order = np.argsort(scores, kind="stable")
+    bins = np.array_split(order, min(5, order.size))
+    report: list[dict[str, float | int]] = []
+    for index, positions in enumerate(bins):
+        if not positions.size:
+            continue
+        positives = true_bond[positions]
+        typed = correct_bond_type[positions]
+        report.append({
+            "quintile_low_to_high": index + 1,
+            "count": int(positions.size),
+            "mean_score": float(scores[positions].mean()),
+            "bond_precision": float(positives.mean()),
+            "bond_type_accuracy_given_true_bond": (
+                float(typed.sum() / positives.sum()) if positives.any() else 0.0
+            ),
+            "exact_bond_class_precision": float(typed.mean()),
+        })
+    return report
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, required=True)
@@ -173,6 +205,9 @@ def main() -> None:
     local_presence_targets: list[np.ndarray] = []
     reliability_values: dict[str, list[np.ndarray]] = defaultdict(list)
     supported_reliability_values: dict[str, list[np.ndarray]] = defaultdict(list)
+    predicted_bond_scores: dict[str, list[np.ndarray]] = defaultdict(list)
+    predicted_bond_truth: list[np.ndarray] = []
+    predicted_bond_type_correct: list[np.ndarray] = []
     learned_trust_all: list[np.ndarray] = []
     learned_trust_supported: list[np.ndarray] = []
     mapped_candidate_count = 0
@@ -322,6 +357,7 @@ def main() -> None:
                                 ).reshape(4, 4)
 
             support = graph["edge_support"][0, :n, :n, 0].float().clamp_min(0)
+            values_by_name: dict[str, torch.Tensor] = {}
             reliability_names = (
                 "edge_mapping_confidence", "edge_local_bond_presence_confidence",
                 "edge_local_bond_confidence", "edge_local_bond_type_confidence",
@@ -365,9 +401,26 @@ def main() -> None:
                 learned_trust_supported.append(
                     trust_values[valid & (support > 0)].detach().cpu().numpy()
                 )
+                values_by_name["learned_trust_scale"] = trust_values
             projected_presence = (-torch.expm1(-(support + 1e-6))).clamp(max=1 - 1e-6)
             projected_positive = projected_presence >= 0.5
             target_positive = truth != 0
+            edge_type = graph["edge_evidence"][0, :n, :n, 1:].argmax(-1) + 1
+            predicted_class = torch.where(
+                projected_positive, edge_type, torch.zeros_like(edge_type)
+            )
+            predicted_bond_region = valid & projected_positive
+            predicted_bond_truth.append(
+                target_positive[predicted_bond_region].detach().cpu().numpy()
+            )
+            predicted_bond_type_correct.append(
+                ((edge_type == truth) & target_positive)[predicted_bond_region]
+                .detach().cpu().numpy()
+            )
+            for name, values in values_by_name.items():
+                predicted_bond_scores[name].append(
+                    values[predicted_bond_region].detach().cpu().numpy()
+                )
             regions = {
                 "projected_global": valid,
                 "projected_annotation_covered": valid & annotation_pairs,
@@ -383,12 +436,8 @@ def main() -> None:
                 row["fn"] += int((~pred & actual).sum())
                 row["correct"] += int((pred == actual).sum())
                 row["true_bonds"] += int(actual.sum())
-                edge_type = graph["edge_evidence"][0, :n, :n, 1:].argmax(-1) + 1
                 row["type_correct"] += int(
                     ((edge_type[region] == truth[region]) & actual & pred).sum()
-                )
-                predicted_class = torch.where(
-                    projected_positive, edge_type, torch.zeros_like(edge_type)
                 )
                 encoded = (truth[region] * 5 + predicted_class[region]).detach().cpu().numpy()
                 class_confusions[name] += np.bincount(encoded, minlength=25).reshape(5, 5)
@@ -485,6 +534,15 @@ def main() -> None:
                 "pairs_with_positive_support": _value_summary(
                     np.concatenate(learned_trust_supported)
                 ),
+            },
+            "predicted_positive_edge_precision_by_confidence_quintile": {
+                name: _confidence_bin_report(
+                    np.concatenate(scores),
+                    np.concatenate(predicted_bond_truth),
+                    np.concatenate(predicted_bond_type_correct),
+                )
+                for name, scores in predicted_bond_scores.items()
+                if scores
             },
         }
 
