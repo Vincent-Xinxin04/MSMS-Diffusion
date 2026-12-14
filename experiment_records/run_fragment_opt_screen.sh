@@ -247,14 +247,14 @@ wait "$AUDIT1"
 write_status "completed_mapping_confidence_ablation"
 fi
 
-# Continue the same partial epoch from the 80-update pilot checkpoint. The
-# loader has 451 batches; max_train_batches is an absolute batch index, so 451
-# completes the epoch while preserving optimizer and RNG state.
+# Continue from the 80-update pilot's epoch-boundary checkpoint for one full
+# additional epoch. The loader has 451 batches; max_train_batches is an
+# absolute batch index, and resume preserves optimizer and RNG state.
 write_status "stage2_one_epoch_extension_running"
 run_resume_train 02_stage2_control_epoch1 "$SCREEN/02_stage2_control/run_config.yaml" \
-  "$SCREEN/02_stage2_control/latest.pt" 13 451
+  "$SCREEN/02_stage2_control/latest.pt" 14 451
 run_resume_train 02_stage2_atom_mapping_epoch1 "$SCREEN/02_stage2_atom_mapping/run_config.yaml" \
-  "$SCREEN/02_stage2_atom_mapping/latest.pt" 13 451
+  "$SCREEN/02_stage2_atom_mapping/latest.pt" 14 451
 
 write_status "stage2_one_epoch_validation_running"
 run_evidence_audit_pair 02_stage2_control_epoch1 02_stage2_atom_mapping_epoch1 \
