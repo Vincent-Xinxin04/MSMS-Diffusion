@@ -100,6 +100,76 @@ PY
   write_status "completed_$name"
 }
 
+run_resume_train() {
+  local name="$1" cfg="$2" parent="$3" target_epoch="$4" max_batches="$5"
+  local stage_dir="$SCREEN/$name"
+  if [[ "$RESUME" == "--resume" && -f "$stage_dir/manifest.txt" ]] \
+    && grep -q '^finished=' "$stage_dir/manifest.txt"; then
+    write_status "reused_completed_$name"
+    return 0
+  fi
+  if [[ -d "$stage_dir" ]] \
+    && [[ -n "$(find "$stage_dir" -mindepth 1 -maxdepth 1 -print -quit)" ]]; then
+    echo "Refusing to overwrite incomplete screen continuation: $stage_dir" >&2
+    return 4
+  fi
+  mkdir -p "$stage_dir"
+  cp "$parent" "$stage_dir/resume_input.pt"
+  local -a command=(python -m torch.distributed.run --standalone
+    --nproc_per_node="$GPU_COUNT" -m src.train
+    --config "$cfg"
+    --train-annotations "$TRAIN"
+    --train-references "$TRAIN_REF"
+    --seed 42 --epochs "$target_epoch" --batch-size 32
+    --loader-workers 4 --prior-workers 8
+    --checkpoint-every-steps 200 --diagnostic-batches 4
+    --max-train-batches "$max_batches"
+    --run-dir "$stage_dir"
+    --ablation cascade_supervised --training-stage fragment_pretrain
+    --skip-validation --resume "$stage_dir/resume_input.pt")
+  printf 'stage=%s\nstarted=%s\nsource_checkpoint=%s\nsource_sha256=%s\n' \
+    "$name" "$(date -Is)" "$parent" "$(sha256sum "$parent" | awk '{print $1}')" \
+    > "$stage_dir/manifest.txt"
+  printf 'command=' >> "$stage_dir/manifest.txt"
+  printf '%q ' "${command[@]}" >> "$stage_dir/manifest.txt"
+  printf '\n' >> "$stage_dir/manifest.txt"
+  CUDA_VISIBLE_DEVICES="$GPUS" PYTHONNOUSERSITE=1 OMP_NUM_THREADS=4 "${command[@]}" > /dev/null 2>&1
+  python - "$stage_dir/latest.pt" "$target_epoch" <<'PY'
+import sys, torch
+path, target = sys.argv[1], int(sys.argv[2])
+state = torch.load(path, map_location='cpu', weights_only=False)
+if int(state.get('epoch', -1)) != target:
+    raise SystemExit(f"checkpoint epoch mismatch: {state.get('epoch')} != {target}")
+PY
+  sha256sum "$stage_dir/latest.pt" "$stage_dir/run_config.yaml" >> "$stage_dir/manifest.txt"
+  printf 'finished=%s\n' "$(date -Is)" >> "$stage_dir/manifest.txt"
+  write_status "completed_$name"
+}
+
+run_evidence_audit_pair() {
+  local left_name="$1" right_name="$2" left_checkpoint="$3" right_checkpoint="$4"
+  local left_config="$5" right_config="$6" label="$7"
+  local left_output="$SCREEN/$left_name/validation_evidence_100.json"
+  local right_output="$SCREEN/$right_name/validation_evidence_100.json"
+  if [[ -f "$left_output" && -f "$right_output" ]]; then
+    write_status "reused_completed_$label"
+    return 0
+  fi
+  CUDA_VISIBLE_DEVICES="${GPU_IDS[0]}" PYTHONNOUSERSITE=1 OMP_NUM_THREADS=4 \
+    python -m src.audit_fragment_evidence_quality \
+      --config "$left_config" --checkpoint "$left_checkpoint" --annotations "$VAL" \
+      --output "$left_output" --max-samples 100 --timestep 100 --seed 42 --device cuda:0 > /dev/null 2>&1 &
+  local audit0=$!
+  CUDA_VISIBLE_DEVICES="${GPU_IDS[1]}" PYTHONNOUSERSITE=1 OMP_NUM_THREADS=4 \
+    python -m src.audit_fragment_evidence_quality \
+      --config "$right_config" --checkpoint "$right_checkpoint" --annotations "$VAL" \
+      --output "$right_output" --max-samples 100 --timestep 100 --seed 42 --device cuda:0 > /dev/null 2>&1 &
+  local audit1=$!
+  wait "$audit0"
+  wait "$audit1"
+  write_status "completed_$label"
+}
+
 write_status "stage2_control_running"
 run_train 02_stage2_control "$OLD_STAGE2_CFG" "$OLD_STAGE2" 13 fragment_pretrain 80 \
   model.fragment_sparse_pretraining=true \
@@ -177,40 +247,85 @@ wait "$AUDIT1"
 write_status "completed_mapping_confidence_ablation"
 fi
 
-write_status "stage3_projection_control_running"
-run_train 03_stage3_projection_control "$SCREEN/02_stage2_atom_mapping/run_config.yaml" \
-  "$SCREEN/02_stage2_atom_mapping/latest.pt" 14 projection_corrector 80 \
+# Continue the same partial epoch from the 80-update pilot checkpoint. The
+# loader has 451 batches; max_train_batches is an absolute batch index, so 451
+# completes the epoch while preserving optimizer and RNG state.
+write_status "stage2_one_epoch_extension_running"
+run_resume_train 02_stage2_control_epoch1 "$SCREEN/02_stage2_control/run_config.yaml" \
+  "$SCREEN/02_stage2_control/latest.pt" 13 451
+run_resume_train 02_stage2_atom_mapping_epoch1 "$SCREEN/02_stage2_atom_mapping/run_config.yaml" \
+  "$SCREEN/02_stage2_atom_mapping/latest.pt" 13 451
+
+write_status "stage2_one_epoch_validation_running"
+run_evidence_audit_pair 02_stage2_control_epoch1 02_stage2_atom_mapping_epoch1 \
+  "$SCREEN/02_stage2_control_epoch1/latest.pt" \
+  "$SCREEN/02_stage2_atom_mapping_epoch1/latest.pt" \
+  "$SCREEN/02_stage2_control_epoch1/run_config.yaml" \
+  "$SCREEN/02_stage2_atom_mapping_epoch1/run_config.yaml" \
+  stage2_one_epoch_validation
+
+write_status "mapping_top2_top3_running"
+mkdir -p "$SCREEN/03_mapping_top2" "$SCREEN/03_mapping_top3" "$SCREEN/03_mapping_top4_epoch1"
+python - "$SCREEN/02_stage2_atom_mapping_epoch1/run_config.yaml" \
+  "$SCREEN/03_mapping_top2/run_config.yaml" 2 \
+  "$SCREEN/03_mapping_top3/run_config.yaml" 3 \
+  "$SCREEN/03_mapping_top4_epoch1/run_config.yaml" 4 <<'PY'
+import sys, yaml
+source = sys.argv[1]
+args = sys.argv[2:]
+config = yaml.safe_load(open(source, encoding='utf-8'))
+for target, value in zip(args[0::2], args[1::2]):
+    config['model']['mapping_topk'] = int(value)
+    with open(target, 'w', encoding='utf-8') as stream:
+        yaml.safe_dump(config, stream, allow_unicode=True, sort_keys=False)
+PY
+run_evidence_audit_pair 03_mapping_top2 03_mapping_top3 \
+  "$SCREEN/02_stage2_atom_mapping_epoch1/latest.pt" \
+  "$SCREEN/02_stage2_atom_mapping_epoch1/latest.pt" \
+  "$SCREEN/03_mapping_top2/run_config.yaml" \
+  "$SCREEN/03_mapping_top3/run_config.yaml" \
+  mapping_top2_top3
+CUDA_VISIBLE_DEVICES="${GPU_IDS[0]}" PYTHONNOUSERSITE=1 OMP_NUM_THREADS=4 \
+  python -m src.audit_fragment_evidence_quality \
+    --config "$SCREEN/03_mapping_top4_epoch1/run_config.yaml" \
+    --checkpoint "$SCREEN/02_stage2_atom_mapping_epoch1/latest.pt" --annotations "$VAL" \
+    --output "$SCREEN/03_mapping_top4_epoch1/validation_evidence_100.json" \
+    --max-samples 100 --timestep 100 --seed 42 --device cuda:0 > /dev/null 2>&1
+
+write_status "stage3_epoch1_projection_control_running"
+run_train 03_stage3_epoch1_projection_control "$SCREEN/02_stage2_atom_mapping_epoch1/run_config.yaml" \
+  "$SCREEN/02_stage2_atom_mapping_epoch1/latest.pt" 15 projection_corrector 80 \
   model.projected_edge_presence_loss_weight=0.5 \
   model.projected_edge_type_loss_weight=0.5 \
   model.projected_edge_presence_loss_scope=annotation_pairs \
   model.projected_edge_ranking_loss_weight=0.0
 
-write_status "stage3_projection_rank_running"
-run_train 03_stage3_projection_rank "$SCREEN/02_stage2_atom_mapping/run_config.yaml" \
-  "$SCREEN/02_stage2_atom_mapping/latest.pt" 14 projection_corrector 80 \
+write_status "stage3_epoch1_projection_rank_running"
+run_train 03_stage3_epoch1_projection_rank "$SCREEN/02_stage2_atom_mapping_epoch1/run_config.yaml" \
+  "$SCREEN/02_stage2_atom_mapping_epoch1/latest.pt" 15 projection_corrector 80 \
   model.projected_edge_presence_loss_weight=0.5 \
   model.projected_edge_type_loss_weight=0.5 \
   model.projected_edge_presence_loss_scope=annotation_pairs \
   model.projected_edge_ranking_loss_weight=0.1
 
 write_status "stage3_validation_audits_running"
-if [[ -f "$SCREEN/03_stage3_projection_control/validation_correction_100.json" \
-  && -f "$SCREEN/03_stage3_projection_rank/validation_correction_100.json" ]]; then
+if [[ -f "$SCREEN/03_stage3_epoch1_projection_control/validation_correction_100.json" \
+  && -f "$SCREEN/03_stage3_epoch1_projection_rank/validation_correction_100.json" ]]; then
   write_status "reused_completed_stage3_validation_audits"
 else
 CUDA_VISIBLE_DEVICES="${GPU_IDS[0]}" PYTHONNOUSERSITE=1 OMP_NUM_THREADS=4 \
   python -m src.audit_fragment_correction \
-    --config "$SCREEN/03_stage3_projection_control/run_config.yaml" \
-    --checkpoint "$SCREEN/03_stage3_projection_control/latest.pt" --annotations "$VAL" \
-    --output "$SCREEN/03_stage3_projection_control/validation_correction_100.json" \
+    --config "$SCREEN/03_stage3_epoch1_projection_control/run_config.yaml" \
+    --checkpoint "$SCREEN/03_stage3_epoch1_projection_control/latest.pt" --annotations "$VAL" \
+    --output "$SCREEN/03_stage3_epoch1_projection_control/validation_correction_100.json" \
     --shard-index 0 --num-shards 1 --max-samples 100 \
     --timesteps 300 100 20 > /dev/null 2>&1 &
 AUDIT0=$!
 CUDA_VISIBLE_DEVICES="${GPU_IDS[1]}" PYTHONNOUSERSITE=1 OMP_NUM_THREADS=4 \
   python -m src.audit_fragment_correction \
-    --config "$SCREEN/03_stage3_projection_rank/run_config.yaml" \
-    --checkpoint "$SCREEN/03_stage3_projection_rank/latest.pt" --annotations "$VAL" \
-    --output "$SCREEN/03_stage3_projection_rank/validation_correction_100.json" \
+    --config "$SCREEN/03_stage3_epoch1_projection_rank/run_config.yaml" \
+    --checkpoint "$SCREEN/03_stage3_epoch1_projection_rank/latest.pt" --annotations "$VAL" \
+    --output "$SCREEN/03_stage3_epoch1_projection_rank/validation_correction_100.json" \
     --shard-index 0 --num-shards 1 --max-samples 100 \
     --timesteps 300 100 20 > /dev/null 2>&1 &
 AUDIT1=$!
