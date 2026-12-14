@@ -205,8 +205,31 @@ On the same 100 validation records at timestep 100:
 
 The one-epoch continued training raised local presence F1 in both arms, but singleton supervision did not improve mapping localization beyond the matched control. The Top1 difference is negligible, Top4 is unchanged, and unmatched mass is unchanged. **Reject singleton-only supervision as a demonstrated mapping fix; do not launch a full Stage 2 retrain with this option enabled.** These are diagnostics on 100 records, not final structure accuracy or evidence of beating FRIGID.
 
-## Next Stage 3 screen: rank projected evidence
+## 2026-12-15 projected-edge ranking paired pilot result
 
-The remaining direct bottleneck is the broad projected support: on the 100-record audit, projected-global precision is about `.151` against recall `.534`, while annotation-covered F1 is about `.276`. Stage 3 already trains balanced edge-presence/type objectives, but raw support still ranks many false edges as plausible and the correction gate changes few final edge argmaxes. The code already contains an opt-in listwise ranking loss over annotated covered parent pairs (`projected_edge_ranking_loss_weight`), currently zero. This screen compares weight `0.0` versus `0.1`, each for one matched epoch (452 updates) from the same Stage 2 checkpoint, seed 42, two GPUs, per-GPU batch 32, fresh optimizer, and warmup fixed to 5 updates to match the existing short Stage 3 protocol. No Base36 weights are changed; no validation is used during training and no 885 test is run.
+The paired Stage 3 screen completed from the same completed Stage 2 checkpoint (`02_stage2/latest.pt`, global step 5424). Both arms used seed 42, two GPUs, per-GPU batch 32, a fresh optimizer, and 452 updates; the only changed setting was `projected_edge_ranking_loss_weight` (control 0.0, treatment 0.1). The resolved Stage 3 configuration and run command are retained in the run directories and `experiment_records/run_fragment_projection_ranking_screen_20261215.sh`.
 
-After both arms, run the same 100-record evidence audit and teacher-forced correction audit at timesteps 300/100/20. Continue Stage 3 only if the ranking arm improves covered/global evidence precision or exact bond-class quality **and** reduces correction harms without losing fixes. Otherwise leave ranking disabled and focus next on mapping/local bond prediction rather than scaling this objective. The run command is `experiment_records/run_fragment_projection_ranking_screen_20261215.sh`.
+The same first 100 validation spectra were used for post-training diagnosis at timestep 100:
+
+| Metric | Control, ranking 0.0 | Treatment, ranking 0.1 | Difference |
+| --- | ---: | ---: | ---: |
+| Local bond-presence F1 | .20448 | .20461 | +.00013 |
+| Mapping Top1 / Top4 | .40078 / .85655 | .40211 / .85929 | +.00133 / +.00274 |
+| Unmatched mapping fraction | .3308 | .3295 | -.0013 |
+| Projected-global precision / recall / F1 | .151 / .406 / .22602 | .157 / .413 / .22751 | F1 +.00149 |
+| Annotation-covered precision / recall / F1 | .18640 / .45195 / .26394 | .18576 / .45584 / .26396 | F1 +.00002 |
+| Annotation-uncovered F1 | .14041 | .14581 | +.00540 |
+
+The paired teacher-forced correction audit compared both checkpoints on the same 100 spectra and noise draws at timesteps 300, 100, and 20. Both arms made the same discrete edge changes at every timestep:
+
+| Timestep | Changed / fixed / harmed | Wrong edges, base → corrected | NLL sum, base → corrected |
+| ---: | ---: | ---: | ---: |
+| 300 | 14 / 8 / 4 | 1841 → 1837 | 6266.202 → 6262.988 (control); 6262.992 (treatment) |
+| 100 | 5 / 3 / 2 | 262 → 261 | 920.478 → 917.343 (control); 917.342 (treatment) |
+| 20 | 1 / 0 / 1 | 15 → 16 | 65.763 → 63.575 (control); 63.573 (treatment) |
+
+**Conclusion:** ranking weight 0.1 produces a very small aggregate evidence-score change and does not improve the corrector's discrete edge decisions; at timestep 20 it still harms one edge. This is not enough evidence to continue or fully retrain Stage 3 with the ranking loss enabled. Keep the default ranking weight at zero. The result is a 100-spectrum diagnostic, not a final molecular-generation score and not evidence of beating FRIGID. No 885-spectrum evaluation was run.
+
+## Next diagnostic (pending)
+
+Before further Stage 2/3 training, compare Base36 generation on 300 fixed validation spectra with the same Stage 3 corrector receiving annotation-derived true mappings and induced local graphs. The oracle arm must bypass the fragment prediction network, use paired random seeds and identical generation/evaluation settings, and keep labels restricted to annotated fragment coverage. This is a validation-only upper-bound diagnostic, not a benchmark score or a training/model-selection signal. It has not been run yet; checkpoint cleanup is being reviewed first.
