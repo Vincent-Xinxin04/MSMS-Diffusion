@@ -211,6 +211,47 @@ def correction_error_focus_loss(
     return torch.stack(terms).mean(), edge_nll.new_tensor(float(selected_pairs))
 
 
+def correction_no_harm_loss(
+    out: dict, clean_edges: torch.Tensor, node_pair_mask: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Preserve Base predictions when supported fragment evidence is wrong."""
+    zero = clean_edges.sum() * 0.0
+    fragment = out.get("fragment_graph", {})
+    required = ("edge_support", "edge_evidence")
+    if (not all(key in fragment for key in required)
+            or "base_probs" not in out or "guided_probs" not in out):
+        return zero, zero.detach()
+
+    base_probs = out["base_probs"].detach().float().clamp_min(1e-8)
+    base_probs = base_probs / base_probs.sum(-1, keepdim=True).clamp_min(1e-8)
+    guided_probs = out["guided_probs"].float().clamp_min(1e-8)
+    guided_probs = guided_probs / guided_probs.sum(-1, keepdim=True).clamp_min(1e-8)
+    support = fragment["edge_support"].detach().float().squeeze(-1).clamp_min(0)
+    edge_evidence = fragment["edge_evidence"].detach().float()
+    bond_types = edge_evidence[..., 1:].clamp_min(0)
+    bond_types = bond_types / bond_types.sum(-1, keepdim=True).clamp_min(1e-8)
+    presence = (-torch.expm1(-support)).clamp(0, 1)
+    fragment_probs = torch.cat(
+        ((1 - presence).unsqueeze(-1), presence.unsqueeze(-1) * bond_types),
+        dim=-1,
+    )
+
+    target_class = clean_edges.argmax(-1)
+    base_correct = base_probs.argmax(-1) == target_class
+    fragment_wrong = fragment_probs.argmax(-1) != target_class
+    protected_pairs = (
+        node_pair_mask & (support > 1e-6) & base_correct & fragment_wrong
+    )
+    kl_base_guided = (
+        base_probs * (base_probs.log() - guided_probs.log())
+    ).sum(-1).clamp_min(0)
+    counts = protected_pairs.sum(-1)
+    per_sample = (kl_base_guided * protected_pairs).sum(-1) / counts.clamp_min(1)
+    active = counts > 0
+    loss = (per_sample * active).sum() / active.sum().clamp_min(1)
+    return loss, protected_pairs.sum().detach().to(loss.dtype)
+
+
 def compute_losses(
     out: dict, batch: dict, cfg, training: bool = False,
     t_normalized: torch.Tensor | None = None,
@@ -312,6 +353,15 @@ def compute_losses(
         focus_loss, focus_pairs = correction_error_focus_loss(
             out, clean_edges, node_pair_mask, edge_nll
         )
+    no_harm_weight = float(cfg.model.get("correction_no_harm_weight", 0.0))
+    if no_harm_weight < 0:
+        raise ValueError("model.correction_no_harm_weight 必须为非负数")
+    no_harm_loss = loss_diffusion * 0.0
+    no_harm_pairs = no_harm_loss.detach()
+    if no_harm_weight > 0 and use_fragment_supervision:
+        no_harm_loss, no_harm_pairs = correction_no_harm_loss(
+            out, clean_edges, node_pair_mask
+        )
     local_fragment_loss = out.get("fragment_local_loss", loss_diffusion * 0)
     projection_loss = out.get("fragment_projection_loss", loss_diffusion * 0)
     if training_stage == "corrector_train":
@@ -319,7 +369,7 @@ def compute_losses(
         # --training-stage; L_diff updates the correction module only.
         total = loss_diffusion
     elif training_stage == "projection_corrector":
-        total = loss_diffusion + projection_loss
+        total = loss_diffusion + projection_loss + no_harm_weight * no_harm_loss
     elif training_stage == "joint_finetune":
         total = (
             loss_diffusion
@@ -327,6 +377,7 @@ def compute_losses(
             * local_fragment_loss
             + projection_loss
             + focus_weight * focus_loss
+            + no_harm_weight * no_harm_loss
         )
     else:
         total = loss_diffusion + loss_relation + focus_weight * focus_loss
@@ -392,6 +443,8 @@ def compute_losses(
         ).detach(),
         "L_correction_focus": focus_loss.detach(),
         "correction_focus_pairs": focus_pairs.detach(),
+        "L_correction_no_harm": no_harm_loss.detach(),
+        "correction_no_harm_pairs": no_harm_pairs.detach(),
         "L_mapping": out.get("fragment_mapping_loss", loss_diffusion * 0).detach(),
         "L_fragment_peak_presence": out.get(
             "fragment_peak_presence_loss", loss_diffusion * 0
@@ -944,6 +997,7 @@ def run_epoch(
             "fragment_supervised_mappings_per_sample",
             "L_relation_consistency_weight",
             "L_correction_focus", "correction_focus_pairs",
+            "L_correction_no_harm", "correction_no_harm_pairs",
             "L_fragment_peak_presence",
             "L_projection_presence", "L_projection_type", "L_projection_ranking",
             "L_mapping",

@@ -144,3 +144,25 @@ The final teacher-forced correction audit on the same 100 spectra found: at t=30
 2. The clearest measured weaknesses are local bond-presence under-recall at the default decision boundary, imperfect atom mapping/localization (Top1 .417, Top4 .856, unmatched fraction .263 at raw Stage 2), and broad/noisy projection (global presence precision .142, versus recall .491).
 3. Stage 3's corrector barely changes denoiser argmaxes even after 452 updates. Scaling the same Stage 3 recipe is unlikely to address the measured bottleneck.
 4. These audits localize failure to fragment bond-presence/mapping and the projection-to-corrector interface; they do not yet prove which single component causes the largest loss in final candidate accuracy. The next experiment should be a bounded, controlled screen that separates presence-logit calibration from mapping/projection quality, while keeping the Base36 checkpoint fixed. No 885 test evaluation should be launched until that small screen shows a measurable improvement.
+
+## 2026-12-14 completed Stage 2 and Stage 3 pilots from the full Stage 2 source
+
+The interrupted Stage 2 checkpoint was resumed from its preserved step-3400 checkpoint and completed the configured 12 epochs, ending at global step 5424. The source snapshot remains `checkpoints/decoders/fragment_reliability/02_stage2/checkpoint_step_00003400.pt`; the completed checkpoint is `02_stage2/latest.pt`. Both GPUs were used, per-GPU batch 32, seed 42. No validation checkpoint selection or 885 test was run.
+
+On the same 100 validation spectra, seed 42, timestep 100, completing Stage 2 improved local bond-presence F1 from .183 to .211, mapping Top1/Top4 from .417/.856 to .438/.879, and projected-global F1 from .221 to .232. This is real but modest progress; it does not establish a final-accuracy gain.
+
+A Stage 3 pilot was then initialized from the completed Stage 2 weights with a fresh optimizer for 100 updates. A same-stage continuation extended it to 452 cumulative updates. The same diagnostic protocol gave:
+
+| Checkpoint | Local presence F1 | Mapping Top1 / Top4 | Projected-global presence F1 | Annotation-covered projection F1 |
+| --- | ---: | ---: | ---: | ---: |
+| Completed Stage 2, 12 epochs | .211 | .438 / .879 | .232 | .273 |
+| Stage 3, 100 updates | .209 | .423 / .880 | .234 | .274 |
+| Stage 3, 452 updates | .206 | .397 / .855 | .225 | .264 |
+
+The Stage 3 100-update pilot changes the projection metrics only marginally. Extending the same recipe to 452 updates lowers the measured projection and mapping metrics on this diagnostic slice; it is not evidence to run the full 12-epoch Stage 3 unchanged. Its training objective falls from 1.236 to 1.161 while training projection-presence recall falls from .387 to .297, consistent with the observed increasingly conservative projection rather than useful recall growth.
+
+The new diagnostic reports exact bond-class precision in ascending confidence quintiles, restricted to projected-positive edges. For completed Stage 2, local bond-presence confidence rises from .051 in Q1 to .223 in Q5, joint local-bond confidence from .047 to .225, and cross-peak consistency from .067 to .168; mapping confidence is only weakly ordered (.126 to .150), while candidate margin is not monotonically useful. The learned trust scale is strongly ordered for the Stage 3 pilot: exact bond-class precision is .011/.075/.137/.190/.262 from Q1 to Q5 after 100 updates, and .004/.012/.081/.208/.392 after 452 updates. Thus the trust gate can rank projected-positive edges by correctness, but the edge corrector has not converted this into broad, reliable argmax changes.
+
+The 452-update teacher-forced audit on 100 validation spectra found at t=300: 13/23,796 pairs changed, 7 fixed and 3 harmed (wrong 1841→1837; NLL sum 6266.202→6263.174); at t=100: 5 changed, 3 fixed and 2 harmed (wrong 262→261; NLL 920.478→917.438); at t=20: 1 changed and harmed (wrong 15→16; NLL 65.763→63.431). The small average NLL decrease does not amount to a strong or consistent edge-accuracy gain.
+
+The previously rejected `correction_error_focus_weight=0.2` loss is not being revived. A separate no-harm objective is now available as an opt-in Stage 3 experiment: it applies KL preservation only to supported pairs where Base36 is correct but the projected fragment class is wrong. It does not amplify fragment support or push corrections on all supported edges. The next bounded pilot uses `correction_no_harm_weight=0.1` for 100 updates from the completed Stage 2 checkpoint, with a fresh optimizer, two GPUs, and the same post-forward validation diagnostics only. The default remains zero; do not scale this pilot or run the 885 test unless the paired correction audit shows fewer harms without losing fixes and the evidence/projection diagnostics do not regress.
