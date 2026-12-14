@@ -177,34 +177,40 @@ wait "$AUDIT1"
 write_status "completed_mapping_confidence_ablation"
 fi
 
-write_status "stage3_rank_control_running"
-run_train 03_stage3_rank_control "$SCREEN/02_stage2_atom_mapping/run_config.yaml" \
+write_status "stage3_projection_control_running"
+run_train 03_stage3_projection_control "$SCREEN/02_stage2_atom_mapping/run_config.yaml" \
   "$SCREEN/02_stage2_atom_mapping/latest.pt" 14 projection_corrector 80 \
+  model.projected_edge_presence_loss_weight=0.5 \
+  model.projected_edge_type_loss_weight=0.5 \
+  model.projected_edge_presence_loss_scope=annotation_pairs \
   model.projected_edge_ranking_loss_weight=0.0
 
-write_status "stage3_rank_treatment_running"
-run_train 03_stage3_rank_treatment "$SCREEN/02_stage2_atom_mapping/run_config.yaml" \
+write_status "stage3_projection_rank_running"
+run_train 03_stage3_projection_rank "$SCREEN/02_stage2_atom_mapping/run_config.yaml" \
   "$SCREEN/02_stage2_atom_mapping/latest.pt" 14 projection_corrector 80 \
+  model.projected_edge_presence_loss_weight=0.5 \
+  model.projected_edge_type_loss_weight=0.5 \
+  model.projected_edge_presence_loss_scope=annotation_pairs \
   model.projected_edge_ranking_loss_weight=0.1
 
 write_status "stage3_validation_audits_running"
-if [[ -f "$SCREEN/03_stage3_rank_control/validation_correction_100.json" \
-  && -f "$SCREEN/03_stage3_rank_treatment/validation_correction_100.json" ]]; then
+if [[ -f "$SCREEN/03_stage3_projection_control/validation_correction_100.json" \
+  && -f "$SCREEN/03_stage3_projection_rank/validation_correction_100.json" ]]; then
   write_status "reused_completed_stage3_validation_audits"
 else
 CUDA_VISIBLE_DEVICES="${GPU_IDS[0]}" PYTHONNOUSERSITE=1 OMP_NUM_THREADS=4 \
   python -m src.audit_fragment_correction \
-    --config "$SCREEN/03_stage3_rank_control/run_config.yaml" \
-    --checkpoint "$SCREEN/03_stage3_rank_control/latest.pt" --annotations "$VAL" \
-    --output "$SCREEN/03_stage3_rank_control/validation_correction_100.json" \
+    --config "$SCREEN/03_stage3_projection_control/run_config.yaml" \
+    --checkpoint "$SCREEN/03_stage3_projection_control/latest.pt" --annotations "$VAL" \
+    --output "$SCREEN/03_stage3_projection_control/validation_correction_100.json" \
     --shard-index 0 --num-shards 1 --max-samples 100 \
     --timesteps 300 100 20 > /dev/null 2>&1 &
 AUDIT0=$!
 CUDA_VISIBLE_DEVICES="${GPU_IDS[1]}" PYTHONNOUSERSITE=1 OMP_NUM_THREADS=4 \
   python -m src.audit_fragment_correction \
-    --config "$SCREEN/03_stage3_rank_treatment/run_config.yaml" \
-    --checkpoint "$SCREEN/03_stage3_rank_treatment/latest.pt" --annotations "$VAL" \
-    --output "$SCREEN/03_stage3_rank_treatment/validation_correction_100.json" \
+    --config "$SCREEN/03_stage3_projection_rank/run_config.yaml" \
+    --checkpoint "$SCREEN/03_stage3_projection_rank/latest.pt" --annotations "$VAL" \
+    --output "$SCREEN/03_stage3_projection_rank/validation_correction_100.json" \
     --shard-index 0 --num-shards 1 --max-samples 100 \
     --timesteps 300 100 20 > /dev/null 2>&1 &
 AUDIT1=$!
