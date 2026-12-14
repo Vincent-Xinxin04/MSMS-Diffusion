@@ -78,3 +78,17 @@ There was already an earlier 100-update pilot in `checkpoints/decoders/fragment_
 The first 100-spectrum diagnostic of the interrupted step-3400 checkpoint reported local presence P/R/F1 = 0.273/0.107/0.151 under the old five-class argmax decision, with double/triple recall zero. This is below the prior fully trained Stage 2's reported presence F1 of 0.265; however, that comparison exposed an audit bug: presence was derived from five-way argmax even though training has a separate aggregate presence logit. The audit now reports (a) five-class confusion and per-class precision/recall, (b) binary presence confusion, precision, recall, and F1 from `logsumexp(bond-order logits) - no-bond logit >= 0`, and (c) bond-order confusion and per-class precision/recall over true bonded pairs, independent of the presence decision. The legacy order metric restricted to pairs predicted positive is retained under an explicitly named legacy field. Therefore the old step-3400 presence figures are historical and must not be compared to the new binary-presence metric until recomputed with the revised audit.
 
 The next screening step is an inference-only 100-record audit on the retained step-3400 checkpoint using this corrected diagnostic. No additional training is started until that result is reviewed. The existing full-run launcher remains a full protocol, not the next screening command.
+
+The corrected audit has now been run on the interrupted step-3400 checkpoint and, for a matched reference, on the saved prior fully trained Stage 2 and Stage 3 checkpoints. All use the same first 100 validation spectra, timestep 100, and seed 42. Results:
+
+| Checkpoint | Separate presence P/R/F1 | Bond-order accuracy on true bonds | Double-bond recall | Triple-bond recall | Projected-global presence F1 |
+|---|---:|---:|---:|---:|---:|
+| Prior trained Stage 2 | 0.255 / 0.349 / 0.295 | 0.886 | 0.184 | 0.000 | 0.231 |
+| Prior trained Stage 3 | 0.232 / 0.249 / 0.240 | 0.866 | 0.205 | 0.000 | 0.241 |
+| New interrupted Stage 2, step 3400 | 0.274 / 0.137 / 0.183 | 0.886 | 0.078 | 0.000 | 0.221 |
+
+For the interrupted checkpoint, conditional order P/R was single 0.863/0.929, double 0.770/0.078, triple 0/0, aromatic 0.915/0.967. Thus the order head recognizes single/aromatic bonds well when evaluated on true bonded pairs, while the separate bond-presence decision has low recall and the double/triple classes remain weak. The prior trained Stage 3 improves projected-global F1 only slightly over its Stage 2 parent while reducing local presence F1 and mapping top-1 localization from 0.462 to 0.293; this is not enough evidence to justify another long Stage 3 run.
+
+On positive-support pairs, the interrupted Stage 2 checkpoint has mean mapping confidence 0.210, local bond confidence 0.809, candidate margin 0.0145, cross-peak consistency 0.927, support coverage 0.970, and diagnostic composite 0.194. The low mapping confidence and especially small candidate margin support using a learned trust gate rather than raw support, but this Stage 2 checkpoint does not include a trained Stage 3 trust gate, and the summary statistics alone do not prove calibration.
+
+The interrupted run was not completed and did not produce a new test-set accuracy. No claim of improvement over Base36 or FRIGID is made. The next step is a small, controlled presence-calibration screen on the retained Stage 2 checkpoint; only if it improves the 100-record diagnostic should Stage 3 receive a short pilot. Full 12+12 training remains deferred until that gate passes.
