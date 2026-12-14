@@ -2,8 +2,9 @@
 
 This is an inference-only diagnostic. Annotation mappings are used only after
 the model forward pass to score predictions; they are never passed as model
-inputs. The local-bond metric conditions on the true parent-atom set so it can
-separate fragment bond prediction from parent-atom localization.
+inputs. Local-bond metrics condition on the true parent-atom set. Bond
+presence uses the aggregate positive-vs-no-bond logit, while bond order is
+scored separately among true bonded pairs.
 """
 from __future__ import annotations
 
@@ -52,8 +53,8 @@ def _finish_edge_counts(row: dict[str, float]) -> dict[str, float]:
     return result
 
 
-def _class_report(confusion: np.ndarray) -> dict:
-    names = ["no_bond", "single", "double", "triple", "aromatic"]
+def _class_report(confusion: np.ndarray, names: list[str] | None = None) -> dict:
+    names = names or ["no_bond", "single", "double", "triple", "aromatic"]
     diagonal = np.diag(confusion).astype(np.float64)
     precision = diagonal / np.maximum(confusion.sum(0), 1)
     recall = diagonal / np.maximum(confusion.sum(1), 1)
@@ -165,7 +166,9 @@ def main() -> None:
         for name in ("local_bonds_given_true_atom_set", "projected_global",
                      "projected_annotation_covered", "projected_uncovered")
     }
+    local_presence_confusion = np.zeros((2, 2), dtype=np.int64)
     local_order_confusion = np.zeros((4, 4), dtype=np.int64)
+    local_order_both_positive_confusion = np.zeros((4, 4), dtype=np.int64)
     reliability_values: dict[str, list[np.ndarray]] = defaultdict(list)
     supported_reliability_values: dict[str, list[np.ndarray]] = defaultdict(list)
     learned_trust_all: list[np.ndarray] = []
@@ -263,9 +266,14 @@ def main() -> None:
                             parent_ids_t = torch.as_tensor(parent_ids, device=device, dtype=torch.long)
                             left, right = torch.triu_indices(len(rows), len(rows), 1, device=device)
                             local_logits = graph["local_bond_logits"][0, peak, slot]
-                            predicted_bond = local_logits[row_ids[left], row_ids[right]].argmax(-1)
+                            pair_logits = local_logits[row_ids[left], row_ids[right]].float()
+                            predicted_bond = pair_logits.argmax(-1)
                             target_bond = parent_edges[parent_ids_t[left], parent_ids_t[right]].argmax(-1)
-                            positive_pred = predicted_bond != 0
+                            presence_logit = (
+                                torch.logsumexp(pair_logits[..., 1:], dim=-1)
+                                - pair_logits[..., 0]
+                            )
+                            positive_pred = presence_logit >= 0
                             positive_true = target_bond != 0
                             local_counts["pairs"] += len(left)
                             local_counts["correct"] += int((predicted_bond == target_bond).sum())
@@ -273,21 +281,36 @@ def main() -> None:
                             local_counts["fp"] += int((positive_pred & ~positive_true).sum())
                             local_counts["fn"] += int((~positive_pred & positive_true).sum())
                             local_counts["true_bonds"] += int(positive_true.sum())
+                            order_prediction = pair_logits[..., 1:].argmax(-1)
                             local_counts["type_correct"] += int(
-                                ((predicted_bond == target_bond) & positive_true).sum()
+                                ((order_prediction == (target_bond - 1)) & positive_true).sum()
                             )
+                            presence_encoded = (
+                                positive_true.long() * 2 + positive_pred.long()
+                            ).detach().cpu().numpy()
+                            local_presence_confusion += np.bincount(
+                                presence_encoded, minlength=4
+                            ).reshape(2, 2)
                             encoded = (target_bond * 5 + predicted_bond).detach().cpu().numpy()
                             class_confusions["local_bonds_given_true_atom_set"] += np.bincount(
                                 encoded, minlength=25
                             ).reshape(5, 5)
-                            order_mask = positive_true & positive_pred
-                            if order_mask.any():
+                            if positive_true.any():
                                 order_encoded = (
-                                    (target_bond[order_mask] - 1) * 4
-                                    + (predicted_bond[order_mask] - 1)
+                                    (target_bond[positive_true] - 1) * 4
+                                    + order_prediction[positive_true]
                                 ).detach().cpu().numpy()
                                 local_order_confusion += np.bincount(
                                     order_encoded, minlength=16
+                                ).reshape(4, 4)
+                            order_mask = positive_true & (predicted_bond != 0)
+                            if order_mask.any():
+                                legacy_order_encoded = (
+                                    (target_bond[order_mask] - 1) * 4
+                                    + (predicted_bond[order_mask] - 1)
+                                ).detach().cpu().numpy()
+                                local_order_both_positive_confusion += np.bincount(
+                                    legacy_order_encoded, minlength=16
                                 ).reshape(4, 4)
 
             support = graph["edge_support"][0, :n, :n, 0].float().clamp_min(0)
@@ -400,8 +423,17 @@ def main() -> None:
             output["metrics"][name]["five_class"] = _class_report(
                 class_confusions[name]
             )
-    output["metrics"]["local_bonds_given_true_atom_set"]["bond_order_conditional_on_both_positive"] = {
+    output["metrics"]["local_bonds_given_true_atom_set"]["presence_binary"] = {
+        **_class_report(local_presence_confusion, ["no_bond", "bond"]),
+        "decision": "logsumexp(bond_order_logits) - no_bond_logit >= 0",
+    }
+    output["metrics"]["local_bonds_given_true_atom_set"]["bond_order_given_true_bond"] = {
         **_order_report(local_order_confusion),
+        "decision": "argmax over four bond-order logits, evaluated on true bonded pairs",
+    }
+    output["metrics"]["local_bonds_given_true_atom_set"]["bond_order_conditional_on_both_positive_legacy"] = {
+        **_order_report(local_order_both_positive_confusion),
+        "decision": "legacy five-class argmax, evaluated only when both target and prediction are bonded",
     }
     if reliability_values:
         output["metrics"]["projection_reliability"] = {
