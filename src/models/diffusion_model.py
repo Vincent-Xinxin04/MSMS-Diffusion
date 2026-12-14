@@ -178,12 +178,12 @@ class FEGDiffModel(nn.Module):
         )
         self.correction_trust_gate = None
         if self.correction_trust_gate_enabled:
-            # Per-edge evidence trust conditioned on diffusion time, mapping
-            # uncertainty, support, and disagreement with the base prediction.
-            # A zero final layer makes 1+tanh(logit) exactly one at initialization,
+            # Per-edge trust uses mapping, local-bond, candidate-margin, and
+            # cross-peak consistency features. Cumulative support is excluded.
+            # A zero final layer makes the multiplier exactly one at initialization,
             # so loading a trained cascade starts with identical correction logits.
             self.correction_trust_gate = nn.Sequential(
-                nn.Linear(8, 64), nn.GELU(), nn.LayerNorm(64),
+                nn.Linear(12, 64), nn.GELU(), nn.LayerNorm(64),
                 nn.Linear(64, 32), nn.GELU(), nn.Linear(32, 1),
             )
             nn.init.zeros_(self.correction_trust_gate[-1].weight)
@@ -572,19 +572,38 @@ class FEGDiffModel(nn.Module):
                 fragment_probs * (fragment_probs.log() - midpoint.log())
             ).sum(-1)
             js_divergence = (js_divergence / math.log(2.0)).clamp(0, 1)
+            mapping_confidence = fragment.get(
+                "edge_mapping_confidence", torch.zeros_like(support)
+            ).float().squeeze(-1).clamp(0, 1)
+            local_bond_confidence = fragment.get(
+                "edge_local_bond_confidence", torch.zeros_like(support)
+            ).float().squeeze(-1).clamp(0, 1)
+            candidate_margin = fragment.get(
+                "edge_candidate_margin", torch.zeros_like(support)
+            ).float().squeeze(-1).clamp(0, 1)
+            cross_peak_consistency = fragment.get(
+                "edge_cross_peak_consistency", torch.zeros_like(support)
+            ).float().squeeze(-1).clamp(0, 1)
+            supporting_peaks = fragment.get(
+                "edge_supporting_peak_count", torch.zeros_like(support)
+            ).float().squeeze(-1).clamp(0, 1)
             gate_features = torch.stack((
                 t.float().view(batch, 1, 1).expand(-1, n, n),
-                support.squeeze(-1),
+                supporting_peaks,
                 cross_boundary,
                 evidence_entropy,
                 evidence_max,
                 base_entropy,
                 js_divergence,
                 mapping_uncertainty,
+                mapping_confidence,
+                local_bond_confidence,
+                candidate_margin,
+                cross_peak_consistency,
             ), dim=-1)
             gate_logits = self.correction_trust_gate(gate_features).squeeze(-1)
             gate_logits = 0.5 * (gate_logits + gate_logits.transpose(1, 2))
-            trust_scale = 1.0 + torch.tanh(gate_logits)
+            trust_scale = 2.0 * torch.sigmoid(gate_logits)
             delta = delta * trust_scale.unsqueeze(-1)
         selective = "none" if global_only else str(
             self.cfg.get("selective_fragment_guidance", "none")
@@ -620,7 +639,33 @@ class FEGDiffModel(nn.Module):
             # Only projected local edges may receive a learned correction.
             supported = fragment["edge_support"].float() > 0
             delta = delta * supported.to(delta.dtype)
-        if (bool(self.cfg.get("fragment_support_gate_enabled", True))
+        if self.correction_trust_gate is not None:
+            # Replace the raw cumulative-support gate with factorized calibrated
+            # confidence. Multiple weak hypotheses cannot raise this reliability
+            # merely by accumulating mass.
+            peak_coverage = fragment.get(
+                "edge_supporting_peak_count", torch.zeros_like(support)
+            ).float().squeeze(-1).clamp(0, 1)
+            mapping_confidence = fragment.get(
+                "edge_mapping_confidence", torch.zeros_like(support)
+            ).float().squeeze(-1).clamp(0, 1)
+            local_bond_confidence = fragment.get(
+                "edge_local_bond_confidence", torch.zeros_like(support)
+            ).float().squeeze(-1).clamp(0, 1)
+            candidate_margin = fragment.get(
+                "edge_candidate_margin", torch.zeros_like(support)
+            ).float().squeeze(-1).clamp(0, 1)
+            cross_peak_consistency = fragment.get(
+                "edge_cross_peak_consistency", torch.zeros_like(support)
+            ).float().squeeze(-1).clamp(0, 1)
+            calibrated_reliability = (
+                (mapping_confidence * local_bond_confidence).clamp_min(0).sqrt()
+                * (0.5 + 0.5 * candidate_margin)
+                * (0.5 + 0.5 * cross_peak_consistency)
+                * peak_coverage.sqrt()
+            ).clamp(0, 1)
+            delta = delta * calibrated_reliability.unsqueeze(-1)
+        elif (bool(self.cfg.get("fragment_support_gate_enabled", True))
                 and str(self.cfg.get("correction_fusion", "logit")) != "evidence"):
             # A continuous Poisson-union gate suppresses unsupported residuals
             # while retaining a gradient at zero support. Do not use a detached
@@ -800,6 +845,7 @@ class FEGDiffModel(nn.Module):
                 local, parent_nodes, X, node_mask,
                 project_edges=str(self.cfg.get("guidance", "structured")) != "none",
                 peak_evidence_weight=peak_evidence_weight,
+                compute_reliability=self.correction_trust_gate is not None,
             )
             slot_weight = (fragment["choice"].exp() * fragment["confidence"]
                            * fragment["peak_mask"].unsqueeze(-1))
@@ -944,6 +990,8 @@ class FEGDiffModel(nn.Module):
                 "fragment_membership_loss": relation_losses.get("component_membership", zero) if relation_losses else zero,
                 "fragment_descriptor_loss": relation_losses.get("component_descriptor", zero) if relation_losses else zero,
                 "fragment_local_bond_component_loss": relation_losses.get("component_local_bond", zero) if relation_losses else zero,
+                "fragment_local_bond_presence_loss": relation_losses.get("component_local_bond_presence", zero) if relation_losses else zero,
+                "fragment_local_bond_type_loss": relation_losses.get("component_local_bond_type", zero) if relation_losses else zero,
                 "fragment_local_atom_type_component_loss": relation_losses.get("component_local_atom_type", zero) if relation_losses else zero,
                 "fragment_formula_component_loss": relation_losses.get("component_formula", zero) if relation_losses else zero,
                 "fragment_boundary_component_loss": relation_losses.get("component_boundary", zero) if relation_losses else zero,
@@ -991,6 +1039,8 @@ class FEGDiffModel(nn.Module):
                 out["fragment_membership_loss"] = relation_losses["component_membership"]
                 out["fragment_descriptor_loss"] = relation_losses["component_descriptor"]
                 out["fragment_local_bond_component_loss"] = relation_losses["component_local_bond"]
+                out["fragment_local_bond_presence_loss"] = relation_losses["component_local_bond_presence"]
+                out["fragment_local_bond_type_loss"] = relation_losses["component_local_bond_type"]
                 out["fragment_local_atom_type_component_loss"] = relation_losses["component_local_atom_type"]
                 out["fragment_formula_component_loss"] = relation_losses["component_formula"]
                 out["fragment_boundary_component_loss"] = relation_losses["component_boundary"]

@@ -537,6 +537,7 @@ class FragmentRelationEncoder(nn.Module):
         node_mask: torch.Tensor,
         project_edges: bool = True,
         peak_evidence_weight: torch.Tensor | None = None,
+        compute_reliability: bool = False,
     ) -> dict[str, torch.Tensor]:
         """Map local evidence to the parent, optionally gating peaks per timestep."""
         batch, peaks, slots, local_count, _ = fragment["local_nodes"].shape
@@ -729,6 +730,16 @@ class FragmentRelationEncoder(nn.Module):
 
         edge_evidence = parent_nodes.new_zeros(batch, n * n, self.bond_dim)
         edge_support = parent_nodes.new_zeros(batch, n * n, 1)
+        if compute_reliability:
+            edge_quality_weight = parent_nodes.new_zeros(batch, n * n, 1, dtype=torch.float32)
+            edge_mapping_confidence = parent_nodes.new_zeros(batch, n * n, 1, dtype=torch.float32)
+            edge_local_bond_confidence = parent_nodes.new_zeros(batch, n * n, 1, dtype=torch.float32)
+            edge_candidate_margin = parent_nodes.new_zeros(batch, n * n, 1, dtype=torch.float32)
+            cross_peak_vector = parent_nodes.new_zeros(batch, n * n, self.bond_dim - 1, dtype=torch.float32)
+            cross_peak_vector_sq = parent_nodes.new_zeros(batch, n * n, dtype=torch.float32)
+            cross_peak_norm = parent_nodes.new_zeros(batch, n * n, dtype=torch.float32)
+            cross_peak_norm_sq = parent_nodes.new_zeros(batch, n * n, dtype=torch.float32)
+            cross_peak_count_total = parent_nodes.new_zeros(batch, n * n, dtype=torch.float32)
         local_edges = fragment["local_edge_index"]
         local_edge_prob = fragment["local_edge_prob"]
         local_edge_count = local_edges.shape[-2]
@@ -740,6 +751,17 @@ class FragmentRelationEncoder(nn.Module):
         dst_map_w = mapping_weights.gather(3, expand_map(dst_local))
         active_src = local_active.gather(3, src_local)
         active_dst = local_active.gather(3, dst_local)
+        if compute_reliability:
+            pair_mapping_confidence = (
+                src_map_w.float()[..., :, None]
+                * dst_map_w.float()[..., None, :]
+            ).clamp(0, 1).sqrt()
+            choice_probability = fragment["choice"].float().exp()
+            if slots > 1:
+                top_choice = choice_probability.topk(2, dim=-1).values
+                peak_candidate_margin = (top_choice[..., 0] - top_choice[..., 1]).clamp(0, 1)
+            else:
+                peak_candidate_margin = choice_probability[..., 0].clamp(0, 1)
 
         class_ids = torch.arange(1, self.bond_dim, device=parent_nodes.device).view(1, 1, 1, 1, 1, -1)
         for start in range(0, peaks, self.projection_peak_chunk):
@@ -769,11 +791,95 @@ class FragmentRelationEncoder(nn.Module):
             support_flat.scatter_add_(1, pair_ids.reshape(batch, -1), support_values.reshape(batch, -1))
             support_flat.scatter_add_(1, reverse_pair_ids.reshape(batch, -1), support_values.reshape(batch, -1))
 
+            if compute_reliability:
+                # Reliability statistics are weighted by positive-bond mass, but
+                # are kept separate from cumulative support, which is evidence
+                # volume rather than a correctness probability.
+                positive_mass = bond_prob.sum(-1).clamp_min(0)
+                normalized_type = bond_prob / positive_mass.unsqueeze(-1).clamp_min(1e-8)
+                local_type_confidence = normalized_type.max(-1).values
+                quality_values = support_values.float()
+                mapping_quality = quality_values * pair_mapping_confidence[:, start:stop]
+                bond_quality = quality_values * local_type_confidence[..., None, None]
+                margin_quality = quality_values * peak_candidate_margin[:, start:stop, None, None, None, None]
+                for quality, accumulator in (
+                    (mapping_quality, edge_mapping_confidence),
+                    (bond_quality, edge_local_bond_confidence),
+                    (margin_quality, edge_candidate_margin),
+                ):
+                    flat_accumulator = accumulator.reshape(batch, -1)
+                    flat_accumulator.scatter_add_(
+                        1, pair_ids.reshape(batch, -1), quality.reshape(batch, -1)
+                    )
+                    flat_accumulator.scatter_add_(
+                        1, reverse_pair_ids.reshape(batch, -1), quality.reshape(batch, -1)
+                    )
+                quality_flat = edge_quality_weight.reshape(batch, -1)
+                quality_flat.scatter_add_(1, pair_ids.reshape(batch, -1), quality_values.reshape(batch, -1))
+                quality_flat.scatter_add_(1, reverse_pair_ids.reshape(batch, -1), quality_values.reshape(batch, -1))
+
+                # Chunked per-peak projections support an explicit cross-peak
+                # agreement score without a full spectra-by-edge temporary.
+                chunk_peaks = stop - start
+                per_peak = parent_nodes.new_zeros(
+                    batch, chunk_peaks, n * n, self.bond_dim - 1, dtype=torch.float32
+                )
+                pair_ids_chunk = pair_ids.reshape(batch, chunk_peaks, -1)
+                reverse_ids_chunk = reverse_pair_ids.reshape(batch, chunk_peaks, -1)
+                value_chunk = values.float().reshape(batch, chunk_peaks, -1, self.bond_dim - 1)
+                per_peak.scatter_add_(
+                    2, pair_ids_chunk.unsqueeze(-1).expand_as(value_chunk), value_chunk
+                )
+                per_peak.scatter_add_(
+                    2, reverse_ids_chunk.unsqueeze(-1).expand_as(value_chunk), value_chunk
+                )
+                peak_mass = per_peak.sum(-1)
+                peak_norm = per_peak.norm(dim=-1)
+                cross_peak_vector.add_(per_peak.sum(1))
+                cross_peak_vector_sq.add_(per_peak.square().sum(-1).sum(1))
+                cross_peak_norm.add_(peak_norm.sum(1))
+                cross_peak_norm_sq.add_(peak_norm.square().sum(1))
+                cross_peak_count_total.add_(peak_mass.gt(0).sum(1).float())
+
         edge_evidence = edge_evidence.reshape(batch, n, n, self.bond_dim)
         edge_support = edge_support.reshape(batch, n, n, 1)
         edge_evidence = edge_evidence / edge_support.clamp_min(1e-6)
         edge_evidence = (edge_evidence + edge_evidence.transpose(1, 2)) / 2
         edge_support = (edge_support + edge_support.transpose(1, 2)) / 2
+        reliability_features = {}
+        if compute_reliability:
+            quality_denominator = edge_quality_weight.clamp_min(1e-8)
+            mapping_confidence = (edge_mapping_confidence / quality_denominator).clamp(0, 1)
+            local_bond_confidence = (edge_local_bond_confidence / quality_denominator).clamp(0, 1)
+            candidate_margin = (edge_candidate_margin / quality_denominator).clamp(0, 1)
+            vector_norm_sq = cross_peak_vector.square().sum(-1)
+            pair_weight_denominator = (
+                cross_peak_norm.square() - cross_peak_norm_sq
+            ).clamp_min(1e-8)
+            pairwise_agreement = (
+                (vector_norm_sq - cross_peak_vector_sq).clamp_min(0)
+                / pair_weight_denominator
+            ).clamp(0, 1)
+            cross_peak_consistency = pairwise_agreement
+            cross_peak_count = (-torch.expm1(
+                -cross_peak_count_total.reshape(batch, n, n, 1).clamp_min(0)
+            )).clamp(0, 1)
+            mapping_confidence = mapping_confidence.reshape(batch, n, n, 1)
+            local_bond_confidence = local_bond_confidence.reshape(batch, n, n, 1)
+            candidate_margin = candidate_margin.reshape(batch, n, n, 1)
+            cross_peak_consistency = cross_peak_consistency.reshape(batch, n, n, 1)
+            mapping_confidence = (mapping_confidence + mapping_confidence.transpose(1, 2)) / 2
+            local_bond_confidence = (local_bond_confidence + local_bond_confidence.transpose(1, 2)) / 2
+            candidate_margin = (candidate_margin + candidate_margin.transpose(1, 2)) / 2
+            cross_peak_consistency = (cross_peak_consistency + cross_peak_consistency.transpose(1, 2)) / 2
+            cross_peak_count = (cross_peak_count + cross_peak_count.transpose(1, 2)) / 2
+            reliability_features = {
+                "edge_mapping_confidence": mapping_confidence,
+                "edge_local_bond_confidence": local_bond_confidence,
+                "edge_candidate_margin": candidate_margin,
+                "edge_cross_peak_consistency": cross_peak_consistency,
+                "edge_supporting_peak_count": cross_peak_count,
+            }
         return {
             **fragment,
             "peak_evidence_weight": peak_evidence_weight,
@@ -788,6 +894,7 @@ class FragmentRelationEncoder(nn.Module):
             "node_evidence": node_evidence,
             "edge_evidence": edge_evidence,
             "edge_support": edge_support,
+            **reliability_features,
         }
 
 
@@ -1058,8 +1165,8 @@ def _batched_candidate_local_losses(
     mapping_loss_weight: float,
     atom_type_loss_weight: float,
     supervise_singleton_mappings: bool,
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Compute unchanged Hungarian local losses across mappings and peaks."""
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Compute separate bond-presence and conditional bond-order objectives."""
     count = len(candidates)
     slot_logits = prediction["local_bond_logits"][b, peak_indices].float()
     mapping_logits = prediction["mapping_logits"][b, peak_indices]
@@ -1106,22 +1213,29 @@ def _batched_candidate_local_losses(
     labels = parent_edges[parent_left, parent_right].argmax(-1)
     map_ids = torch.arange(count, device=device)[:, None, None]
     pair_logits = slot_logits[map_ids, slot_ids, local_left, local_right]
-    pair_loss = F.cross_entropy(
-        pair_logits.reshape(-1, pair_logits.shape[-1]),
-        labels.reshape(-1),
-        reduction="none",
-    ).reshape_as(labels)
     valid_pair = valid_pair.expand_as(labels)
     positive = (labels != 0) & valid_pair
     negative = (~(labels != 0)) & valid_pair
     positive_count = positive.sum(-1)
     negative_count = negative.sum(-1)
-    positive_mean = (pair_loss * positive).sum(-1) / positive_count.clamp_min(1)
-    negative_mean = (pair_loss * negative).sum(-1) / negative_count.clamp_min(1)
+    presence_logit = torch.logsumexp(pair_logits[..., 1:], dim=-1) - pair_logits[..., 0]
+    presence_bce = F.binary_cross_entropy_with_logits(
+        presence_logit, positive.float(), reduction="none"
+    )
+    positive_mean = (presence_bce * positive).sum(-1) / positive_count.clamp_min(1)
+    negative_mean = (presence_bce * negative).sum(-1) / negative_count.clamp_min(1)
     both = (positive_count > 0) & (negative_count > 0)
-    balanced = positive_weight * positive_mean + (1 - positive_weight) * negative_mean
-    ordinary_mean = (pair_loss * valid_pair).sum(-1) / valid_pair.sum(-1).clamp_min(1)
-    bond_losses = torch.where(both, balanced, ordinary_mean)
+    presence_balanced = positive_weight * positive_mean + (1 - positive_weight) * negative_mean
+    presence_ordinary = (presence_bce * valid_pair).sum(-1) / valid_pair.sum(-1).clamp_min(1)
+    presence_losses = torch.where(both, presence_balanced, presence_ordinary)
+    positive_order_logits = pair_logits[..., 1:]
+    order_targets = (labels - 1).clamp_min(0)
+    order_ce = F.cross_entropy(
+        positive_order_logits.reshape(-1, positive_order_logits.shape[-1]),
+        order_targets.reshape(-1), reduction="none",
+    ).reshape_as(labels)
+    order_losses = (order_ce * positive).sum(-1) / positive_count.clamp_min(1)
+    bond_losses = 0.5 * (presence_losses + order_losses)
 
     row_logits = mapping_logits[map_ids, slot_ids, local_rows]
     row_loss = F.cross_entropy(
@@ -1136,6 +1250,8 @@ def _batched_candidate_local_losses(
     has_pair = (lengths_t >= 2)[:, None]
     has_mapping = (lengths_t >= (1 if supervise_singleton_mappings else 2))[:, None]
     bond_zero = slot_logits.sum(dim=(-1, -2, -3)) * 0.0
+    presence_losses = torch.where(has_pair, presence_losses, bond_zero)
+    order_losses = torch.where(has_pair, order_losses, bond_zero)
     bond_losses = torch.where(has_pair, bond_losses, bond_zero)
     mapping_zero = mapping_logits.sum(dim=(-1, -2, -3)) * 0.0
     mapping_losses = torch.where(has_mapping, mapping_losses, mapping_zero[:, None])
@@ -1156,7 +1272,7 @@ def _batched_candidate_local_losses(
         )
     else:
         atom_type_losses = mapping_zero[:, None].expand(-1, slots)
-    return bond_losses, mapping_losses, atom_type_losses
+    return bond_losses, presence_losses, order_losses, mapping_losses, atom_type_losses
 
 
 def fragment_relation_loss(
@@ -1174,6 +1290,7 @@ def fragment_relation_loss(
     graph_terms, confidence_terms, peak_presence_terms, relation_terms = [], [], [], []
     component_terms = {
         "membership": [], "descriptor": [], "local_bond": [],
+        "local_bond_presence": [], "local_bond_type": [],
         "local_atom_type": [], "formula": [], "boundary": [],
     }
     mapping_terms, projection_ranking_terms = [], []
@@ -1299,7 +1416,7 @@ def fragment_relation_loss(
                     prediction["local_active"][b, k].detach().float()
                     for k in peak_indices
                 ])
-                bond_losses, mapping_losses, atom_type_losses = _batched_candidate_local_losses(
+                bond_losses, bond_presence_losses, bond_type_losses, mapping_losses, atom_type_losses = _batched_candidate_local_losses(
                     prediction, parent_edges_padded, x, b, peak_indices, positive_bond_weight,
                     mapping_scores_cpu, activity_cpu, active_weights,
                     all_mappings, mapping_weight, local_atom_type_weight,
@@ -1371,6 +1488,12 @@ def fragment_relation_loss(
                 )
                 component_terms["local_bond"].append(
                     bond_losses.detach().reshape(-1)
+                )
+                component_terms["local_bond_presence"].append(
+                    bond_presence_losses.detach().reshape(-1)
+                )
+                component_terms["local_bond_type"].append(
+                    bond_type_losses.detach().reshape(-1)
                 )
                 component_terms["local_atom_type"].append(
                     atom_type_losses.detach().reshape(-1)
@@ -1884,6 +2007,8 @@ def fragment_relation_loss(
         "component_membership": component_losses["membership"],
         "component_descriptor": component_losses["descriptor"],
         "component_local_bond": component_losses["local_bond"],
+        "component_local_bond_presence": component_losses["local_bond_presence"],
+        "component_local_bond_type": component_losses["local_bond_type"],
         "component_local_atom_type": component_losses["local_atom_type"],
         "component_formula": component_losses["formula"],
         "component_boundary": component_losses["boundary"],

@@ -234,6 +234,8 @@ def compute_losses(
             "L_fragment_membership": out.get("fragment_membership_loss", zero).detach(),
             "L_fragment_descriptor": out.get("fragment_descriptor_loss", zero).detach(),
             "L_fragment_local_bond": out.get("fragment_local_bond_component_loss", zero).detach(),
+            "L_fragment_local_bond_presence": out.get("fragment_local_bond_presence_loss", zero).detach(),
+            "L_fragment_local_bond_type": out.get("fragment_local_bond_type_loss", zero).detach(),
             "L_fragment_local_atom_type": out.get("fragment_local_atom_type_component_loss", zero).detach(),
             "L_fragment_formula": out.get("fragment_formula_component_loss", zero).detach(),
             "L_fragment_boundary": out.get("fragment_boundary_component_loss", zero).detach(),
@@ -375,6 +377,8 @@ def compute_losses(
         "L_fragment_membership": out.get("fragment_membership_loss", loss_diffusion * 0).detach(),
         "L_fragment_descriptor": out.get("fragment_descriptor_loss", loss_diffusion * 0).detach(),
         "L_fragment_local_bond": out.get("fragment_local_bond_component_loss", loss_diffusion * 0).detach(),
+        "L_fragment_local_bond_presence": out.get("fragment_local_bond_presence_loss", loss_diffusion * 0).detach(),
+        "L_fragment_local_bond_type": out.get("fragment_local_bond_type_loss", loss_diffusion * 0).detach(),
         "L_fragment_local_atom_type": out.get("fragment_local_atom_type_component_loss", loss_diffusion * 0).detach(),
         "L_fragment_formula": out.get("fragment_formula_component_loss", loss_diffusion * 0).detach(),
         "L_fragment_boundary": out.get("fragment_boundary_component_loss", loss_diffusion * 0).detach(),
@@ -932,7 +936,8 @@ def run_epoch(
             "true_bonds_per_molecule", "pred_bonds_per_molecule",
             "expected_bonds_per_molecule", "L_relation", "L_fragment_raw",
             "L_fragment_graph", "L_fragment_confidence", "L_fragment_membership",
-            "L_fragment_descriptor", "L_fragment_local_bond", "L_fragment_local_atom_type", "L_fragment_formula",
+            "L_fragment_descriptor", "L_fragment_local_bond", "L_fragment_local_bond_presence",
+            "L_fragment_local_bond_type", "L_fragment_local_atom_type", "L_fragment_formula",
             "L_fragment_boundary", "L_fragment_relation_component",
             "fragment_supervised_spectra_per_sample",
             "fragment_supervised_peaks_per_sample",
@@ -1602,6 +1607,10 @@ def main():
         model.fragment_relation_encoder.local_query.requires_grad_(True)
         model.fragment_relation_encoder.parent_key.requires_grad_(True)
     if bool(cfg.model.get("correction_trust_gate_train_only", False)):
+        # The stage-level projection setup normally re-enables local mapping
+        # projections. A trust-only calibration run must override that rule.
+        for name, parameter in model.named_parameters():
+            parameter.requires_grad_(name.startswith("correction_trust_gate."))
         trainable_names = [
             name for name, parameter in model.named_parameters()
             if parameter.requires_grad

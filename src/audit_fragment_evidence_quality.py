@@ -52,6 +52,47 @@ def _finish_edge_counts(row: dict[str, float]) -> dict[str, float]:
     return result
 
 
+def _class_report(confusion: np.ndarray) -> dict:
+    names = ["no_bond", "single", "double", "triple", "aromatic"]
+    diagonal = np.diag(confusion).astype(np.float64)
+    precision = diagonal / np.maximum(confusion.sum(0), 1)
+    recall = diagonal / np.maximum(confusion.sum(1), 1)
+    supported = (confusion.sum(0) + confusion.sum(1)) > 0
+    return {
+        "labels": names,
+        "confusion": confusion.astype(np.int64).tolist(),
+        "per_class": {
+            name: {
+                "precision": float(precision[index]),
+                "recall": float(recall[index]),
+                "support": int(confusion[index].sum()),
+            }
+            for index, name in enumerate(names)
+        },
+        "macro_precision": float(precision[supported].mean()) if supported.any() else 0.0,
+        "macro_recall": float(recall[supported].mean()) if supported.any() else 0.0,
+    }
+
+
+def _order_report(confusion: np.ndarray) -> dict:
+    names = ["single", "double", "triple", "aromatic"]
+    diagonal = np.diag(confusion).astype(np.float64)
+    precision = diagonal / np.maximum(confusion.sum(0), 1)
+    recall = diagonal / np.maximum(confusion.sum(1), 1)
+    return {
+        "labels": names,
+        "confusion": confusion.astype(np.int64).tolist(),
+        "per_class": {
+            name: {
+                "precision": float(precision[index]),
+                "recall": float(recall[index]),
+                "support": int(confusion[index].sum()),
+            }
+            for index, name in enumerate(names)
+        },
+    }
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, required=True)
@@ -102,6 +143,12 @@ def main() -> None:
         )
     }
     sample_count = 0
+    class_confusions = {
+        name: np.zeros((5, 5), dtype=np.int64)
+        for name in ("local_bonds_given_true_atom_set", "projected_global",
+                     "projected_annotation_covered", "projected_uncovered")
+    }
+    local_order_confusion = np.zeros((4, 4), dtype=np.int64)
     mapped_candidate_count = 0
     collision_mass_sum = 0.0
     unmatched_sum = 0.0
@@ -208,6 +255,19 @@ def main() -> None:
                             local_counts["type_correct"] += int(
                                 ((predicted_bond == target_bond) & positive_true).sum()
                             )
+                            encoded = (target_bond * 5 + predicted_bond).detach().cpu().numpy()
+                            class_confusions["local_bonds_given_true_atom_set"] += np.bincount(
+                                encoded, minlength=25
+                            ).reshape(5, 5)
+                            order_mask = positive_true & positive_pred
+                            if order_mask.any():
+                                order_encoded = (
+                                    (target_bond[order_mask] - 1) * 4
+                                    + (predicted_bond[order_mask] - 1)
+                                ).detach().cpu().numpy()
+                                local_order_confusion += np.bincount(
+                                    order_encoded, minlength=16
+                                ).reshape(4, 4)
 
             support = graph["edge_support"][0, :n, :n, 0].float().clamp_min(0)
             projected_presence = (-torch.expm1(-(support + 1e-6))).clamp(max=1 - 1e-6)
@@ -232,6 +292,11 @@ def main() -> None:
                 row["type_correct"] += int(
                     ((edge_type[region] == truth[region]) & actual & pred).sum()
                 )
+                predicted_class = torch.where(
+                    projected_positive, edge_type, torch.zeros_like(edge_type)
+                )
+                encoded = (truth[region] * 5 + predicted_class[region]).detach().cpu().numpy()
+                class_confusions[name] += np.bincount(encoded, minlength=25).reshape(5, 5)
 
             collision_mass_sum += float(graph["mapping_collision_mass"].item())
             unmatched_sum += float(graph["mapping_unmatched_fraction"].item())
@@ -255,6 +320,9 @@ def main() -> None:
         "mapping_unmatched_fraction_mean": unmatched_sum / max(sample_count, 1),
         "metrics": {},
     }
+    output["metrics"]["bond_class_labels"] = [
+        "no_bond", "single", "double", "triple", "aromatic"
+    ]
     for name, row in counters.items():
         if name == "mapping_localization":
             output["metrics"][name] = {
@@ -269,6 +337,13 @@ def main() -> None:
             ) | {"tp": int(row["tp"]), "fp": int(row["fp"]), "fn": int(row["fn"])}
         else:
             output["metrics"][name] = _finish_edge_counts(row)
+        if name in class_confusions:
+            output["metrics"][name]["five_class"] = _class_report(
+                class_confusions[name]
+            )
+    output["metrics"]["local_bonds_given_true_atom_set"]["bond_order_conditional_on_both_positive"] = {
+        **_order_report(local_order_confusion),
+    }
 
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(output, indent=2) + "\n", encoding="utf-8")

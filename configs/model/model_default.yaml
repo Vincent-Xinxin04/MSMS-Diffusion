@@ -69,7 +69,7 @@ fragment_sparse_pretraining: true  # fragment_pretrain only: skip local heads wi
 fragment_peak_presence_positive_weight: 0.5  # balance annotated and unannotated peaks
 fragment_formula_loss_weight: 0.25
 fragment_local_bond_loss_weight: 0.5
-fragment_positive_bond_weight: 0.5  # 匹配槽位中真实键与无键两类损失的平衡系数
+fragment_positive_bond_weight: 0.5  # 无键/有键二分类损失中的正负样本平衡系数
 fragment_local_atom_type_loss_weight: 0.0  # opt-in per-local-atom element supervision through annotated parent mappings
 fragment_mapping_singleton_loss_enabled: false  # opt-in parent-atom mapping supervision for one-atom fragments
 fragment_boundary_loss_weight: 0.5
