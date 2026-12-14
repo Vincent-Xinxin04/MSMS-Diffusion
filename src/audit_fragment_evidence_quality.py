@@ -66,6 +66,10 @@ def main() -> None:
     args = parser.parse_args()
 
     cfg = load_config(str(args.config.parent), args.config.name)
+    # This audit is inference-only. Reuse a Stage 2 checkpoint without asking
+    # model.forward() for annotation supervision, which is intentionally
+    # required by the fragment_pretrain training path.
+    cfg.train.training_stage = "legacy"
     device = torch.device(args.device if torch.cuda.is_available() else "cpu")
     payload = torch.load(args.checkpoint, map_location="cpu", weights_only=False)
     model = FEGDiffModel(cfg, payload["model"]["marginals"], device).to(device)

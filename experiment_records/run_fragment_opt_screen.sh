@@ -3,6 +3,7 @@ set -Eeuo pipefail
 
 ROOT="/hpc2hdd/home/fye374/LDX/MSMS-Diffusion"
 RUN_ID="${1:?Usage: $0 RUN_ID}"
+RESUME="${2:-}"
 OUT="$ROOT/checkpoints/decoders/fragment_opt_${RUN_ID}"
 GPUS="${GPUS:-$(nvidia-smi --query-gpu=index --format=csv,noheader | paste -sd, -)}"
 IFS=',' read -r -a GPU_IDS <<< "$GPUS"
@@ -14,7 +15,9 @@ VAL="$ROOT/data/Processed data/NIST20_third_subset/annotation_data/validation_an
 TRAIN="$ROOT/data/Processed data/NIST20_third_subset/annotation_data/train_annotation.jsonl.gz"
 TRAIN_REF="$ROOT/data/Processed data/NIST20_third_subset/annotation_data/train_references.json.gz"
 
-if [[ -e "$OUT" ]]; then
+if [[ "$RESUME" == "--resume" ]]; then
+  [[ -d "$OUT/00_screen" ]] || { echo "Cannot resume missing screen: $OUT" >&2; exit 4; }
+elif [[ -e "$OUT" ]]; then
   echo "Refusing to overwrite existing experiment: $OUT" >&2
   exit 4
 fi
@@ -38,6 +41,9 @@ conda activate dexinliu_MSDiffusion
 export PYTHONNOUSERSITE=1
 export OMP_NUM_THREADS=4
 
+if [[ "$RESUME" == "--resume" ]]; then
+  write_status "screen_resumed"
+else
 {
   printf 'run_id=%s\ncode_commit=%s\ngpus=%s\nseed=42\n' "$RUN_ID" "$(git rev-parse HEAD)" "$GPUS"
   printf 'screen_updates_per_arm=80\nper_gpu_batch=32\nprecision=BF16\n'
@@ -46,11 +52,22 @@ export OMP_NUM_THREADS=4
   sha256sum "$TRAIN" "$TRAIN_REF" "$VAL"
 } > "$SCREEN/manifest.txt"
 write_status "screen_started"
+fi
 
 run_train() {
   local name="$1" cfg="$2" parent="$3" target_epoch="$4" training_stage="$5"
   local max_batches="$6"; shift 6
   local stage_dir="$SCREEN/$name"
+  if [[ "$RESUME" == "--resume" && -f "$stage_dir/manifest.txt" ]] \
+    && grep -q '^finished=' "$stage_dir/manifest.txt"; then
+    write_status "reused_completed_$name"
+    return 0
+  fi
+  if [[ "$RESUME" == "--resume" && -d "$stage_dir" ]] \
+    && [[ -n "$(find "$stage_dir" -mindepth 1 -maxdepth 1 -print -quit)" ]]; then
+    echo "Refusing to overwrite incomplete screen arm: $stage_dir" >&2
+    return 4
+  fi
   mkdir -p "$stage_dir"
   local -a command=(python -m torch.distributed.run --standalone
     --nproc_per_node="$GPU_COUNT" -m src.train
@@ -102,6 +119,10 @@ run_train 02_stage2_atom_mapping "$OLD_STAGE2_CFG" "$OLD_STAGE2" 13 fragment_pre
   model.fragment_mapping_singleton_loss_enabled=true
 
 write_status "stage2_validation_audits_running"
+if [[ -f "$SCREEN/02_stage2_control/validation_evidence_100.json" \
+  && -f "$SCREEN/02_stage2_atom_mapping/validation_evidence_100.json" ]]; then
+  write_status "reused_completed_stage2_validation_audits"
+else
 CUDA_VISIBLE_DEVICES="${GPU_IDS[0]}" PYTHONNOUSERSITE=1 OMP_NUM_THREADS=4 \
   python -m src.audit_fragment_evidence_quality \
     --config "$SCREEN/02_stage2_control/run_config.yaml" \
@@ -119,6 +140,7 @@ AUDIT1=$!
 wait "$AUDIT0"
 wait "$AUDIT1"
 write_status "completed_stage2_validation_audits"
+fi
 
 write_status "mapping_confidence_ablation_running"
 mkdir -p "$SCREEN/03_mapping_top4" "$SCREEN/03_mapping_top1"
@@ -132,6 +154,10 @@ config['model']['mapping_topk'] = 1
 with open(target, 'w', encoding='utf-8') as stream:
     yaml.safe_dump(config, stream, allow_unicode=True, sort_keys=False)
 PY
+if [[ -f "$SCREEN/03_mapping_top4/validation_evidence_100.json" \
+  && -f "$SCREEN/03_mapping_top1/validation_evidence_100.json" ]]; then
+  write_status "reused_completed_mapping_confidence_ablation"
+else
 CUDA_VISIBLE_DEVICES="${GPU_IDS[0]}" PYTHONNOUSERSITE=1 OMP_NUM_THREADS=4 \
   python -m src.audit_fragment_evidence_quality \
     --config "$SCREEN/03_mapping_top4/run_config.yaml" \
@@ -148,6 +174,8 @@ CUDA_VISIBLE_DEVICES="${GPU_IDS[1]}" PYTHONNOUSERSITE=1 OMP_NUM_THREADS=4 \
 AUDIT1=$!
 wait "$AUDIT0"
 wait "$AUDIT1"
+write_status "completed_mapping_confidence_ablation"
+fi
 
 write_status "stage3_rank_control_running"
 run_train 03_stage3_rank_control "$SCREEN/02_stage2_atom_mapping/run_config.yaml" \
@@ -160,6 +188,10 @@ run_train 03_stage3_rank_treatment "$SCREEN/02_stage2_atom_mapping/run_config.ya
   model.projected_edge_ranking_loss_weight=0.1
 
 write_status "stage3_validation_audits_running"
+if [[ -f "$SCREEN/03_stage3_rank_control/validation_correction_100.json" \
+  && -f "$SCREEN/03_stage3_rank_treatment/validation_correction_100.json" ]]; then
+  write_status "reused_completed_stage3_validation_audits"
+else
 CUDA_VISIBLE_DEVICES="${GPU_IDS[0]}" PYTHONNOUSERSITE=1 OMP_NUM_THREADS=4 \
   python -m src.audit_fragment_correction \
     --config "$SCREEN/03_stage3_rank_control/run_config.yaml" \
@@ -178,5 +210,7 @@ CUDA_VISIBLE_DEVICES="${GPU_IDS[1]}" PYTHONNOUSERSITE=1 OMP_NUM_THREADS=4 \
 AUDIT1=$!
 wait "$AUDIT0"
 wait "$AUDIT1"
+write_status "completed_stage3_validation_audits"
+fi
 
 write_status "screen_complete_review_metrics_before_full_training"
