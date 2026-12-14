@@ -43,3 +43,10 @@ The edge-level output is at `04_paired_generation/paired_structure_audit_100.jso
 Keep Base36 frozen and keep Top-4 mapping. First run a single controlled Stage 2 change that separates bond presence from bond type, reports per-class precision/recall and confusion across no-bond/single/double/triple/aromatic, and improves local bond F1 under oracle atom mapping. In parallel, calibrate projection reliability using mapping confidence, local-bond confidence, candidate margin, and independent-peak agreement; aggregate evidence so repeated weak hypotheses do not inflate support. Only if that evidence screen improves held-out diagnostic precision without collapsing recall should Stage 3 train a bounded, per-edge correction with an explicit no-harm term for Base36-correct edges. Evaluate at fixed sample budget with paired seeds and exact structure hits before considering joint fine-tuning.
 
 This proposal was not launched. No screen change was adopted.
+
+## Checkpoint cleanup
+
+- Deleted every `.pt` pilot checkpoint under `checkpoints/decoders/fragment_opt_20261214_screen01/` after recording the result. Kept the run manifests, configs, validation diagnostics, paired JSON outputs, and edge-level audit; the directory is now about 4.2 MiB instead of 3.1 GiB.
+- In the original Stage 2 and Stage 3 directories, `best.pt`, `latest.pt`, and `last_epoch.pt` were byte-identical. Kept `latest.pt` for each stage and removed duplicate best/last/epoch/step copies. The retained Stage 2/3 SHA-256 values remain `bcd72e6c...eee1a6` and `ed9dbf64...57191d0` respectively.
+- `checkpoints/decoders/fragment_fix/02_stage2/` and `checkpoints/decoders/fragment_pipeline_20261214_trust_gate_refinement/` contained no `.pt` weights, so those small metadata directories were left in place.
+- Rechecked Base36 SHA-256 after cleanup: `25150b8a...5e41f9` (unchanged).
