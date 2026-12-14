@@ -55,3 +55,23 @@ This result should be interpreted together with the already completed stage audi
 - Base36 result JSON: SHA-256 `55223315165869412d2154e2c76b9e5175c9ed7e65c1c51c1673cb308b37c3e7`.
 - Oracle result JSON: SHA-256 `0343ab29bfdb2c64bb892cb40f64f87a4303e6bcf8cce9c35ae789796d7aaa90`.
 - Server output directory: `checkpoints/decoders/fragments/oracle300/`.
+
+## Teacher-forced oracle correction audit — 2026-12-15
+
+To distinguish evidence quality from corrector behavior, the same Stage-3 checkpoint was audited on the same 300 annotated validation spectra. For each spectrum and each timestep, the same noisy parent graph was denoised once with the Base36 edge distribution and once with gold local positive-bond evidence; the reference labels were used only to score edge fixes and harms. The two shards used GPUs 0 and 1, seed 42, and timesteps 300/100/20. Both exited 0 and produced 900 per-spectrum/timestep records.
+
+| Timestep | Changed pairs | Fixed / harmed | Wrong pairs, base → guided | NLL/pair, base → guided | Mean TV/pair | Support AUC |
+|---:|---:|---:|---:|---:|---:|---:|
+| 300 | 35 | 13 / 18 | 5,748 → 5,753 | 0.267519 → 0.267397 | 0.001010 | 0.8764 |
+| 100 | 11 | 7 / 3 | 801 → 797 | 0.039105 → 0.038981 | 0.000437 | 0.8764 |
+| 20 | 2 | 0 / 2 | 45 → 47 | 0.002988 → 0.002868 | 0.000113 | 0.8764 |
+
+Per-spectrum bootstrap 95% intervals for net edge-fix rate include zero at all three timesteps: t=300 `[-0.000217, 0.000167]`, t=100 `[-0.000057, 0.000532]`, and t=20 `[-0.000035, 0]`. So the t=100 count is directionally positive but too small for a reliable gain. The corrector changes only 48 of 227,385 scored atom pairs across the three timesteps. Its probability updates are tiny, even with gold positive evidence.
+
+The oracle mappings covered on average 134.13 unordered parent pairs per spectrum: 16.01 gold positive-bond pairs and 118.12 known no-bond pairs. Positive evidence covered a mean 75.3% of reference bonds (median 95.1%) but the current oracle interface deliberately discards all mapped no-bond pairs. This identifies a concrete information-loss point: the projection/corrector receives positive support while most available local pair labels are omitted. The low edge-change count also shows a downstream correction-strength/learning limitation; simply improving the fragment predictor cannot fix that by itself.
+
+### Decision
+
+Do not extend the current Stage 3 recipe or start joint fine-tuning. Preserve the Base36 and current Stage-2/3 weights. The next method experiment is a signed local-pair evidence pathway: project both bond and no-bond probability for mapped local pairs, keep positive bond support distinct from total evidence coverage, and normalize contributions within each peak so correlated candidate mappings do not accumulate as independent votes. First train only a short Stage-3 continuation from the existing Stage-3 checkpoint with the Base36 trunk and Stage-2 fragment encoder frozen; compare edge fixes/harms and NLL on the same 300-sample protocol. Do not run full candidate generation unless that small edge audit shows consistent net correction without a no-harm regression.
+
+The audit implementation was added to `src.audit_fragment_correction` under `--oracle-evidence`; the durable two-GPU runner is `experiment_records/run_oracle_edge_audit.sh`. It was added in commit `bfcc635` and pulled to the server before execution. Summary JSON SHA-256: `8858fbe700e8d27be6bc714447db318743f8ea58543841c29b30599999b86807`; details are under `checkpoints/decoders/fragments/oracle300/edge_audit/`.
