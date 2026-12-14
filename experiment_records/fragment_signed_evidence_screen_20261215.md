@@ -35,3 +35,29 @@ This preserves the Base36 backbone, encoder, Stage 2 fragment predictor, model w
 - Runner: `experiment_records/run_signed_fragment_evidence_screen.sh`
 - Expected HPC output: `checkpoints/decoders/fragments/signed/` with `train/`, `eval100/`, manifest, predictions, paired summary, and hashes.
 - The earlier Base36/oracle/predicted screens and the trust-gate pilot remain preserved under `checkpoints/decoders/fragments/oracle300/` and `checkpoints/decoders/fragments/diag/`.
+
+## Result and decision
+
+The 3-epoch pilot completed successfully on two A800 GPUs. It resumed Stage 3 epoch24 at global step10848 and ended at epoch27, step12204. Each epoch covered 28,842 annotated training spectra in 452 batches/rank. The optimizer was freshly initialized. Mean training throughput was about 52 spectra/s; peak allocated memory was 27.4 GiB/GPU. The phase-end diagnostic changed only slightly: projection-presence precision/recall moved from 0.155/0.325 to 0.157/0.328, and projection-type accuracy from 0.808 to 0.809. These training diagnostics do not establish better downstream guidance.
+
+The paired 100-spectrum validation screen completed with the same 20-candidate protocol:
+
+| Metric | Base36 | Signed Stage 3 | Change |
+|---|---:|---:|---:|
+| Exact Top1 / Top5 / Top10 | 0 / 3 / 3 | 1 / 2 / 2 | +1 / -1 / -1 hits |
+| Candidate-pool exact hits | 3/100 | 2/100 | -1 |
+| Validity | 0.620 | 0.624 | +0.004 |
+| Formula match | 0.3295 | 0.3425 | +0.0130 |
+| Formula consistency | 0.519 | 0.547 | +0.028 |
+| Tanimoto@10 | 0.3883 | 0.3698 | -0.0185 |
+| Morgan Tanimoto@10 | 0.2664 | 0.2553 | -0.0111 |
+| FGSim | 0.5770 | 0.5428 | -0.0342 |
+| Inference time | 10.33 s | 14.97 s | +45% |
+
+Paired cases explain the exact-match change: signed evidence gained Top1 on input15, but lost the Base36 Top5/Top10 hit on input68 and gained no replacement Top5/Top10 hit. The exact candidate pool therefore shrank from three hits to two. This pilot **does not pass the predeclared gate** (improve Top5/Top10 without losing Base36 hits), so signed evidence remains opt-in and must not replace the Base36 default or trigger a longer training run. The small validity/formula gains are outweighed for the current objective by lower candidate recall, lower similarity metrics, and slower inference. A 100-spectrum screen is diagnostic, not a final benchmark.
+
+## Implementation issue found during launch
+
+The first launch failed before training because `map_to_parent` read `self.cfg` even though `FragmentRelationEncoder` did not store configuration. The failure produced no checkpoint; that partial output was removed after preserving the cause here. The fix passes `signed_evidence_enabled` into the encoder constructor and stores the boolean there. It was committed as `16bdf06`, pushed to `main`, and pulled on the server before the successful run. Legacy default remains false. The completed output manifest records training/inference exits, source hashes, and prediction hashes; `eval100/summary.json` SHA-256 is `9073e4fa2bbf90d30884bb48945c152159271c8169ab9efc1ff73960bd5e9576`.
+
+Full outputs are retained in `checkpoints/decoders/fragments/signed/`: the epoch27 checkpoint and run config, both 100-spectrum prediction files, progress/resume state, paired summary, and manifest. No test-set evaluation or MCES computation was run.
