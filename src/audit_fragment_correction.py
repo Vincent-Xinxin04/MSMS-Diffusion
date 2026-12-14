@@ -79,6 +79,7 @@ def main() -> None:
     )
     totals = {step: defaultdict(float) for step in args.timesteps}
     per_spectrum = []
+    bond_class_names = ["no_bond", "single", "double", "triple", "aromatic"]
     with torch.inference_mode():
         for index, sample in enumerate(dataset.iter_all()):
             if index >= args.max_samples:
@@ -88,6 +89,9 @@ def main() -> None:
             batch = _to_device(collate_fegdif_batch([sample]), device)
             n = int(batch["num_atoms"][0])
             valid = torch.triu(torch.ones(n, n, dtype=torch.bool, device=device), diagonal=1)
+            pair_rows, pair_cols = valid.nonzero(as_tuple=True)
+            atom_type_ids = batch["X"][0, :n].argmax(-1).detach().cpu().tolist()
+            atom_symbols = [str(cfg.dataset.atom_types[int(atom_id)]) for atom_id in atom_type_ids]
             truth = batch["A"][0, :n, :n].argmax(-1)[valid]
             labels = (truth != 0).cpu().numpy().astype(np.int8)
             for step in args.timesteps:
@@ -153,8 +157,47 @@ def main() -> None:
                 if auc is not None:
                     row["support_auc_sum"] += auc
                     row["support_auc_count"] += 1
+                changed_positions = changed.nonzero(as_tuple=False).flatten().tolist()
+                edge_changes = []
+                for pair_index in changed_positions:
+                    atom_i, atom_j = int(pair_rows[pair_index]), int(pair_cols[pair_index])
+                    truth_class = int(truth[pair_index])
+                    base_label = int(base_class[pair_index])
+                    guided_label = int(guided_class[pair_index])
+                    base_correct = base_label == truth_class
+                    guided_correct = guided_label == truth_class
+                    outcome = (
+                        "fixed" if not base_correct and guided_correct else
+                        "harmed" if base_correct and not guided_correct else
+                        "still_wrong" if not guided_correct else "changed_but_still_correct"
+                    )
+                    edge_changes.append({
+                        "atom_i": atom_i,
+                        "atom_j": atom_j,
+                        "element_i": atom_symbols[atom_i],
+                        "element_j": atom_symbols[atom_j],
+                        "truth_class": truth_class,
+                        "truth_bond": bond_class_names[truth_class]
+                            if truth_class < len(bond_class_names) else str(truth_class),
+                        "base_class": base_label,
+                        "base_bond": bond_class_names[base_label]
+                            if base_label < len(bond_class_names) else str(base_label),
+                        "guided_class": guided_label,
+                        "guided_bond": bond_class_names[guided_label]
+                            if guided_label < len(bond_class_names) else str(guided_label),
+                        "outcome": outcome,
+                        "support": float(support[pair_index]),
+                        "base_true_probability": float(base[pair_index, truth_class]),
+                        "guided_true_probability": float(guided[pair_index, truth_class]),
+                        "base_predicted_probability": float(base[pair_index, base_label]),
+                        "guided_predicted_probability": float(guided[pair_index, guided_label]),
+                        "base_probabilities": [float(value) for value in base[pair_index]],
+                        "guided_probabilities": [float(value) for value in guided[pair_index]],
+                    })
                 per_spectrum.append({
                     "input_index": index,
+                    "sample_id": sample.get("sample_id", index),
+                    "formula": sample.get("formula"),
                     "timestep": int(step),
                     "pairs": int(len(truth)),
                     "true_bonds": int((truth != 0).sum()),
@@ -171,6 +214,7 @@ def main() -> None:
                     "guided_nll_mean": float(guided_nll.mean()),
                     "tv_mean": float(tv.mean()),
                     "support_auc": auc,
+                    "changed_edges": edge_changes,
                 })
     output = {
         "protocol": "Teacher-forced noisy parent graphs; validation labels used only for post-forward audit; no annotation mappings passed to model inference.",
