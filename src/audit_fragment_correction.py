@@ -64,6 +64,7 @@ def main() -> None:
     if not 0 <= args.shard_index < args.num_shards or args.max_samples < 1:
         parser.error("invalid shard or sample count")
     cfg = load_config(str(args.config.parent), args.config.name, overrides=args.set)
+    signed_evidence = bool(cfg.model.get("signed_fragment_evidence_enabled", False))
     total_steps = int(cfg.model.timesteps)
     if any(not 1 <= step <= total_steps for step in args.timesteps):
         parser.error("timesteps must lie in [1, model.timesteps]")
@@ -123,6 +124,7 @@ def main() -> None:
                             cfg.model.get("fragment_supervision_exclude_precursor", False)
                         ),
                         device=device,
+                        include_negative_evidence=signed_evidence,
                     )
                     result = model.denoise(
                         batch["X"], noisy, batch["node_mask"],
@@ -138,11 +140,17 @@ def main() -> None:
                     )
                 base = result["base_probs"][0, :n, :n][valid].float()
                 guided = result["guided_probs"][0, :n, :n][valid].float()
-                support = result["fragment_graph"]["edge_support"][0, :n, :n, 0][valid].float()
+                support_name = "edge_total_support" if signed_evidence else "edge_support"
+                support = result["fragment_graph"].get(
+                    support_name, result["fragment_graph"]["edge_support"]
+                )[0, :n, :n, 0][valid].float()
                 base_class = base.argmax(-1)
                 guided_class = guided.argmax(-1)
                 base_wrong = base_class != truth
                 guided_wrong = guided_class != truth
+                truth_presence = truth != 0
+                base_presence = base_class != 0
+                guided_presence = guided_class != 0
                 false_negative = (truth != 0) & (base_class == 0)
                 row = totals[step]
                 row["samples"] += 1
@@ -153,6 +161,29 @@ def main() -> None:
                 row["changed"] += int((base_class != guided_class).sum())
                 row["fixed"] += int((base_wrong & ~guided_wrong).sum())
                 row["harmed"] += int((~base_wrong & guided_wrong).sum())
+                for prefix, predicted in (("base", base_presence), ("guided", guided_presence)):
+                    row[f"{prefix}_presence_tp"] += int((predicted & truth_presence).sum())
+                    row[f"{prefix}_presence_fp"] += int((predicted & ~truth_presence).sum())
+                    row[f"{prefix}_presence_fn"] += int((~predicted & truth_presence).sum())
+                    row[f"{prefix}_presence_tn"] += int((~predicted & ~truth_presence).sum())
+                true_bond_count = int(truth_presence.sum())
+                base_bond_pred = truth_presence & base_presence
+                guided_bond_pred = truth_presence & guided_presence
+                row["base_bond_type_correct"] += int(
+                    ((base_class == truth) & truth_presence).sum()
+                )
+                row["guided_bond_type_correct"] += int(
+                    ((guided_class == truth) & truth_presence).sum()
+                )
+                row["base_bond_type_correct_when_predicted_bond"] += int(
+                    ((base_class == truth) & base_bond_pred).sum()
+                )
+                row["guided_bond_type_correct_when_predicted_bond"] += int(
+                    ((guided_class == truth) & guided_bond_pred).sum()
+                )
+                row["base_true_bond_predicted_bond"] += int(base_bond_pred.sum())
+                row["guided_true_bond_predicted_bond"] += int(guided_bond_pred.sum())
+                row["true_bond_count"] += true_bond_count
                 # Class transitions expose whether correction learns the right
                 # bond type or merely flips the bond/no-bond decision.
                 changed = base_class != guided_class
@@ -162,6 +193,12 @@ def main() -> None:
                     row[f"fixed_target_{target}"] += int((base_wrong & ~guided_wrong & target_mask).sum())
                     row[f"harmed_target_{target}"] += int((~base_wrong & guided_wrong & target_mask).sum())
                     for predicted in range(base.shape[-1]):
+                        row[f"base_confusion_{target}_{predicted}"] += int(
+                            (target_mask & (base_class == predicted)).sum()
+                        )
+                        row[f"guided_confusion_{target}_{predicted}"] += int(
+                            (target_mask & (guided_class == predicted)).sum()
+                        )
                         row[f"changed_target_{target}_guided_{predicted}"] += int(
                             (changed & target_mask & (guided_class == predicted)).sum()
                         )
@@ -253,12 +290,14 @@ def main() -> None:
     output = {
         "protocol": (
             "Teacher-forced noisy parent graphs; validation labels used only for post-forward audit; "
-            + ("oracle true-mapping positive local bonds passed as an explicit diagnostic override."
+            + ("oracle true-mapping local bonds passed as a diagnostic override; includes no-bond pairs "
+               "when signed_fragment_evidence_enabled is true."
                if args.oracle_evidence else "no annotation mappings passed to model inference.")
         ),
         "checkpoint": str(args.checkpoint), "max_samples": args.max_samples,
         "shard_index": args.shard_index, "num_shards": args.num_shards,
         "oracle_evidence": bool(args.oracle_evidence),
+        "signed_evidence_enabled": signed_evidence,
         "experiment": experiment_signature(cfg),
         "timesteps": {str(step): dict(totals[step]) for step in args.timesteps},
         "per_spectrum": per_spectrum,
