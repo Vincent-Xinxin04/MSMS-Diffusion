@@ -16,7 +16,7 @@ The new option chooses each active local atom's top mapping, rejects an entire h
 | 100-candidate pool hits | 8/64 | 8/64 |
 | Formula consistency | 0.9500 | 0.9500 |
 
-The eight pool-hit spectra were the same in both arms, and the first exact-hit rank did not change on any of them. The setting changed 66 of 6,400 candidate SMILES, so the inference branch was active, but none of those changes added or removed an exact-molecule hit or changed the reported Top-k results.
+The eight pool-hit spectra were the same in both arms, and the first exact-hit rank did not change on any of them. The initial count of 66/6,400 compared SMILES at the same final ranked-row position, so it includes rank-order changes. Aligning the saved raw sampled candidates by input and candidate_index gives 10/6,400 changed decoded SMILES. Four changed the accepted output, with three baseline decode failures becoming accepted in the joint-mapping arm and one accepted molecule changing to a different accepted molecule. None was exact. The branch was active, though it did not add or remove an exact-molecule hit or change Top-k metrics.
 
 ## Decision
 
