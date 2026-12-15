@@ -453,14 +453,18 @@ def main() -> None:
                 list(cfg.dataset.atom_types), target_formula=str(sample.get("formula") or ""),
             )
             replay_smiles = Chem.MolToSmiles(molecule, canonical=True) if molecule is not None else None
-            replay_matches_expected = bool(
-                replay_smiles and smiles_inchikey(replay_smiles) == smiles_inchikey(expected_smiles)
-            )
+            if expected_smiles:
+                replay_matches_expected = bool(
+                    replay_smiles
+                    and smiles_inchikey(replay_smiles) == smiles_inchikey(expected_smiles)
+                )
+            else:
+                replay_matches_expected = replay_smiles is None
             report["samples"].append({
                 "input_index": index,
                 "formula": sample.get("formula"),
                 "raw_candidate_index": candidate_index,
-                "expected_saved_top1_smiles_used_only_for_posthoc_replay_check": expected_smiles,
+                "expected_saved_raw_candidate_smiles_used_only_for_posthoc_replay_check": expected_smiles or None,
                 "replayed_raw_smiles": replay_smiles,
                 "replay_matches_saved_top1_structure": replay_matches_expected,
                 "decode_diagnostic": decode_diagnostic,
