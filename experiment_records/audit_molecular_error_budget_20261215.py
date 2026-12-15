@@ -17,7 +17,7 @@ from rdkit import Chem
 from rdkit.Chem import rdFMCS
 
 
-_TIMEOUT_SECONDS = 0.2
+_TIMEOUT_SECONDS = 1
 
 
 def _inchi_key(smiles: str | None, isomeric: bool = True) -> str | None:
