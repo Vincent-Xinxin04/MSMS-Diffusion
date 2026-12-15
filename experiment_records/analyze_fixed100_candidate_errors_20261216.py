@@ -139,8 +139,9 @@ def summarize(path: Path, expected_inputs: int, candidates_per_input: int) -> di
                 "lt_0.50": sum(value < 0.50 for value in max_similarities),
                 "0.50_0.70": sum(0.50 <= value < 0.70 for value in max_similarities),
                 "0.70_0.85": sum(0.70 <= value < 0.85 for value in max_similarities),
-                "0.85_1.00": sum(0.85 <= value < 1.00 for value in max_similarities),
-                "exact": sum(value >= 1.00 for value in max_similarities),
+                "0.85_le_tanimoto_le_1.00": sum(
+                    0.85 <= value <= 1.00 for value in max_similarities
+                ),
             },
             "error_categories": dict(Counter(row["category"] for row in per_input.values())),
         },
