@@ -134,6 +134,21 @@ class StructuredDiffusionTests(unittest.TestCase):
         for key in ('mapping_indices','mapping_weights','membership','boundary'):
             self.assertTrue(torch.equal(full[key],skipped[key]),key)
 
+    def test_joint_fragment_mapping_guidance_is_finite(self):
+        cfg = copy.deepcopy(self.cfg)
+        cfg.model.joint_fragment_mapping_enabled = True
+        model = FEGDiffModel(cfg, torch.ones(5) / 5, torch.device('cpu')).eval()
+        batch = collate_fegdif_batch([self.sample])
+        with torch.no_grad():
+            output = model(
+                batch['X'], batch['A'], batch['S'], batch['peak_mask'],
+                batch['node_mask'], torch.tensor([0.5]),
+                conditions=batch['conditions'],
+            )
+        self.assertTrue(torch.isfinite(output['guided_probs']).all())
+        self.assertTrue(torch.isfinite(output['fragment_graph']['edge_evidence']).all())
+
+
     def test_annotation_pair_coverage_excludes_cross_fragment_pairs(self):
         from src.models.fragment_relation_encoder import (
             _mapping_pair_coverage,
