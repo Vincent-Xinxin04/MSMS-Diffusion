@@ -6,7 +6,7 @@ from pathlib import Path
 
 
 class ExplicitPositiveScreenSummaryTests(unittest.TestCase):
-    def test_summary_uses_final_rank_not_candidate_generation_index(self):
+    def test_summary_uses_sample_output_ranked_candidate_index(self):
         runner = Path(__file__).resolve().parents[1] / (
             "experiment_records/run_explicit_positive_guidance_screen_20261215.sh"
         )
@@ -29,18 +29,18 @@ class ExplicitPositiveScreenSummaryTests(unittest.TestCase):
         base = {
             "metrics": {},
             "results": [
-                {"input_index": 0, "candidate_index": 0, "rank": 2,
+                {"input_index": 0, "candidate_index": 1,
                  "reference": "CC", "smiles": "CC"},
-                {"input_index": 0, "candidate_index": 1, "rank": 1,
+                {"input_index": 0, "candidate_index": 0,
                  "reference": "CC", "smiles": "C"},
             ],
         }
         treatment = {
             "metrics": {},
             "results": [
-                {"input_index": 0, "candidate_index": 0, "rank": 1,
+                {"input_index": 0, "candidate_index": 0,
                  "reference": "CC", "smiles": "CC"},
-                {"input_index": 0, "candidate_index": 1, "rank": 2,
+                {"input_index": 0, "candidate_index": 1,
                  "reference": "CC", "smiles": "C"},
             ],
         }

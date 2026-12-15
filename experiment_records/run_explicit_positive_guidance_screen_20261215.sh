@@ -151,9 +151,11 @@ for name, result in arms.items():
         grouped[idx].append(row)
     per_arm[name] = {}
     for idx, rows in grouped.items():
-        rows.sort(key=lambda row: int(row["rank"]))
+        # src.sample writes results in final ranked order and assigns
+        # candidate_index by enumerate(rows), so it is the zero-based rank.
+        rows.sort(key=lambda row: int(row["candidate_index"]))
         ref_key = key(rows[0].get("reference"))
-        hits = [int(row["rank"]) for row in rows
+        hits = [int(row["candidate_index"]) + 1 for row in rows
                 if ref_key and key(row.get("smiles")) == ref_key]
         first_rank = min(hits) if hits else None
         per_arm[name][idx] = {

@@ -21,3 +21,7 @@
 ## 运行与结果
 
 可复现实验脚本：`experiment_records/run_explicit_positive_guidance_screen_20261215.sh`。预期服务器输出：`checkpoints/decoders/fragments/explicit_positive_guidance_screen_20261215/`。本节在服务器筛选结束后补录五臂结果、资源/异常、manifest 与文件哈希。没有使用测试集或训练新的模型。
+
+### 汇总器字段问题
+
+五臂推理均正常退出并写出完整的 2,000 个候选。首版汇总器读取了不存在的 `results[].rank` 字段，因此在所有 GPU 推理结束后汇总中断。检查 `src/sample.py` 的写出逻辑后确认，结果已经按最终排名顺序遍历，`candidate_index` 即最终排名的 0 基索引。汇总器已修正为用 `candidate_index + 1` 计名次；续跑模式会识别五个成功状态并仅重建配对汇总，不会重新采样。这个错误影响结果汇总，不影响五个预测文件。
