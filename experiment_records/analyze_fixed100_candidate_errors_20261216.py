@@ -114,6 +114,14 @@ def summarize(path: Path, expected_inputs: int, candidates_per_input: int) -> di
 
     candidates_total = expected_inputs * candidates_per_input
     valid_total = totals["valid_candidates"]
+    source_metrics = payload.get("metrics", {})
+    sampler_metric_names = (
+        "validity", "uniqueness", "formula_match", "initial_validity",
+        "initial_formula_match", "candidate_pool_oracle_hits",
+        "candidate_pool_oracle_budget", "raw_connected_validity",
+        "raw_connected_formula_at5", "decode_failure_counts",
+        "initial_decode_failure_counts", "final_step_attempts_per_candidate",
+    )
     return {
         "input": str(path),
         "protocol": {
@@ -128,8 +136,10 @@ def summarize(path: Path, expected_inputs: int, candidates_per_input: int) -> di
             "exact_top10": totals["exact_top10"],
             "exact_candidate_pool": totals["exact_pool"],
             "connectivity_match_but_full_key_miss_pool": totals["connectivity_only_pool"],
-            "valid_candidate_fraction": valid_total / candidates_total,
-            "formula_match_fraction_among_valid": (
+            "ranked_unique_accepted_candidate_fraction": valid_total / candidates_total,
+            "ranked_unique_accepted_candidates_total": valid_total,
+            "ranked_unique_accepted_candidates_per_input_mean": valid_total / expected_inputs,
+            "formula_match_fraction_within_ranked_unique_accepted": (
                 totals["formula_matching_valid_candidates"] / valid_total if valid_total else 0.0
             ),
             "mean_best_morgan_tanimoto": statistics.mean(max_similarities),
@@ -144,6 +154,9 @@ def summarize(path: Path, expected_inputs: int, candidates_per_input: int) -> di
                 ),
             },
             "error_categories": dict(Counter(row["category"] for row in per_input.values())),
+        },
+        "sampler_metrics": {
+            key: source_metrics[key] for key in sampler_metric_names if key in source_metrics
         },
         "per_input": per_input,
     }
