@@ -43,7 +43,8 @@ def read_progress(path: Path) -> tuple[dict, int]:
 
 def read_final_metrics(path: Path) -> dict:
     payload = json.loads(path.read_text(encoding="utf-8"))
-    return {key: value for key, value in payload.items()
+    metrics = payload.get("metrics", payload)
+    return {key: value for key, value in metrics.items()
             if key.startswith(("Accuracy@", "candidate_pool_oracle_", "top1_exact_match",
                                "topk_exact_match", "reference_count", "spectrum_count",
                                "samples_per_input", "Formula Consistency"))}
