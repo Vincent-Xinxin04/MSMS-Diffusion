@@ -9,6 +9,7 @@ import argparse
 import datetime
 import gzip
 import json
+import math
 import os
 import re
 import time
@@ -25,6 +26,8 @@ from src.analysis.rdkit_functions import (
     DEFAULT_ATOM_TYPES,
     formula_to_X,
     graph_to_mol_with_diagnostics,
+    mol_to_graph,
+    smiles_to_mol,
     matches_formula,
     molecule_formula,
 )
@@ -742,6 +745,74 @@ def _chain_step_stats(before: torch.Tensor, output: dict, after: torch.Tensor,
     }
 
 
+def _reference_edge_labels(smiles: str | None, atom_types: list[str],
+                           target_atoms: np.ndarray, num_bond_types: int,
+                           kekulize: bool) -> list[np.ndarray]:
+    """Enumerate element-preserving reference-to-parent atom mappings."""
+    mol = smiles_to_mol(smiles) if smiles else None
+    if mol is None:
+        return []
+    try:
+        ref_x, ref_a = mol_to_graph(mol, atom_types, num_bond_types, kekulize)
+    except ValueError:
+        return []
+    ref_types = ref_x.argmax(-1).numpy()
+    n = len(target_atoms)
+    if len(ref_types) != n or sorted(ref_types.tolist()) != sorted(target_atoms.tolist()):
+        return []
+    # Exact enumeration is cheap for common small formulae. Cap highly symmetric
+    # cases and retain the best score encountered rather than exploding runtime.
+    from itertools import permutations
+    groups = [np.flatnonzero(ref_types == atom_type).tolist() for atom_type in sorted(set(ref_types))]
+    mapping_count = 1
+    for group in groups:
+        mapping_count *= math.factorial(len(group))
+    if mapping_count > 100000:
+        return []
+    import itertools
+    all_labels = ref_a.argmax(-1).numpy()
+    outputs = []
+    for choices in itertools.product(*(list(permutations(group)) for group in groups)):
+        ref_to_parent = np.empty(n, dtype=np.int64)
+        for group, parent_indices in zip(groups, choices):
+            ref_to_parent[group] = parent_indices
+        parent_to_ref = np.argsort(ref_to_parent)
+        outputs.append(all_labels[np.ix_(parent_to_ref, parent_to_ref)])
+    return outputs
+
+
+def _chain_reference_metrics(edge_classes: np.ndarray,
+                             reference_labels: list[np.ndarray]) -> dict[str, float]:
+    """Best element-preserving whole-graph bond metrics over atom symmetries."""
+    if not reference_labels:
+        return {}
+    n = edge_classes.shape[0]
+    upper = np.triu(np.ones((n, n), dtype=bool), k=1)
+    pred = edge_classes[upper]
+    best = None
+    for ref in reference_labels:
+        truth = ref[upper]
+        exact = float(np.array_equal(pred, truth))
+        true_bond, pred_bond = truth != 0, pred != 0
+        tp = int(np.count_nonzero(true_bond & pred_bond))
+        fp = int(np.count_nonzero(~true_bond & pred_bond))
+        fn = int(np.count_nonzero(true_bond & ~pred_bond))
+        type_correct = int(np.count_nonzero((truth == pred) & true_bond))
+        score = (exact, tp - fp - fn, type_correct)
+        if best is None or score > best[0]:
+            best = (score, tp, fp, fn, type_correct, int(true_bond.sum()))
+    _, tp, fp, fn, type_correct, true_bonds = best
+    return {
+        "exact_graph_under_element_symmetry": float(best[0][0]),
+        "bond_precision": tp / max(1, tp + fp),
+        "bond_recall": tp / max(1, true_bonds),
+        "bond_f1": 2 * tp / max(1, 2 * tp + fp + fn),
+        "bond_type_accuracy_on_true_bonds": type_correct / max(1, true_bonds),
+        "false_positive_bonds": float(fp),
+        "false_negative_bonds": float(fn),
+    }
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", type=str, default="configs/config.yaml")
@@ -828,6 +899,14 @@ def main():
     parser.add_argument(
         "--trace-steps", type=int, nargs="+", default=[],
         help="在指定反向扩散步保存采样键数、超价原子数和连通分量；例如 500 250 50 10 1",
+    )
+    parser.add_argument(
+        "--trace-reference-graphs", action="store_true",
+        help="诊断用：逐时间步保存真实键图对照指标与候选边类别；不参与模型输入或排序",
+    )
+    parser.add_argument(
+        "--trace-reference-candidates", type=int, default=8,
+        help="逐步真实图对照最多追踪每条谱图的前 N 个候选；0 表示全部",
     )
     parser.add_argument(
         "--common-random-numbers", action="store_true",
@@ -961,6 +1040,8 @@ def main():
         "diagnostic_graph_limit": max(0, int(args.diagnostic_graph_limit)),
         "device": str(device),
         "common_random_numbers": bool(args.common_random_numbers),
+        "trace_reference_graphs": bool(args.trace_reference_graphs),
+        "trace_reference_candidates": int(args.trace_reference_candidates),
         "experiment": experiment_signature(cfg),
     }
     if args.spectrum_donor_file:
@@ -971,6 +1052,10 @@ def main():
         run_signature["save_graphs"] = True
     if trace_steps:
         run_signature["trace_steps"] = sorted(trace_steps)
+    if args.trace_reference_graphs and not trace_steps:
+        parser.error("--trace-reference-graphs 必须与 --trace-steps 一起使用")
+    if args.trace_reference_candidates < 0:
+        parser.error("--trace-reference-candidates 不能小于 0")
     progress_records = _open_resumable_progress(
         output_path, progress_path, state_path, run_signature, args.resume
     )
@@ -1119,13 +1204,49 @@ def main():
                 common_rng = torch.Generator(device="cpu")
                 common_rng.manual_seed(spectrum_seed)
 
+            reference_labels = []
+            trace_candidate_indices = (
+                set(range(budget if args.trace_reference_candidates == 0
+                          else min(budget, args.trace_reference_candidates)))
+                if args.trace_reference_graphs else set()
+            )
+            if args.trace_reference_graphs and ref_smiles[0]:
+                reference_labels = _reference_edge_labels(
+                    ref_smiles[0], atom_types,
+                    x[0, :int(nm[0].sum())].argmax(-1).detach().cpu().numpy(),
+                    int(cfg.dataset.num_bond_types),
+                    bool(cfg.dataset.get("kekulize_aromatic_bonds", False)),
+                )
+
             def record_chain_step(step: int, before: torch.Tensor, output: dict,
                                   after: torch.Tensor) -> None:
                 if step in trace_steps:
-                    chain_trace.append({
+                    trace_row = {
                         "step": step,
                         **_chain_step_stats(before, output, after, x, nm, model),
-                    })
+                    }
+                    if reference_labels and trace_candidate_indices:
+                        per_candidate = []
+                        for candidate_index in sorted(trace_candidate_indices):
+                            n_atoms = int(nm[candidate_index].sum())
+                            before_classes = before[candidate_index, :n_atoms, :n_atoms].argmax(-1).detach().cpu().numpy()
+                            after_classes = after[candidate_index, :n_atoms, :n_atoms].argmax(-1).detach().cpu().numpy()
+                            per_candidate.append({
+                                "candidate_index": candidate_index,
+                                "reference_before": _chain_reference_metrics(
+                                    before_classes, reference_labels
+                                ),
+                                "reference_after": _chain_reference_metrics(
+                                    after_classes, reference_labels
+                                ),
+                                "after_edges": [
+                                    [int(i), int(j), int(after_classes[i, j])]
+                                    for i in range(n_atoms) for j in range(i + 1, n_atoms)
+                                    if after_classes[i, j] != 0
+                                ],
+                            })
+                        trace_row["reference_candidates"] = per_candidate
+                    chain_trace.append(trace_row)
 
             edges = sample_molecules(
                 model, schedule, transition, x, spec, pm, nm, cfg,
@@ -1471,7 +1592,7 @@ def main():
         for trace in chain_traces:
             for row in trace:
                 for key, value in row.items():
-                    if key != "step":
+                    if key not in ("step", "reference_before", "reference_after", "after_edges", "reference_candidates"):
                         by_step[row["step"]][key].append(value)
         chain_summary = {
             "seed": int(cfg.general.seed),
@@ -1485,6 +1606,35 @@ def main():
         chain_path = Path(str(output_path) + ".chain_summary.json")
         _atomic_write_json(chain_path, chain_summary)
         print(f"反向链统计已保存至 {chain_path}")
+        if args.trace_reference_graphs:
+            reference_summary = defaultdict(lambda: defaultdict(list))
+            traced_spectra = 0
+            for trace in chain_traces:
+                for row in trace:
+                    candidates = row.get("reference_candidates", [])
+                    if candidates:
+                        traced_spectra += 1
+                    for candidate in candidates:
+                        for stage in ("reference_before", "reference_after"):
+                            for key, value in candidate.get(stage, {}).items():
+                                reference_summary[(row["step"], stage)][key].append(value)
+            reference_payload = {
+                "seed": int(cfg.general.seed),
+                "spectra_with_reference_mapping": traced_spectra // max(1, len(trace_steps)),
+                "samples_per_input": budget,
+                "traced_candidates_per_spectrum": args.trace_reference_candidates,
+                "mapping": "best exact element-preserving atom permutation, capped at 100000",
+                "steps": {
+                    f"{step}_{stage}": {
+                        key: float(np.mean(values))
+                        for key, values in metrics.items()
+                    }
+                    for (step, stage), metrics in sorted(reference_summary.items(), reverse=True)
+                },
+            }
+            reference_path = Path(str(output_path) + ".reference_graph_summary.json")
+            _atomic_write_json(reference_path, reference_payload)
+            print(f"逐步真实分子图对照已保存至 {reference_path}")
     condition_encoding_mode = (
         "legacy_repeated_candidate_batch"
         if args.legacy_condition_batch_encoding
