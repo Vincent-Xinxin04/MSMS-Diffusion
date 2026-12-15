@@ -33,4 +33,4 @@ Promotion requires a paired increase in exact candidate-pool hits on validation.
 - Paired outputs on the server are under `checkpoints/decoders/fragments/stage2proj/03stage3/evidence_ablation_100cand_20261215/`.
 - The 20-candidate paired outputs are under `checkpoints/decoders/fragments/stage2proj/03stage3/evidence_ablation_20cand_20261215/`.
 - Reproducible exact-hit analysis is `experiment_records/analyze_fragment_evidence_ablation_20261215.py`.
-- Seed 42 was briefly started after a protocol question, then stopped before producing a completed spectrum. Its partial directory is kept separate and is excluded from this result.
+- Seed 42 was briefly started after a protocol question, then stopped after one completed spectrum. Its partial directory is kept separate and is excluded from this result.
