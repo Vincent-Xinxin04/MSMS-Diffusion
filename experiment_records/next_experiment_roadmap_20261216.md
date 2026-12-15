@@ -131,3 +131,112 @@ Base36 去噪器和谱图编码器保持固定。概念上把修正写为 `z_cor
 6. **避免反复挑验证集。** 筛选与确认样本应预先登记。若样本数不足以支持稳定结论，结果记为不确定，不改用测试集调参。
 
 该路线是验证计划，不预言任何单个改动必然提升准确率。首个 GPU 任务仍是严格的 Base36 对 Stage-3 配对验证。假设分支和修正器专项训练必须等配对证据定位后再启动。
+
+## 可执行阶段计划
+
+以下各阶段均是独立工作包。前一阶段未通过决策门槛时，不自动启动后一阶段。每个 treatment 只改表内指定因素。
+
+### 阶段 0：服务器、提交和基线资产核验
+
+**目的**是确保后续比较的两组模型、输入和候选预算真实可比。
+
+- 先以只读方式检查服务器 Git HEAD、工作树、后台进程、GPU 可用显存、数据路径、checkpoint 路径和已有输出目录。
+- 服务器须拉取的代码提交为本路线图提交后的最新 `main`。核实服务器没有本地未提交修改，不覆盖已有 checkpoint。
+- 固定验证集为当前登记的 NIST20 third-subset validation 876 条样本。核实原始输入和 annotation 的 ID 顺序及 SHA-256。
+- 固定 Base36 checkpoint 和 Stage-3 control checkpoint 的实际文件、模型哈希、配置哈希、训练提交和选模来源。任一 arm 无法确认时，停止结果比较，先补齐资产信息。
+- 取回已经完成的 11 条双臂 trace 和 4 条机制 trace JSON、manifest、日志、退出码及文件哈希。文件读取不需要 GPU。
+
+**产物**为 `remote_inventory.json`、checkpoint/config manifest、已有 trace 的本地镜像及校验和报告。此阶段不改代码、不训练、不采样。
+
+### 阶段 1：固定 Base36 对 Stage-3 的候选生成配对评估
+
+**问题**是当前 Stage-3 是否真正比固定 Base36 找到更多完整正确分子。
+
+- Control 使用锁定的 Base36 checkpoint，treatment 使用现有 Stage-3 control checkpoint。除此之外，模型输入、扩散时间表、采样器、过滤、去重、排序和评估代码一致。
+- 每谱 100 条反向链，终点最多 32 次尝试，保持已登记的连通性设置。不得把失败尝试算作额外候选。
+- 固定 seed 43。两臂使用相同谱图顺序及 per-spectrum/candidate 随机流，启用 `common_random_numbers`。确认脚本按原始 `input_index` 和 `candidate_index` 对齐，而非按最终排名行对齐。
+- 先用 16 条谱图只做脚本和内存检查，结果不用于选方案。检查通过后在 876 条 validation 上完成两个 arm。两张 GPU 各跑一个 arm 并行，分别保存日志、逐谱进度和退出码。若显存不足，降低 batch，不改 100 条链。
+- 参考结构只在生成结束后用于 exact 评估。exact 使用完整 InChIKey。connectivity-only 相同另列，不算 exact。
+
+**主要指标**为 Top-1/5/10 exact 与每谱 100 链 pool exact，均报告计数、分母和比例。逐谱分类为两臂共同命中、Base36 独有命中、Stage-3 独有命中和两臂皆未命中，并列出首次 exact rank。
+
+**诊断指标**为 100 条原始链的 decode validity、公式匹配、连通率、有效唯一分子数、空槽/重复数、每谱最佳 Morgan 相似度及分布。
+
+配对统计报告 pool 和 Top-k 的新增/丢失 discordant 样本数、精确 McNemar 检验或配对 bootstrap 置信区间。Stage-3 晋级要求 pool exact 净增加，Top-5 与 Top-10 配对结果不退化且最好正向，不能有集中的 Base36 命中损失。若区间跨零或收益依赖少数谱图，记为不确定，不启动训练。若 pool 无改善或明显丢失命中，停止当前 Stage-3 配置。
+
+**产物目录**为每 arm 独立的 `evaluation/fixed100_base36_vs_stage3_20261216/`，包含输入索引、manifest、逐谱候选 JSONL、指标 JSON、配对迁移 CSV、日志、SHA-256、peak memory 和退出状态。脚本 detached 启动，保留可恢复的逐谱进度。
+
+### 阶段 2：从命中迁移样本做候选和反向链归因
+
+本阶段只分析阶段 1 指定的 Base36 独有命中、Stage-3 独有命中及高相似度 miss。不能按测试结果选例。
+
+- 对两臂以输入谱图 ID 和原始 candidate index 对齐。逐候选记录 canonical SMILES、完整 InChIKey、formula、有效性、重复簇、rank 和基础采样分数。
+- 对新增/丢失 exact 和 top Morgan miss，核对候选碎片、峰 m/z/强度、四个 slot 的局部图、choice/confidence、映射候选、mapping entropy/collision、投影 parent edges、各边 Base logits、fragment logits、实际残差及修正前后边类别概率。
+- 在 t=500、375、250、125、50、1 记录图和证据变化。若保存输出不能重放，再用已推送的 trace launcher 仅重放选定原始候选索引，使用两卡并行。trace 不重采新的 100 候选，也不算成新分子准确率结果。
+- exact 分子按分子图同构和 InChIKey 对齐。非 exact 分子不能直接拿母体节点序号硬比。对结构差异用 RDKit MCS/图编辑分析，并保留对称原子映射的不确定性。
+
+**归因标签**限定为峰/碎片假设、局部图、slot 选择、映射、证据投影/冲突、修正器残差、反向采样、化学解码或无法归因。报告给出具体谱图 ID、候选 index、峰、slot、映射、边和分子图差异。
+
+**决策**是若大多数迁移候选没有被碎片模块实际改变，优先分析采样器或排序；若变化首次来自错映射，进入阶段 4；若来自互相冲突的 slot 混合，进入阶段 3；若证据可靠但残差使正确边变错，进入阶段 6。局部边统计不能单独触发训练。
+
+### 阶段 3：四个局部图槽的候选链级分支实验
+
+**假设**是对同一峰的多个 slot 做软平均会模糊局部图模式。处理组保留每条候选链自己的 slot 来源，观察在固定候选预算下是否找回更多 exact 分子。
+
+- Control 完全复用阶段 1 的 Stage-3 软融合结果。
+- Treatment 对每个谱图的每条 candidate chain、每个有效峰，按该峰 `choice` 的 categorical distribution 抽一个 slot，并保持该选择在该 chain 的整个反向过程中不变。局部图 confidence 继续作为原有权重。此轮映射算法、support、corrector、时间调度和排序不变。
+- 每谱生成恰好 100 条链。每条链保存其全谱 slot assignment seed、峰到 slot 的选择、每步映射和候选来源。不要建立“slot 0 是某化学类型”的假设，也不在验证时按真值挑 slot。
+- 首先用阶段 1 的 16 条样本做代码正确性检查。通过后在 876 条 validation 上运行完整配对评估。初始两臂在 GPU 0/1 并行。固定 seed 43 和候选索引随机流。
+- 这一版暂不新增 null/abstain 类别，因为当前 confidence 在无候选峰上没有可靠的拒绝监督。阶段 2 若明确指出无候选峰的高置信 slot 造成错误，再把 abstention 作为独立下一实验。
+
+**晋级**使用阶段 1 同一分子级门槛。若只有 Morgan 或局部指标改善，停止。若候选池 exact 改善但 Top-k 降低，先分析分支来源和现有排序分数，不直接引入 reranker。
+
+**产物**包含软融合对照和 slot-sampling treatment 的逐谱 exact、候选到 slot 来源表、四类命中迁移、每谱有效唯一数和完整实验 manifest。此阶段不训练。
+
+### 阶段 4：单碎片内部的一对一映射及未匹配选项
+
+只有阶段 2 或阶段 3 的归因证明碰撞与错投影相关，才做此项。基线固定为已锁定 Stage-3 checkpoint，先在阶段 3 胜出的 slot 行为上比较，若阶段 3 未晋级则使用当前 soft-fusion 行为。
+
+- 只在同一局部碎片内部建立 assignment matrix。行是 active local atoms，列是母体 atom，并为每个 local atom 添加可选的 unmatched/dustbin 列。
+- 元素不兼容的位置设为不可选。匹配分数来自现有 mapping logits/weights。用带 dummy 列的最大权二分匹配求一组完整 injective assignment。不同峰的 assignment 各自求解，允许指向同一母体原子。
+- Control 使用现有 soft mapping。Treatment 使用上述一对一 MAP assignment。先只比较单个 MAP assignment，不同时加入 k-best、residual gate 或新 support。
+- unmatched 代价不能人工按验证结果挑。若现有映射头没有可校准的 unmatched logit，则需要在训练 split 上加 dustbin 监督，仅训练 mapping head，Base36 encoder/denoiser 冻结。此训练和推理必须作为一个明确 treatment 记录，不能把未训练阈值包装成结构约束收益。
+- 记录每个碎片 assignment 的局部图有效率、未匹配率、碰撞率、映射熵、投影边 precision/recall，以及固定 100 候选的完整 exact 指标。
+
+若 inference-only MAP 改动没有分子收益，结论只限于该已训练 checkpoint 下的分布切换，不足以证明经该约束训练的 mapping head 无效。除非分子级结果有增益，不再扩大。
+
+### 阶段 5：support 质量校准及冲突测量
+
+先做 CPU 离线分析，不占 GPU。使用阶段 2 trace 和训练 split 的监督，区分同一峰重复假设与不同峰的独立来源。评估 support 与目标边正确性的 reliability curve、Brier score、分位数 precision/coverage、mapping entropy、跨假设 disagreement 和跨峰一致性。
+
+验证标签只用于生成后的对照。annotation candidate 是碎片假设，不等于实测确认。将候选边与真实母体图匹配可以衡量投影结构正确性，但不能据此声称质谱峰的裂解事件已确认。
+
+若统计显示现有 support 不能区分正确和错误边，再做单一 support representation treatment。建议把边级输入拆成有效独立峰数、候选/映射质量、假设间分歧和正/负证据，而不是直接放大累积 support。训练集拟合校准函数，validation 只做一次评估，不在 validation 扫阈值。此阶段可先在已存输出上离线重算，只有必须重新推理保存缺失特征时才用 GPU。
+
+晋级仍要求固定 100 候选 exact pool 改善。校准曲线或 edge precision 改善但分子指标不变时停止该版本。
+
+### 阶段 6：有监督残差方向、幅度和时间依赖
+
+仅当阶段 2 显示可靠证据在通过正确映射后仍被修正器改错，或阶段 4/5 已改善证据输入但未改善分子结果时再开。冻结 Base36 主干、谱图编码器及本实验中不研究的碎片 encoder。只训练 correction head 和一个显式 gate。
+
+- 固定输入为 Base36 logits、经过前序实验锁定的 fragment features、映射/假设可靠度、扩散时间 t。
+- 输出 `z_corr = z_base + gate(E,t) * delta(E,t)`。将 delta 限定为对称边级键类别残差。gate 在 0 到 1 之间，输入含 t、独立峰数、映射熵及假设冲突。
+- 训练数据使用训练 split。噪声状态分布按训练协议固定，且另存固定 Base36 反向轨迹的状态作为 on-policy 检查。损失以修正后的真值边类别 NLL 为主，并加一个预先登记的 no-harm 项，惩罚同一状态中修正后 NLL 高于 Base36 的边。报告 delta/gate 的分时间段分布及被修正边的正确/错误迁移。
+- 不做 gamma、时间区间或多个 gate 阈值扫描。一个 control 使用现有修正器目标，一个 treatment 使用新增监督目标。相同训练数据范围、训练步数、随机种子和 Base36 初始化。实验 checkpoint 放独立目录。
+- 先做训练/验证损失和 16 条样本的采样流程检查，随后按预登记方案跑全量验证，每谱 100 候选。通过分子级门槛才考虑第二个训练 seed。
+
+若局部边损失改善而 pool exact/Top-k 无改善，停止训练扩大。若只提高有效率而 best-structure similarity 与 exact pool 不变，也停止当前修正方向。
+
+### 阶段 7：整分子解释边缘化损失
+
+仅在阶段 3 已定义可重放的候选链级假设，且阶段 6 的误差分析确认平均边损失不能区分完整解释时进行。冻结 Base36，只训练指定的 fragment/correction 模块。
+
+- 对每个完整候选解释 h，计算所有有效原子对的 corrected bond-class NLL 之和，作为该解释下真值图的 joint graph NLL。
+- 用训练 split 上模型给出的解释先验 `pi(h|s)` 计算稳定的 log-sum-exp mixture likelihood，不按真值挑单一 slot。
+- 唯一主要改动是用该 mixture graph objective 替换原本对应模块的边缘化/平均目标。局部损失、映射算法、support 表示、采样器和数据范围保持不变。
+- 检查梯度和 loss 是否被分子大小或假设数量支配，按谱图报告 graph NLL、slot posterior entropy、完整图采样 exact 和有效性。验证集不能用来反复选择损失权重。
+- 该 loss 是候选生成概率的训练代理，不代表候选池 exact 已提高。仍用每谱 100 候选配对验证决定去留。
+
+### 统一复现和中断约定
+
+每个工作包单独登记 Git commit、配置、数据及 checkpoint 哈希、seed、候选链数、末步尝试数、输出目录和预期 GPU。远程用 detached launcher 启动，写入 PID、日志、逐谱 progress JSONL、manifest 和退出码。恢复前校验输入签名与已完成谱图索引。停止任务时保留 partial outputs，不写回或覆盖 Base36 checkpoint。低频监控 GPU、进程、日志和进度，遇到 OOM、NaN、异常退出或指标退化立即停当前实验并报告。
