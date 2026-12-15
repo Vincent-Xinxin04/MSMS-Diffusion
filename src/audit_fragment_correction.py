@@ -55,6 +55,10 @@ def main() -> None:
     parser.add_argument("--max-samples", type=int, default=200)
     parser.add_argument("--timesteps", type=int, nargs="+", default=[300, 100, 20])
     parser.add_argument(
+        "--diagnostic-input-index", type=int, default=None,
+        help="为指定输入索引额外保存所有原子对的碎片置信度、证据、修正量和概率",
+    )
+    parser.add_argument(
         "--oracle-evidence", action="store_true",
         help="诊断时用 annotation 的真实局部正键证据替换预测碎片分支；仅限验证诊断",
     )
@@ -264,6 +268,68 @@ def main() -> None:
                         "base_probabilities": [float(value) for value in base[pair_index]],
                         "guided_probabilities": [float(value) for value in guided[pair_index]],
                     })
+                edge_diagnostics = None
+                if args.diagnostic_input_index == index:
+                    fragment_graph = result["fragment_graph"]
+
+                    def pair_feature(name):
+                        value = fragment_graph.get(name)
+                        if value is None:
+                            return None
+                        selected = value[0, :n, :n][pair_rows, pair_cols]
+                        if selected.ndim == 1:
+                            return [float(item) for item in selected]
+                        return [[float(item) for item in row] for row in selected]
+
+                    diagnostic_features = {
+                        name: pair_feature(name) for name in (
+                            "edge_evidence", "edge_mapping_confidence",
+                            "edge_local_bond_presence_confidence",
+                            "edge_local_bond_confidence", "edge_supporting_peak_count",
+                            "edge_cross_peak_consistency",
+                        )
+                    }
+
+                    explicit = result.get("explicit_positive_fragment_correction")
+                    explicit_pairs = None
+                    if explicit is not None:
+                        selected = explicit[0, :n, :n][pair_rows, pair_cols]
+                        if selected.ndim == 1:
+                            explicit_pairs = [float(item) for item in selected]
+                        else:
+                            explicit_pairs = [[float(item) for item in row] for row in selected]
+                    diagnostics = []
+                    for pair_index, (atom_i, atom_j) in enumerate(zip(
+                            pair_rows.detach().cpu().tolist(),
+                            pair_cols.detach().cpu().tolist())):
+                        diagnostics.append({
+                            "atom_i": int(atom_i), "atom_j": int(atom_j),
+                            "element_i": atom_symbols[int(atom_i)],
+                            "element_j": atom_symbols[int(atom_j)],
+                            "truth_class": int(truth[pair_index]),
+                            "truth_bond": bond_class_names[int(truth[pair_index])],
+                            "base_class": int(base_class[pair_index]),
+                            "guided_class": int(guided_class[pair_index]),
+                            "support": float(support[pair_index]),
+                            "base_probabilities": [float(v) for v in base[pair_index]],
+                            "guided_probabilities": [float(v) for v in guided[pair_index]],
+                            "explicit_positive_correction": explicit_pairs[pair_index]
+                                if explicit_pairs is not None else None,
+                            "edge_evidence": diagnostic_features["edge_evidence"][pair_index]
+                                if diagnostic_features["edge_evidence"] is not None else None,
+                            "edge_mapping_confidence": diagnostic_features["edge_mapping_confidence"][pair_index]
+                                if diagnostic_features["edge_mapping_confidence"] is not None else None,
+                            "edge_local_bond_presence_confidence": diagnostic_features[
+                                "edge_local_bond_presence_confidence"][pair_index]
+                                if diagnostic_features["edge_local_bond_presence_confidence"] is not None else None,
+                            "edge_local_bond_confidence": diagnostic_features["edge_local_bond_confidence"][pair_index]
+                                if diagnostic_features["edge_local_bond_confidence"] is not None else None,
+                            "edge_supporting_peak_count": diagnostic_features["edge_supporting_peak_count"][pair_index]
+                                if diagnostic_features["edge_supporting_peak_count"] is not None else None,
+                            "edge_cross_peak_consistency": diagnostic_features["edge_cross_peak_consistency"][pair_index]
+                                if diagnostic_features["edge_cross_peak_consistency"] is not None else None,
+                        })
+                    edge_diagnostics = diagnostics
                 per_spectrum.append({
                     "input_index": index,
                     "sample_id": sample.get("sample_id", index),
@@ -286,6 +352,7 @@ def main() -> None:
                     "support_auc": auc,
                     "oracle_coverage": oracle_coverage,
                     "changed_edges": edge_changes,
+                    "edge_diagnostics": edge_diagnostics,
                 })
     output = {
         "protocol": (
