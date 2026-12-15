@@ -61,3 +61,36 @@ Paired cases explain the exact-match change: on input15 the correct candidate wa
 The first launch failed before training because `map_to_parent` read `self.cfg` even though `FragmentRelationEncoder` did not store configuration. The failure produced no checkpoint; that partial output was removed after preserving the cause here. The fix passes `signed_evidence_enabled` into the encoder constructor and stores the boolean there. It was committed as `16bdf06`, pushed to `main`, and pulled on the server before the successful run. Legacy default remains false. The completed output manifest records training/inference exits, source hashes, and prediction hashes; `eval100/summary.json` SHA-256 is `9073e4fa2bbf90d30884bb48945c152159271c8169ab9efc1ff73960bd5e9576`.
 
 Full outputs are retained in `checkpoints/decoders/fragments/signed/`: the epoch27 checkpoint and run config, both 100-spectrum prediction files, progress/resume state, paired summary, and manifest. No test-set evaluation or MCES computation was run.
+
+## Follow-up: gold positive-only versus gold signed evidence
+
+The predicted-evidence screen could confound the signed representation with errors in the predicted fragments. To isolate the effect of including negative labels at inference, the same full Stage 3 epoch24 checkpoint and the same first 100 validation annotations were run twice with oracle fragments: one arm projected only true local bonds; the other also projected annotated no-bond pairs. No weights were updated. This deliberately label-informed comparison is diagnostic only.
+
+| Metric | Oracle positive-only | Oracle signed | Change |
+|---|---:|---:|---:|
+| Exact Top1 / Top5 / Top10 | 1 / 3 / 3 | 0 / 2 / 3 | -1 / -1 / 0 hits |
+| Candidate-pool exact hits | 3/100 | 3/100 | 0 |
+| Formula match | 0.3345 | 0.3415 | +0.0070 |
+| Formula consistency | 0.529 | 0.557 | +0.028 |
+| Tanimoto@10 | 0.3972 | 0.3972 | effectively unchanged |
+| Morgan Tanimoto@10 | 0.2651 | 0.2693 | +0.0043 |
+| FGSim | 0.5568 | 0.5734 | +0.0166 |
+
+The 20-draw candidate pool remained at 3/100 in both arms. At Top10, annotated no-bond evidence replaced the positive-only hit on input68 with a hit on input32; at Top5 it lost inputs15 and68 and gained input32. This shows that true negative evidence changes the diffusion result, but did not increase candidate recall, and its ranking effects are mixed. The comparison uses a corrector trained on positive-only evidence, so it is not a fully trained signed model test.
+
+## Follow-up: teacher-forced edge audit
+
+The same epoch24 checkpoint was evaluated at noisy graph steps 300, 100, and 20 on 100 validation annotations. The only difference was whether gold projected edges included annotated no-bond pairs. Presence (bond/no-bond) and exact bond-class performance were measured separately; five-class precision/recall and confusion matrices are in `checkpoints/decoders/fragments/signed/edge100/summary.json`.
+
+| Timestep | Evidence | Changed edges | Fixed | Harmed | Presence F1, base→guided | Bond-type accuracy on true bonds, base→guided |
+|---:|---|---:|---:|---:|---:|---:|
+| 300 | Positive-only | 14 | 10 | 2 | 0.37773→0.38089 | 0.25201→0.25437 |
+| 300 | Signed | 19 | 10 | 7 | 0.37773→0.38024 | 0.25201→0.25437 |
+| 100 | Positive-only | 4 | 4 | 0 | 0.93928→0.94001 | 0.91505→0.91647 |
+| 100 | Signed | 5 | 4 | 1 | 0.93928→0.93979 | 0.91505→0.91647 |
+| 20 | Positive-only | 1 | 0 | 1 | 0.99669→0.99645 | 0.99481→0.99434 |
+| 20 | Signed | 1 | 0 | 1 | 0.99669→0.99645 | 0.99481→0.99434 |
+
+The annotations projected an average of 15.4 positive and 102.7 no-bond pairs per spectrum. At the high-noise step, signed evidence made seven rather than two harmful edge changes while producing the same ten fixes; at the mid-noise step it added one harm and no extra fix. The bond-type accuracy among true bonds was unchanged between the two evidence modes. This points to the signed pathway's presence/absence influence as the current risk, rather than a measurable bond-type improvement. The positive-only branch has a better fix-to-harm balance in this audit.
+
+These results do not justify extending the signed run or making signed evidence the default. The next change should focus on calibrating or limiting the negative-evidence contribution by reliability and denoising timestep, then repeat the same bounded edge audit before any molecule generation screen. Runner: `experiment_records/run_signed_oracle100.sh` for generation and `experiment_records/run_signed_edge_audit100.sh` for edge metrics. Both outputs and manifests are retained below `checkpoints/decoders/fragments/signed/`.
