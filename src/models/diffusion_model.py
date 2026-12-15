@@ -413,7 +413,10 @@ class FEGDiffModel(nn.Module):
         node_mask: torch.Tensor,
         t: torch.Tensor,
         fragment: dict[str, torch.Tensor],
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    ) -> tuple[
+        torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor,
+        torch.Tensor,
+    ]:
         batch, n, _, de = base_logits.shape
         base_log_probs = F.log_softmax(base_logits.float(), dim=-1)
         global_only = self.ablation == "global_only"
@@ -429,6 +432,7 @@ class FEGDiffModel(nn.Module):
             return (
                 base_logits, probabilities, zero, probabilities,
                 probabilities.new_ones(batch, n, n),
+                torch.zeros_like(base_logits, dtype=torch.float32),
             )
 
         valid = node_mask[:, :, None] & node_mask[:, None, :]
@@ -487,6 +491,10 @@ class FEGDiffModel(nn.Module):
             base_probs = masked_probabilities(base_log_probs)
             base_reference_log_probs = base_probs.clamp_min(1e-8).log()
 
+        explicit_positive_correction = torch.zeros_like(
+            base_logits, dtype=torch.float32
+        )
+
         if global_only:
             return (
                 base_reference_log_probs,
@@ -494,6 +502,7 @@ class FEGDiffModel(nn.Module):
                 parent_nodes.sum() * 0.0,
                 base_probs,
                 base_probs.new_ones(batch, n, n),
+                explicit_positive_correction,
             )
 
         evidence = fragment["edge_evidence"].float()
@@ -765,6 +774,111 @@ class FEGDiffModel(nn.Module):
                                     + strength[:, None, None, None] * delta
                                     - penalty_weight * pair_penalty.unsqueeze(-1) * orders * supported)
 
+        if bool(self.cfg.get(
+                "explicit_positive_fragment_guidance_enabled", False)):
+            positive_weight = float(self.cfg.get(
+                "explicit_positive_fragment_guidance_weight", 1.0
+            ))
+            min_t = float(self.cfg.get(
+                "explicit_positive_fragment_guidance_min_t", 0.1
+            ))
+            max_t = float(self.cfg.get(
+                "explicit_positive_fragment_guidance_max_t", 0.7
+            ))
+            min_presence = float(self.cfg.get(
+                "explicit_positive_fragment_guidance_min_presence", 0.5
+            ))
+            min_peak_support = float(self.cfg.get(
+                "explicit_positive_fragment_guidance_min_peak_support", 0.5
+            ))
+            if not math.isfinite(positive_weight) or positive_weight < 0:
+                raise ValueError(
+                    "explicit_positive_fragment_guidance_weight 必须是有限非负数"
+                )
+            if (not math.isfinite(min_t) or not math.isfinite(max_t)
+                    or min_t < 0 or max_t > 1 or min_t >= max_t):
+                raise ValueError(
+                    "explicit_positive_fragment_guidance 时间范围必须满足 0 <= min_t < max_t <= 1"
+                )
+            if (not math.isfinite(min_presence)
+                    or not 0 <= min_presence < 1):
+                raise ValueError(
+                    "explicit_positive_fragment_guidance_min_presence 必须在 [0, 1)"
+                )
+            if (not math.isfinite(min_peak_support)
+                    or not 0 <= min_peak_support <= 1):
+                raise ValueError(
+                    "explicit_positive_fragment_guidance_min_peak_support 必须在 [0, 1]"
+                )
+            if bool(self.cfg.get("signed_fragment_evidence_enabled", False)):
+                raise ValueError(
+                    "显式正向碎片修正筛选必须关闭 signed_fragment_evidence_enabled"
+                )
+
+            positive_type_mass = evidence[..., 1:].sum(-1, keepdim=True)
+            positive_type_probs = evidence[..., 1:] / positive_type_mass.clamp_min(1e-8)
+            positive_type_prior = self.marginals[1:].float().clamp_min(1e-8)
+            positive_type_prior = positive_type_prior / positive_type_prior.sum().clamp_min(1e-8)
+            type_log_likelihood_ratio = (
+                positive_type_probs.clamp_min(1e-8).log()
+                - positive_type_prior.view(1, 1, 1, -1).log()
+            )
+
+            mapping_confidence = fragment.get(
+                "edge_mapping_confidence", torch.zeros_like(positive_support)
+            ).float().squeeze(-1).clamp(0, 1)
+            presence_confidence = fragment.get(
+                "edge_local_bond_presence_confidence", torch.zeros_like(positive_support)
+            ).float().squeeze(-1).clamp(0, 1)
+            joint_bond_confidence = fragment.get(
+                "edge_local_bond_confidence", torch.zeros_like(positive_support)
+            ).float().squeeze(-1).clamp(0, 1)
+            peak_support = fragment.get(
+                "edge_supporting_peak_count", torch.zeros_like(positive_support)
+            ).float().squeeze(-1).clamp(0, 1)
+            peak_consistency = fragment.get(
+                "edge_cross_peak_consistency", torch.zeros_like(positive_support)
+            ).float().squeeze(-1).clamp(0, 1)
+
+            base_uncertainty = (1 - base_probs.max(-1).values).clamp(0, 1)
+            reliability = (
+                mapping_confidence
+                * torch.sqrt((presence_confidence * joint_bond_confidence).clamp_min(0))
+                * peak_support
+                * (0.5 + 0.5 * peak_consistency)
+                * base_uncertainty
+            )
+            supported_positive = (
+                (positive_support.squeeze(-1) > 0)
+                & (positive_type_mass.squeeze(-1) > 1e-8)
+                & (presence_confidence >= min_presence)
+                & (peak_support >= min_peak_support)
+                & valid
+            )
+            time_active = (
+                (t.float() >= min_t) & (t.float() <= max_t)
+            ).view(batch, 1, 1)
+            positive_presence_log_odds = torch.logit(
+                presence_confidence.clamp(min=1e-4, max=1 - 1e-6)
+            )
+            positive_log_likelihood_ratio = torch.cat((
+                torch.zeros_like(positive_presence_log_odds).unsqueeze(-1),
+                type_log_likelihood_ratio
+                + positive_presence_log_odds.unsqueeze(-1),
+            ), dim=-1)
+            explicit_positive_correction = (
+                positive_weight
+                * time_active.unsqueeze(-1).to(base_logits.dtype)
+                * supported_positive.unsqueeze(-1).to(base_logits.dtype)
+                * reliability.unsqueeze(-1)
+                * positive_log_likelihood_ratio
+            )
+            explicit_positive_correction = 0.5 * (
+                explicit_positive_correction
+                + explicit_positive_correction.transpose(1, 2)
+            )
+            corrected_logits = corrected_logits + explicit_positive_correction
+
         project_corrected_valence = (
             self.ablation in CASCADE_MODES
             and bool(self.cfg.get("cascade_valence_projection", False))
@@ -781,6 +895,7 @@ class FEGDiffModel(nn.Module):
                 delta,
                 base_probs,
                 trust_scale,
+                explicit_positive_correction,
             )
 
         # Couple edge marginals through iterative soft valence projection.
@@ -813,7 +928,10 @@ class FEGDiffModel(nn.Module):
             -1, keepdim=True
         ).clamp_min(1e-8)
         corrected_logits = probabilities.clamp_min(1e-8).log()
-        return corrected_logits, probabilities, delta, base_probs, trust_scale
+        return (
+            corrected_logits, probabilities, delta, base_probs, trust_scale,
+            explicit_positive_correction,
+        )
 
     def denoise(
         self,
@@ -877,6 +995,9 @@ class FEGDiffModel(nn.Module):
                 compute_reliability=(
                     self.correction_trust_gate is not None
                     or bool(getattr(self, "projection_reliability_diagnostics", False))
+                    or bool(self.cfg.get(
+                        "explicit_positive_fragment_guidance_enabled", False
+                    ))
                 ),
             )
             slot_weight = (fragment["choice"].exp() * fragment["confidence"]
@@ -927,6 +1048,7 @@ class FEGDiffModel(nn.Module):
             correction,
             base_probs,
             trust_scale,
+            explicit_positive_correction,
         ) = self._correct_edge_distribution(
             base_logits, parent_nodes, node_mask, t, fragment
         )
@@ -936,6 +1058,7 @@ class FEGDiffModel(nn.Module):
             "guided_logits": corrected_logits,
             "guided_probs": guided_probs,
             "edge_correction": correction,
+            "explicit_positive_fragment_correction": explicit_positive_correction,
             "correction_trust_scale": trust_scale,
             "fragment_graph": fragment,
             "fragment_evidence": encoded["fragment_local"]["evidence"],

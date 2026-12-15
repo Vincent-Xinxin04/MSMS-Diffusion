@@ -216,6 +216,25 @@ def experiment_signature(cfg):
         signature["selective_fragment_guidance"] = selective
     if bool(cfg.model.get("signed_fragment_evidence_enabled", False)):
         signature["signed_fragment_evidence"] = "positive_and_no_bond_v1"
+    if bool(cfg.model.get(
+            "explicit_positive_fragment_guidance_enabled", False)):
+        signature["explicit_positive_fragment_guidance"] = {
+            "weight": float(cfg.model.get(
+                "explicit_positive_fragment_guidance_weight", 1.0
+            )),
+            "min_t": float(cfg.model.get(
+                "explicit_positive_fragment_guidance_min_t", 0.1
+            )),
+            "max_t": float(cfg.model.get(
+                "explicit_positive_fragment_guidance_max_t", 0.7
+            )),
+            "min_presence": float(cfg.model.get(
+                "explicit_positive_fragment_guidance_min_presence", 0.5
+            )),
+            "min_peak_support": float(cfg.model.get(
+                "explicit_positive_fragment_guidance_min_peak_support", 0.5
+            )),
+        }
     if bool(cfg.model.get("correction_time_gate_enabled", False)):
         signature["correction_time_gate"] = {
             "type": "gaussian",

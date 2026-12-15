@@ -703,6 +703,7 @@ def _chain_step_stats(before: torch.Tensor, output: dict, after: torch.Tensor,
     guided_probs = output["guided_probs"].float()
     probability_delta = guided_probs - base_probs
     correction = output.get("edge_correction")
+    explicit_correction = output.get("explicit_positive_fragment_correction")
     fragment_graph = output.get("fragment_graph", {})
     support = fragment_graph.get("edge_support")
     return {
@@ -730,6 +731,10 @@ def _chain_step_stats(before: torch.Tensor, output: dict, after: torch.Tensor,
             ((correction.float().abs().sum(-1) * pairs).sum()
              .div(pairs.sum().clamp_min(1))).item()
         ) if correction is not None and correction.ndim == 4 else 0.0,
+        "mean_abs_explicit_positive_fragment_correction": float(
+            ((explicit_correction.float().abs().sum(-1) * pairs).sum()
+             .div(pairs.sum().clamp_min(1))).item()
+        ) if explicit_correction is not None and explicit_correction.ndim == 4 else 0.0,
         "fragment_support_coverage": float(
             (((support.squeeze(-1) > 0) * pairs).sum()
              .div(pairs.sum().clamp_min(1))).item()

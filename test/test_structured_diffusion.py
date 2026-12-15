@@ -509,6 +509,84 @@ class StructuredDiffusionTests(unittest.TestCase):
                 unsupported=gated['fragment_graph']['edge_support'].squeeze(-1)==0
                 self.assertEqual(int(torch.count_nonzero(gated['edge_correction'][unsupported])),0)
 
+    def test_explicit_positive_fragment_guidance_is_local_and_time_limited(self):
+        cfg = copy.deepcopy(self.cfg)
+        cfg.model.ablation = 'cascade_supervised'
+        cfg.model.base_valence_projection = False
+        cfg.model.cascade_valence_projection = False
+        cfg.model.lambda0 = 0.0
+        cfg.model.explicit_positive_fragment_guidance_enabled = False
+        model = FEGDiffModel(
+            cfg, torch.ones(5) / 5, torch.device('cpu')
+        ).eval()
+        model.edge_corrector[-1].weight.data.zero_()
+        model.edge_corrector[-1].bias.data.zero_()
+        batch = collate_fegdif_batch([self.sample])
+        with torch.no_grad():
+            encoded = model.encode_condition(
+                batch['X'], batch['S'], batch['peak_mask'], batch['node_mask'],
+                batch['conditions'],
+            )
+            parent_nodes, _, _ = model.backbone(
+                batch['X'], batch['A'], batch['node_mask'], torch.tensor([0.6]),
+                global_cond=encoded['g_S'], spectrum_peaks=encoded['h_k'],
+                spectrum_peak_mask=encoded['peak_mask'],
+            )
+            fragment = model.fragment_relation_encoder.map_to_parent(
+                encoded['fragment_local'], parent_nodes, batch['X'],
+                batch['node_mask'], compute_reliability=True,
+            )
+        fragment['parent_atom_types'] = batch['X']
+        n = batch['node_mask'].shape[1]
+        de = model.bond_order.numel()
+        for key in ('edge_evidence', 'edge_support', 'edge_negative_support',
+                    'edge_total_support'):
+            fragment[key] = torch.zeros((1, n, n, de if key == 'edge_evidence' else 1))
+        for key in ('edge_mapping_confidence',
+                    'edge_local_bond_presence_confidence',
+                    'edge_local_bond_confidence', 'edge_supporting_peak_count',
+                    'edge_cross_peak_consistency'):
+            fragment[key] = torch.zeros((1, n, n, 1))
+        fragment['edge_evidence'][0, 0, 1] = torch.tensor([0.0, 0.8, 0.1, 0.05, 0.05])
+        fragment['edge_evidence'][0, 1, 0] = fragment['edge_evidence'][0, 0, 1]
+        for key, value in (
+            ('edge_support', 1.0), ('edge_total_support', 1.0),
+            ('edge_mapping_confidence', 0.9),
+            ('edge_local_bond_presence_confidence', 0.9),
+            ('edge_local_bond_confidence', 0.8),
+            ('edge_supporting_peak_count', 0.9),
+            ('edge_cross_peak_consistency', 0.8),
+        ):
+            fragment[key][0, 0, 1, 0] = value
+            fragment[key][0, 1, 0, 0] = value
+        fragment['parent_membership'] = torch.zeros((1, n))
+        fragment['parent_boundary'] = torch.zeros((1, n))
+        base_logits = torch.zeros((1, n, n, de))
+        node_mask = batch['node_mask']
+
+        with torch.no_grad():
+            _, control_probs, _, _, _, _ = model._correct_edge_distribution(
+                base_logits, parent_nodes, node_mask, torch.tensor([0.6]), fragment,
+            )
+            model.cfg.explicit_positive_fragment_guidance_enabled = True
+            _, guided_probs, _, _, _, explicit_delta = model._correct_edge_distribution(
+                base_logits, parent_nodes, node_mask, torch.tensor([0.6]), fragment,
+            )
+            _, late_probs, _, _, _, late_delta = model._correct_edge_distribution(
+                base_logits, parent_nodes, node_mask, torch.tensor([0.04]), fragment,
+            )
+
+        self.assertGreater(
+            float(guided_probs[0, 0, 1, 1]), float(control_probs[0, 0, 1, 1])
+        )
+        self.assertTrue(torch.allclose(
+            guided_probs[0, 0, 1], guided_probs[0, 1, 0], atol=1e-7
+        ))
+        self.assertGreater(float(explicit_delta[0, 0, 1, 1]), 0.0)
+        self.assertEqual(float(explicit_delta[0, 0, 2].abs().sum()), 0.0)
+        self.assertEqual(float(late_delta.abs().sum()), 0.0)
+        self.assertTrue(torch.allclose(late_probs, control_probs, atol=1e-7))
+
     def test_mapping_marginal_permutation_and_no_label_leakage(self):
         self.model.eval(); b=collate_fegdif_batch([self.sample]); o=self.forward(b)
         self.assertLessEqual(float(o['fragment_graph']['membership'].max()), 1.0)

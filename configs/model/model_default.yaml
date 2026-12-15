@@ -88,6 +88,12 @@ relation_pair_limit: 64
 guidance: structured  # none | structured edge-distribution correction
 correction_fusion: logit  # logit | evidence; evidence blends bounded fragment probabilities
 signed_fragment_evidence_enabled: false  # Project both predicted bond and no-bond mass; screening option until validated
+explicit_positive_fragment_guidance_enabled: false  # Add a bounded positive-bond likelihood ratio on supported, uncertain parent edges
+explicit_positive_fragment_guidance_weight: 1.0
+explicit_positive_fragment_guidance_min_t: 0.1  # Normalized diffusion time. Suppress the last low-noise steps.
+explicit_positive_fragment_guidance_max_t: 0.7
+explicit_positive_fragment_guidance_min_presence: 0.5
+explicit_positive_fragment_guidance_min_peak_support: 0.5
 correction_time_gate_enabled: false  # Optional Gaussian time window for fragment corrections
 correction_time_gate_center: 0.2  # Normalized diffusion time t/T
 correction_time_gate_width: 0.05
