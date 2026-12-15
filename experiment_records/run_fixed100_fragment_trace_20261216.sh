@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-ROOT="\${PROJECT_ROOT:-/hpc2hdd/home/fye374/LDX/MSMS-Diffusion}"
+ROOT="${PROJECT_ROOT:-/hpc2hdd/home/fye374/LDX/MSMS-Diffusion}"
 SOURCE="$ROOT/checkpoints/decoders/fragments/stage2proj/03stage3/joint_mapping_ablation_100cand_20261215"
 OUTPUT="$SOURCE/fragment_traces_20261216"
 CONFIG="$ROOT/checkpoints/decoders/fragments/stage2proj/03stage3/control/run_config.yaml"
@@ -10,7 +10,7 @@ INPUTS="$ROOT/data/Processed data/NIST20_third_subset/raw_data/validation_inputs
 ANNOTATIONS="$ROOT/data/Processed data/NIST20_third_subset/annotation_data/validation_annotation.jsonl.gz"
 SEED=43
 CANDIDATE_BUDGET=100
-GPU_ID="\${TRACE_GPU_ID:-0}"
+GPU_ID="${TRACE_GPU_ID:-0}"
 
 cd "$ROOT"
 source "$(conda info --base)/etc/profile.d/conda.sh"
