@@ -71,8 +71,8 @@ def main() -> None:
         gained = [i for i in range(args.inputs) if normal[i][metric] and not zero[i][metric]]
         lost = [i for i in range(args.inputs) if zero[i][metric] and not normal[i][metric]]
         paired[metric] = {
-            "normal_hits": sum(normal[i][metric] for i in range(args.inputs)),
-            "zero_hits": sum(zero[i][metric] for i in range(args.inputs)),
+            f"{args.normal_label}_hits": sum(normal[i][metric] for i in range(args.inputs)),
+            f"{args.zero_label}_hits": sum(zero[i][metric] for i in range(args.inputs)),
             f"gained_indices_{args.normal_label}_vs_{args.zero_label}": gained,
             f"lost_indices_{args.zero_label}_vs_{args.normal_label}": lost,
             "paired_net_gain": len(gained) - len(lost),

@@ -1,0 +1,29 @@
+# Joint fragment mapping screen (2026-12-15)
+
+## Protocol
+
+The control checkpoint was sampled with the joint-fragment-mapping option off and on. The two arms used the first 64 NIST20 third-subset validation spectra, seed 43, common random numbers, 100 candidates per spectrum, 32 final-step attempts, connected filtering, and identical evaluation settings. The same checkpoint was used in both arms, with SHA-256 `ff58af2a40c5529d2907f7155fc6b5785efcc74e8bdc5f23f526aa0a21ed8aaf3`. MCES was skipped. No weights changed. The two arms ran on GPUs 0 and 1.
+
+The new option chooses each active local atom's top mapping, rejects an entire hypothesis when those choices collide, and scales its edge evidence by the mean top-mapping weight across active local atoms. The active-node cutoff is 0.5. This is a bounded, conservative inference intervention. It does not search a beam of alternative injective mappings.
+
+## Results
+
+| Metric | Baseline | Joint mapping |
+| --- | ---: | ---: |
+| Top-1 exact | 0/64 | 0/64 |
+| Top-5 exact | 3/64 | 3/64 |
+| Top-10 exact | 5/64 | 5/64 |
+| 100-candidate pool hits | 8/64 | 8/64 |
+| Formula consistency | 0.9500 | 0.9500 |
+
+The eight pool-hit spectra were the same in both arms, and the first exact-hit rank did not change on any of them. The setting changed 66 of 6,400 candidate SMILES, so the inference branch was active, but none of those changes added or removed an exact-molecule hit or changed the reported Top-k results.
+
+## Decision
+
+Do not enable this setting for production inference and do not spend further compute on the current edgewise fragment-projection path based on this result. The screen tests a greedy injective mapping with mean confidence weighting, so it does not rule out every possible bundle search. However, the candidate-pool gate remains unmet after several fragment-evidence interventions. The next experiment should address reverse-process distribution shift by training on states sampled from the model's own reverse trajectories, with the original clean molecular graph as supervision. Reranking remains deferred until generation expands candidate-pool coverage.
+
+## Artifacts
+
+- Server outputs are under `checkpoints/decoders/fragments/stage2proj/03stage3/joint_mapping_ablation_100cand_20261215/`.
+- Paired metrics are in `paired_summary.json`.
+- Reproduction script is `experiment_records/run_joint_fragment_mapping_screen_20261215.sh`.
