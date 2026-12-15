@@ -26,7 +26,7 @@ checkpoint_sha256=$(sha256sum "$CHECKPOINT" | awk '{print $1}')
 spectra=64
 candidates_per_spectrum=200
 final_step_attempts=32
-seeds=${43},${44}
+seeds=43,44
 gpu_seed43=${GPUS[0]}
 gpu_seed44=${GPUS[1]}
 EOF
