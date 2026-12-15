@@ -35,7 +35,7 @@ def _inchi_key(smiles: str | None, isomeric: bool = True) -> str | None:
         return None
 
 
-def _mcs_job(job: tuple[int, int, str | None, str | None]) -> dict:
+def _mcs_job_impl(job: tuple[int, int, str | None, str | None]) -> dict:
     input_index, candidate_index, candidate_smiles, reference_smiles = job
     candidate = Chem.MolFromSmiles(candidate_smiles) if candidate_smiles else None
     reference = Chem.MolFromSmiles(reference_smiles) if reference_smiles else None
@@ -87,6 +87,20 @@ def _mcs_job(job: tuple[int, int, str | None, str | None]) -> dict:
             _inchi_key(candidate_smiles, False) == _inchi_key(reference_smiles, False)
         ),
     }
+
+
+def _mcs_job(job: tuple[int, int, str | None, str | None]) -> dict:
+    try:
+        return _mcs_job_impl(job)
+    except Exception as exc:
+        # Return serializable diagnostics instead of letting a Boost.Python
+        # exception break multiprocessing result transport.
+        return {
+            "input_index": job[0],
+            "candidate_index": job[1],
+            "parse_ok": False,
+            "worker_error": f"{type(exc).__name__}: {exc}",
+        }
 
 
 def _summarize_arm(payload: dict, workers: int) -> dict:
@@ -149,6 +163,9 @@ def _summarize_arm(payload: dict, workers: int) -> dict:
         "candidate_count": 2000,
         "mcs_timeouts": sum(bool(row.get("mcs_timed_out")) for row in scores),
         "parse_failures": sum(not bool(row.get("parse_ok")) for row in scores),
+        "worker_errors": sum("worker_error" in row for row in scores),
+        "worker_error_examples": [row["worker_error"] for row in scores
+                                  if "worker_error" in row][:5],
         "top1_exact_connectivity_hits": sum(bool(r.get("exact_connectivity_ignoring_stereo")) for r in top1),
         "top20_exact_connectivity_spectra": sum(
             any(bool(r.get("exact_connectivity_ignoring_stereo")) for r in by_input[i])
