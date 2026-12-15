@@ -86,6 +86,41 @@ checkpoints immutable. Any next fragment experiment should target better
 positive-edge precision or an on-policy correction objective, then pass a
 small paired generation screen before broader compute is committed.
 
+## Whole-molecule bond-error budget
+
+To test whether exact-molecule failures were usually one bad bond or larger
+structural divergences, all 20 ranked candidate slots for the same 100 spectra
+were compared with their references using a stereochemistry-blind maximum
+common substructure with element and bond-order matching. The reference was
+used only for this post-generation diagnostic. This is an approximate
+substructure measure, not an exact graph-edit distance and not a deployable
+ranking score.
+
+| Arm | Top-1 mean reference-bond recall | Best of 20 mean reference-bond recall | Best of 20 mean bond F1 | Best-of-20 median MCS-induced bond edits | Inputs with best-of-20 bond F1 ≥ 0.90 | Inputs with best-of-20 bond F1 < 0.50 |
+|---|---:|---:|---:|---:|---:|---:|
+| Base36 | 0.543 | 0.677 | 0.675 | 12 | 11 | 21 |
+| Stage-3 control | 0.530 | 0.666 | 0.664 | 12 | 11 | 25 |
+| Projected-supervision treatment | 0.529 | 0.663 | 0.659 | 12 | 11 | 25 |
+
+Across these candidate pools, most exact misses were not near-complete graphs
+with a single wrong edge. Even the best candidate among 20 had a median of 12
+MCS-induced bond edits, and only 11/100 spectra in each arm had a candidate
+whose bond F1 reached 0.90. Base36 had slightly better whole-graph overlap than
+either Stage-3 arm. Thus the user's accumulation concern is supported, while
+the observed error pattern also points to broad structural divergence in many
+spectra. Improving one local edge is unlikely to recover those cases by
+itself.
+
+One additional spectrum, input 8, had an exact bond-connectivity candidate in
+the top 20 under all three arms but did not have an exact isomeric InChIKey
+match. This isolates a stereochemistry-only mismatch for that candidate. It
+is a separate issue from the broader bond-graph errors.
+
+The audit timed out on 15–17 of 6,000 pairwise MCS comparisons per arm. Its
+summary is at
+`checkpoints/decoders/fragments/stage2proj/03stage3/molecular_error_budget/summary.json`.
+Input predictions and checkpoints were unchanged.
+
 ## Reproduction and artifacts
 
 - Training and teacher-forced audit runner
