@@ -58,5 +58,15 @@ full-stage convergence or final molecular Top-k accuracy.
 
 ## Status
 
-Implementation is locally syntax-checked. Server launch, paired metrics,
-checkpoint hashes, and final decision are pending.
+Implementation passed local and server `py_compile` checks and was pushed in
+commit `495fb2a` on `main`; the server pulled that commit before launch. Both
+arms started from epoch 12 / step 5424 and wrote their phase-start diagnostics.
+At the last successful remote observation, both had checkpointed through step
+5700 and the control run was at about 77% of the added epoch. The treatment was
+launched with `nohup`; the control remained attached to the original SSH
+session. The SSH connection then reset and repeated reconnects timed out, so
+current process state and completion are unverified. No validation audit,
+paired end metrics, checkpoint hashes, or final decision are available yet.
+On reconnect, inspect the existing PIDs and run directories first; resume only
+an incomplete arm from its newest valid checkpoint. Do not relaunch or
+overwrite either arm without checking its state.
