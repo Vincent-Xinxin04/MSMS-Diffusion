@@ -262,7 +262,8 @@ def compute_losses(
         if "fragment_relation_loss" not in out:
             raise ValueError("fragment_pretrain 要求局部碎片监督输出")
         local_loss = out.get("fragment_local_loss", out["fragment_relation_loss"])
-        total = local_loss + out.get("parameter_anchor", local_loss * 0)
+        projection_loss = out.get("fragment_projection_loss", local_loss * 0)
+        total = local_loss + projection_loss + out.get("parameter_anchor", local_loss * 0)
         zero = total.detach() * 0
         return total, {
             "L_base": zero,
@@ -284,8 +285,17 @@ def compute_losses(
             "fragment_supervised_spectra_per_sample": out.get("fragment_supervised_spectra", zero).detach(),
             "fragment_supervised_peaks_per_sample": out.get("fragment_supervised_peaks", zero).detach(),
             "fragment_supervised_mappings_per_sample": out.get("fragment_supervised_mappings", zero).detach(),
-            "L_fragment_projection": zero,
+            "L_fragment_projection": projection_loss.detach(),
             "L_mapping": out.get("fragment_mapping_loss", zero).detach(),
+            "L_projection_presence": out.get("projection_presence_loss", zero).detach(),
+            "L_projection_type": out.get("projection_type_loss", zero).detach(),
+            "L_projection_ranking": out.get("projection_ranking_loss", zero).detach(),
+            "projection_presence_precision": out.get("projection_presence_precision", zero).detach(),
+            "projection_presence_recall": out.get("projection_presence_recall", zero).detach(),
+            "projection_presence_brier": out.get("projection_presence_brier", zero).detach(),
+            "projection_pair_coverage": out.get("projection_pair_coverage", zero).detach(),
+            "projection_annotation_coverage": out.get("projection_annotation_coverage", zero).detach(),
+            "projection_type_accuracy": out.get("projection_type_accuracy", zero).detach(),
             "L_total": total.detach(),
         }
 

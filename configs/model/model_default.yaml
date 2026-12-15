@@ -66,6 +66,7 @@ mass_sigma_ppm: 10.0
 confidence_loss_weight: 0.2
 fragment_peak_presence_loss_weight: 0.0  # calibrate whether any slot on a peak contains fragment evidence
 fragment_sparse_pretraining: true  # fragment_pretrain only: skip local heads without usable mapped supervision
+fragment_stage2_projected_edge_supervision_enabled: false  # opt-in: supervise parent-edge projections during Stage 2
 fragment_peak_presence_positive_weight: 0.5  # balance annotated and unannotated peaks
 fragment_formula_loss_weight: 0.25
 fragment_local_bond_loss_weight: 0.5

@@ -346,6 +346,7 @@ class FEGDiffModel(nn.Module):
         full_local: dict[str, torch.Tensor],
         batch_size: int,
         peak_count: int,
+        aggregate_projected_edges: bool = False,
     ) -> dict[str, torch.Tensor]:
         """Scatter compact stage-2 local predictions into the full spectrum layout."""
         sample_index = compact["_sparse_batch_index"]
@@ -366,7 +367,29 @@ class FEGDiffModel(nn.Module):
             if name in full_context or name == "peak_mask":
                 result[name] = full_local[name]
             elif name in sample_context:
-                result[name] = value.new_zeros((batch_size, *value.shape[1:]))
+                if aggregate_projected_edges and name == "edge_evidence":
+                    # map_to_parent normalizes by total support for signed
+                    # evidence and by positive support for legacy evidence.
+                    # edge_total_support equals edge_support in legacy mode.
+                    support = compact["edge_total_support"].float()
+                    numerator = value.float() * support
+                    pooled_numerator = torch.zeros(
+                        (batch_size, *numerator.shape[1:]), dtype=torch.float32,
+                        device=value.device,
+                    ).index_add(0, sample_index, numerator)
+                    pooled_support = torch.zeros(
+                        (batch_size, *support.shape[1:]), dtype=torch.float32,
+                        device=value.device,
+                    ).index_add(0, sample_index, support)
+                    result[name] = pooled_numerator / pooled_support.clamp_min(1e-6)
+                elif aggregate_projected_edges and name in (
+                    "edge_support", "edge_negative_support", "edge_total_support"
+                ):
+                    result[name] = value.new_zeros(
+                        (batch_size, *value.shape[1:])
+                    ).index_add(0, sample_index, value)
+                else:
+                    result[name] = value.new_zeros((batch_size, *value.shape[1:]))
             elif (
                 isinstance(value, torch.Tensor)
                 and value.ndim >= 2
@@ -956,6 +979,9 @@ class FEGDiffModel(nn.Module):
                     compute_edge_logits=False,
                 )
             local_fragment = encoded["fragment_local"]
+            stage2_projected_supervision = bool(
+                self.cfg.get("fragment_stage2_projected_edge_supervision_enabled", False)
+            )
             if "_sparse_batch_index" in local_fragment:
                 sparse_batch_index = local_fragment["_sparse_batch_index"]
                 compact_fragment = dict(local_fragment)
@@ -971,31 +997,36 @@ class FEGDiffModel(nn.Module):
                 )
                 compact_mapped = self.fragment_relation_encoder.map_to_parent(
                     compact_fragment, compact_parent_nodes, compact_X,
-                    compact_node_mask, project_edges=False,
+                    compact_node_mask, project_edges=stage2_projected_supervision,
                 )
                 fragment = self._restore_sparse_fragment_peaks(
-                    compact_mapped, local_fragment, X.shape[0], peak_mask.shape[1]
+                    compact_mapped, local_fragment, X.shape[0], peak_mask.shape[1],
+                    aggregate_projected_edges=stage2_projected_supervision,
                 )
             else:
                 fragment = self.fragment_relation_encoder.map_to_parent(
                     local_fragment, parent_nodes, X, node_mask,
-                    project_edges=False,
+                    project_edges=stage2_projected_supervision,
                 )
             with torch.autocast(device_type=X.device.type, enabled=False):
                 relation_losses = fragment_relation_loss(
                     self.fragment_relation_encoder, fragment, supervision, self.cfg,
-                    compute_local=True, compute_projection=False,
+                    compute_local=True, compute_projection=stage2_projected_supervision,
                     vectorize_relation_targets=True,
                 )
             zero = encoded["fragment_local"]["evidence"].sum() * 0.0
             relation_loss = relation_losses["total"] if relation_losses else zero
+            projection_loss = (
+                relation_losses.get("projection_total", zero)
+                if relation_losses else zero
+            )
             out = {
                 "fragment_graph": fragment,
                 "fragment_evidence": encoded["fragment_local"]["evidence"],
                 "fragment_relations": encoded["fragment_local"]["relations"],
                 "fragment_relation_loss": relation_loss,
                 "fragment_local_loss": relation_losses["local_total"] if relation_losses else zero,
-                "fragment_projection_loss": zero,
+                "fragment_projection_loss": projection_loss,
                 "fragment_graph_loss": relation_losses.get("graph", zero) if relation_losses else zero,
                 "fragment_confidence_loss": relation_losses.get("confidence", zero) if relation_losses else zero,
                 "fragment_relation_component_loss": relation_losses.get("relation", zero) if relation_losses else zero,
@@ -1013,15 +1044,15 @@ class FEGDiffModel(nn.Module):
                 "fragment_relation_consistency_weight": relation_losses["relation_consistency_weight"] if relation_losses else zero.detach(),
                 "fragment_mapping_loss": relation_losses["mapping"] if relation_losses else zero,
                 "fragment_peak_presence_loss": relation_losses["peak_presence"] if relation_losses else zero,
-                "projection_presence_loss": zero,
-                "projection_type_loss": zero,
-                "projection_ranking_loss": zero,
-                "projection_presence_precision": zero.detach(),
-                "projection_presence_recall": zero.detach(),
-                "projection_presence_brier": zero.detach(),
-                "projection_pair_coverage": zero.detach(),
-                "projection_annotation_coverage": zero.detach(),
-                "projection_type_accuracy": zero.detach(),
+                "projection_presence_loss": relation_losses.get("projection_presence", zero),
+                "projection_type_loss": relation_losses.get("projection_type", zero),
+                "projection_ranking_loss": relation_losses.get("projection_ranking", zero),
+                "projection_presence_precision": relation_losses.get("projection_presence_precision", zero.detach()),
+                "projection_presence_recall": relation_losses.get("projection_presence_recall", zero.detach()),
+                "projection_presence_brier": relation_losses.get("projection_presence_brier", zero.detach()),
+                "projection_pair_coverage": relation_losses.get("projection_pair_coverage", zero.detach()),
+                "projection_annotation_coverage": relation_losses.get("projection_annotation_coverage", zero.detach()),
+                "projection_type_accuracy": relation_losses.get("projection_type_accuracy", zero.detach()),
             }
             anchor = sum(
                 (parameter.reshape(-1)[0] * 0.0 for parameter in self.parameters()
