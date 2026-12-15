@@ -53,8 +53,8 @@ def _mcs_job_impl(job: tuple[int, int, str | None, str | None]) -> dict:
     params.AtomTyper = rdFMCS.AtomCompare.CompareElements
     params.BondTyper = rdFMCS.BondCompare.CompareOrder
     result = rdFMCS.FindMCS([candidate, reference], params)
-    common_atoms = int(result.NumAtoms)
-    common_bonds = int(result.NumBonds)
+    common_atoms = int(result.numAtoms)
+    common_bonds = int(result.numBonds)
     candidate_atoms, reference_atoms = candidate.GetNumHeavyAtoms(), reference.GetNumHeavyAtoms()
     candidate_bonds, reference_bonds = candidate.GetNumBonds(), reference.GetNumBonds()
     ref_atom_recall = common_atoms / max(1, reference_atoms)
