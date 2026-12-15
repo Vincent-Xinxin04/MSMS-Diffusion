@@ -8,6 +8,7 @@ DATA="$ROOT/data/Processed data/NIST20_third_subset"
 INPUTS="$DATA/raw_data/validation_inputs.jsonl.gz"
 REFS="$DATA/annotation_data/validation_references.json.gz"
 OUT="$ROOT/checkpoints/decoders/fragments/explicit_positive_guidance_screen_20261215"
+CONTINUE_EXISTING="${CONTINUE_EXISTING:-0}"
 
 cd "$ROOT"
 source /opt/miniconda3/etc/profile.d/conda.sh
@@ -16,19 +17,30 @@ for path in "$BASE/run_config.yaml" "$BASE/checkpoint_epoch36.pt" \
             "$STAGE3/run_config.yaml" "$STAGE3/latest.pt" "$INPUTS" "$REFS"; do
   [[ -s "$path" ]] || { echo "Missing input: $path" >&2; exit 2; }
 done
-[[ ! -e "$OUT" ]] || { echo "Refusing to overwrite $OUT" >&2; exit 3; }
+if [[ "$CONTINUE_EXISTING" == 1 ]]; then
+  [[ -s "$OUT/manifest.txt" ]] || { echo "Cannot continue without $OUT/manifest.txt" >&2; exit 3; }
+else
+  [[ ! -e "$OUT" ]] || { echo "Refusing to overwrite $OUT" >&2; exit 3; }
+fi
 mapfile -t GPU_IDS < <(nvidia-smi --query-gpu=index --format=csv,noheader | sed 's/[[:space:]]//g')
-[[ "${#GPU_IDS[@]}" -ge 1 ]] || { echo "No GPU found" >&2; exit 4; }
-GPU="${GPU_IDS[0]}"
-GPU_FREE_MB=$(nvidia-smi --id="$GPU" --query-gpu=memory.free --format=csv,noheader,nounits | tr -d ' ')
-[[ "$GPU_FREE_MB" =~ ^[0-9]+$ && "$GPU_FREE_MB" -ge 50000 ]] || {
-  echo "GPU $GPU has only ${GPU_FREE_MB:-unknown} MiB free. Refusing to compete with active inference." >&2
-  exit 5
-}
+[[ "${#GPU_IDS[@]}" -ge 2 ]] || { echo "Expected two GPUs, found ${#GPU_IDS[@]}" >&2; exit 4; }
+GPU0="${GPU_IDS[0]}"
+GPU1="${GPU_IDS[1]}"
+GPU0_FREE_MB=$(nvidia-smi --id="$GPU0" --query-gpu=memory.free --format=csv,noheader,nounits | tr -d ' ')
+GPU1_FREE_MB=$(nvidia-smi --id="$GPU1" --query-gpu=memory.free --format=csv,noheader,nounits | tr -d ' ')
+for pair in "$GPU0:$GPU0_FREE_MB" "$GPU1:$GPU1_FREE_MB"; do
+  id="${pair%%:*}"; free_mb="${pair##*:}"
+  [[ "$free_mb" =~ ^[0-9]+$ && "$free_mb" -ge 50000 ]] || {
+    echo "GPU $id has only ${free_mb:-unknown} MiB free. Refusing to start a second inference." >&2
+    exit 5
+  }
+done
 mkdir -p "$OUT"
-printf 'status=running\ngpu=%s\ngpu_free_at_start_mib=%s\nspectra=100\ncandidates_per_spectrum=20\nfinal_step_attempts=32\nseed=42\ncommon_random_numbers=true\nreranker=disabled\ntest_split=unused\n' \
-  "$GPU" "$GPU_FREE_MB" > "$OUT/manifest.txt"
-sha256sum "$BASE/checkpoint_epoch36.pt" "$STAGE3/latest.pt" "$INPUTS" "$REFS" >> "$OUT/manifest.txt"
+if [[ "$CONTINUE_EXISTING" != 1 ]]; then
+  printf 'status=running\ngpus=%s,%s\ngpu_free_at_start_mib=%s,%s\nspectra=100\ncandidates_per_spectrum=20\nfinal_step_attempts=32\nseed=42\ncommon_random_numbers=true\nreranker=disabled\ntest_split=unused\n' \
+    "$GPU0" "$GPU1" "$GPU0_FREE_MB" "$GPU1_FREE_MB" > "$OUT/manifest.txt"
+  sha256sum "$BASE/checkpoint_epoch36.pt" "$STAGE3/latest.pt" "$INPUTS" "$REFS" >> "$OUT/manifest.txt"
+fi
 python - "$BASE/checkpoint_epoch36.pt" "$STAGE3/latest.pt" <<'PY' >> "$OUT/manifest.txt"
 import torch, sys
 base = torch.load(sys.argv[1], map_location="cpu", weights_only=False)
@@ -47,12 +59,23 @@ print(f"stage3_global_step={stage3.get('global_step')}")
 PY
 
 run_arm() {
-  local arm="$1" config="$2" checkpoint="$3" enabled="$4" weight="$5"
+  local arm="$1" gpu="$2" config="$3" checkpoint="$4" enabled="$5" weight="$6"
   local arm_out="$OUT/$arm"
-  mkdir "$arm_out"
-  printf '%s\tweight=%s\tenabled=%s\n' "$arm" "$weight" "$enabled" >> "$OUT/arms.tsv"
+  mkdir -p "$arm_out"
+  if [[ -s "$arm_out/status.txt" ]] && grep -qx 'exit=0' "$arm_out/status.txt" \
+      && [[ -s "$arm_out/predictions.json" ]]; then
+    printf '%s\tstatus=already_complete\n' "$arm" >> "$OUT/arms.tsv"
+    return 0
+  fi
+  local -a resume_args=()
+  if [[ -s "$arm_out/predictions.json.progress.jsonl" && -s "$arm_out/predictions.json.state.json" ]]; then
+    resume_args=(--resume)
+  fi
+  printf '%s\tgpu=%s\tweight=%s\tenabled=%s\tstarted=%s\n' \
+    "$arm" "$gpu" "$weight" "$enabled" "$(date -Is)" >> "$OUT/arms.tsv"
+  rm -f "$arm_out/status.txt"
   set +e
-  CUDA_VISIBLE_DEVICES="$GPU" PYTHONNOUSERSITE=1 OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 \
+  CUDA_VISIBLE_DEVICES="$gpu" PYTHONNOUSERSITE=1 OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 \
     python -m src.sample \
       --config "$config" --checkpoint "$checkpoint" \
       --samples "$INPUTS" --reference-file "$REFS" \
@@ -61,6 +84,7 @@ run_arm() {
       --require-connected --bond-presence-logit-bias 0 \
       --common-random-numbers --inference-mode --skip-mces --metric-workers 2 \
       --trace-steps 300 100 20 --no-progress \
+      "${resume_args[@]}" \
       --set model.signed_fragment_evidence_enabled=false \
             model.explicit_positive_fragment_guidance_enabled="$enabled" \
             model.explicit_positive_fragment_guidance_weight="$weight"
@@ -71,23 +95,33 @@ run_arm() {
 }
 
 set +e
-run_arm base36 "$BASE/run_config.yaml" "$BASE/checkpoint_epoch36.pt" false 0
+run_arm base36 "$GPU0" "$BASE/run_config.yaml" "$BASE/checkpoint_epoch36.pt" false 0
 s0=$?
-run_arm stage3_control "$STAGE3/run_config.yaml" "$STAGE3/latest.pt" false 0
-s1=$?
-run_arm positive_w050 "$STAGE3/run_config.yaml" "$STAGE3/latest.pt" true 0.5
-s2=$?
-run_arm positive_w100 "$STAGE3/run_config.yaml" "$STAGE3/latest.pt" true 1.0
-s3=$?
-run_arm positive_w200 "$STAGE3/run_config.yaml" "$STAGE3/latest.pt" true 2.0
-s4=$?
 set -e
-printf 'base36_exit=%s\nstage3_control_exit=%s\npositive_w050_exit=%s\npositive_w100_exit=%s\npositive_w200_exit=%s\n' \
-  "$s0" "$s1" "$s2" "$s3" "$s4" >> "$OUT/manifest.txt"
-if [[ "$s0$s1$s2$s3$s4" != 00000 ]]; then
-  printf 'status=arm_failed\nfinished=%s\n' "$(date -Is)" >> "$OUT/manifest.txt"
-  exit 6
-fi
+printf 'base36_exit=%s\n' "$s0" >> "$OUT/manifest.txt"
+[[ "$s0" -eq 0 ]] || { printf 'status=base36_failed\n' >> "$OUT/manifest.txt"; exit 6; }
+
+run_pair() {
+  local arm_a="$1" config_a="$2" checkpoint_a="$3" enabled_a="$4" weight_a="$5"
+  local arm_b="$6" config_b="$7" checkpoint_b="$8" enabled_b="$9" weight_b="${10}"
+  set +e
+  run_arm "$arm_a" "$GPU0" "$config_a" "$checkpoint_a" "$enabled_a" "$weight_a" & pid_a=$!
+  run_arm "$arm_b" "$GPU1" "$config_b" "$checkpoint_b" "$enabled_b" "$weight_b" & pid_b=$!
+  wait "$pid_a"; status_a=$?
+  wait "$pid_b"; status_b=$?
+  set -e
+  printf '%s_exit=%s\n%s_exit=%s\n' "$arm_a" "$status_a" "$arm_b" "$status_b" >> "$OUT/manifest.txt"
+  [[ "$status_a" -eq 0 && "$status_b" -eq 0 ]]
+}
+
+run_pair stage3_control "$STAGE3/run_config.yaml" "$STAGE3/latest.pt" false 0 \
+         positive_w050 "$STAGE3/run_config.yaml" "$STAGE3/latest.pt" true 0.5 || {
+  printf 'status=arm_failed\nfinished=%s\n' "$(date -Is)" >> "$OUT/manifest.txt"; exit 7;
+}
+run_pair positive_w100 "$STAGE3/run_config.yaml" "$STAGE3/latest.pt" true 1.0 \
+         positive_w200 "$STAGE3/run_config.yaml" "$STAGE3/latest.pt" true 2.0 || {
+  printf 'status=arm_failed\nfinished=%s\n' "$(date -Is)" >> "$OUT/manifest.txt"; exit 8;
+}
 
 python - "$OUT" <<'PY'
 import json, pathlib, sys
