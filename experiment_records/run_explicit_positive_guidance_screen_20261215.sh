@@ -111,23 +111,23 @@ def key(smiles):
 
 per_arm = {}
 for name, result in arms.items():
-    grouped, references = defaultdict(list), {}
+    grouped = defaultdict(list)
     for row in result["results"]:
         idx = int(row["input_index"])
         grouped[idx].append(row)
-        references[idx] = row.get("reference")
     per_arm[name] = {}
     for idx, rows in grouped.items():
-        rows.sort(key=lambda row: int(row["candidate_index"]))
-        ref_key = key(references[idx])
-        pool = [key(row.get("smiles")) for row in rows]
-        hit_ranks = [rank + 1 for rank, value in enumerate(pool) if ref_key and value == ref_key]
+        rows.sort(key=lambda row: int(row["rank"]))
+        ref_key = key(rows[0].get("reference"))
+        hits = [int(row["rank"]) for row in rows
+                if ref_key and key(row.get("smiles")) == ref_key]
+        first_rank = min(hits) if hits else None
         per_arm[name][idx] = {
-            "top1": bool(hit_ranks and hit_ranks[0] <= 1),
-            "top5": bool(hit_ranks and hit_ranks[0] <= 5),
-            "top10": bool(hit_ranks and hit_ranks[0] <= 10),
-            "pool": bool(hit_ranks),
-            "first_exact_rank": min(hit_ranks) if hit_ranks else None,
+            "top1": bool(first_rank is not None and first_rank <= 1),
+            "top5": bool(first_rank is not None and first_rank <= 5),
+            "top10": bool(first_rank is not None and first_rank <= 10),
+            "pool": first_rank is not None,
+            "first_exact_rank": first_rank,
         }
 
 common = sorted(set.intersection(*(set(per_arm[name]) for name in names)))
