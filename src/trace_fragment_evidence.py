@@ -353,11 +353,14 @@ def main() -> None:
     parser.add_argument("--candidate-budget", type=int, default=100)
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--seed", type=int, default=43)
+    parser.add_argument("--joint-fragment-mapping", action="store_true",
+                        help="match the paired greedy joint-mapping inference arm")
     parser.add_argument("--output", required=True)
     args = parser.parse_args()
 
     config_path = Path(args.config).resolve()
     cfg = load_config(str(config_path.parent), config_path.name)
+    cfg.model.joint_fragment_mapping_enabled = bool(args.joint_fragment_mapping)
     device = get_device(args.device)
     samples = load_inference_samples(args.samples, int(cfg.dataset.max_peaks), None,
                                      list(cfg.dataset.atom_types))
@@ -393,6 +396,7 @@ def main() -> None:
         "topk_metrics_computed": False,
         "mces_computed": False,
         "seed": args.seed,
+        "joint_fragment_mapping_enabled": bool(args.joint_fragment_mapping),
         "checkpoint": str(Path(args.checkpoint).resolve()),
         "config": str(config_path),
         "device": str(device),
@@ -411,7 +415,10 @@ def main() -> None:
                     and str(sample["inchikey"]).upper() != str(annotation_record["inchikey"]).upper()):
                 raise ValueError(f"input/annotation InChIKey mismatch at index {index}")
             batch, _, _ = collate_inference([sample], list(cfg.dataset.atom_types), device)
-            set_seed((int(args.seed) + (index + 1) * 1_000_003) % (2**32))
+            spectrum_seed = (int(args.seed) + (index + 1) * 1_000_003) % (2**32)
+            set_seed(spectrum_seed)
+            common_random_generator = torch.Generator(device="cpu")
+            common_random_generator.manual_seed(spectrum_seed)
             encoded = model.encode_condition(
                 batch["X"], batch["S"], batch["peak_mask"], batch["node_mask"],
                 batch["conditions"],
@@ -436,6 +443,7 @@ def main() -> None:
                 model, schedule, transition, batch["X"], batch["S"],
                 batch["peak_mask"], batch["node_mask"], cfg,
                 conditions=batch["conditions"], encoded=encoded,
+                common_random_generator=common_random_generator,
                 show_progress=False, trace_callback=callback,
             )
             n = int(batch["n_per_sample"][candidate_index])
