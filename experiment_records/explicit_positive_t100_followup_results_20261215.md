@@ -30,6 +30,14 @@
 
 输入 68 的完整边级数据位于服务器实验目录 `input68_full_edges/summary.json`，包括控制、处理组所有 78 个原子对在三个时间步的真值、支持、置信度、显式修正量和概率。
 
+## presence 门槛 0.40 的验证
+
+为检验上述门控假设，随后固定其他设置不变，将 `min_presence` 从 0.50 降到 0.40，在同一 100 条验证样本、同一检查点和 `t=100` 下重新运行双卡处理组审计，并与前次缓存的逐谱图控制组配对。处理组 fixed/harmed 从 1/2 变为 2/2，净修正差均值为 +0.01，95% 区间为 [-0.02, +0.05]。guided NLL 差均值为 -0.0000796，95% 区间为 [-0.0002279, +0.0000297]。两项置信区间仍未达到通过条件。
+
+这说明放宽阈值能在点估计上多修正一条边，但仍不能证明总体净收益或 NLL 改善。按预设规则没有进入生成筛选。当前更可信的结论是，门控过严是输入 68 上的局部问题之一，但降低门槛不足以解决整体无提升；不应仅凭单样本把 0.40 改成默认值。
+
+该补充筛选脚本为 `experiment_records/run_explicit_positive_presence040_audit_20261215.sh`，服务器输出在 `checkpoints/decoders/fragments/explicit_positive_presence040_audit_20261215/`。
+
 ## 完整性和可复现性
 
 - 本地脚本 `experiment_records/run_explicit_positive_t100_followup_20261215.sh` 已推送至 GitHub，提交 `a707dc5`。
