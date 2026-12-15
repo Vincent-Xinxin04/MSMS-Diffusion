@@ -20,7 +20,9 @@ The eight pool-hit spectra were the same in both arms, and the first exact-hit r
 
 ## Decision
 
-Do not enable this setting for production inference and do not spend further compute on the current edgewise fragment-projection path based on this result. The screen tests a greedy injective mapping with mean confidence weighting, so it does not rule out every possible bundle search. However, the candidate-pool gate remains unmet after several fragment-evidence interventions. The next experiment should address reverse-process distribution shift by training on states sampled from the model's own reverse trajectories, with the original clean molecular graph as supervision. Reranking remains deferred until generation expands candidate-pool coverage.
+Do not enable this setting for production inference and do not spend further compute on the current edgewise fragment-projection path based on this result. The screen tests a greedy injective mapping with mean confidence weighting, so it does not rule out every possible bundle search. The candidate-pool gate remains unmet after several fragment-evidence interventions.
+
+On-policy training must not be treated as an untested next step. The archived `model_rollout_cascade_screen_20261124.json` already records a matched reverse-jump training experiment with 300 updates. Its Top-1/Top-5 validation hits regressed against its matched control, so that version was rejected. A future on-policy proposal would need a materially different objective and a fresh paired screen before using significant compute. The immediate lower-risk question is whether a larger candidate budget expands exact candidate-pool coverage enough to justify later ranking work. Reranking remains deferred until generation expands candidate-pool coverage.
 
 ## Artifacts
 
