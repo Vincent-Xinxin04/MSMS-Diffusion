@@ -999,6 +999,9 @@ class FEGDiffModel(nn.Module):
                         "explicit_positive_fragment_guidance_enabled", False
                     ))
                 ),
+                joint_fragment_mapping=bool(self.cfg.get(
+                    "joint_fragment_mapping_enabled", False
+                )),
             )
             slot_weight = (fragment["choice"].exp() * fragment["confidence"]
                            * fragment["peak_mask"].unsqueeze(-1))

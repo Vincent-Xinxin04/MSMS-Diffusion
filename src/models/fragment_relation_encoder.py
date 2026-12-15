@@ -540,6 +540,7 @@ class FragmentRelationEncoder(nn.Module):
         project_edges: bool = True,
         peak_evidence_weight: torch.Tensor | None = None,
         compute_reliability: bool = False,
+        joint_fragment_mapping: bool = False,
     ) -> dict[str, torch.Tensor]:
         """Map local evidence to the parent, optionally gating peaks per timestep."""
         batch, peaks, slots, local_count, _ = fragment["local_nodes"].shape
@@ -758,11 +759,40 @@ class FragmentRelationEncoder(nn.Module):
         local_edge_prob = fragment["local_edge_prob"]
         local_edge_count = local_edges.shape[-2]
         src_local, dst_local = local_edges[..., 0], local_edges[..., 1]
-        expand_map = lambda idx: idx.unsqueeze(-1).expand(-1, -1, -1, -1, topk)
-        src_map_i = mapping_indices.gather(3, expand_map(src_local))
-        dst_map_i = mapping_indices.gather(3, expand_map(dst_local))
-        src_map_w = mapping_weights.gather(3, expand_map(src_local))
-        dst_map_w = mapping_weights.gather(3, expand_map(dst_local))
+        edge_mapping_indices = mapping_indices
+        edge_mapping_weights = mapping_weights
+        if joint_fragment_mapping:
+            # Project a fragment's edges through one injective atom mapping.
+            # Independent endpoint marginals can otherwise combine mutually
+            # incompatible assignments into apparently supported parent edges.
+            best_position = mapping_weights.argmax(-1, keepdim=True)
+            best_parent = mapping_indices.gather(-1, best_position)
+            best_weight = mapping_weights.gather(-1, best_position).squeeze(-1)
+            active_for_mapping = local_active.float() >= 0.5
+            occupancy = parent_nodes.new_zeros(
+                batch, peaks, slots, n, dtype=torch.float32
+            )
+            occupancy.scatter_add_(
+                -1, best_parent.squeeze(-1), active_for_mapping.float()
+            )
+            collision_free = (occupancy <= 1.0).all(-1)
+            active_count = active_for_mapping.float().sum(-1)
+            mean_confidence = (
+                (best_weight * active_for_mapping.float()).sum(-1)
+                / active_count.clamp_min(1.0)
+            )
+            joint_weight = mean_confidence * collision_free.float()
+            joint_weight = joint_weight * active_count.gt(0).float()
+            edge_mapping_indices = best_parent
+            edge_mapping_weights = torch.ones_like(best_weight).unsqueeze(-1)
+            slot_weight = slot_weight * joint_weight
+
+        edge_topk = edge_mapping_indices.shape[-1]
+        expand_map = lambda idx: idx.unsqueeze(-1).expand(-1, -1, -1, -1, edge_topk)
+        src_map_i = edge_mapping_indices.gather(3, expand_map(src_local))
+        dst_map_i = edge_mapping_indices.gather(3, expand_map(dst_local))
+        src_map_w = edge_mapping_weights.gather(3, expand_map(src_local))
+        dst_map_w = edge_mapping_weights.gather(3, expand_map(dst_local))
         active_src = local_active.gather(3, src_local)
         active_dst = local_active.gather(3, dst_local)
         if compute_reliability:
