@@ -77,7 +77,8 @@ for arm, joint in (("baseline", False), ("joint_mapping", True)):
         "--samples", inputs, "--annotations", annotations,
         "--indices", *indices, "--candidate-indices", *candidates,
         "--expected-smiles", *expected,
-        "--candidate-budget", str(budget), "--device", "cuda",
+        "--candidate-budget", str(budget), "--final-step-attempts", "32",
+        "--require-connected", "--bond-presence-logit-bias", "0", "--device", "cuda",
         "--seed", str(seed), "--output", str(output / f"{arm}.json"),
     ]
     if joint:

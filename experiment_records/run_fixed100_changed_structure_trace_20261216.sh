@@ -74,7 +74,9 @@ for arm, joint, gpu in (("baseline", False, gpu0), ("joint_mapping", True, gpu1)
         "--samples", inputs, "--annotations", annotations,
         "--indices", *indices, "--candidate-indices", *candidates,
         "--expected-smiles", *expected,
-        "--candidate-budget", str(budget), "--device", "cuda", "--seed", str(seed),
+        "--candidate-budget", str(budget), "--final-step-attempts", "32",
+        "--require-connected", "--bond-presence-logit-bias", "0",
+        "--device", "cuda", "--seed", str(seed),
         "--output", str(output / f"{arm}.json"),
     ]
     if joint:

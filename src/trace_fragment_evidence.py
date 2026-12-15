@@ -21,12 +21,14 @@ from src.datasets.condition_vocab import FORMULA_ELEMENTS
 from src.models.diffusion_model import FEGDiffModel
 from src.models.fragment_relation_encoder import FragmentRelationEncoder
 from src.analysis.rdkit_functions import graph_to_mol_with_diagnostics
-from rdkit import Chem
+from rdkit import Chem, rdBase
 from src.metrics.molecular_metrics import smiles_inchikey
 from src.sample import (
+    _apply_bond_presence_logit_bias, _sample_edges_with_uniforms,
     collate_inference, load_inference_samples, repeat_encoded_condition,
     repeat_inference_batch, sample_molecules,
 )
+from src.analysis.rdkit_functions import matches_formula
 from src.utils import get_device, load_checkpoint, load_config, set_seed
 
 
@@ -338,6 +340,57 @@ def _select_batch(value, row: int, batch_size: int):
     return value
 
 
+def _replay_terminal_selection(
+    edges: torch.Tensor,
+    probabilities: torch.Tensor,
+    node_mask: torch.Tensor,
+    atom_features: torch.Tensor,
+    atom_types: list[str],
+    formula: str,
+    candidate_index: int,
+    attempts: int,
+    uniforms: torch.Tensor,
+    require_connected: bool,
+) -> tuple[Chem.Mol | None, dict, int]:
+    """Replay the same terminal resampling and acceptance rules as src.sample."""
+    atom_count = int(node_mask[candidate_index].sum())
+
+    def acceptable(molecule: Chem.Mol | None) -> bool:
+        if molecule is None or not matches_formula(molecule, formula):
+            return False
+        return (not require_connected
+                or len(Chem.GetMolFrags(molecule)) == 1)
+
+    with rdBase.BlockLogs():
+        molecule, diagnostic = graph_to_mol_with_diagnostics(
+            atom_features[candidate_index, :atom_count],
+            edges[candidate_index, :atom_count, :atom_count],
+            atom_types, target_formula=formula,
+        )
+    attempts_used = 1
+    if acceptable(molecule):
+        return molecule, diagnostic, attempts_used
+
+    for attempt in range(1, attempts):
+        alternative = _sample_edges_with_uniforms(
+            probabilities[candidate_index:candidate_index + 1],
+            node_mask[candidate_index:candidate_index + 1],
+            uniforms[candidate_index:candidate_index + 1, attempt],
+        )[0]
+        with rdBase.BlockLogs():
+            other_molecule, other_diagnostic = graph_to_mol_with_diagnostics(
+                atom_features[candidate_index, :atom_count],
+                alternative[:atom_count, :atom_count],
+                atom_types, target_formula=formula,
+            )
+        attempts_used = attempt + 1
+        if acceptable(other_molecule):
+            return other_molecule, other_diagnostic, attempts_used
+        if molecule is None and other_molecule is not None:
+            molecule, diagnostic = other_molecule, other_diagnostic
+    return molecule, diagnostic, attempts_used
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", required=True)
@@ -349,8 +402,11 @@ def main() -> None:
     parser.add_argument("--candidate-indices", nargs="+", type=int, required=True,
                         help="raw candidate rows to trace, aligned with --indices")
     parser.add_argument("--expected-smiles", nargs="+", required=True,
-                        help="previously saved ranked smiles, used only after sampling to verify replay")
+                        help="previously saved raw-candidate SMILES, used only after sampling to verify replay")
     parser.add_argument("--candidate-budget", type=int, default=100)
+    parser.add_argument("--final-step-attempts", type=int, default=32)
+    parser.add_argument("--bond-presence-logit-bias", type=float, default=0.0)
+    parser.add_argument("--require-connected", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--seed", type=int, default=43)
     parser.add_argument("--joint-fragment-mapping", action="store_true",
@@ -374,6 +430,8 @@ def main() -> None:
         for candidate_index in args.candidate_indices
     ):
         raise ValueError("candidate index 必须处于 candidate budget 范围内")
+    if args.final_step_attempts < 1:
+        raise ValueError("final-step-attempts 必须至少为 1")
     if any(index < 0 or index >= len(samples) for index in args.indices):
         raise ValueError("sample index out of range")
 
@@ -393,6 +451,9 @@ def main() -> None:
         "reference_labels_used_by_model": False,
         "annotation_candidates_used_by_model": False,
         "sampling_budget": args.candidate_budget,
+        "final_step_attempts": args.final_step_attempts,
+        "require_connected": bool(args.require_connected),
+        "bond_presence_logit_bias": float(args.bond_presence_logit_bias),
         "topk_metrics_computed": False,
         "mces_computed": False,
         "seed": args.seed,
@@ -446,11 +507,24 @@ def main() -> None:
                 common_random_generator=common_random_generator,
                 show_progress=False, trace_callback=callback,
             )
-            n = int(batch["n_per_sample"][candidate_index])
-            molecule, decode_diagnostic = graph_to_mol_with_diagnostics(
-                batch["X"][candidate_index, :n],
-                final_edges[candidate_index, :n, :n],
-                list(cfg.dataset.atom_types), target_formula=str(sample.get("formula") or ""),
+            terminal_uniforms = torch.rand(
+                (args.candidate_budget, args.final_step_attempts,
+                 batch["X"].shape[1], batch["X"].shape[1]),
+                device=common_random_generator.device,
+                generator=common_random_generator,
+            ).to(device)
+            final = model.denoise(
+                batch["X"], final_edges, batch["node_mask"],
+                torch.zeros(batch["X"].shape[0], device=device), encoded,
+            )
+            final_probabilities = _apply_bond_presence_logit_bias(
+                final["guided_probs"].float(), args.bond_presence_logit_bias
+            )
+            molecule, decode_diagnostic, attempts_used = _replay_terminal_selection(
+                final_edges, final_probabilities, batch["node_mask"], batch["X"],
+                list(cfg.dataset.atom_types), str(sample.get("formula") or ""),
+                candidate_index, args.final_step_attempts, terminal_uniforms,
+                bool(args.require_connected),
             )
             replay_smiles = Chem.MolToSmiles(molecule, canonical=True) if molecule is not None else None
             if expected_smiles:
@@ -466,7 +540,8 @@ def main() -> None:
                 "raw_candidate_index": candidate_index,
                 "expected_saved_raw_candidate_smiles_used_only_for_posthoc_replay_check": expected_smiles or None,
                 "replayed_raw_smiles": replay_smiles,
-                "replay_matches_saved_top1_structure": replay_matches_expected,
+                "replay_matches_saved_raw_candidate_structure": replay_matches_expected,
+                "terminal_attempts_used": attempts_used,
                 "decode_diagnostic": decode_diagnostic,
                 "inchikey_used_only_to_verify_annotation_alignment": sample.get("inchikey"),
                 "peak_count": len(sample["S"]),
