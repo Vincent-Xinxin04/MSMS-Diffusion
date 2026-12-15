@@ -182,7 +182,12 @@ for arm in ('base36','stage3_control','treatment'):
   records=[]
   for shard in (0,1):
     p=json.loads((out/'generation'/arm/f'shard{shard}.json').read_text())
-    records.extend(p['results'])
+    # src.sample stores shard-local input_index after slicing the spectra.
+    # Restore the original validation index before pairing the shards.
+    for row in p['results']:
+      row=dict(row)
+      row['input_index']=2*int(row['input_index'])+shard
+      records.append(row)
   grouped={}
   for r in records: grouped.setdefault(int(r['input_index']),[]).append(r)
   if set(grouped)!=set(range(100)) or any(len(v)!=20 for v in grouped.values()):
@@ -206,9 +211,14 @@ for arm in ('stage3_control','treatment'):
   current=summary[arm]['per_input']; summary[arm]['paired_vs_base36']={}
   for k in ('top1','top5','top10','pool'):
     summary[arm]['paired_vs_base36'][k]={'gained':[i for i in range(100) if current[i][k] and not base[i][k]],'lost':[i for i in range(100) if base[i][k] and not current[i][k]]}
-t=summary['treatment']['hits']; c=summary['stage3_control']['hits']
-summary['generation_gate_pass']=not summary['treatment']['paired_vs_base36']['pool']['lost'] and (t['top5']>c['top5'] or t['top10']>c['top10'])
-summary['gate_definition']='Treatment loses no Base36 pool exact hits and improves paired aggregate Top5 or Top10 over Stage3 control.'
+control=summary['stage3_control']['per_input']; treatment=summary['treatment']['per_input']
+summary['treatment']['paired_vs_stage3']={}
+for k in ('top5','top10'):
+  gained=[i for i in range(100) if treatment[i][k] and not control[i][k]]
+  lost=[i for i in range(100) if control[i][k] and not treatment[i][k]]
+  summary['treatment']['paired_vs_stage3'][k]={'gained':gained,'lost':lost,'net_gain':len(gained)-len(lost)}
+summary['generation_gate_pass']=not summary['treatment']['paired_vs_base36']['pool']['lost'] and any(summary['treatment']['paired_vs_stage3'][k]['net_gain']>0 for k in ('top5','top10'))
+summary['gate_definition']='Treatment loses no Base36 pool exact hits and has a positive paired net gain in Top5 or Top10 over Stage3 control.'
 (out/'generation_summary.json').write_text(json.dumps(summary,indent=2)+'\n')
 print(json.dumps({'generation_gate_pass':summary['generation_gate_pass'],'hits':{a:summary[a]['hits'] for a in summary}},indent=2))
 PY
