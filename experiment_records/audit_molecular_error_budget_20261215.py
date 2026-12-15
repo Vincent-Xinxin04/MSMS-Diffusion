@@ -37,11 +37,20 @@ def _inchi_key(smiles: str | None, isomeric: bool = True) -> str | None:
 
 def _mcs_job_impl(job: tuple[int, int, str | None, str | None]) -> dict:
     input_index, candidate_index, candidate_smiles, reference_smiles = job
-    candidate = Chem.MolFromSmiles(candidate_smiles) if candidate_smiles else None
-    reference = Chem.MolFromSmiles(reference_smiles) if reference_smiles else None
-    if candidate is None or reference is None:
+    if not candidate_smiles:
         return {"input_index": input_index, "candidate_index": candidate_index,
-                "parse_ok": False}
+                "parse_ok": False, "candidate_status": "missing_ranked_smiles"}
+    candidate = Chem.MolFromSmiles(candidate_smiles)
+    if candidate is None:
+        return {"input_index": input_index, "candidate_index": candidate_index,
+                "parse_ok": False, "candidate_status": "invalid_nonempty_smiles"}
+    if not reference_smiles:
+        return {"input_index": input_index, "candidate_index": candidate_index,
+                "parse_ok": False, "candidate_status": "missing_reference_smiles"}
+    reference = Chem.MolFromSmiles(reference_smiles)
+    if reference is None:
+        return {"input_index": input_index, "candidate_index": candidate_index,
+                "parse_ok": False, "candidate_status": "invalid_reference_smiles"}
 
     params = rdFMCS.MCSParameters()
     params.Timeout = _TIMEOUT_SECONDS
@@ -162,7 +171,16 @@ def _summarize_arm(payload: dict, workers: int) -> dict:
         "spectra": 100,
         "candidate_count": 2000,
         "mcs_timeouts": sum(bool(row.get("mcs_timed_out")) for row in scores),
-        "parse_failures": sum(not bool(row.get("parse_ok")) for row in scores),
+        "unusable_ranked_entries": sum(not bool(row.get("parse_ok")) for row in scores),
+        "missing_ranked_smiles": sum(row.get("candidate_status") == "missing_ranked_smiles"
+                                      for row in scores),
+        "invalid_nonempty_candidate_smiles": sum(
+            row.get("candidate_status") == "invalid_nonempty_smiles" for row in scores
+        ),
+        "reference_parse_failures": sum(
+            row.get("candidate_status") in ("missing_reference_smiles", "invalid_reference_smiles")
+            for row in scores
+        ),
         "worker_errors": sum("worker_error" in row for row in scores),
         "worker_error_examples": [row["worker_error"] for row in scores
                                   if "worker_error" in row][:5],
