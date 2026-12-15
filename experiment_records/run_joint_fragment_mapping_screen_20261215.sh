@@ -75,5 +75,6 @@ PYTHONNOUSERSITE=1 python experiment_records/analyze_fragment_evidence_ablation_
   --normal "$EXP/baseline/samples.json" \
   --zero "$EXP/joint_mapping/samples.json" \
   --output "$EXP/paired_summary.json" --inputs 64 --candidates 100 \
+  --normal-label baseline --zero-label joint_mapping \
   > "$EXP/analysis_console.txt" 2>&1
 printf 'completed=%s\n' "$(date -Is)" > "$EXP/finished.txt"

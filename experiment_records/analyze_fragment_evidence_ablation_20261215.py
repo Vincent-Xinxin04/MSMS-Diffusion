@@ -60,6 +60,8 @@ def main() -> None:
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--inputs", type=int, default=64)
     parser.add_argument("--candidates", type=int, default=20)
+    parser.add_argument("--normal-label", default="normal")
+    parser.add_argument("--zero-label", default="zero")
     args = parser.parse_args()
 
     normal, normal_metrics = summarize_arm(args.normal, args.inputs, args.candidates)
@@ -71,8 +73,8 @@ def main() -> None:
         paired[metric] = {
             "normal_hits": sum(normal[i][metric] for i in range(args.inputs)),
             "zero_hits": sum(zero[i][metric] for i in range(args.inputs)),
-            "gained_indices_normal_vs_zero": gained,
-            "lost_indices_normal_vs_zero": lost,
+            f"gained_indices_{args.normal_label}_vs_{args.zero_label}": gained,
+            f"lost_indices_{args.zero_label}_vs_{args.normal_label}": lost,
             "paired_net_gain": len(gained) - len(lost),
         }
 
@@ -83,21 +85,21 @@ def main() -> None:
             "candidates_per_input": args.candidates,
             "seed": 43,
             "common_random_numbers": True,
-            "arms": "same Stage2proj Stage3 control checkpoint, normal vs fragment_evidence_control=zero",
+            "arms": f"same checkpoint and random stream, {args.normal_label} vs {args.zero_label}",
             "mces": "skipped",
         },
-        "normal_reported_metrics": normal_metrics,
-        "zero_reported_metrics": zero_metrics,
+        f"{args.normal_label}_reported_metrics": normal_metrics,
+        f"{args.zero_label}_reported_metrics": zero_metrics,
         "paired_exact_hits": paired,
-        "normal_per_input": {str(i): normal[i] for i in sorted(normal)},
-        "zero_per_input": {str(i): zero[i] for i in sorted(zero)},
+        f"{args.normal_label}_per_input": {str(i): normal[i] for i in sorted(normal)},
+        f"{args.zero_label}_per_input": {str(i): zero[i] for i in sorted(zero)},
     }
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n",
                            encoding="utf-8")
     print(json.dumps({"output": str(args.output), "paired_exact_hits": paired,
-                      "normal_reported_metrics": normal_metrics,
-                      "zero_reported_metrics": zero_metrics},
+                      f"{args.normal_label}_reported_metrics": normal_metrics,
+                      f"{args.zero_label}_reported_metrics": zero_metrics},
                      ensure_ascii=False, indent=2))
 
 
