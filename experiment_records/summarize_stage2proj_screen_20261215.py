@@ -111,6 +111,29 @@ def correction_pair(control_path: Path, treatment_path: Path) -> dict:
     return summary
 
 
+def evidence_summary(path: Path) -> dict:
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    metrics = payload["metrics"]
+    selected = {}
+    for name in ("local_bonds_given_true_atom_set", "projected_global",
+                 "projected_annotation_covered", "projected_uncovered"):
+        row = metrics[name]
+        selected[name] = {
+            "presence": row.get("presence"),
+            "bond_type_accuracy_on_true_bonds": row.get("bond_type_accuracy_on_true_bonds"),
+            "pairs": row.get("pairs"), "true_bonds": row.get("true_bonds"),
+            "tp": row.get("tp"), "fp": row.get("fp"), "fn": row.get("fn"),
+        }
+    return {
+        "samples": payload.get("samples"),
+        "mapping_collision_mass_mean": payload.get("mapping_collision_mass_mean"),
+        "mapping_unmatched_fraction_mean": payload.get("mapping_unmatched_fraction_mean"),
+        "mapping_localization": metrics["mapping_localization"],
+        "predicted_membership_on_true_mapping": metrics["predicted_membership_on_true_mapping"],
+        "selected_metrics": selected,
+    }
+
+
 def main() -> None:
     root = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(
         "checkpoints/decoders/fragments/stage2proj/03stage3"
@@ -134,10 +157,26 @@ def main() -> None:
     audit = correction_pair(root / "control_correction_100.json",
                             root / "treatment_correction_100.json")
 
+    repo_root = root.parents[4]
+    rank_dir = repo_root / "checkpoints/decoders/fragment_reliability/04_diagnostics"
+    ranking_screen = {}
+    for arm, stem in (("control", "03_stage3_control_13ep"),
+                      ("ranking_weight_0.1", "03_stage3_projection_rank_13ep")):
+        evidence_path = rank_dir / f"{stem}_validation_t100_n100.json"
+        if evidence_path.exists():
+            ranking_screen[arm] = evidence_summary(evidence_path)
+    rank_control_corr = rank_dir / "03_stage3_control_13ep_correction_t100samples.json"
+    rank_treatment_corr = rank_dir / "03_stage3_projection_rank_13ep_correction_t100samples.json"
+    if rank_control_corr.exists() and rank_treatment_corr.exists():
+        ranking_screen["correction_audit_treatment_minus_control"] = correction_pair(
+            rank_control_corr, rank_treatment_corr
+        )
+
     result = {
         "protocol": protocols["base36"],
         "arms": arms,
         "correction_audit_treatment_minus_control": audit,
+        "projection_ranking_screen_from_separate_stage2_source": ranking_screen,
         "input_68": {arm: arms[arm]["per_input"]["68"]
                      for arm in ("base36", "control", "treatment")},
     }
