@@ -382,9 +382,18 @@ class StructuredDiffusionTests(unittest.TestCase):
         count = output['edge_independent_peak_count'][0, 0, 1, 0]
         self.assertGreater(float(count), 0.0)
         self.assertLessEqual(float(count), 2.0)
-        # Same-peak slot duplication cannot increase the count beyond the
-        # total effective source mass from the two peaks.
         self.assertTrue(torch.isfinite(count))
+        one_peak = {**fragment, 'peak_mask': torch.tensor([[True, False]])}
+        single_peak_output = module.map_to_parent(
+            one_peak, parent, atoms, torch.ones(1, 2, dtype=torch.bool),
+            compute_reliability=True,
+        )
+        single_peak_count = single_peak_output['edge_independent_peak_count'][
+            0, 0, 1, 0
+        ]
+        self.assertGreater(float(single_peak_count), 0.0)
+        self.assertLessEqual(float(single_peak_count), 1.0)
+        self.assertLess(float(single_peak_count), float(count))
 
     def test_trust_gate_peak_count_feature_migrates_checkpoint_as_identity_input(self):
         source_cfg = copy.deepcopy(self.cfg)
