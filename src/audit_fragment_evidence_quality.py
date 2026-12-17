@@ -140,6 +140,71 @@ def _confidence_bin_report(
     return report
 
 
+def _joint_evidence_bin_report(
+    rows: np.ndarray,
+    x_edges: tuple[float, ...],
+    x_labels: tuple[str, ...],
+    y_edges: tuple[float, ...],
+    y_labels: tuple[str, ...],
+) -> dict:
+    """Cross-tab source quality features against projected positive-edge truth.
+
+    Each row is ``x, y, true_bond, correct_bond_type, spectrum_index``.
+    Fixed cut points make train and validation reports directly comparable.
+    Both pooled-edge and equal-spectrum precision are reported to expose
+    domination by spectra with many atoms.
+    """
+    if rows.size == 0:
+        return {"x_bins": list(x_labels), "y_bins": list(y_labels), "cells": []}
+    x = rows[:, 0]
+    y = rows[:, 1]
+    truth = rows[:, 2].astype(bool)
+    type_correct = rows[:, 3].astype(bool)
+    spectrum_ids = rows[:, 4].astype(np.int64)
+    x_bin = np.digitize(x, np.asarray(x_edges[1:-1]), right=False)
+    y_bin = np.digitize(y, np.asarray(y_edges[1:-1]), right=False)
+    cells = []
+    for ix, x_label in enumerate(x_labels):
+        for iy, y_label in enumerate(y_labels):
+            selected = (x_bin == ix) & (y_bin == iy)
+            count = int(selected.sum())
+            if count == 0:
+                cells.append({
+                    "x_bin": x_label, "y_bin": y_label, "count": 0,
+                    "bond_precision": None,
+                    "bond_type_accuracy_given_true_bond": None,
+                    "exact_bond_class_precision": None,
+                    "equal_spectrum_bond_precision": None,
+                    "spectra_with_edges": 0,
+                })
+                continue
+            selected_truth = truth[selected]
+            selected_type = type_correct[selected]
+            per_spectrum = []
+            selected_ids = spectrum_ids[selected]
+            for spectrum_id in np.unique(selected_ids):
+                within = selected_ids == spectrum_id
+                per_spectrum.append(float(selected_truth[within].mean()))
+            cells.append({
+                "x_bin": x_label,
+                "y_bin": y_label,
+                "count": count,
+                "bond_precision": float(selected_truth.mean()),
+                "bond_type_accuracy_given_true_bond": (
+                    float(selected_type.sum() / selected_truth.sum())
+                    if selected_truth.any() else None
+                ),
+                "exact_bond_class_precision": float(selected_type.mean()),
+                "equal_spectrum_bond_precision": float(np.mean(per_spectrum)),
+                "spectra_with_edges": len(per_spectrum),
+            })
+    return {
+        "x_bins": list(x_labels),
+        "y_bins": list(y_labels),
+        "cells": cells,
+    }
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, required=True)
@@ -208,6 +273,7 @@ def main() -> None:
     predicted_bond_scores: dict[str, list[np.ndarray]] = defaultdict(list)
     predicted_bond_truth: list[np.ndarray] = []
     predicted_bond_type_correct: list[np.ndarray] = []
+    joint_reliability_rows: dict[str, list[np.ndarray]] = defaultdict(list)
     learned_trust_all: list[np.ndarray] = []
     learned_trust_supported: list[np.ndarray] = []
     mapped_candidate_count = 0
@@ -425,6 +491,46 @@ def main() -> None:
                 predicted_bond_scores[name].append(
                     values[predicted_bond_region].detach().cpu().numpy()
                 )
+            joint_feature_pairs = {
+                "effective_peak_count_x_mapping_confidence": (
+                    "effective_independent_peak_count", "mapping_confidence",
+                    (0.0, 0.1, 1.0, 3.0, float("inf")),
+                    ("<0.1", "0.1–<1", "1–<3", "≥3"),
+                    (0.0, 0.25, 0.5, 0.75, 1.0),
+                    ("<0.25", "0.25–<0.5", "0.5–<0.75", "≥0.75"),
+                ),
+                "effective_peak_count_x_candidate_margin": (
+                    "effective_independent_peak_count", "candidate_margin",
+                    (0.0, 0.1, 1.0, 3.0, float("inf")),
+                    ("<0.1", "0.1–<1", "1–<3", "≥3"),
+                    (0.0, 0.25, 0.5, 0.75, 1.0),
+                    ("<0.25", "0.25–<0.5", "0.5–<0.75", "≥0.75"),
+                ),
+                "effective_peak_count_x_cross_peak_consistency": (
+                    "effective_independent_peak_count", "cross_peak_consistency",
+                    (0.0, 0.1, 1.0, 3.0, float("inf")),
+                    ("<0.1", "0.1–<1", "1–<3", "≥3"),
+                    (0.0, 0.25, 0.5, 0.75, 1.0),
+                    ("<0.25", "0.25–<0.5", "0.5–<0.75", "≥0.75"),
+                ),
+            }
+            if predicted_bond_region.any():
+                true_values = target_positive[predicted_bond_region].detach().cpu().numpy()
+                type_values = (
+                    (edge_type == truth)[predicted_bond_region]
+                    .detach().cpu().numpy()
+                )
+                for report_name, (
+                    x_name, y_name, x_edges, x_labels, y_edges, y_labels
+                ) in joint_feature_pairs.items():
+                    if x_name not in values_by_name or y_name not in values_by_name:
+                        continue
+                    x_values = values_by_name[x_name][predicted_bond_region].detach().cpu().numpy()
+                    y_values = values_by_name[y_name][predicted_bond_region].detach().cpu().numpy()
+                    spectrum_values = np.full(x_values.shape, index, dtype=np.int64)
+                    joint_reliability_rows[report_name].append(np.column_stack((
+                        x_values, y_values, true_values, type_values, spectrum_values
+                    )))
             regions = {
                 "projected_global": valid,
                 "projected_annotation_covered": valid & annotation_pairs,
@@ -547,6 +653,17 @@ def main() -> None:
                 )
                 for name, scores in predicted_bond_scores.items()
                 if scores
+            },
+            "predicted_positive_edge_joint_evidence_strata_fixed_bins": {
+                name: _joint_evidence_bin_report(
+                    np.concatenate(rows),
+                    (0.0, 0.1, 1.0, 3.0, float("inf")),
+                    ("<0.1", "0.1–<1", "1–<3", "≥3"),
+                    (0.0, 0.25, 0.5, 0.75, 1.0),
+                    ("<0.25", "0.25–<0.5", "0.5–<0.75", "≥0.75"),
+                )
+                for name, rows in joint_reliability_rows.items()
+                if rows
             },
         }
 
