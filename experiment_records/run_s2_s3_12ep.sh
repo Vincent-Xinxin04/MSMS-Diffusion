@@ -96,11 +96,12 @@ python -m src.train \
   --run-dir "$S3_DIR" \
   --seed 42 \
   --epochs "$S3_TARGET_EPOCHS" \
-  --batch-size 32 \
+  --batch-size 64 \
   --loader-workers 8 \
   --diagnostic-batches 0 \
   --set \
     model.fragment_message_passes=2 \
+    model.projection_peak_chunk=16 \
     model.fragment_local_bond_chunk=16 \
     model.fragment_local_bond_checkpoint=false \
     model.fragment_local_bond_final_activation_checkpoint=false \
