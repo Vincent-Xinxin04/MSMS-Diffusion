@@ -5,7 +5,7 @@ ROOT="${PROJECT_ROOT:-/hpc2hdd/home/fye374/LDX/MSMS-Diffusion}"
 CONFIG="$ROOT/checkpoints/decoders/fragments/stage2proj/03stage3/control/run_config.yaml"
 CHECKPOINT="$ROOT/checkpoints/decoders/fragments/stage2proj/03stage3/control/last_epoch.pt"
 TRAIN_ANNOTATIONS="$ROOT/data/Processed data/NIST20_third_subset/annotation_data/train_annotation.jsonl.gz"
-RUN_DIR="$ROOT/checkpoints/decoders/fragments/stage2proj/03stage3/stageB_slot_matching_smoke_20261217"
+RUN_DIR="$ROOT/checkpoints/decoders/fragments/stage2proj/03stage3/stageB_slot_matching_smoke_e15_20261217"
 GPU_ID="${STAGEB_GPU_ID:-0}"
 MIN_FREE_MIB="${STAGEB_MIN_FREE_MIB:-30000}"
 EXPECTED_CHECKPOINT_SHA256=ff58af2a40c5529d2907f7155fc6b5785efcc74e8bdc5f23f526aa0a21ed8af3
@@ -39,7 +39,7 @@ python -m src.train \
   --ablation cascade_supervised \
   --training-stage fragment_pretrain \
   --run-dir "$RUN_DIR" \
-  --epochs 1 \
+  --epochs 15 \
   --batch-size 2 \
   --loader-workers 0 \
   --max-train-batches 1 \
