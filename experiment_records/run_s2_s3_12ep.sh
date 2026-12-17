@@ -47,6 +47,7 @@ python -m src.train \
   --diagnostic-batches 0 \
   --set \
     model.fragment_mapping_assignment=partial_sinkhorn \
+    model.fragment_sparse_pretraining=true \
     model.fragment_message_passes=2 \
     model.fragment_local_bond_chunk=16 \
     model.fragment_local_bond_checkpoint=true \
