@@ -31,6 +31,7 @@ NEUTRAL_LOSSES = {
     "CH2O": _formula_vector({"C": 1, "H": 2, "O": 1}),
 }
 NEUTRAL_LOSS_SET = frozenset(NEUTRAL_LOSSES.values())
+_SLOT_ASSIGNMENT_CACHE: dict[tuple[int, int, str], torch.Tensor] = {}
 
 
 def parse_fragment_formula(value):
@@ -1284,7 +1285,8 @@ def _batched_candidate_local_losses(
     mapping_loss_weight: float,
     atom_type_loss_weight: float,
     supervise_singleton_mappings: bool,
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    compute_active_loss: bool = True,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     """Compute separate bond-presence and conditional bond-order objectives."""
     count = len(candidates)
     slot_logits = prediction["local_bond_logits"][b, peak_indices].float()
@@ -1298,6 +1300,10 @@ def _batched_candidate_local_losses(
     max_size = int(lengths.max())
     assignment_rows = np.zeros((count, slots, max_size), dtype=np.int64)
     assignment_parents = np.zeros((count, slots, max_size), dtype=np.int64)
+    active_targets = (
+        np.zeros((count, slots, local_nodes), dtype=np.float32)
+        if compute_active_loss else None
+    )
 
     for candidate_index, candidate in enumerate(candidates):
         if len(candidate) < 1 or (
@@ -1317,12 +1323,34 @@ def _batched_candidate_local_losses(
             pair_count = len(local_rows)
             assignment_rows[candidate_index, slot_id, :pair_count] = local_rows
             assignment_parents[candidate_index, slot_id, :pair_count] = candidate_array[candidate_columns]
+            if active_targets is not None:
+                active_targets[candidate_index, slot_id, local_rows] = 1.0
 
     device = slot_logits.device
     local_rows = torch.as_tensor(assignment_rows, dtype=torch.long, device=device)
     parent_ids = torch.as_tensor(assignment_parents, dtype=torch.long, device=device)
     lengths_t = torch.as_tensor(lengths, dtype=torch.long, device=device)
     valid_position = torch.arange(max_size, device=device)[None, :] < lengths_t[:, None]
+    if compute_active_loss:
+        assert active_targets is not None
+        active_target_tensor = torch.as_tensor(active_targets, dtype=torch.float32, device=device)
+        active_prediction = prediction["local_active"][b, peak_indices].float().clamp(1e-6, 1 - 1e-6)
+        active_bce = F.binary_cross_entropy(
+            active_prediction, active_target_tensor, reduction="none"
+        )
+        active_positive = active_target_tensor.bool()
+        active_negative = ~active_positive
+        active_positive_count = active_positive.sum(-1)
+        active_negative_count = active_negative.sum(-1)
+        active_positive_mean = (
+            (active_bce * active_positive).sum(-1) / active_positive_count.clamp_min(1)
+        )
+        active_negative_mean = (
+            (active_bce * active_negative).sum(-1) / active_negative_count.clamp_min(1)
+        )
+        active_losses = 0.5 * (active_positive_mean + active_negative_mean)
+    else:
+        active_losses = slot_logits.sum(dim=(-1, -2, -3)) * 0.0
     left, right = torch.triu_indices(max_size, max_size, offset=1, device=device)
     valid_pair = (valid_position[:, left] & valid_position[:, right])[:, None, :]
     slot_ids = torch.arange(slots, device=device)[None, :, None]
@@ -1391,7 +1419,67 @@ def _batched_candidate_local_losses(
         )
     else:
         atom_type_losses = mapping_zero[:, None].expand(-1, slots)
-    return bond_losses, presence_losses, order_losses, mapping_losses, atom_type_losses
+    return (
+        bond_losses, presence_losses, order_losses, mapping_losses,
+        atom_type_losses, active_losses,
+    )
+
+
+def _injective_candidate_slot_marginal(
+    candidate_slot_losses: torch.Tensor,
+    choice_probabilities: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Marginalize candidate-to-slot assignments while preventing slot reuse.
+
+    Returns a normalized negative log likelihood and posterior assignment mass
+    with shape ``[candidate_count, slot_count]``. Candidate and slot ordering do
+    not define chemical labels.
+    """
+    if candidate_slot_losses.ndim != 2:
+        raise ValueError("candidate_slot_losses must have shape [candidates, slots]")
+    candidate_count, slot_count = candidate_slot_losses.shape
+    if candidate_count < 1 or slot_count < candidate_count:
+        raise ValueError("injective assignment requires 1 <= candidates <= slots")
+    if choice_probabilities.shape != (slot_count,):
+        raise ValueError("choice_probabilities must have one value per slot")
+
+    log_choice = choice_probabilities.float().clamp_min(1e-12).log()
+    cache_key = (candidate_count, slot_count, str(candidate_slot_losses.device))
+    assignment_tensor = _SLOT_ASSIGNMENT_CACHE.get(cache_key)
+    if assignment_tensor is None:
+        # Four slots require at most 24 assignments. Cache the tiny index table
+        # so the per-peak loss avoids repeated CPU enumeration and device copies.
+        assignment_rows = []
+
+        def build_assignments(prefix: tuple[int, ...], available: tuple[int, ...]):
+            if len(prefix) == candidate_count:
+                assignment_rows.append(prefix)
+                return
+            for slot_index in available:
+                build_assignments(
+                    prefix + (slot_index,),
+                    tuple(value for value in available if value != slot_index),
+                )
+
+        build_assignments((), tuple(range(slot_count)))
+        assignment_tensor = torch.as_tensor(
+            assignment_rows, dtype=torch.long, device=candidate_slot_losses.device
+        )
+        _SLOT_ASSIGNMENT_CACHE[cache_key] = assignment_tensor
+    candidate_indices = torch.arange(candidate_count, device=assignment_tensor.device)
+    prior_scores = log_choice[assignment_tensor].sum(-1)
+    joint_scores = prior_scores - candidate_slot_losses[
+        candidate_indices[None, :], assignment_tensor
+    ].sum(-1)
+    log_prior_normalizer = torch.logsumexp(prior_scores, dim=0)
+    log_joint_normalizer = torch.logsumexp(joint_scores, dim=0)
+    assignment_posterior = torch.softmax(joint_scores.detach(), dim=0)
+    slot_marginals = candidate_slot_losses.new_zeros(candidate_count, slot_count)
+    for candidate_index in range(candidate_count):
+        slot_marginals[candidate_index].scatter_add_(
+            0, assignment_tensor[:, candidate_index], assignment_posterior
+        )
+    return log_prior_normalizer - log_joint_normalizer, slot_marginals
 
 
 def fragment_relation_loss(
@@ -1410,7 +1498,7 @@ def fragment_relation_loss(
     component_terms = {
         "membership": [], "descriptor": [], "local_bond": [],
         "local_bond_presence": [], "local_bond_type": [],
-        "local_atom_type": [], "formula": [], "boundary": [],
+        "local_atom_type": [], "local_active": [], "formula": [], "boundary": [],
     }
     mapping_terms, projection_ranking_terms = [], []
     relation_consistency_weight_terms = []
@@ -1440,6 +1528,8 @@ def fragment_relation_loss(
     boundary_weight = float(cfg.get("fragment_boundary_loss_weight", 0.5))
     local_bond_weight = float(cfg.get("fragment_local_bond_loss_weight", 0.5))
     mapping_weight = float(cfg.get("fragment_mapping_loss_weight", 0.5))
+    local_active_weight = float(cfg.get("fragment_local_active_loss_weight", 0.0))
+    slot_matching_enabled = bool(cfg.get("fragment_candidate_slot_matching_enabled", False))
     local_atom_type_weight = float(cfg.get("fragment_local_atom_type_loss_weight", 0.0))
     supervise_singleton_mappings = bool(
         cfg.get("fragment_mapping_singleton_loss_enabled", False)
@@ -1457,6 +1547,8 @@ def fragment_relation_loss(
         raise ValueError("fragment_peak_presence_loss_weight 必须为非负数")
     if local_atom_type_weight < 0:
         raise ValueError("fragment_local_atom_type_loss_weight 必须为非负数")
+    if local_active_weight < 0:
+        raise ValueError("fragment_local_active_loss_weight 必须为非负数")
     if not 0 < peak_presence_positive_weight < 1:
         raise ValueError("fragment_peak_presence_positive_weight 必须在 0 与 1 之间")
     loss_mapping_limit = int(cfg.get("loss_max_mappings_per_candidate", 4))
@@ -1500,31 +1592,78 @@ def fragment_relation_loss(
                 if not candidate_groups:
                     continue
                 start = len(all_mapping_records)
+                prepared_candidates = []
                 for c, mappings in enumerate(candidate_groups):
                     meta = metadata[k][c] if k < len(metadata) and c < len(metadata[k]) else {}
                     if exclude_precursor and meta.get("candidate_role") == "precursor":
                         continue
-                    quality = _candidate_quality(meta, mappings, candidate_quality_cfg)
-                    formula_target = parse_fragment_formula(meta.get("formula"))
                     selected_mapping_indices = _loss_mapping_indices(
                         len(mappings), loss_mapping_limit
                     )
+                    valid_mappings = []
                     for mapping_index in selected_mapping_indices:
                         mapping = mappings[mapping_index]
                         if (not mapping or len(mapping) > module.local_nodes
                                 or min(mapping) < 0 or max(mapping) >= n):
                             continue
+                        valid_mappings.append(mapping)
+                    if not valid_mappings:
+                        continue
+                    mapping_signature = None
+                    if slot_matching_enabled:
+                        mapping_signature = tuple(sorted(
+                            tuple(sorted(int(atom) for atom in mapping))
+                            for mapping in valid_mappings
+                        ))
+                    if slot_matching_enabled and any(
+                        item["mapping_signature"] == mapping_signature
+                        for item in prepared_candidates
+                    ):
+                        continue
+                    prepared_candidates.append({
+                        "candidate_index": c,
+                        "mappings": valid_mappings,
+                        "quality": _candidate_quality(meta, mappings, candidate_quality_cfg),
+                        "formula": parse_fragment_formula(meta.get("formula")),
+                        "mapping_signature": mapping_signature,
+                        "prior_mapping_count": len(selected_mapping_indices),
+                    })
+                max_candidates = int(module.slots)
+                if slot_matching_enabled and len(prepared_candidates) > max_candidates:
+                    if module.training:
+                        sampled = np.random.permutation(
+                            len(prepared_candidates)
+                        )[:max_candidates].tolist()
+                    else:
+                        sampled = sorted(
+                            range(len(prepared_candidates)),
+                            key=lambda index: (
+                                -prepared_candidates[index]["quality"],
+                                prepared_candidates[index]["mapping_signature"],
+                            ),
+                        )[:max_candidates]
+                    prepared_candidates = [prepared_candidates[index] for index in sampled]
+                for candidate in prepared_candidates:
+                    c = candidate["candidate_index"]
+                    quality = candidate["quality"]
+                    formula_target = candidate["formula"]
+                    mappings = candidate["mappings"]
+                    selected_count = (
+                        len(mappings) if slot_matching_enabled
+                        else candidate["prior_mapping_count"]
+                    )
+                    for mapping in mappings:
                         coverage_mappings.append([int(atom) for atom in mapping])
                         all_mapping_records.append((
-                            k, mapping, formula_target, quality,
-                            len(selected_mapping_indices),
+                            k, c, mapping, formula_target, quality,
+                            selected_count,
                         ))
                 peak_loss_records.append((k, candidate_groups, start, len(all_mapping_records)))
 
             if all_mapping_records:
                 supervised_spectrum_count += 1
                 supervised_mapping_count += len(all_mapping_records)
-                all_mappings = [record[1] for record in all_mapping_records]
+                all_mappings = [record[2] for record in all_mapping_records]
                 peak_indices = [record[0] for record in all_mapping_records]
                 target_memberships, target_boundaries, target_descriptors = (
                     _batched_mapping_targets(
@@ -1535,11 +1674,12 @@ def fragment_relation_loss(
                     prediction["local_active"][b, k].detach().float()
                     for k in peak_indices
                 ])
-                bond_losses, bond_presence_losses, bond_type_losses, mapping_losses, atom_type_losses = _batched_candidate_local_losses(
+                bond_losses, bond_presence_losses, bond_type_losses, mapping_losses, atom_type_losses, active_losses = _batched_candidate_local_losses(
                     prediction, parent_edges_padded, x, b, peak_indices, positive_bond_weight,
                     mapping_scores_cpu, activity_cpu, active_weights,
                     all_mappings, mapping_weight, local_atom_type_weight,
                     supervise_singleton_mappings,
+                    compute_active_loss=local_active_weight > 0,
                 )
 
                 record_count = len(all_mapping_records)
@@ -1584,11 +1724,11 @@ def fragment_relation_loss(
                 formula_dim = prediction["fragment_formula_counts"].shape[-1]
                 formula_valid_values = [
                     formula_target is not None and len(formula_target) == formula_dim
-                    for _, _, formula_target, _, _ in all_mapping_records
+                    for _, _, _, formula_target, _, _ in all_mapping_records
                 ]
                 formula_targets = torch.as_tensor([
                     formula_target if valid else [0] * formula_dim
-                    for (_, _, formula_target, _, _), valid
+                    for (_, _, _, formula_target, _, _), valid
                     in zip(all_mapping_records, formula_valid_values)
                 ], dtype=formula_pred.dtype, device=formula_pred.device)
                 formula_valid = torch.as_tensor(
@@ -1617,6 +1757,9 @@ def fragment_relation_loss(
                 component_terms["local_atom_type"].append(
                     atom_type_losses.detach().reshape(-1)
                 )
+                component_terms["local_active"].append(
+                    active_losses.detach().reshape(-1)
+                )
                 component_terms["boundary"].append(
                     boundary_loss.detach().reshape(-1)
                 )
@@ -1629,6 +1772,7 @@ def fragment_relation_loss(
                     membership_loss + descriptor_loss
                     + local_bond_weight * bond_losses
                     + mapping_weight * mapping_losses
+                    + local_active_weight * active_losses
                     + local_atom_type_weight * atom_type_losses
                     + formula_weight * formula_loss
                     + boundary_weight * boundary_loss
@@ -1640,22 +1784,50 @@ def fragment_relation_loss(
                         continue
                     supervised_peak_count += 1
                     records = all_mapping_records[start:end]
-                    map_priors = [
-                        math.log(quality) - math.log(max(selected_count, 1))
-                        for _, _, _, quality, selected_count in records
-                    ]
-                    map_qualities = [quality for _, _, _, quality, _ in records]
                     losses = all_map_losses[start:end]
-                    log_prior = x.new_tensor(map_priors).log_softmax(0)
                     log_choice = prediction["choice"][b, k].float()
-                    joint = log_prior[:, None] + log_choice[None, :] - losses
-                    graph_terms.append(-torch.logsumexp(joint.reshape(-1), 0))
-                    posterior = joint.detach().reshape(-1).softmax(0).reshape_as(joint)
-                    slot_mass = posterior.sum(0)
-                    confidence_target = (
-                        (posterior * x.new_tensor(map_qualities)[:, None]).sum(0)
-                        / slot_mass.clamp_min(1e-8)
-                    ).clamp(0, 1)
+                    if slot_matching_enabled:
+                        candidate_ids = list(dict.fromkeys(record[1] for record in records))
+                        candidate_losses = []
+                        candidate_qualities = []
+                        for candidate_id in candidate_ids:
+                            rows = [
+                                index for index, record in enumerate(records)
+                                if record[1] == candidate_id
+                            ]
+                            mapping_losses_for_candidate = losses[rows]
+                            mapping_log_prior = -math.log(max(len(rows), 1))
+                            candidate_losses.append(-torch.logsumexp(
+                                mapping_losses_for_candidate.new_tensor(mapping_log_prior)
+                                - mapping_losses_for_candidate,
+                                dim=0,
+                            ))
+                            candidate_qualities.append(records[rows[0]][4])
+                        candidate_slot_losses = torch.stack(candidate_losses)
+                        graph_loss, slot_posterior = _injective_candidate_slot_marginal(
+                            candidate_slot_losses, log_choice.exp()
+                        )
+                        graph_terms.append(graph_loss)
+                        slot_mass = slot_posterior.sum(0)
+                        confidence_target = (
+                            slot_posterior * x.new_tensor(candidate_qualities)[:, None]
+                        ).sum(0) / slot_mass.clamp_min(1e-8)
+                        confidence_target = confidence_target.clamp(0, 1)
+                    else:
+                        map_priors = [
+                            math.log(quality) - math.log(max(selected_count, 1))
+                            for _, _, _, _, quality, selected_count in records
+                        ]
+                        map_qualities = [record[4] for record in records]
+                        log_prior = x.new_tensor(map_priors).log_softmax(0)
+                        joint = log_prior[:, None] + log_choice[None, :] - losses
+                        graph_terms.append(-torch.logsumexp(joint.reshape(-1), 0))
+                        posterior = joint.detach().reshape(-1).softmax(0).reshape_as(joint)
+                        slot_mass = posterior.sum(0)
+                        confidence_target = (
+                            (posterior * x.new_tensor(map_qualities)[:, None]).sum(0)
+                            / slot_mass.clamp_min(1e-8)
+                        ).clamp(0, 1)
                     confidence_terms.append(F.binary_cross_entropy(
                         prediction["confidence"][b, k].float().clamp(1e-6, 1 - 1e-6),
                         confidence_target,
@@ -2129,6 +2301,7 @@ def fragment_relation_loss(
         "component_local_bond_presence": component_losses["local_bond_presence"],
         "component_local_bond_type": component_losses["local_bond_type"],
         "component_local_atom_type": component_losses["local_atom_type"],
+        "component_local_active": component_losses["local_active"],
         "component_formula": component_losses["formula"],
         "component_boundary": component_losses["boundary"],
         "supervised_spectra": torch.tensor(
