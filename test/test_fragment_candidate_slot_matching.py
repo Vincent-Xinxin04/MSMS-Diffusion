@@ -146,6 +146,16 @@ def test_fragment_relation_loss_runs_with_injective_candidate_slot_matching():
         "projected_edge_type_loss_weight": 0.0,
         "projected_edge_ranking_loss_weight": 0.0,
     }
+    legacy_cfg = dict(cfg)
+    legacy_cfg["fragment_candidate_slot_matching_enabled"] = False
+    legacy_cfg["fragment_local_active_loss_weight"] = 0.0
+    legacy_losses = fragment_relation_loss(
+        module, mapped, batch, legacy_cfg, compute_local=True, compute_projection=False
+    )
+    assert torch.isfinite(legacy_losses["total"])
+    torch.testing.assert_close(
+        legacy_losses["component_local_active"], torch.tensor(0.0)
+    )
     losses = fragment_relation_loss(
         module, mapped, batch, cfg, compute_local=True, compute_projection=False
     )

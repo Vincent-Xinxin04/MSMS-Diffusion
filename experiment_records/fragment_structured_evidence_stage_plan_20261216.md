@@ -39,7 +39,7 @@
 
 **交付**：候选—槽匹配损失、活动/元素/边的掩码标签、置换不变性与梯度测试、逐链 slot 来源记录和小样本运行报告。完成条件是标签、梯度、槽选择和重放正确；分子级收益在联合 treatment 后评估。
 
-**代码状态**：已加入可配置开关 `model.fragment_candidate_slot_matching_enabled` 和 `model.fragment_local_active_loss_weight`。开关关闭时沿用旧边缘化；开启时用 injective assignment 的 log-marginal loss，候选映射在候选内边缘化，候选多于槽数时训练随机采样、验证稳定裁剪。局部活性由 Hungarian 对齐产生的映射节点直接监督，正负项在每个候选/槽内平衡。训练日志新增 `L_fragment_local_active`。本地和服务器 conda 环境的 8 项定向测试通过。真实 GPU smoke 已完成 2 谱、1 batch 的前后向和 optimizer 更新，约 5 秒；完整检查点键不变，40 个变化张量都在碎片编码器，Base diffusion 和谱图编码器保持不变。接下来完成 16 谱 batch 的显存与耗时检查，再做阶段 B 训练。
+**代码状态**：已加入可配置开关 `model.fragment_candidate_slot_matching_enabled` 和 `model.fragment_local_active_loss_weight`。开关关闭时沿用旧边缘化；开启时用 injective assignment 的 log-marginal loss，候选映射在候选内边缘化，候选多于槽数时训练随机采样、验证稳定裁剪。局部活性由 Hungarian 对齐产生的映射节点直接监督，正负项在每个候选/槽内平衡。训练日志新增 `L_fragment_local_active`。本地和服务器 conda 环境的 8 项定向测试通过。真实 GPU smoke 已完成 2 谱与 16 谱各一批的前后向和 optimizer 更新。16 谱 batch 耗时约 4.90 秒，峰值分配显存 6.18 GiB；完整检查点键不变，40 个变化张量都在碎片编码器，Base diffusion 和谱图编码器保持不变。细节见 `stageB_slot_matching_smoke_20261217.md`。该值不是推理速度。阶段 B 算法验证通过，按 B/C/D/E 联合训练要求，暂不单独长训 B，下一步实现阶段 C 的候选条件化关系。
 
 ## 阶段 C：候选条件化峰关系（模块①）
 
