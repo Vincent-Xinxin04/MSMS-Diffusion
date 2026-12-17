@@ -11,6 +11,7 @@ from src.models.fragment_relation_encoder import (
 )
 from src.datasets.condition_vocab import FORMULA_ATOM_TYPES
 from src.models.fragment_relation_encoder import parse_fragment_formula
+from src.audit_fragment_joint_mapping import _binary_calibration_summary
 
 
 def test_single_candidate_marginal_matches_existing_choice_marginal():
@@ -23,6 +24,16 @@ def test_single_candidate_marginal_matches_existing_choice_marginal():
     actual.backward()
     assert torch.isfinite(losses.grad).all()
     assert torch.isfinite(choice.grad).all()
+
+
+def test_binary_calibration_summary_reports_perfect_calibration():
+    summary = _binary_calibration_summary([0.1, 0.9, 0.2, 0.8], [0, 1, 0, 1])
+    assert summary["count"] == 4
+    assert summary["precision"] == 1.0
+    assert summary["recall"] == 1.0
+    assert summary["f1"] == 1.0
+    assert summary["brier"] < 0.05
+    assert summary["ece"] < 0.2
 
 
 def test_injective_slot_marginal_is_invariant_to_candidate_and_slot_order():

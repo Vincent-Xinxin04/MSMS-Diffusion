@@ -316,6 +316,58 @@ def _finish(totals: dict[str, float]) -> dict[str, float | int]:
     }
 
 
+def _binary_calibration_summary(
+    probabilities: list[float] | np.ndarray,
+    labels: list[int] | np.ndarray,
+    bins: int = 10,
+) -> dict[str, float | int]:
+    """Summarize dustbin probability calibration at a fixed 0.5 decision point."""
+    probability = np.asarray(probabilities, dtype=np.float64).reshape(-1)
+    target = np.asarray(labels, dtype=np.int64).reshape(-1)
+    if probability.shape != target.shape:
+        raise ValueError("probabilities and labels must have identical shapes")
+    if probability.size == 0:
+        return {
+            "count": 0, "positive_fraction": 0.0, "mean_probability": 0.0,
+            "brier": 0.0, "log_loss": 0.0, "ece": 0.0,
+            "threshold": 0.5, "precision": 0.0, "recall": 0.0,
+            "f1": 0.0,
+        }
+    probability = np.clip(probability, 1e-7, 1 - 1e-7)
+    target_float = target.astype(np.float64)
+    prediction = probability >= 0.5
+    positive = target.astype(bool)
+    tp = int(np.logical_and(prediction, positive).sum())
+    fp = int(np.logical_and(prediction, ~positive).sum())
+    fn = int(np.logical_and(~prediction, positive).sum())
+    precision = tp / max(tp + fp, 1)
+    recall = tp / max(tp + fn, 1)
+    ece = 0.0
+    bin_ids = np.minimum((probability * bins).astype(np.int64), bins - 1)
+    for bin_id in range(bins):
+        selected = bin_ids == bin_id
+        if selected.any():
+            ece += float(selected.mean()) * abs(
+                float(probability[selected].mean())
+                - float(target_float[selected].mean())
+            )
+    return {
+        "count": int(probability.size),
+        "positive_fraction": float(target_float.mean()),
+        "mean_probability": float(probability.mean()),
+        "brier": float(np.square(probability - target_float).mean()),
+        "log_loss": float(-(
+            target_float * np.log(probability)
+            + (1 - target_float) * np.log1p(-probability)
+        ).mean()),
+        "ece": float(ece),
+        "threshold": 0.5,
+        "precision": float(precision),
+        "recall": float(recall),
+        "f1": float(2 * precision * recall / max(precision + recall, 1e-12)),
+    }
+
+
 def _valid_mappings(mappings, local_count: int, parent_count: int) -> list[set[int]]:
     output = []
     for mapping in mappings:
@@ -503,6 +555,9 @@ def main() -> None:
     selected_entropy_rows = 0
     any_entropy_sum = 0.0
     any_entropy_rows = 0
+    selected_dustbin_probabilities: list[float] = []
+    selected_dustbin_labels: list[int] = []
+    candidate_balanced_dustbin_briers: list[float] = []
     sample_count = 0
     candidate_group_count = 0
     eligible_peak_count = 0
@@ -538,6 +593,11 @@ def main() -> None:
             weights = graph["mapping_weights"][0].detach().float().cpu().numpy()
             scores = graph["mapping_scores"][0, :, :, :, :n].detach().float().cpu().numpy()
             active = graph["local_active"][0].detach().float().cpu().numpy()
+            dustbin_probability_tensor = graph.get("mapping_dustbin_probability")
+            dustbin_probability = (
+                dustbin_probability_tensor[0].detach().float().cpu().numpy()
+                if dustbin_probability_tensor is not None else None
+            )
             choices = graph["choice"][0].detach().float().cpu().numpy()
             confidence = graph["confidence"][0].detach().float().cpu().numpy()
             parent_mask = batch["node_mask"][0, :n].detach().cpu().numpy().astype(bool)
@@ -685,6 +745,47 @@ def main() -> None:
                     targets = _valid_mappings(mappings, local_count, n)
                     if not targets:
                         continue
+                    if dustbin_probability is not None:
+                        candidate_briers = []
+                        row_activity = np.clip(
+                            active[peak, selected_slot], 1e-8, 1.0
+                        )
+                        for target_atoms in targets:
+                            target_parent_ids = np.asarray(
+                                sorted(target_atoms), dtype=np.int64
+                            )
+                            if target_parent_ids.size > local_count:
+                                continue
+                            alignment_scores = (
+                                scores[peak, selected_slot][:, target_parent_ids]
+                                + np.log(row_activity)[:, None]
+                            )
+                            matched_rows, _ = linear_sum_assignment(-alignment_scores)
+                            labels = np.ones(local_count, dtype=np.int64)
+                            labels[matched_rows] = 0
+                            probabilities = dustbin_probability[
+                                peak, selected_slot, :local_count
+                            ]
+                            selected_dustbin_probabilities.extend(
+                                probabilities.tolist()
+                            )
+                            selected_dustbin_labels.extend(labels.tolist())
+                            matched_brier = np.square(probabilities[labels == 0]).mean()
+                            unmatched_brier = np.square(
+                                probabilities[labels == 1] - 1.0
+                            ).mean()
+                            if np.any(labels == 0) and np.any(labels == 1):
+                                candidate_briers.append(
+                                    0.5 * (matched_brier + unmatched_brier)
+                                )
+                            else:
+                                candidate_briers.append(
+                                    float(np.square(probabilities - labels).mean())
+                                )
+                        if candidate_briers:
+                            candidate_balanced_dustbin_briers.append(
+                                float(np.mean(candidate_briers))
+                            )
                     candidate_group_count += 1
                     valid_candidate_count += 1
                     for method in method_names:
@@ -822,6 +923,14 @@ def main() -> None:
         "all_slot_mapping_entropy_normalized_mean": (
             any_entropy_sum / max(any_entropy_rows, 1)
         ),
+        "selected_slot_dustbin_calibration": _binary_calibration_summary(
+            selected_dustbin_probabilities, selected_dustbin_labels
+        ),
+        "selected_slot_candidate_balanced_dustbin_brier": {
+            "candidate_mappings": len(candidate_balanced_dustbin_briers),
+            "mean": float(np.mean(candidate_balanced_dustbin_briers))
+            if candidate_balanced_dustbin_briers else 0.0,
+        },
         "metrics": {
             method: {scope: _finish(row) for scope, row in scopes.items()}
             for method, scopes in totals.items()
