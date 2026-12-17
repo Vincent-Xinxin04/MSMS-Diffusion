@@ -180,12 +180,22 @@ def main() -> None:
 
     counts: Counter[str] = Counter()
     slot_candidate_hits = np.zeros(slots, dtype=np.int64)
-    selected_slot_counts = np.zeros(slots, dtype=np.int64)
+    choice_argmax_counts = np.zeros(slots, dtype=np.int64)
     per_peak_unique_slots: list[int] = []
     duplicate_slot_pairs = 0
     comparable_slot_pairs = 0
-    rdkit_graph_count = 0
+    rdkit_graph_attempt_count = 0
     rdkit_valid_count = 0
+    choice_probability_sum = np.zeros(slots, dtype=np.float64)
+    confidence_sum = np.zeros(slots, dtype=np.float64)
+    choice_mass_sum = np.zeros(slots, dtype=np.float64)
+    choice_entropy_sum = 0.0
+    choice_top_probability_sum = 0.0
+    choice_margin_sum = 0.0
+    choice_stat_count = 0
+    active_probability_histogram = np.zeros((slots, 20), dtype=np.int64)
+    active_probability_sum = np.zeros(slots, dtype=np.float64)
+    active_probability_count = np.zeros(slots, dtype=np.int64)
     active_count_histogram: Counter[int] = Counter()
     candidates_per_peak_histogram: Counter[int] = Counter()
     mappings_per_candidate_histogram: Counter[int] = Counter()
@@ -268,8 +278,30 @@ def main() -> None:
                     graph_arrays["choice"][peak]
                     * graph_arrays["confidence"][peak]
                 )
-                selected_slot = int(choice_mass.argmax())
-                selected_slot_counts[selected_slot] += 1
+                choice_probability = graph_arrays["choice"][peak]
+                choice_confidence = graph_arrays["confidence"][peak]
+                choice_argmax_slot = int(choice_mass.argmax())
+                choice_argmax_counts[choice_argmax_slot] += 1
+                choice_probability_sum += choice_probability
+                confidence_sum += choice_confidence
+                choice_mass_sum += choice_mass
+                sorted_choice = np.sort(choice_probability)
+                choice_entropy_sum += float(-np.sum(
+                    choice_probability * np.log(np.clip(choice_probability, 1e-12, 1.0))
+                ))
+                choice_top_probability_sum += float(sorted_choice[-1])
+                choice_margin_sum += float(sorted_choice[-1] - sorted_choice[-2])
+                choice_stat_count += 1
+                active_probability = graph_arrays["active"][peak]
+                active_probability_sum += active_probability.sum(-1)
+                active_probability_count += active_probability.shape[-1]
+                probability_bins = np.minimum(
+                    (active_probability * 20).astype(np.int64), 19
+                )
+                for slot in range(slots):
+                    active_probability_histogram[slot] += np.bincount(
+                        probability_bins[slot], minlength=20
+                    )
                 slot_signatures = []
                 for slot in range(slots):
                     signature, valid_graph = _canonical_slot_graph(
@@ -279,15 +311,14 @@ def main() -> None:
                         atom_types,
                     )
                     slot_signatures.append(signature)
-                    if signature is not None:
-                        rdkit_graph_count += 1
-                        rdkit_valid_count += int(valid_graph)
-                comparable_slot_pairs += slots * (slots - 1) // 2
+                    rdkit_graph_attempt_count += 1
+                    rdkit_valid_count += int(valid_graph)
                 for left in range(slots):
                     for right in range(left + 1, slots):
-                        if (slot_signatures[left] is not None
-                                and slot_signatures[left] == slot_signatures[right]):
-                            duplicate_slot_pairs += 1
+                        if slot_signatures[left] is not None and slot_signatures[right] is not None:
+                            comparable_slot_pairs += 1
+                            if slot_signatures[left] == slot_signatures[right]:
+                                duplicate_slot_pairs += 1
                 per_peak_unique_slots.append(len(set(
                     signature for signature in slot_signatures if signature is not None
                 )))
@@ -320,7 +351,7 @@ def main() -> None:
                             candidate_any_count |= match["count"]
                             candidate_any_element |= match["element"]
                             candidate_slot_hits[slot] |= match["graph"]
-                            if slot == selected_slot:
+                            if slot == choice_argmax_slot:
                                 candidate_selected_count |= match["count"]
                                 candidate_selected_element |= match["element"]
                                 candidate_selected_graph |= match["graph"]
@@ -352,7 +383,10 @@ def main() -> None:
             "timestep": args.timestep,
             "seed": args.seed,
             "active_threshold": args.active_threshold,
-            "choice_rule": "argmax(choice_probability * confidence), matching current inference",
+                "choice_rule": (
+                    "argmax(choice_probability * confidence), a diagnostic proxy for the "
+                    "planned discrete choice; current inference projects confidence-weighted slots"
+                ),
             "alignment": "Hungarian assignment on mapping score + log(active), matching training loss",
             "precursor_candidates_excluded": exclude_precursor,
             "prediction_uses_annotations": False,
@@ -368,26 +402,54 @@ def main() -> None:
             "candidate_complete_graph_any_slot": _summarize_rate(
                 counts["candidate_graph_any_slot_hits"], candidate_total
             ),
-            "candidate_count_choice_selected": _summarize_rate(
+            "candidate_count_choice_argmax": _summarize_rate(
                 counts["candidate_count_choice_hits"], candidate_total
             ),
-            "candidate_element_choice_selected": _summarize_rate(
+            "candidate_element_choice_argmax": _summarize_rate(
                 counts["candidate_element_choice_hits"], candidate_total
             ),
-            "candidate_complete_graph_choice_selected": _summarize_rate(
+            "candidate_complete_graph_choice_argmax": _summarize_rate(
                 counts["candidate_graph_choice_hits"], candidate_total
             ),
             "annotated_peak_complete_graph_any_slot": _summarize_rate(
                 counts["peak_any_slot_graph_hits"], peak_total
             ),
-            "annotated_peak_complete_graph_choice_selected": _summarize_rate(
+            "annotated_peak_complete_graph_choice_argmax": _summarize_rate(
                 counts["peak_choice_graph_hits"], peak_total
             ),
             "per_slot_candidate_graph_hits": {
                 str(slot): int(slot_candidate_hits[slot]) for slot in range(slots)
             },
-            "selected_slot_histogram": {
-                str(slot): int(selected_slot_counts[slot]) for slot in range(slots)
+            "choice_argmax_slot_histogram": {
+                str(slot): int(choice_argmax_counts[slot]) for slot in range(slots)
+            },
+            "mean_choice_probability_by_slot": {
+                str(slot): float(choice_probability_sum[slot] / max(choice_stat_count, 1))
+                for slot in range(slots)
+            },
+            "mean_confidence_by_slot": {
+                str(slot): float(confidence_sum[slot] / max(choice_stat_count, 1))
+                for slot in range(slots)
+            },
+            "mean_choice_times_confidence_by_slot": {
+                str(slot): float(choice_mass_sum[slot] / max(choice_stat_count, 1))
+                for slot in range(slots)
+            },
+            "choice_entropy_mean": choice_entropy_sum / max(choice_stat_count, 1),
+            "choice_top_probability_mean": choice_top_probability_sum / max(choice_stat_count, 1),
+            "choice_top_two_probability_margin_mean": choice_margin_sum / max(choice_stat_count, 1),
+            "mean_active_probability_by_slot": {
+                str(slot): float(active_probability_sum[slot] / max(active_probability_count[slot], 1))
+                for slot in range(slots)
+            },
+            "active_probability_histogram_by_slot": {
+                str(slot): {
+                    f"[{bin_index / 20:.2f},{(bin_index + 1) / 20:.2f}{']' if bin_index == 19 else ')'}": int(
+                        active_probability_histogram[slot, bin_index]
+                    )
+                    for bin_index in range(20)
+                }
+                for slot in range(slots)
             },
             "mean_unique_canonical_slot_graphs_per_annotated_peak": (
                 float(np.mean(per_peak_unique_slots)) if per_peak_unique_slots else 0.0
@@ -396,7 +458,7 @@ def main() -> None:
                 duplicate_slot_pairs / max(comparable_slot_pairs, 1)
             ),
             "rdkit_sanitized_predicted_slot_graph_fraction": (
-                rdkit_valid_count / max(rdkit_graph_count, 1)
+                rdkit_valid_count / max(rdkit_graph_attempt_count, 1)
             ),
             "active_atom_count_histogram": {
                 str(key): int(value) for key, value in sorted(active_count_histogram.items())
