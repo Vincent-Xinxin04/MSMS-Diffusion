@@ -1,0 +1,44 @@
+import numpy as np
+
+from src.audit_fragment_slot_graph import _mapping_graph_match
+
+
+def _permuted_example():
+    slots, local_nodes, parent_nodes = 2, 3, 3
+    mapping_scores = np.full((slots, local_nodes, parent_nodes), -10.0)
+    # The correct assignment is row 0 -> parent 2, row 1 -> parent 0,
+    # row 2 -> parent 1, which checks that the score is permutation invariant.
+    mapping_scores[0, 0, 2] = 10.0
+    mapping_scores[0, 1, 0] = 10.0
+    mapping_scores[0, 2, 1] = 10.0
+    active = np.full((slots, local_nodes), 0.1)
+    active[0] = [0.9, 0.8, 0.95]
+    atom_prediction = np.zeros((slots, local_nodes), dtype=np.int64)
+    atom_prediction[0] = [2, 0, 1]
+    bond_prediction = np.zeros((slots, local_nodes, local_nodes), dtype=np.int64)
+    bond_prediction[0, 1, 2] = bond_prediction[0, 2, 1] = 1
+    bond_prediction[0, 0, 2] = bond_prediction[0, 2, 0] = 2
+    parent_atom_types = np.array([0, 1, 2])
+    parent_bonds = np.zeros((parent_nodes, parent_nodes), dtype=np.int64)
+    parent_bonds[0, 1] = parent_bonds[1, 0] = 1
+    parent_bonds[1, 2] = parent_bonds[2, 1] = 2
+    return (
+        mapping_scores, active, atom_prediction, bond_prediction,
+        parent_atom_types, parent_bonds,
+    )
+
+
+def test_mapping_graph_match_is_atom_order_invariant():
+    arrays = _permuted_example()
+    result = _mapping_graph_match([0, 1, 2], 0, *arrays)
+    assert result == {"count": True, "element": True, "graph": True}
+
+
+def test_mapping_graph_match_rejects_extra_active_atom():
+    arrays = list(_permuted_example())
+    arrays[1][0, 3 - 1] = 0.9
+    result = _mapping_graph_match([0, 1], 0, *arrays)
+    assert result is not None
+    assert result["count"] is False
+    assert result["element"] is False
+    assert result["graph"] is False

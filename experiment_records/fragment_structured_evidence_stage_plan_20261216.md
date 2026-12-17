@@ -24,7 +24,7 @@
 
 **目标**：保留每峰四槽、元素/活性/局部键/choice/confidence 各预测头；让一个槽形成完整一致的局部图，并分清“槽能否预测”与“choice 能否选中”。
 
-1. 在 train 注释上统计 `any-slot complete-graph hit`、`choice-selected hit`、槽间重复、原子数/元素/键一致性；正确标签为候选集合，不把槽编号当化学类别。
+1. 在 train 注释上统计 `any-slot complete-graph hit`、`choice-selected hit`、槽间重复、原子数/元素/键一致性；正确标签为候选集合，不把槽编号当化学类别。用 `src/audit_fragment_slot_graph.py` 按训练时的 mapping-score 加 `log(active)` 做 Hungarian 对齐，并分别报告候选图与有注释峰分母。先跑 64 样本验证实现与显存，再按同一协议扫描完整 train；槽位重复按 RDKit canonical graph 统计。
 2. 训练沿用候选、映射和 slot 的 permutation-invariant 边缘化；增加槽内约束：未启用原子不得带键，活性原子的元素计数与局部公式一致，局部键满足允许价态。有多个不同候选的峰才使用轻量槽多样性约束。
 3. 推理每条链按 `choice` 为每峰选一个槽，整条链固定；选择概率同时受阶段 C 的候选对相容分数调整。实现先限定为在现有四槽输出上做少量条件重采样或可微重加权，仍由四槽模块作选择，不建立外置树搜索器。只有选中槽贡献局部图证据；记录选择概率、关系相容分数、confidence 和槽来源。无候选峰不作为确定负例，不强行新增 null 标签；若 A 阶段显示无候选峰高置信证据是主要错误源，再单独设计 abstain 训练目标。
 
