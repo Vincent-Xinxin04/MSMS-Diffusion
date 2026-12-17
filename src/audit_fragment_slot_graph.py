@@ -295,6 +295,9 @@ def main() -> None:
                 active_probability = graph_arrays["active"][peak]
                 active_probability_sum += active_probability.sum(-1)
                 active_probability_count += active_probability.shape[-1]
+                predicted_active_counts = (
+                    active_probability >= args.active_threshold
+                ).sum(-1)
                 probability_bins = np.minimum(
                     (active_probability * 20).astype(np.int64), 19
                 )
@@ -331,12 +334,20 @@ def main() -> None:
                 peak_selected_slot_hit = False
                 for _, mappings in usable_candidates:
                     candidate_slot_hits = np.zeros(slots, dtype=bool)
+                    candidate_size_any_slot = False
+                    candidate_size_choice = False
                     candidate_any_count = False
                     candidate_any_element = False
                     candidate_selected_count = False
                     candidate_selected_element = False
                     candidate_selected_graph = False
                     for mapping in mappings:
+                        candidate_size_any_slot |= bool(
+                            np.any(predicted_active_counts == len(mapping))
+                        )
+                        candidate_size_choice |= bool(
+                            predicted_active_counts[choice_argmax_slot] == len(mapping)
+                        )
                         for slot in range(slots):
                             match = _mapping_graph_match(
                                 mapping, slot,
@@ -356,6 +367,8 @@ def main() -> None:
                                 candidate_selected_element |= match["element"]
                                 candidate_selected_graph |= match["graph"]
                     candidate_any_graph = bool(candidate_slot_hits.any())
+                    counts["candidate_size_any_slot_hits"] += int(candidate_size_any_slot)
+                    counts["candidate_size_choice_hits"] += int(candidate_size_choice)
                     counts["candidate_count_any_slot_hits"] += int(candidate_any_count)
                     counts["candidate_element_any_slot_hits"] += int(candidate_any_element)
                     counts["candidate_graph_any_slot_hits"] += int(candidate_any_graph)
@@ -393,19 +406,25 @@ def main() -> None:
         },
         "counts": dict(counts),
         "metrics": {
-            "candidate_count_any_slot": _summarize_rate(
+            "candidate_active_count_any_slot": _summarize_rate(
+                counts["candidate_size_any_slot_hits"], candidate_total
+            ),
+            "candidate_active_count_choice_argmax": _summarize_rate(
+                counts["candidate_size_choice_hits"], candidate_total
+            ),
+            "candidate_assignment_active_any_slot": _summarize_rate(
                 counts["candidate_count_any_slot_hits"], candidate_total
             ),
-            "candidate_element_any_slot": _summarize_rate(
+            "candidate_assignment_active_choice_argmax": _summarize_rate(
+                counts["candidate_count_choice_hits"], candidate_total
+            ),
+            "candidate_element_assignment_any_slot": _summarize_rate(
                 counts["candidate_element_any_slot_hits"], candidate_total
             ),
             "candidate_complete_graph_any_slot": _summarize_rate(
                 counts["candidate_graph_any_slot_hits"], candidate_total
             ),
-            "candidate_count_choice_argmax": _summarize_rate(
-                counts["candidate_count_choice_hits"], candidate_total
-            ),
-            "candidate_element_choice_argmax": _summarize_rate(
+            "candidate_element_assignment_choice_argmax": _summarize_rate(
                 counts["candidate_element_choice_hits"], candidate_total
             ),
             "candidate_complete_graph_choice_argmax": _summarize_rate(
@@ -460,6 +479,10 @@ def main() -> None:
             "rdkit_sanitized_predicted_slot_graph_fraction": (
                 rdkit_valid_count / max(rdkit_graph_attempt_count, 1)
             ),
+            "rdkit_graph_attempt_count": int(rdkit_graph_attempt_count),
+            "rdkit_sanitized_graph_count": int(rdkit_valid_count),
+            "canonicalizable_slot_pair_count": int(comparable_slot_pairs),
+            "identical_canonical_slot_pair_count": int(duplicate_slot_pairs),
             "active_atom_count_histogram": {
                 str(key): int(value) for key, value in sorted(active_count_histogram.items())
             },
@@ -476,7 +499,7 @@ def main() -> None:
         "limitations": [
             "A candidate is counted as hit if any retained annotation mapping matches, so symmetry-equivalent mappings are valid alternatives.",
             "Mappings omitted by dataset caps cannot be recovered by this audit; the counts describe retained labels.",
-            "RDKit sanitization is a diagnostic for predicted graphs and is not used to define exact annotated graph hits.",
+            "RDKit sanitization does not model predicted formal charge, so its invalid-graph rate can overstate valence errors. It is not used to define exact annotated graph hits.",
         ],
     }
     output["counts"].update({
@@ -489,6 +512,9 @@ def main() -> None:
     print(json.dumps({
         "samples": counts["samples"],
         "annotated_peaks": peak_total,
+        "candidate_active_count_any_slot": output["metrics"]["candidate_active_count_any_slot"],
+        "candidate_assignment_active_any_slot": output["metrics"]["candidate_assignment_active_any_slot"],
+        "candidate_element_assignment_any_slot": output["metrics"]["candidate_element_assignment_any_slot"],
         "candidate_graph_any_slot": output["metrics"]["candidate_complete_graph_any_slot"],
         "candidate_graph_choice_argmax": output["metrics"]["candidate_complete_graph_choice_argmax"],
         "peak_graph_any_slot": output["metrics"]["annotated_peak_complete_graph_any_slot"],
