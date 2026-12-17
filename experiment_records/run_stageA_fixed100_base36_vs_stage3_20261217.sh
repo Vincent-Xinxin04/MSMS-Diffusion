@@ -86,6 +86,7 @@ run_arm() {
     --require-connected \
     --bond-presence-logit-bias 0.0 \
     --common-random-numbers \
+    --inference-mode \
     --skip-mces \
     --metric-workers 2 \
     --seed "$SEED" \
