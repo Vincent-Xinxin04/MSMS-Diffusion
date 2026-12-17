@@ -1,6 +1,10 @@
 import numpy as np
 
-from src.audit_fragment_slot_graph import _mapping_graph_match, _seeded_reservoir_sample
+from src.audit_fragment_slot_graph import (
+    _canonical_parent_subgraph,
+    _mapping_graph_match,
+    _seeded_reservoir_sample,
+)
 
 
 def _permuted_example():
@@ -58,3 +62,17 @@ def test_seeded_reservoir_sample_is_reproducible_and_unique():
     assert first == second
     assert len(first) == len({index for index, _ in first}) == 12
     assert all(records[index] == value for index, value in first)
+
+
+def test_parent_subgraph_signature_ignores_atom_numbering():
+    atom_types = np.array([0, 1, 0, 0])
+    bonds = np.zeros((4, 4), dtype=np.int64)
+    bonds[0, 1] = bonds[1, 0] = 1
+    bonds[1, 2] = bonds[2, 1] = 1
+    names = ["C", "O"]
+    first = _canonical_parent_subgraph([0, 1, 2], atom_types, bonds, names)
+    second = _canonical_parent_subgraph([2, 1, 0], atom_types, bonds, names)
+    different = _canonical_parent_subgraph([0, 1, 3], atom_types, bonds, names)
+    assert first is not None
+    assert first == second
+    assert different != first

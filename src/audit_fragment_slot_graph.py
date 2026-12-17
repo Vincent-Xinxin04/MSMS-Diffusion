@@ -154,6 +154,53 @@ def _canonical_slot_graph(
         return None, False
 
 
+def _canonical_parent_subgraph(
+    atom_ids: list[int],
+    atom_types: np.ndarray,
+    parent_bonds: np.ndarray,
+    atom_type_names: list[str],
+) -> str | None:
+    """Canonicalize an annotated induced subgraph, ignoring atom numbering."""
+    from rdkit import Chem
+
+    if not atom_ids or min(atom_ids) < 0 or max(atom_ids) >= len(atom_types):
+        return None
+    rw = Chem.RWMol()
+    local_to_compact = {}
+    for parent_id in atom_ids:
+        type_index = int(atom_types[parent_id])
+        if not 0 <= type_index < len(atom_type_names):
+            return None
+        symbol = atom_type_names[type_index]
+        atom = Chem.Atom(1) if symbol == "D" else Chem.Atom(symbol)
+        if symbol == "D":
+            atom.SetIsotope(2)
+        local_to_compact[parent_id] = rw.AddAtom(atom)
+    bond_types = {
+        1: Chem.BondType.SINGLE,
+        2: Chem.BondType.DOUBLE,
+        3: Chem.BondType.TRIPLE,
+        4: Chem.BondType.AROMATIC,
+    }
+    try:
+        for offset, left in enumerate(atom_ids):
+            for right in atom_ids[offset + 1:]:
+                bond_class = int(parent_bonds[left, right])
+                if bond_class == 0:
+                    continue
+                if bond_class not in bond_types:
+                    return None
+                rw.AddBond(local_to_compact[left], local_to_compact[right], bond_types[bond_class])
+                if bond_class == 4:
+                    rw.GetAtomWithIdx(local_to_compact[left]).SetIsAromatic(True)
+                    rw.GetAtomWithIdx(local_to_compact[right]).SetIsAromatic(True)
+        mol = rw.GetMol()
+        Chem.SanitizeMol(mol)
+        return Chem.MolToSmiles(mol, canonical=True, isomericSmiles=True)
+    except Exception:
+        return None
+
+
 def _summarize_rate(hit: int, total: int) -> dict[str, float | int]:
     return {"hit": int(hit), "total": int(total), "rate": hit / max(total, 1)}
 
@@ -249,6 +296,12 @@ def main() -> None:
     per_peak_unique_slots: list[int] = []
     duplicate_slot_pairs = 0
     comparable_slot_pairs = 0
+    duplicate_pairs_supported_by_annotation = 0
+    annotated_graph_type_total = 0
+    annotated_graph_type_covered = 0
+    predicted_graph_type_total = 0
+    predicted_graph_type_supported = 0
+    annotated_graph_types_per_peak: Counter[int] = Counter()
     rdkit_graph_attempt_count = 0
     rdkit_valid_count = 0
     choice_probability_sum = np.zeros(slots, dtype=np.float64)
@@ -396,12 +449,30 @@ def main() -> None:
                     slot_signatures.append(signature)
                     rdkit_graph_attempt_count += 1
                     rdkit_valid_count += int(valid_graph)
+                annotated_signatures = set()
+                for _, mappings in usable_candidates:
+                    for mapping in mappings:
+                        signature = _canonical_parent_subgraph(
+                            mapping, parent_atom_types, parent_bonds, atom_types
+                        )
+                        if signature is not None:
+                            annotated_signatures.add(signature)
+                predicted_signatures = {
+                    signature for signature in slot_signatures if signature is not None
+                }
+                annotated_graph_types_per_peak[len(annotated_signatures)] += 1
+                annotated_graph_type_total += len(annotated_signatures)
+                annotated_graph_type_covered += len(annotated_signatures & predicted_signatures)
+                predicted_graph_type_total += len(predicted_signatures)
+                predicted_graph_type_supported += len(predicted_signatures & annotated_signatures)
                 for left in range(slots):
                     for right in range(left + 1, slots):
                         if slot_signatures[left] is not None and slot_signatures[right] is not None:
                             comparable_slot_pairs += 1
                             if slot_signatures[left] == slot_signatures[right]:
                                 duplicate_slot_pairs += 1
+                                if slot_signatures[left] in annotated_signatures:
+                                    duplicate_pairs_supported_by_annotation += 1
                 per_peak_unique_slots.append(len(set(
                     signature for signature in slot_signatures if signature is not None
                 )))
@@ -602,6 +673,19 @@ def main() -> None:
             "identical_canonical_slot_pair_fraction": (
                 duplicate_slot_pairs / max(comparable_slot_pairs, 1)
             ),
+            "annotated_distinct_graph_types_per_peak_histogram": {
+                str(key): int(value)
+                for key, value in sorted(annotated_graph_types_per_peak.items())
+            },
+            "predicted_unique_graph_precision_against_annotations": _summarize_rate(
+                predicted_graph_type_supported, predicted_graph_type_total
+            ),
+            "annotated_unique_graph_recall_by_any_slot": _summarize_rate(
+                annotated_graph_type_covered, annotated_graph_type_total
+            ),
+            "duplicate_slot_pair_supported_by_annotation_fraction": (
+                duplicate_pairs_supported_by_annotation / max(duplicate_slot_pairs, 1)
+            ),
             "rdkit_sanitized_predicted_slot_graph_fraction": (
                 rdkit_valid_count / max(rdkit_graph_attempt_count, 1)
             ),
@@ -621,6 +705,13 @@ def main() -> None:
             "choice_argmax_best_mapping_candidate_count": int(choice_best_candidate_count),
             "canonicalizable_slot_pair_count": int(comparable_slot_pairs),
             "identical_canonical_slot_pair_count": int(duplicate_slot_pairs),
+            "duplicate_slot_pair_supported_by_annotation_count": int(
+                duplicate_pairs_supported_by_annotation
+            ),
+            "annotated_distinct_graph_type_count": int(annotated_graph_type_total),
+            "annotated_distinct_graph_type_covered_count": int(annotated_graph_type_covered),
+            "predicted_unique_graph_type_count": int(predicted_graph_type_total),
+            "predicted_unique_graph_type_supported_count": int(predicted_graph_type_supported),
             "active_atom_count_histogram": {
                 str(key): int(value) for key, value in sorted(active_count_histogram.items())
             },
