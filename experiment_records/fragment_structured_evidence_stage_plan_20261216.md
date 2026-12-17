@@ -39,7 +39,7 @@
 
 **交付**：候选—槽匹配损失、活动/元素/边的掩码标签、置换不变性与梯度测试、逐链 slot 来源记录和小样本运行报告。完成条件是标签、梯度、槽选择和重放正确；分子级收益在联合 treatment 后评估。
 
-**代码状态**：已加入可配置开关 `model.fragment_candidate_slot_matching_enabled` 和 `model.fragment_local_active_loss_weight`。开关关闭时沿用旧边缘化；开启时用 injective assignment 的 log-marginal loss，候选映射在候选内边缘化，候选多于槽数时训练随机采样、验证稳定裁剪。局部活性由 Hungarian 对齐产生的映射节点直接监督，正负项在每个候选/槽内平衡。训练日志新增 `L_fragment_local_active`。本地和服务器 conda 环境的 8 项定向测试通过。第一次服务器 smoke 因 `--epochs 1` 小于 checkpoint 的 epoch 14 而未执行训练步，已识别并修正为从 epoch 14 接续的一轮 smoke；此修正版的真实 batch 前后向、旧 checkpoint 加载和 GPU 运行仍待核验。
+**代码状态**：已加入可配置开关 `model.fragment_candidate_slot_matching_enabled` 和 `model.fragment_local_active_loss_weight`。开关关闭时沿用旧边缘化；开启时用 injective assignment 的 log-marginal loss，候选映射在候选内边缘化，候选多于槽数时训练随机采样、验证稳定裁剪。局部活性由 Hungarian 对齐产生的映射节点直接监督，正负项在每个候选/槽内平衡。训练日志新增 `L_fragment_local_active`。本地和服务器 conda 环境的 8 项定向测试通过。真实 GPU smoke 已完成 2 谱、1 batch 的前后向和 optimizer 更新，约 5 秒；完整检查点键不变，40 个变化张量都在碎片编码器，Base diffusion 和谱图编码器保持不变。接下来完成 16 谱 batch 的显存与耗时检查，再做阶段 B 训练。
 
 ## 阶段 C：候选条件化峰关系（模块①）
 
