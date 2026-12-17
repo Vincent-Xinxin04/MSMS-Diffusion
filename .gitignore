@@ -35,5 +35,8 @@ Thumbs.db
 # Jupyter
 .ipynb_checkpoints/
 
+# Remote audit outputs and runtime logs
+experiment_records/remote_*/
+experiment_records/*.log
 
 /data/*
