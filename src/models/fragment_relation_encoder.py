@@ -2,9 +2,7 @@
 from __future__ import annotations
 
 import math
-import os
 import re
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 
 import numpy as np
@@ -15,16 +13,6 @@ from torch.nn import functional as F
 from torch.utils.checkpoint import checkpoint
 
 from src.datasets.condition_vocab import FORMULA_ATOM_TYPES, FORMULA_ELEMENTS
-
-_HUNGARIAN_EXECUTOR: ThreadPoolExecutor | None = None
-
-
-def _get_hungarian_executor() -> ThreadPoolExecutor:
-    global _HUNGARIAN_EXECUTOR
-    if _HUNGARIAN_EXECUTOR is None:
-        workers = max(1, min(8, (os.cpu_count() or 4)))
-        _HUNGARIAN_EXECUTOR = ThreadPoolExecutor(max_workers=workers)
-    return _HUNGARIAN_EXECUTOR
 
 
 FORMULA_TOKEN = re.compile(r"([A-Z][a-z]?)(\d*)")
@@ -1447,43 +1435,28 @@ def _batched_candidate_local_losses(
     log_activity_b = np.log(np.clip(activity_cpu[b], 1e-8, 1.0))
     scores_b = mapping_scores_cpu[b]
 
-    def _solve_range(start: int, stop: int) -> None:
-        for candidate_index in range(start, stop):
-            candidate = candidates[candidate_index]
-            if len(candidate) < 1 or (
-                len(candidate) == 1
-                and not supervise_singleton_mappings
-                and atom_type_loss_weight <= 0
-            ):
-                continue
-            candidate_array = np.asarray(candidate, dtype=np.int64)
-            k = peak_indices[candidate_index]
-            scores_bk = scores_b[k]
-            log_act_bk = log_activity_b[k]
-            for slot_id in range(slots):
-                scores = (
-                    scores_bk[slot_id][:, candidate_array]
-                    + log_act_bk[slot_id][:, None]
-                )
-                local_rows, candidate_columns = linear_sum_assignment(-scores)
-                pair_count = len(local_rows)
-                assignment_rows[candidate_index, slot_id, :pair_count] = local_rows
-                assignment_parents[candidate_index, slot_id, :pair_count] = candidate_array[candidate_columns]
-                if active_targets is not None:
-                    active_targets[candidate_index, slot_id, local_rows] = 1.0
-
-    if count >= 16:
-        executor = _get_hungarian_executor()
-        n_chunks = min(8, max(2, count // 8))
-        chunk_size = (count + n_chunks - 1) // n_chunks
-        futures = [
-            executor.submit(_solve_range, start, min(count, start + chunk_size))
-            for start in range(0, count, chunk_size)
-        ]
-        for fut in futures:
-            fut.result()
-    else:
-        _solve_range(0, count)
+    for candidate_index, candidate in enumerate(candidates):
+        if len(candidate) < 1 or (
+            len(candidate) == 1
+            and not supervise_singleton_mappings
+            and atom_type_loss_weight <= 0
+        ):
+            continue
+        candidate_array = np.asarray(candidate, dtype=np.int64)
+        k = peak_indices[candidate_index]
+        scores_bk = scores_b[k]
+        log_act_bk = log_activity_b[k]
+        for slot_id in range(slots):
+            scores = (
+                scores_bk[slot_id][:, candidate_array]
+                + log_act_bk[slot_id][:, None]
+            )
+            local_rows, candidate_columns = linear_sum_assignment(-scores)
+            pair_count = len(local_rows)
+            assignment_rows[candidate_index, slot_id, :pair_count] = local_rows
+            assignment_parents[candidate_index, slot_id, :pair_count] = candidate_array[candidate_columns]
+            if active_targets is not None:
+                active_targets[candidate_index, slot_id, local_rows] = 1.0
 
     device = slot_logits.device
     local_rows = torch.as_tensor(assignment_rows, dtype=torch.long, device=device)
