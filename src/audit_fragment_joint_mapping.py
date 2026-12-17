@@ -6,6 +6,8 @@ used only afterward to score selected-slot and any-slot mapping predictions.
 from __future__ import annotations
 
 import argparse
+import heapq
+import itertools
 import json
 from pathlib import Path
 
@@ -28,6 +30,99 @@ def _injective_assignment(scores: np.ndarray, unmatched_score: float) -> np.ndar
     assigned = columns < parent_count
     result[rows[assigned]] = columns[assigned]
     return result
+
+
+def _top_k_injective_assignments(
+    scores: np.ndarray, unmatched_score: float, k: int
+) -> list[tuple[np.ndarray, float, float]]:
+    """Return top-k injective assignments and weights conditional on that set.
+
+    Murty partitioning enumerates assignments in descending score order. Each
+    local atom has a private unmatched column. Returned weights normalize only
+    over the enumerated top-k solutions, so they are not a calibrated posterior
+    over every possible assignment.
+    """
+    scores = np.asarray(scores, dtype=np.float64)
+    if scores.ndim != 2:
+        raise ValueError("scores must have shape [local_atoms, parent_atoms]")
+    if k < 1:
+        raise ValueError("k must be positive")
+    row_count, parent_count = scores.shape
+    if row_count == 0:
+        empty = np.zeros(0, dtype=np.int64)
+        return [(empty, 0.0, 1.0)]
+
+    # Append one private unmatched column per local row.
+    augmented = np.full((row_count, parent_count + row_count), -np.inf)
+    augmented[:, :parent_count] = scores
+    for row in range(row_count):
+        augmented[row, parent_count + row] = float(unmatched_score)
+
+    def solve(fixed: dict[int, int], forbidden: set[tuple[int, int]]):
+        from scipy.optimize import linear_sum_assignment
+
+        constrained = augmented.copy()
+        for row, column in forbidden:
+            constrained[row, column] = -np.inf
+        for row, column in fixed.items():
+            constrained[row, :] = -np.inf
+            constrained[row, column] = augmented[row, column]
+        # Fixed columns cannot be consumed by any other row.
+        for fixed_row, fixed_column in fixed.items():
+            for row in range(row_count):
+                if row != fixed_row:
+                    constrained[row, fixed_column] = -np.inf
+        finite = np.isfinite(constrained)
+        if np.any(~finite.any(axis=1)):
+            return None
+        safe = np.where(finite, constrained, -1e15)
+        rows, columns = linear_sum_assignment(-safe)
+        if len(rows) != row_count or not finite[rows, columns].all():
+            return None
+        assignment = np.empty(row_count, dtype=np.int64)
+        assignment[rows] = columns
+        value = float(augmented[rows, columns].sum())
+        return value, assignment
+
+    root = solve({}, set())
+    if root is None:
+        return []
+    serial = itertools.count()
+    heap = [(-root[0], next(serial), 0, {}, set(), root[1])]
+    seen_solutions: set[tuple[int, ...]] = set()
+    solutions: list[tuple[np.ndarray, float]] = []
+    while heap and len(solutions) < k:
+        neg_value, _, start, fixed, forbidden, columns = heapq.heappop(heap)
+        key = tuple(int(value) for value in columns)
+        if key in seen_solutions:
+            continue
+        seen_solutions.add(key)
+        mapped = np.where(columns < parent_count, columns, -1).astype(np.int64)
+        solutions.append((mapped, -neg_value))
+
+        prefix = dict(fixed)
+        for split_row in range(start, row_count):
+            child_forbidden = set(forbidden)
+            child_forbidden.add((split_row, int(columns[split_row])))
+            child = solve(prefix, child_forbidden)
+            if child is not None:
+                child_value, child_columns = child
+                heapq.heappush(
+                    heap,
+                    (-child_value, next(serial), split_row,
+                     dict(prefix), child_forbidden, child_columns),
+                )
+            prefix[split_row] = int(columns[split_row])
+
+    if not solutions:
+        return []
+    log_scores = np.asarray([score for _, score in solutions], dtype=np.float64)
+    probabilities = np.exp(log_scores - log_scores.max())
+    probabilities /= probabilities.sum()
+    return [
+        (assignment, float(score), float(probability))
+        for (assignment, score), probability in zip(solutions, probabilities)
+    ]
 
 
 def _set_metrics(predicted: set[int], target: set[int]) -> dict[str, float]:
@@ -93,6 +188,40 @@ def _best_for_slot(predicted: set[int], targets: list[set[int]]) -> dict[str, fl
     )
 
 
+def _expected_joint_metrics(
+    hypotheses: list[tuple[np.ndarray, float, float]], targets: list[set[int]]
+) -> dict[str, float]:
+    """Compute annotation metrics under the conditional top-k hypothesis set."""
+    if not hypotheses:
+        return {name: 0.0 for name in (
+            "precision", "recall", "f1", "exact", "top1_weight",
+            "effective_hypotheses", "unique_parent_sets",
+        )}
+    metrics = [
+        _best_for_slot(
+            {int(parent) for parent in assignment if int(parent) >= 0}, targets
+        )
+        for assignment, _, _ in hypotheses
+    ]
+    weights = np.asarray([probability for _, _, probability in hypotheses], dtype=np.float64)
+    weights /= max(float(weights.sum()), 1e-12)
+    result = {
+        key: float(sum(weight * row[key] for weight, row in zip(weights, metrics)))
+        for key in ("precision", "recall", "f1", "exact")
+    }
+    entropy = -float(np.sum(weights * np.log(np.maximum(weights, 1e-12))))
+    parent_sets = {
+        tuple(sorted(int(parent) for parent in assignment if int(parent) >= 0))
+        for assignment, _, _ in hypotheses
+    }
+    result.update({
+        "top1_weight": float(weights[0]),
+        "effective_hypotheses": float(np.exp(entropy)),
+        "unique_parent_sets": float(len(parent_sets)),
+    })
+    return result
+
+
 def _selected_and_any(
     predictions_by_slot: list[set[int]],
     selected_slot: int,
@@ -132,9 +261,15 @@ def main() -> None:
     parser.add_argument("--device", default="cuda:0")
     parser.add_argument("--active-threshold", type=float, default=0.5)
     parser.add_argument("--unmatched-scores", nargs="+", type=float)
+    parser.add_argument(
+        "--joint-top-k", type=int, default=4,
+        help="number of whole injective mapping hypotheses to audit per slot",
+    )
     args = parser.parse_args()
     if args.max_samples < 1:
         parser.error("--max-samples must be positive")
+    if args.joint_top_k < 1:
+        parser.error("--joint-top-k must be positive")
     if not 0 < args.active_threshold < 1:
         parser.error("--active-threshold must be in (0, 1)")
 
@@ -175,6 +310,16 @@ def main() -> None:
     totals = {
         method: {scope: _empty_totals() for scope in ("selected_slot", "any_slot")}
         for method in method_names
+    }
+    joint_totals = {
+        value: {
+            scope: {name: 0.0 for name in (
+                "candidate_groups", "precision", "recall", "f1", "exact",
+                "top1_weight", "effective_hypotheses", "unique_parent_sets",
+            )}
+            for scope in ("selected_slot", "any_slot")
+        }
+        for value in unmatched_scores
     }
     selected_independent_assignments = 0
     selected_independent_duplicate_excess = 0
@@ -227,6 +372,9 @@ def main() -> None:
                 slot_count, local_count = active[peak].shape
                 selected_slot = int(np.argmax(choices[peak] * confidence[peak]))
                 predicted_by_method = {method: [] for method in method_names}
+                joint_hypotheses_by_score = {
+                    value: [] for value in unmatched_scores
+                }
                 active_rows_by_slot = []
                 independent_duplicate_counts = []
                 injective_unmatched_counts = []
@@ -261,6 +409,22 @@ def main() -> None:
                                 selected_injective_unmatched[unmatched_score] += int(
                                     (assignment < 0).sum()
                                 )
+                            local_hypotheses = _top_k_injective_assignments(
+                                row_scores, unmatched_score, args.joint_top_k
+                            )
+                            mapped_hypotheses = []
+                            for local_assignment, log_score, probability in local_hypotheses:
+                                parent_assignment = np.where(
+                                    local_assignment >= 0,
+                                    valid_parent_ids[np.maximum(local_assignment, 0)],
+                                    -1,
+                                ).astype(np.int64)
+                                mapped_hypotheses.append(
+                                    (parent_assignment, log_score, probability)
+                                )
+                            joint_hypotheses_by_score[unmatched_score].append(
+                                mapped_hypotheses
+                            )
 
                         valid_scores = scores[peak, slot, active_rows][:, valid_parent_ids]
                         shifted = valid_scores - valid_scores.max(axis=-1, keepdims=True)
@@ -278,6 +442,10 @@ def main() -> None:
                             predicted_by_method[method].append(set())
                         independent_duplicate_counts.append(0)
                         normalized_entropies.append(np.zeros(0, dtype=np.float64))
+                        for unmatched_score in unmatched_scores:
+                            joint_hypotheses_by_score[unmatched_score].append(
+                                [(np.zeros(0, dtype=np.int64), 0.0, 1.0)]
+                            )
                 if independent_duplicate_counts:
                     selected_independent_duplicate_excess += independent_duplicate_counts[selected_slot]
                     selected_independent_assignments += int(active_rows_by_slot[selected_slot].size)
@@ -305,6 +473,29 @@ def main() -> None:
                         )
                         _add(totals[method]["selected_slot"], selected)
                         _add(totals[method]["any_slot"], any_slot)
+                    for unmatched_score in unmatched_scores:
+                        per_slot_expected = [
+                            _expected_joint_metrics(hypotheses, targets)
+                            for hypotheses in joint_hypotheses_by_score[unmatched_score]
+                        ]
+                        selected_expected = per_slot_expected[selected_slot]
+                        any_expected = max(
+                            per_slot_expected,
+                            key=lambda row: (
+                                row["f1"], row["exact"], row["recall"], row["precision"]
+                            ),
+                        )
+                        for scope, row in (
+                            ("selected_slot", selected_expected),
+                            ("any_slot", any_expected),
+                        ):
+                            aggregate = joint_totals[unmatched_score][scope]
+                            aggregate["candidate_groups"] += 1
+                            for key in (
+                                "precision", "recall", "f1", "exact", "top1_weight",
+                                "effective_hypotheses", "unique_parent_sets",
+                            ):
+                                aggregate[key] += row[key]
                 eligible_peak_count += int(valid_candidate_count > 0)
             sample_count += 1
 
@@ -328,6 +519,17 @@ def main() -> None:
         "local_active_threshold": args.active_threshold,
         "selected_slot_rule": "argmax(choice * confidence)",
         "injective_unmatched_scores": unmatched_scores,
+        "joint_mapping_top_k": args.joint_top_k,
+        "joint_assignment_metrics_conditional_on_top_k": {
+            f"{score:g}": {
+                scope: {
+                    key: value / max(aggregate["candidate_groups"], 1)
+                    for key, value in aggregate.items()
+                }
+                for scope, aggregate in scopes.items()
+            }
+            for score, scopes in joint_totals.items()
+        },
         "mapping_temperature": temperature,
         "selected_independent_assignment_rows": selected_independent_assignments,
         "selected_independent_duplicate_excess": selected_independent_duplicate_excess,
