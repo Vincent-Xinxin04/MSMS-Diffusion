@@ -389,7 +389,7 @@ class FragmentRelationEncoder(nn.Module):
                     )
                 batch, count = len(pairs), 1
 
-        slot = self.slot_query(relational_peaks).unsqueeze(2) + self.slot_seed
+        slot = F.gelu(self.slot_query(relational_peaks).unsqueeze(2) + self.slot_seed)
         choice_logits = self.choice_head(slot).squeeze(-1)
         choice = choice_logits.log_softmax(-1)
         confidence_logits = self.confidence_head(slot).squeeze(-1)
@@ -494,7 +494,12 @@ class FragmentRelationEncoder(nn.Module):
         evidence = evidence * peak_mask.unsqueeze(-1)
 
         upper_i, upper_j = self.upper_local_i, self.upper_local_j
-        edge_scores = local_bond[..., upper_i, upper_j, 1:].sum(-1) * active_pair[..., upper_i, upper_j]
+        if self.signed_evidence_enabled:
+            # When signed tri-state evidence is enabled, project active local pairs
+            # regardless of whether they predict a bond or explicit no-bond.
+            edge_scores = active_pair[..., upper_i, upper_j]
+        else:
+            edge_scores = local_bond[..., upper_i, upper_j, 1:].sum(-1) * active_pair[..., upper_i, upper_j]
         edge_count_local = min(self.max_local_edges, edge_scores.shape[-1])
         selected_scores, selected = edge_scores.topk(edge_count_local, dim=-1)
         local_edge_index = torch.stack([upper_i[selected], upper_j[selected]], -1)
