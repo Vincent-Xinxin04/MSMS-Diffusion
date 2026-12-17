@@ -33,6 +33,20 @@ def _move(value, device):
     return value
 
 
+def _iter_sample_window(samples, skip_samples: int, max_samples: int):
+    """Yield a deterministic annotation-record window with original indices."""
+    if skip_samples < 0 or max_samples < 0:
+        raise ValueError("sample window values must be non-negative")
+    yielded = 0
+    for index, sample in enumerate(samples):
+        if index < skip_samples:
+            continue
+        if max_samples and yielded >= max_samples:
+            break
+        yield index, sample
+        yielded += 1
+
+
 def _binary_metrics(tp: int, fp: int, fn: int) -> dict[str, float]:
     return {
         "precision": tp / max(tp + fp, 1),
@@ -213,10 +227,14 @@ def main() -> None:
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--max-samples", type=int, default=0,
                         help="0 means all annotation records")
+    parser.add_argument("--skip-samples", type=int, default=0,
+                        help="skip this many annotation records before auditing")
     parser.add_argument("--timestep", type=int, default=100)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--device", default="cuda:0")
     args = parser.parse_args()
+    if args.max_samples < 0 or args.skip_samples < 0:
+        parser.error("--max-samples and --skip-samples must be non-negative")
 
     cfg = load_config(str(args.config.parent), args.config.name)
     # This audit is inference-only. Reuse a Stage 2 checkpoint without asking
@@ -282,9 +300,9 @@ def main() -> None:
     unassigned_sum = 0.0
 
     with torch.inference_mode():
-        for index, sample in enumerate(dataset.iter_all()):
-            if args.max_samples and sample_count >= args.max_samples:
-                break
+        for index, sample in _iter_sample_window(
+            dataset.iter_all(), args.skip_samples, args.max_samples
+        ):
             batch = _move(collate_fegdif_batch([sample]), device)
             n = int(batch["num_atoms"][0])
             t = torch.tensor([args.timestep], device=device)
@@ -602,6 +620,8 @@ def main() -> None:
         "experiment": experiment_signature(cfg),
         "seed": args.seed,
         "timestep": args.timestep,
+        "sample_start_index": args.skip_samples,
+        "sample_stop_index": args.skip_samples + sample_count,
         "samples": sample_count,
         "annotated_mapping_count": mapped_candidate_count,
         "mapping_collision_mass_mean": collision_mass_sum / max(sample_count, 1),

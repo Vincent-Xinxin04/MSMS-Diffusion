@@ -1,10 +1,23 @@
 import numpy as np
 import unittest
 
-from src.audit_fragment_evidence_quality import _joint_evidence_bin_report
+from src.audit_fragment_evidence_quality import (
+    _iter_sample_window,
+    _joint_evidence_bin_report,
+)
 
 
 class JointEvidenceBinReportTests(unittest.TestCase):
+    def test_sample_window_uses_fixed_offset_and_count(self):
+        self.assertEqual(
+            list(_iter_sample_window(list("abcdefgh"), 3, 2)),
+            [(3, "d"), (4, "e")],
+        )
+
+    def test_sample_window_rejects_negative_bounds(self):
+        with self.assertRaises(ValueError):
+            list(_iter_sample_window([1, 2], -1, 1))
+
     def test_pooled_and_equal_spectrum_precision(self):
         rows = np.asarray([
             [0.05, 0.80, 1.0, 1.0, 0.0],
