@@ -344,6 +344,46 @@ class StructuredDiffusionTests(unittest.TestCase):
         reverse = module.map_to_parent(reversed_fragment, parent, atoms, mask)
         torch.testing.assert_close(output['edge_support'], reverse['edge_support'], atol=1e-6, rtol=0)
 
+    def test_joint_fragment_mapping_trace_uses_actual_projection_assignment(self):
+        from src.models.fragment_relation_encoder import FragmentRelationEncoder
+        from src.datasets.condition_vocab import FORMULA_ATOM_TYPES
+        from src.trace_fragment_evidence import _edge_source_map
+        atom_dim = len(FORMULA_ATOM_TYPES)
+        module = FragmentRelationEncoder(2, atom_dim, 5, slots=1,
+                                         local_nodes=2, mapping_topk=2)
+        module.local_query = torch.nn.Identity()
+        module.parent_key = torch.nn.Identity()
+        module.mapping_norm = 1.
+        parent = torch.tensor([[[.8, .1], [.2, .6], [.01, .3]]]).log()
+        atoms = torch.zeros(1, 3, atom_dim)
+        atoms[..., 0] = 1.
+        fragment = {
+            'local_nodes': torch.eye(2).reshape(1, 1, 1, 2, 2),
+            'local_atom_probs': torch.zeros(1, 1, 1, 2, atom_dim),
+            'local_active': torch.ones(1, 1, 1, 2),
+            'local_boundary': torch.zeros(1, 1, 1, 2),
+            'choice': torch.zeros(1, 1, 1),
+            'confidence': torch.ones(1, 1, 1),
+            'evidence': torch.zeros(1, 1, 2),
+            'local_edge_index': torch.tensor([[[[[0, 1]]]]]),
+            'local_edge_prob': torch.tensor([[[[[0., 1., 0., 0., 0.]]]]]),
+            'peak_mask': torch.ones(1, 1, dtype=torch.bool),
+        }
+        fragment['local_atom_probs'][..., 0] = 1.
+        projected = module.map_to_parent(
+            fragment, parent, atoms, torch.ones(1, 3, dtype=torch.bool),
+            joint_fragment_mapping=True,
+        )
+        self.assertEqual(projected['edge_mapping_indices'].shape[-1], 1)
+        self.assertEqual(projected['edge_mapping_weights'].shape[-1], 1)
+        self.assertGreater(float(projected['edge_projection_slot_weight'].sum()), 0.0)
+        source_map = _edge_source_map(projected)
+        self.assertTrue(source_map)
+        for (left, right), rows in source_map.items():
+            source_support = sum(row['support_contribution'] for row in rows)
+            projected_support = float(projected['edge_support'][0, left, right, 0])
+            self.assertAlmostEqual(source_support, projected_support, places=6)
+
     def test_independent_peak_count_deduplicates_slots_and_thresholds_soft_mass(self):
         from src.models.fragment_relation_encoder import FragmentRelationEncoder
         from src.datasets.condition_vocab import FORMULA_ATOM_TYPES

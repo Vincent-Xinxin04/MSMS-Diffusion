@@ -177,9 +177,11 @@ def _local_peak_summary(local: dict, sample: dict, annotations: list[dict],
 
 
 def _edge_source_map(fragment: dict) -> dict[tuple[int, int], list[dict]]:
-    """Reconstruct projected support once, grouped by parent pair and source edge."""
-    indices = fragment["mapping_indices"][0].detach().cpu().numpy()
-    weights = _array(fragment["mapping_weights"][0])
+    """Reconstruct projected support from the mapping actually used by edges."""
+    indices = fragment.get("edge_mapping_indices", fragment["mapping_indices"])[
+        0
+    ].detach().cpu().numpy()
+    weights = _array(fragment.get("edge_mapping_weights", fragment["mapping_weights"])[0])
     active = _array(fragment["local_active"][0])
     edge_index = fragment["local_edge_index"][0].detach().cpu().numpy()
     edge_prob = _array(fragment["local_edge_prob"][0])
@@ -188,7 +190,11 @@ def _edge_source_map(fragment: dict) -> dict[tuple[int, int], list[dict]]:
     peak_mask = fragment["peak_mask"][0].detach().cpu().numpy().astype(float)
     gate = fragment.get("peak_evidence_weight")
     gate_values = np.ones_like(peak_mask) if gate is None else _array(gate[0])
-    slot_weight = choice * confidence * peak_mask[:, None] * gate_values[:, None]
+    projected_slot_weight = fragment.get("edge_projection_slot_weight")
+    if projected_slot_weight is None:
+        slot_weight = choice * confidence * peak_mask[:, None] * gate_values[:, None]
+    else:
+        slot_weight = _array(projected_slot_weight[0])
     source_values: dict[tuple[int, int], dict[tuple[int, int, int], float]] = defaultdict(
         lambda: defaultdict(float)
     )
@@ -313,6 +319,23 @@ def _step_summary(output: dict, step: int, model: FEGDiffModel,
             collisions += len(active_ids) - len(set(int(x) for x in argmax_parent))
             probs = mapping_prob[k, s, active_ids]
             entropies.extend((-np.sum(probs * np.log(np.maximum(probs, eps)), axis=-1) / math.log(max(probs.shape[-1], 2))).tolist())
+    edge_mapping = graph.get("edge_mapping_weights", graph["mapping_weights"])[0]
+    edge_mapping_indices = graph.get(
+        "edge_mapping_indices", graph["mapping_indices"]
+    )[0]
+    edge_mapping_prob = _array(edge_mapping)
+    edge_mapping_idx = edge_mapping_indices.detach().cpu().numpy()
+    edge_projection_collisions = 0
+    for k in range(local_active.shape[0]):
+        for s in range(local_active.shape[1]):
+            active_ids = np.flatnonzero(local_active[k, s] >= 0.5)
+            if not len(active_ids):
+                continue
+            best_positions = edge_mapping_prob[k, s, active_ids].argmax(-1)
+            assigned_parent = edge_mapping_idx[k, s, active_ids, best_positions]
+            edge_projection_collisions += len(active_ids) - len(
+                set(int(x) for x in assigned_parent)
+            )
     return {
         "step": int(step),
         "normalized_time": float(step / int(model.cfg.timesteps)),
@@ -324,6 +347,7 @@ def _step_summary(output: dict, step: int, model: FEGDiffModel,
         "mean_abs_effective_bond_log_odds_shift_unsupported": float(np.mean(np.abs(delta_values[s_values <= 0])) if np.any(s_values <= 0) else 0),
         "raw_corrector_delta_abs_mean_by_bond_class": [float(x) for x in np.mean(np.abs(corr_values), axis=0)],
         "mapping_argmax_collisions_among_active_local_atoms": int(collisions),
+        "edge_projection_mapping_argmax_collisions": int(edge_projection_collisions),
         "active_local_atoms_counted": int(active_nodes),
         "mean_mapping_entropy_normalized": float(np.mean(entropies) if entropies else 0),
         "top_supported_parent_pairs": top_support,
