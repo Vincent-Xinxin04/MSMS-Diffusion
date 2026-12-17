@@ -362,7 +362,7 @@ def main() -> None:
                 "edge_mapping_confidence", "edge_local_bond_presence_confidence",
                 "edge_local_bond_confidence", "edge_local_bond_type_confidence",
                 "edge_candidate_margin", "edge_cross_peak_consistency",
-                "edge_supporting_peak_count",
+                "edge_supporting_peak_count", "edge_independent_peak_count",
             )
             if all(name in graph for name in reliability_names):
                 mapping_conf = graph["edge_mapping_confidence"][0, :n, :n, 0].float().clamp(0, 1)
@@ -372,6 +372,9 @@ def main() -> None:
                 margin_conf = graph["edge_candidate_margin"][0, :n, :n, 0].float().clamp(0, 1)
                 consensus = graph["edge_cross_peak_consistency"][0, :n, :n, 0].float().clamp(0, 1)
                 peak_coverage = graph["edge_supporting_peak_count"][0, :n, :n, 0].float().clamp(0, 1)
+                independent_peak_count = graph["edge_independent_peak_count"][
+                    0, :n, :n, 0
+                ].float().clamp_min(0)
                 calibrated = (
                     (mapping_conf * local_conf).clamp_min(1e-6).sqrt()
                     * (0.5 + 0.5 * margin_conf)
@@ -387,6 +390,7 @@ def main() -> None:
                     "candidate_margin": margin_conf,
                     "cross_peak_consistency": consensus,
                     "supporting_peak_coverage": peak_coverage,
+                    "effective_independent_peak_count": independent_peak_count,
                     "heuristic_confidence_composite": calibrated,
                 }
                 for name, values in values_by_name.items():
