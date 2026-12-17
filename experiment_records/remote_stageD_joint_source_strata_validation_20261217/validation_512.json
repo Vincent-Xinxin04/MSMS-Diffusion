@@ -1,0 +1,1914 @@
+{
+  "protocol": "Inference-only validation audit. Annotations are not passed into the model. Local bond prediction is scored after restricting alignment to each true mapped atom set; mapping localization is scored by rank among all parent atoms.",
+  "checkpoint": "/hpc2hdd/home/fye374/LDX/MSMS-Diffusion/checkpoints/decoders/fragments/stage2proj/03stage3/control/last_epoch.pt",
+  "config": "/hpc2hdd/home/fye374/LDX/MSMS-Diffusion/checkpoints/decoders/fragments/stage2proj/03stage3/control/run_config.yaml",
+  "annotations": "/hpc2hdd/home/fye374/LDX/MSMS-Diffusion/data/Processed data/NIST20_third_subset/annotation_data/validation_annotation.jsonl.gz",
+  "experiment": {
+    "input_fields": [
+      "peaks.mz",
+      "peaks.intensity",
+      "formula"
+    ],
+    "backbone": "hybrid",
+    "weights": "composite",
+    "guidance": "structured",
+    "correction_iterations": 3,
+    "mapping_topk": 4,
+    "fragment_local_nodes": 32,
+    "relation_neighbors": 8,
+    "retain_unannotated": true,
+    "kekulize_aromatic_bonds": false,
+    "hidden_dim": 256,
+    "layers": 6,
+    "data_sources": [
+      "/hpc2hdd/home/fye374/LDX/MSMS-Diffusion/data/Processed data/NIST20_third_subset/annotation_data/train_annotation.jsonl.gz",
+      "None",
+      "None"
+    ],
+    "projected_edge_losses": {
+      "projected_edge_presence_loss_weight": 0.5,
+      "projected_edge_type_loss_weight": 0.5,
+      "projected_edge_presence_loss_scope": "annotation_pairs"
+    }
+  },
+  "seed": 42,
+  "timestep": 100,
+  "samples": 512,
+  "annotated_mapping_count": 16172,
+  "mapping_collision_mass_mean": 0.0,
+  "mapping_unmatched_fraction_mean": 0.15330530329248404,
+  "mapping_unassigned_fraction_mean": 0.2927559132949682,
+  "metrics": {
+    "bond_class_labels": [
+      "no_bond",
+      "single",
+      "double",
+      "triple",
+      "aromatic"
+    ],
+    "local_bonds_given_true_atom_set": {
+      "pairs": 2023976.0,
+      "correct": 1738536.0,
+      "tp": 45222.0,
+      "fp": 113225.0,
+      "fn": 192374.0,
+      "true_bonds": 237596.0,
+      "type_correct": 207231.0,
+      "presence": {
+        "precision": 0.2854077388653619,
+        "recall": 0.19033148706207176,
+        "f1": 0.22836914173460962
+      },
+      "accuracy": 0.8589706597311431,
+      "bond_type_accuracy_on_true_bonds": 0.8721990269196451,
+      "five_class": {
+        "labels": [
+          "no_bond",
+          "single",
+          "double",
+          "triple",
+          "aromatic"
+        ],
+        "confusion": [
+          [
+            1704735,
+            29983,
+            87,
+            0,
+            51575
+          ],
+          [
+            121896,
+            10926,
+            23,
+            0,
+            241
+          ],
+          [
+            17553,
+            388,
+            16,
+            0,
+            5
+          ],
+          [
+            212,
+            3,
+            0,
+            0,
+            0
+          ],
+          [
+            63474,
+            0,
+            0,
+            0,
+            22859
+          ]
+        ],
+        "per_class": {
+          "no_bond": {
+            "precision": 0.8935278609129553,
+            "recall": 0.954295838511403,
+            "support": 1786380
+          },
+          "single": {
+            "precision": 0.26455205811138016,
+            "recall": 0.08209729047382895,
+            "support": 133086
+          },
+          "double": {
+            "precision": 0.12698412698412698,
+            "recall": 0.0008907694020710388,
+            "support": 17962
+          },
+          "triple": {
+            "precision": 0.0,
+            "recall": 0.0,
+            "support": 215
+          },
+          "aromatic": {
+            "precision": 0.3060926620246385,
+            "recall": 0.2647770840814057,
+            "support": 86333
+          }
+        },
+        "macro_precision": 0.3182313416066202,
+        "macro_recall": 0.2604121964937417
+      },
+      "presence_binary": {
+        "labels": [
+          "no_bond",
+          "bond"
+        ],
+        "confusion": [
+          [
+            1673155,
+            113225
+          ],
+          [
+            192374,
+            45222
+          ]
+        ],
+        "per_class": {
+          "no_bond": {
+            "precision": 0.8968796518306603,
+            "recall": 0.9366176289479282,
+            "support": 1786380
+          },
+          "bond": {
+            "precision": 0.2854077388653619,
+            "recall": 0.19033148706207176,
+            "support": 237596
+          }
+        },
+        "macro_precision": 0.5911436953480111,
+        "macro_recall": 0.563474558005,
+        "decision": "logsumexp(bond_order_logits) - no_bond_logit >= 0"
+      },
+      "bond_order_given_true_bond": {
+        "labels": [
+          "single",
+          "double",
+          "triple",
+          "aromatic"
+        ],
+        "confusion": [
+          [
+            122954,
+            785,
+            0,
+            9347
+          ],
+          [
+            15238,
+            1911,
+            0,
+            813
+          ],
+          [
+            212,
+            3,
+            0,
+            0
+          ],
+          [
+            3911,
+            56,
+            0,
+            82366
+          ]
+        ],
+        "per_class": {
+          "single": {
+            "precision": 0.8639567157362189,
+            "recall": 0.9238687765805569,
+            "support": 133086
+          },
+          "double": {
+            "precision": 0.6936479128856624,
+            "recall": 0.1063912704598597,
+            "support": 17962
+          },
+          "triple": {
+            "precision": 0.0,
+            "recall": 0.0,
+            "support": 215
+          },
+          "aromatic": {
+            "precision": 0.8901930268248924,
+            "recall": 0.954050015637126,
+            "support": 86333
+          }
+        },
+        "decision": "argmax over four bond-order logits, evaluated on true bonded pairs"
+      },
+      "bond_order_conditional_on_both_positive_legacy": {
+        "labels": [
+          "single",
+          "double",
+          "triple",
+          "aromatic"
+        ],
+        "confusion": [
+          [
+            10926,
+            23,
+            0,
+            241
+          ],
+          [
+            388,
+            16,
+            0,
+            5
+          ],
+          [
+            3,
+            0,
+            0,
+            0
+          ],
+          [
+            0,
+            0,
+            0,
+            22859
+          ]
+        ],
+        "per_class": {
+          "single": {
+            "precision": 0.9654502076522047,
+            "recall": 0.9764075067024128,
+            "support": 11190
+          },
+          "double": {
+            "precision": 0.41025641025641024,
+            "recall": 0.039119804400977995,
+            "support": 409
+          },
+          "triple": {
+            "precision": 0.0,
+            "recall": 0.0,
+            "support": 3
+          },
+          "aromatic": {
+            "precision": 0.9893529539060809,
+            "recall": 1.0,
+            "support": 22859
+          }
+        },
+        "decision": "legacy five-class argmax, evaluated only when both target and prediction are bonded"
+      },
+      "presence_threshold_sweep_diagnostic_only": {
+        "note": "Thresholds are reported for diagnosis on this validation slice; no threshold is selected for test evaluation.",
+        "pairs": 2023976,
+        "thresholds": [
+          {
+            "logit_threshold": -4.0,
+            "precision": 0.11790299916666293,
+            "recall": 0.9962331015673664,
+            "f1": 0.21085192458356475
+          },
+          {
+            "logit_threshold": -3.0,
+            "precision": 0.12113138129977578,
+            "recall": 0.9802564016229229,
+            "f1": 0.21561853835247458
+          },
+          {
+            "logit_threshold": -2.0,
+            "precision": 0.13353463782505523,
+            "recall": 0.8926665432077981,
+            "f1": 0.23231683172654846
+          },
+          {
+            "logit_threshold": -1.0,
+            "precision": 0.16940059154746298,
+            "recall": 0.6684455967272176,
+            "f1": 0.27030039901730607
+          },
+          {
+            "logit_threshold": -0.5,
+            "precision": 0.2141006658024392,
+            "recall": 0.449742419906059,
+            "f1": 0.2900991322029665
+          },
+          {
+            "logit_threshold": 0.0,
+            "precision": 0.2854077388653619,
+            "recall": 0.19033148706207176,
+            "f1": 0.22836914173460962
+          },
+          {
+            "logit_threshold": 0.5,
+            "precision": 0.3489935235427971,
+            "recall": 0.041957777066953986,
+            "f1": 0.07490954722893287
+          },
+          {
+            "logit_threshold": 1.0,
+            "precision": 0.4091710758377425,
+            "recall": 0.0039057896597585818,
+            "f1": 0.007737718040222793
+          },
+          {
+            "logit_threshold": 2.0,
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1": 0.0
+          },
+          {
+            "logit_threshold": 3.0,
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1": 0.0
+          },
+          {
+            "logit_threshold": 4.0,
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1": 0.0
+          }
+        ]
+      }
+    },
+    "mapping_localization": {
+      "aligned_local_atoms": 236499,
+      "mean_rank": 2.6199180546217953,
+      "top1": 0.41601444403570415,
+      "top4": 0.8545617529038178
+    },
+    "predicted_membership_on_true_mapping": {
+      "precision": 0.6472995222107438,
+      "recall": 0.6782523393333587,
+      "f1": 0.6624145428416273,
+      "tp": 160406,
+      "fp": 87402,
+      "fn": 76093
+    },
+    "projected_global": {
+      "pairs": 131911.0,
+      "tp": 5547.0,
+      "fp": 32504.0,
+      "fn": 5568.0,
+      "correct": 93839.0,
+      "true_bonds": 11115.0,
+      "type_correct": 4850.0,
+      "presence": {
+        "precision": 0.14577803474284512,
+        "recall": 0.499055330634278,
+        "f1": 0.22564373754220396
+      },
+      "accuracy": 0.7113811585083882,
+      "bond_type_accuracy_on_true_bonds": 0.4363472784525416,
+      "five_class": {
+        "labels": [
+          "no_bond",
+          "single",
+          "double",
+          "triple",
+          "aromatic"
+        ],
+        "confusion": [
+          [
+            88292,
+            16639,
+            16,
+            0,
+            15849
+          ],
+          [
+            3513,
+            2202,
+            0,
+            0,
+            365
+          ],
+          [
+            528,
+            280,
+            1,
+            0,
+            24
+          ],
+          [
+            7,
+            6,
+            0,
+            0,
+            2
+          ],
+          [
+            1520,
+            20,
+            0,
+            0,
+            2647
+          ]
+        ],
+        "per_class": {
+          "no_bond": {
+            "precision": 0.9406776049435329,
+            "recall": 0.7309182423259049,
+            "support": 120796
+          },
+          "single": {
+            "precision": 0.1150049616127853,
+            "recall": 0.36217105263157895,
+            "support": 6080
+          },
+          "double": {
+            "precision": 0.058823529411764705,
+            "recall": 0.0012004801920768306,
+            "support": 833
+          },
+          "triple": {
+            "precision": 0.0,
+            "recall": 0.0,
+            "support": 15
+          },
+          "aromatic": {
+            "precision": 0.1401493090485519,
+            "recall": 0.6321948889419632,
+            "support": 4187
+          }
+        },
+        "macro_precision": 0.250931081003327,
+        "macro_recall": 0.34529693281830476
+      }
+    },
+    "projected_annotation_covered": {
+      "pairs": 70059.0,
+      "tp": 4505.0,
+      "fp": 21614.0,
+      "fn": 3702.0,
+      "correct": 44743.0,
+      "true_bonds": 8207.0,
+      "type_correct": 3980.0,
+      "presence": {
+        "precision": 0.17247980397411847,
+        "recall": 0.5489216522480809,
+        "f1": 0.26248324884926877
+      },
+      "accuracy": 0.6386474257411611,
+      "bond_type_accuracy_on_true_bonds": 0.4849518703545754,
+      "five_class": {
+        "labels": [
+          "no_bond",
+          "single",
+          "double",
+          "triple",
+          "aromatic"
+        ],
+        "confusion": [
+          [
+            40238,
+            10734,
+            10,
+            0,
+            10870
+          ],
+          [
+            2275,
+            1758,
+            0,
+            0,
+            271
+          ],
+          [
+            355,
+            218,
+            1,
+            0,
+            14
+          ],
+          [
+            7,
+            4,
+            0,
+            0,
+            2
+          ],
+          [
+            1065,
+            16,
+            0,
+            0,
+            2221
+          ]
+        ],
+        "per_class": {
+          "no_bond": {
+            "precision": 0.915748748293127,
+            "recall": 0.6505529328073466,
+            "support": 61852
+          },
+          "single": {
+            "precision": 0.13809897879025923,
+            "recall": 0.40845724907063197,
+            "support": 4304
+          },
+          "double": {
+            "precision": 0.09090909090909091,
+            "recall": 0.0017006802721088435,
+            "support": 588
+          },
+          "triple": {
+            "precision": 0.0,
+            "recall": 0.0,
+            "support": 13
+          },
+          "aromatic": {
+            "precision": 0.16601883689639707,
+            "recall": 0.6726226529376136,
+            "support": 3302
+          }
+        },
+        "macro_precision": 0.2621551309777748,
+        "macro_recall": 0.3466667030175402
+      }
+    },
+    "projected_uncovered": {
+      "pairs": 61852.0,
+      "tp": 1042.0,
+      "fp": 10890.0,
+      "fn": 1866.0,
+      "correct": 49096.0,
+      "true_bonds": 2908.0,
+      "type_correct": 870.0,
+      "presence": {
+        "precision": 0.08732819309420047,
+        "recall": 0.35832187070151306,
+        "f1": 0.14043126684636117
+      },
+      "accuracy": 0.7937657634352971,
+      "bond_type_accuracy_on_true_bonds": 0.29917469050894085,
+      "five_class": {
+        "labels": [
+          "no_bond",
+          "single",
+          "double",
+          "triple",
+          "aromatic"
+        ],
+        "confusion": [
+          [
+            48054,
+            5905,
+            6,
+            0,
+            4979
+          ],
+          [
+            1238,
+            444,
+            0,
+            0,
+            94
+          ],
+          [
+            173,
+            62,
+            0,
+            0,
+            10
+          ],
+          [
+            0,
+            2,
+            0,
+            0,
+            0
+          ],
+          [
+            455,
+            4,
+            0,
+            0,
+            426
+          ]
+        ],
+        "per_class": {
+          "no_bond": {
+            "precision": 0.9626201923076924,
+            "recall": 0.8152483713355049,
+            "support": 58944
+          },
+          "single": {
+            "precision": 0.0691912108461898,
+            "recall": 0.25,
+            "support": 1776
+          },
+          "double": {
+            "precision": 0.0,
+            "recall": 0.0,
+            "support": 245
+          },
+          "triple": {
+            "precision": 0.0,
+            "recall": 0.0,
+            "support": 2
+          },
+          "aromatic": {
+            "precision": 0.07732800871301507,
+            "recall": 0.48135593220338985,
+            "support": 885
+          }
+        },
+        "macro_precision": 0.22182788237337941,
+        "macro_recall": 0.309320860707779
+      }
+    },
+    "projection_reliability": {
+      "heuristic_confidence_composite_definition_not_used_as_a_multiplier": "sqrt(mapping_confidence*local_bond_confidence) * (0.5+0.5*candidate_margin) * (0.5+0.5*cross_peak_consistency) * sqrt(supporting_peak_coverage), set to zero without positive projected support",
+      "all_valid_pairs": {
+        "mapping_confidence": {
+          "count": 131911,
+          "mean": 0.16417928221468142,
+          "p50": 0.16412559151649475,
+          "p90": 0.31673091650009155,
+          "p99": 0.47639917731285064
+        },
+        "local_bond_presence_confidence": {
+          "count": 131911,
+          "mean": 0.3326981634904412,
+          "p50": 0.39664512872695923,
+          "p90": 0.49011802673339844,
+          "p99": 0.5704715788364404
+        },
+        "local_bond_confidence": {
+          "count": 131911,
+          "mean": 0.26567583675997036,
+          "p50": 0.2974955439567566,
+          "p90": 0.4338630735874176,
+          "p99": 0.5364794015884399
+        },
+        "local_bond_type_confidence": {
+          "count": 131911,
+          "mean": 0.6338518535916849,
+          "p50": 0.7550909519195557,
+          "p90": 0.9389792680740356,
+          "p99": 0.9795939087867735
+        },
+        "candidate_margin": {
+          "count": 131911,
+          "mean": 0.012579338871018286,
+          "p50": 0.01575622707605362,
+          "p90": 0.01575624570250511,
+          "p99": 0.015756266191601753
+        },
+        "cross_peak_consistency": {
+          "count": 131911,
+          "mean": 0.7379139865152958,
+          "p50": 0.9838252067565918,
+          "p90": 0.9996231198310852,
+          "p99": 0.9999737083911896
+        },
+        "supporting_peak_coverage": {
+          "count": 131911,
+          "mean": 0.7746681186934544,
+          "p50": 0.9999545812606812,
+          "p90": 1.0,
+          "p99": 1.0
+        },
+        "effective_independent_peak_count": {
+          "count": 131911,
+          "mean": 2.0252517857013244,
+          "p50": 0.37113404273986816,
+          "p90": 6.026411533355713,
+          "p99": 19.67640094757076
+        },
+        "heuristic_confidence_composite": {
+          "count": 131911,
+          "mean": 0.09845056013509501,
+          "p50": 0.11302284896373749,
+          "p90": 0.16520851850509644,
+          "p99": 0.20755298584699616
+        },
+        "mapped_pair_coverage_mass": {
+          "count": 131911,
+          "mean": 2.025251666775842,
+          "p50": 0.3711341321468353,
+          "p90": 6.026413917541504,
+          "p99": 19.676394653320273
+        },
+        "uncovered_pair_indicator": {
+          "count": 131911,
+          "mean": 0.2016283706438432,
+          "p50": 0.0,
+          "p90": 1.0,
+          "p99": 1.0
+        },
+        "raw_no_bond_support_mass": {
+          "count": 131911,
+          "mean": 1.1485108157691182,
+          "p50": 0.21662528812885284,
+          "p90": 3.4155211448669434,
+          "p99": 11.186060142517086
+        }
+      },
+      "pairs_with_positive_support": {
+        "mapping_confidence": {
+          "count": 105317,
+          "mean": 0.20563682307909303,
+          "p50": 0.1915118396282196,
+          "p90": 0.33421828746795673,
+          "p99": 0.4918524193763733
+        },
+        "local_bond_presence_confidence": {
+          "count": 105317,
+          "mean": 0.4167090540386413,
+          "p50": 0.41518211364746094,
+          "p90": 0.4997935295104981,
+          "p99": 0.5760217237472534
+        },
+        "local_bond_confidence": {
+          "count": 105317,
+          "mean": 0.33276266227526846,
+          "p50": 0.3254243731498718,
+          "p90": 0.44644365906715394,
+          "p99": 0.544359471797943
+        },
+        "local_bond_type_confidence": {
+          "count": 105317,
+          "mean": 0.7939082186079431,
+          "p50": 0.813238263130188,
+          "p90": 0.9460728168487549,
+          "p99": 0.9814537239074707
+        },
+        "candidate_margin": {
+          "count": 105317,
+          "mean": 0.015755796023575425,
+          "p50": 0.015756230801343918,
+          "p90": 0.01575624942779541,
+          "p99": 0.0157562717795372
+        },
+        "cross_peak_consistency": {
+          "count": 105317,
+          "mean": 0.9242474802284454,
+          "p50": 0.9924474358558655,
+          "p90": 0.9997253298759461,
+          "p99": 0.99997878074646
+        },
+        "supporting_peak_coverage": {
+          "count": 105317,
+          "mean": 0.970282539428319,
+          "p50": 1.0,
+          "p90": 1.0,
+          "p99": 1.0
+        },
+        "effective_independent_peak_count": {
+          "count": 105317,
+          "mean": 2.5366558893972226,
+          "p50": 0.7947587966918945,
+          "p90": 7.295094394683839,
+          "p99": 21.020124511718745
+        },
+        "heuristic_confidence_composite": {
+          "count": 105317,
+          "mean": 0.12331068904336924,
+          "p50": 0.12433716654777527,
+          "p90": 0.1700116991996765,
+          "p99": 0.2110571205615997
+        },
+        "mapped_pair_coverage_mass": {
+          "count": 105317,
+          "mean": 2.536655740441411,
+          "p50": 0.7947585582733154,
+          "p90": 7.295096588134767,
+          "p99": 21.02011917114257
+        },
+        "uncovered_pair_indicator": {
+          "count": 105317,
+          "mean": 2.8485429702707064e-05,
+          "p50": 0.0,
+          "p90": 0.0,
+          "p99": 0.0
+        },
+        "raw_no_bond_support_mass": {
+          "count": 105317,
+          "mean": 1.4385256911886986,
+          "p50": 0.45916998386383057,
+          "p90": 4.1212764739990275,
+          "p99": 11.914194145202632
+        }
+      },
+      "learned_trust_scale": {
+        "all_valid_pairs": {
+          "count": 131911,
+          "mean": 1.0048474393937896,
+          "p50": 1.004988431930542,
+          "p90": 1.0051194429397583,
+          "p99": 1.0052355527877808
+        },
+        "pairs_with_positive_support": {
+          "count": 105317,
+          "mean": 1.004988970668423,
+          "p50": 1.005013108253479,
+          "p90": 1.0051326036453248,
+          "p99": 1.0052443742752075
+        }
+      },
+      "predicted_positive_edge_precision_by_confidence_quintile": {
+        "mapping_confidence": [
+          {
+            "quintile_low_to_high": 1,
+            "count": 7611,
+            "mean_score": 0.16528836082881987,
+            "bond_precision": 0.1194324004729996,
+            "bond_type_accuracy_given_true_bond": 0.9207920792079208,
+            "exact_bond_class_precision": 0.10997240835632636
+          },
+          {
+            "quintile_low_to_high": 2,
+            "count": 7610,
+            "mean_score": 0.2118291149941443,
+            "bond_precision": 0.12798948751642575,
+            "bond_type_accuracy_given_true_bond": 0.9147843942505134,
+            "exact_bond_class_precision": 0.11708278580814717
+          },
+          {
+            "quintile_low_to_high": 3,
+            "count": 7610,
+            "mean_score": 0.2522481491546907,
+            "bond_precision": 0.14388961892247043,
+            "bond_type_accuracy_given_true_bond": 0.9050228310502283,
+            "exact_bond_class_precision": 0.1302233902759527
+          },
+          {
+            "quintile_low_to_high": 4,
+            "count": 7610,
+            "mean_score": 0.3037649041093132,
+            "bond_precision": 0.15177398160315375,
+            "bond_type_accuracy_given_true_bond": 0.8649350649350649,
+            "exact_bond_class_precision": 0.13127463863337713
+          },
+          {
+            "quintile_low_to_high": 5,
+            "count": 7610,
+            "mean_score": 0.4086192698030685,
+            "bond_precision": 0.18580814717477004,
+            "bond_type_accuracy_given_true_bond": 0.8005657708628006,
+            "exact_bond_class_precision": 0.14875164257555848
+          }
+        ],
+        "local_bond_presence_confidence": [
+          {
+            "quintile_low_to_high": 1,
+            "count": 7611,
+            "mean_score": 0.3658655043669371,
+            "bond_precision": 0.07922743397713836,
+            "bond_type_accuracy_given_true_bond": 0.8126036484245439,
+            "exact_bond_class_precision": 0.0643805019051373
+          },
+          {
+            "quintile_low_to_high": 2,
+            "count": 7610,
+            "mean_score": 0.4057801461094469,
+            "bond_precision": 0.09855453350854139,
+            "bond_type_accuracy_given_true_bond": 0.8413333333333334,
+            "exact_bond_class_precision": 0.08291721419185283
+          },
+          {
+            "quintile_low_to_high": 3,
+            "count": 7610,
+            "mean_score": 0.4320271054603424,
+            "bond_precision": 0.12969776609724049,
+            "bond_type_accuracy_given_true_bond": 0.8490374873353597,
+            "exact_bond_class_precision": 0.11011826544021025
+          },
+          {
+            "quintile_low_to_high": 4,
+            "count": 7610,
+            "mean_score": 0.46199849589033914,
+            "bond_precision": 0.17844940867279896,
+            "bond_type_accuracy_given_true_bond": 0.8784977908689249,
+            "exact_bond_class_precision": 0.15676741130091984
+          },
+          {
+            "quintile_low_to_high": 5,
+            "count": 7610,
+            "mean_score": 0.5136947675227492,
+            "bond_precision": 0.24296977660972405,
+            "bond_type_accuracy_given_true_bond": 0.918334234721471,
+            "exact_bond_class_precision": 0.2231274638633377
+          }
+        ],
+        "local_bond_confidence": [
+          {
+            "quintile_low_to_high": 1,
+            "count": 7611,
+            "mean_score": 0.24369587700981893,
+            "bond_precision": 0.08106687688871371,
+            "bond_type_accuracy_given_true_bond": 0.6337115072933549,
+            "exact_bond_class_precision": 0.0513730127447116
+          },
+          {
+            "quintile_low_to_high": 2,
+            "count": 7610,
+            "mean_score": 0.29548677881193225,
+            "bond_precision": 0.11590013140604467,
+            "bond_type_accuracy_given_true_bond": 0.7346938775510204,
+            "exact_bond_class_precision": 0.08515111695137977
+          },
+          {
+            "quintile_low_to_high": 3,
+            "count": 7610,
+            "mean_score": 0.3397633605576689,
+            "bond_precision": 0.13679369250985546,
+            "bond_type_accuracy_given_true_bond": 0.8443804034582133,
+            "exact_bond_class_precision": 0.11550591327201051
+          },
+          {
+            "quintile_low_to_high": 4,
+            "count": 7610,
+            "mean_score": 0.3893610604606696,
+            "bond_precision": 0.1616294349540079,
+            "bond_type_accuracy_given_true_bond": 0.9585365853658536,
+            "exact_bond_class_precision": 0.15492772667542706
+          },
+          {
+            "quintile_low_to_high": 5,
+            "count": 7610,
+            "mean_score": 0.46385021340518057,
+            "bond_precision": 0.23350854139290408,
+            "bond_type_accuracy_given_true_bond": 0.9864940911648846,
+            "exact_bond_class_precision": 0.23035479632063074
+          }
+        ],
+        "local_bond_type_confidence": [
+          {
+            "quintile_low_to_high": 1,
+            "count": 7611,
+            "mean_score": 0.6123994066577095,
+            "bond_precision": 0.11457101563526474,
+            "bond_type_accuracy_given_true_bond": 0.6089449541284404,
+            "exact_bond_class_precision": 0.06976744186046512
+          },
+          {
+            "quintile_low_to_high": 2,
+            "count": 7610,
+            "mean_score": 0.7117177960437168,
+            "bond_precision": 0.1161629434954008,
+            "bond_type_accuracy_given_true_bond": 0.7420814479638009,
+            "exact_bond_class_precision": 0.08620236530880421
+          },
+          {
+            "quintile_low_to_high": 3,
+            "count": 7610,
+            "mean_score": 0.8029255348968757,
+            "bond_precision": 0.12720105124835743,
+            "bond_type_accuracy_given_true_bond": 0.9090909090909091,
+            "exact_bond_class_precision": 0.11563731931668857
+          },
+          {
+            "quintile_low_to_high": 4,
+            "count": 7610,
+            "mean_score": 0.8800145518215821,
+            "bond_precision": 0.17437582128777923,
+            "bond_type_accuracy_given_true_bond": 0.9736247174076865,
+            "exact_bond_class_precision": 0.16977660972404732
+          },
+          {
+            "quintile_low_to_high": 5,
+            "count": 7610,
+            "mean_score": 0.9408376669915057,
+            "bond_precision": 0.19658344283837056,
+            "bond_type_accuracy_given_true_bond": 0.9966577540106952,
+            "exact_bond_class_precision": 0.19592641261498028
+          }
+        ],
+        "candidate_margin": [
+          {
+            "quintile_low_to_high": 1,
+            "count": 7611,
+            "mean_score": 0.015756214429840844,
+            "bond_precision": 0.1484693207200105,
+            "bond_type_accuracy_given_true_bond": 0.8858407079646018,
+            "exact_bond_class_precision": 0.13152016817763762
+          },
+          {
+            "quintile_low_to_high": 2,
+            "count": 7610,
+            "mean_score": 0.01575622497231708,
+            "bond_precision": 0.14507227332457293,
+            "bond_type_accuracy_given_true_bond": 0.8831521739130435,
+            "exact_bond_class_precision": 0.12812089356110382
+          },
+          {
+            "quintile_low_to_high": 3,
+            "count": 7610,
+            "mean_score": 0.015756230665500547,
+            "bond_precision": 0.13823915900131406,
+            "bond_type_accuracy_given_true_bond": 0.8640684410646388,
+            "exact_bond_class_precision": 0.11944809461235217
+          },
+          {
+            "quintile_low_to_high": 4,
+            "count": 7610,
+            "mean_score": 0.015756236546661865,
+            "bond_precision": 0.14060446780551905,
+            "bond_type_accuracy_given_true_bond": 0.8616822429906542,
+            "exact_bond_class_precision": 0.12115637319316688
+          },
+          {
+            "quintile_low_to_high": 5,
+            "count": 7610,
+            "mean_score": 0.015756247349269444,
+            "bond_precision": 0.15650459921156373,
+            "bond_type_accuracy_given_true_bond": 0.8757346767422334,
+            "exact_bond_class_precision": 0.13705650459921156
+          }
+        ],
+        "cross_peak_consistency": [
+          {
+            "quintile_low_to_high": 1,
+            "count": 7611,
+            "mean_score": 0.9461318393164592,
+            "bond_precision": 0.10011824990145841,
+            "bond_type_accuracy_given_true_bond": 0.6561679790026247,
+            "exact_bond_class_precision": 0.0656943896991197
+          },
+          {
+            "quintile_low_to_high": 2,
+            "count": 7610,
+            "mean_score": 0.980345093937647,
+            "bond_precision": 0.13390275952693823,
+            "bond_type_accuracy_given_true_bond": 0.7399411187438666,
+            "exact_bond_class_precision": 0.09908015768725362
+          },
+          {
+            "quintile_low_to_high": 3,
+            "count": 7610,
+            "mean_score": 0.9928574992777014,
+            "bond_precision": 0.14060446780551905,
+            "bond_type_accuracy_given_true_bond": 0.883177570093458,
+            "exact_bond_class_precision": 0.12417871222076216
+          },
+          {
+            "quintile_low_to_high": 4,
+            "count": 7610,
+            "mean_score": 0.9980542219499721,
+            "bond_precision": 0.16517739816031538,
+            "bond_type_accuracy_given_true_bond": 0.9697692919649961,
+            "exact_bond_class_precision": 0.1601839684625493
+          },
+          {
+            "quintile_low_to_high": 5,
+            "count": 7610,
+            "mean_score": 0.9996165926838673,
+            "bond_precision": 0.18909329829172142,
+            "bond_type_accuracy_given_true_bond": 0.995135510771369,
+            "exact_bond_class_precision": 0.18817345597897503
+          }
+        ],
+        "supporting_peak_coverage": [
+          {
+            "quintile_low_to_high": 1,
+            "count": 7611,
+            "mean_score": 0.9990981442905447,
+            "bond_precision": 0.19195900670082774,
+            "bond_type_accuracy_given_true_bond": 0.86652977412731,
+            "exact_bond_class_precision": 0.16633819471817107
+          },
+          {
+            "quintile_low_to_high": 2,
+            "count": 7610,
+            "mean_score": 1.0,
+            "bond_precision": 0.13968462549277266,
+            "bond_type_accuracy_given_true_bond": 0.8777046095954845,
+            "exact_bond_class_precision": 0.1226018396846255
+          },
+          {
+            "quintile_low_to_high": 3,
+            "count": 7610,
+            "mean_score": 1.0,
+            "bond_precision": 0.1290407358738502,
+            "bond_type_accuracy_given_true_bond": 0.8676171079429735,
+            "exact_bond_class_precision": 0.11195795006570303
+          },
+          {
+            "quintile_low_to_high": 4,
+            "count": 7610,
+            "mean_score": 1.0,
+            "bond_precision": 0.13679369250985546,
+            "bond_type_accuracy_given_true_bond": 0.8731988472622478,
+            "exact_bond_class_precision": 0.11944809461235217
+          },
+          {
+            "quintile_low_to_high": 5,
+            "count": 7610,
+            "mean_score": 1.0,
+            "bond_precision": 0.1314060446780552,
+            "bond_type_accuracy_given_true_bond": 0.89,
+            "exact_bond_class_precision": 0.11695137976346912
+          }
+        ],
+        "effective_independent_peak_count": [
+          {
+            "quintile_low_to_high": 1,
+            "count": 7611,
+            "mean_score": 1.9394781883341492,
+            "bond_precision": 0.14006043883852318,
+            "bond_type_accuracy_given_true_bond": 0.873358348968105,
+            "exact_bond_class_precision": 0.12232295361976087
+          },
+          {
+            "quintile_low_to_high": 2,
+            "count": 7610,
+            "mean_score": 2.869429501064817,
+            "bond_precision": 0.12956636005256242,
+            "bond_type_accuracy_given_true_bond": 0.8701825557809331,
+            "exact_bond_class_precision": 0.11274638633377135
+          },
+          {
+            "quintile_low_to_high": 3,
+            "count": 7610,
+            "mean_score": 4.310117324015784,
+            "bond_precision": 0.1431011826544021,
+            "bond_type_accuracy_given_true_bond": 0.8778696051423324,
+            "exact_bond_class_precision": 0.12562417871222076
+          },
+          {
+            "quintile_low_to_high": 4,
+            "count": 7610,
+            "mean_score": 6.964183845971166,
+            "bond_precision": 0.14441524310118264,
+            "bond_type_accuracy_given_true_bond": 0.8880800727934486,
+            "exact_bond_class_precision": 0.12825229960578186
+          },
+          {
+            "quintile_low_to_high": 5,
+            "count": 7610,
+            "mean_score": 15.169573791393626,
+            "bond_precision": 0.17174770039421813,
+            "bond_type_accuracy_given_true_bond": 0.8638102524866106,
+            "exact_bond_class_precision": 0.1483574244415243
+          }
+        ],
+        "heuristic_confidence_composite": [
+          {
+            "quintile_low_to_high": 1,
+            "count": 7611,
+            "mean_score": 0.11563007810879061,
+            "bond_precision": 0.0817238207857049,
+            "bond_type_accuracy_given_true_bond": 0.7781350482315113,
+            "exact_bond_class_precision": 0.06359216922874787
+          },
+          {
+            "quintile_low_to_high": 2,
+            "count": 7610,
+            "mean_score": 0.13403340047433404,
+            "bond_precision": 0.10670170827858082,
+            "bond_type_accuracy_given_true_bond": 0.8448275862068966,
+            "exact_bond_class_precision": 0.09014454664914585
+          },
+          {
+            "quintile_low_to_high": 3,
+            "count": 7610,
+            "mean_score": 0.14755467275321563,
+            "bond_precision": 0.14441524310118264,
+            "bond_type_accuracy_given_true_bond": 0.8853503184713376,
+            "exact_bond_class_precision": 0.1278580814717477
+          },
+          {
+            "quintile_low_to_high": 4,
+            "count": 7610,
+            "mean_score": 0.1621675989435161,
+            "bond_precision": 0.1636005256241787,
+            "bond_type_accuracy_given_true_bond": 0.885140562248996,
+            "exact_bond_class_precision": 0.14480946123521682
+          },
+          {
+            "quintile_low_to_high": 5,
+            "count": 7610,
+            "mean_score": 0.19057914132984177,
+            "bond_precision": 0.23245729303547963,
+            "bond_type_accuracy_given_true_bond": 0.9072922555115884,
+            "exact_bond_class_precision": 0.21090670170827858
+          }
+        ],
+        "mapped_pair_coverage_mass": [
+          {
+            "quintile_low_to_high": 1,
+            "count": 7611,
+            "mean_score": 1.9394781898064488,
+            "bond_precision": 0.14006043883852318,
+            "bond_type_accuracy_given_true_bond": 0.873358348968105,
+            "exact_bond_class_precision": 0.12232295361976087
+          },
+          {
+            "quintile_low_to_high": 2,
+            "count": 7610,
+            "mean_score": 2.8694294545402976,
+            "bond_precision": 0.12956636005256242,
+            "bond_type_accuracy_given_true_bond": 0.8701825557809331,
+            "exact_bond_class_precision": 0.11274638633377135
+          },
+          {
+            "quintile_low_to_high": 3,
+            "count": 7610,
+            "mean_score": 4.310117241336858,
+            "bond_precision": 0.1431011826544021,
+            "bond_type_accuracy_given_true_bond": 0.8778696051423324,
+            "exact_bond_class_precision": 0.12562417871222076
+          },
+          {
+            "quintile_low_to_high": 4,
+            "count": 7610,
+            "mean_score": 6.964183657805334,
+            "bond_precision": 0.14441524310118264,
+            "bond_type_accuracy_given_true_bond": 0.8880800727934486,
+            "exact_bond_class_precision": 0.12825229960578186
+          },
+          {
+            "quintile_low_to_high": 5,
+            "count": 7610,
+            "mean_score": 15.169572063375867,
+            "bond_precision": 0.17174770039421813,
+            "bond_type_accuracy_given_true_bond": 0.8638102524866106,
+            "exact_bond_class_precision": 0.1483574244415243
+          }
+        ],
+        "uncovered_pair_indicator": [
+          {
+            "quintile_low_to_high": 1,
+            "count": 7611,
+            "mean_score": 0.0,
+            "bond_precision": 0.1510970963079753,
+            "bond_type_accuracy_given_true_bond": 0.8782608695652174,
+            "exact_bond_class_precision": 0.1327026671922218
+          },
+          {
+            "quintile_low_to_high": 2,
+            "count": 7610,
+            "mean_score": 0.0,
+            "bond_precision": 0.1437582128777924,
+            "bond_type_accuracy_given_true_bond": 0.8610603290676416,
+            "exact_bond_class_precision": 0.123784494086728
+          },
+          {
+            "quintile_low_to_high": 3,
+            "count": 7610,
+            "mean_score": 0.0,
+            "bond_precision": 0.14323258869908015,
+            "bond_type_accuracy_given_true_bond": 0.8596330275229358,
+            "exact_bond_class_precision": 0.12312746386333771
+          },
+          {
+            "quintile_low_to_high": 4,
+            "count": 7610,
+            "mean_score": 0.0,
+            "bond_precision": 0.15085413929040736,
+            "bond_type_accuracy_given_true_bond": 0.8710801393728222,
+            "exact_bond_class_precision": 0.1314060446780552
+          },
+          {
+            "quintile_low_to_high": 5,
+            "count": 7610,
+            "mean_score": 0.0,
+            "bond_precision": 0.13994743758212877,
+            "bond_type_accuracy_given_true_bond": 0.9023474178403755,
+            "exact_bond_class_precision": 0.12628120893561104
+          }
+        ],
+        "raw_no_bond_support_mass": [
+          {
+            "quintile_low_to_high": 1,
+            "count": 7611,
+            "mean_score": 1.0592370230849917,
+            "bond_precision": 0.15201681776376297,
+            "bond_type_accuracy_given_true_bond": 0.878133102852204,
+            "exact_bond_class_precision": 0.1334909998686112
+          },
+          {
+            "quintile_low_to_high": 2,
+            "count": 7610,
+            "mean_score": 1.6323462916736378,
+            "bond_precision": 0.1331143232588699,
+            "bond_type_accuracy_given_true_bond": 0.8805528134254689,
+            "exact_bond_class_precision": 0.11721419185282524
+          },
+          {
+            "quintile_low_to_high": 3,
+            "count": 7610,
+            "mean_score": 2.44444295077067,
+            "bond_precision": 0.14060446780551905,
+            "bond_type_accuracy_given_true_bond": 0.8728971962616823,
+            "exact_bond_class_precision": 0.12273324572930355
+          },
+          {
+            "quintile_low_to_high": 4,
+            "count": 7610,
+            "mean_score": 3.943985360680679,
+            "bond_precision": 0.14034165571616294,
+            "bond_type_accuracy_given_true_bond": 0.8838951310861424,
+            "exact_bond_class_precision": 0.1240473061760841
+          },
+          {
+            "quintile_low_to_high": 5,
+            "count": 7610,
+            "mean_score": 8.553208559665354,
+            "bond_precision": 0.16281208935611038,
+            "bond_type_accuracy_given_true_bond": 0.8587570621468926,
+            "exact_bond_class_precision": 0.13981603153745073
+          }
+        ],
+        "learned_trust_scale": [
+          {
+            "quintile_low_to_high": 1,
+            "count": 7611,
+            "mean_score": 1.0049336864857115,
+            "bond_precision": 0.01721193010116936,
+            "bond_type_accuracy_given_true_bond": 0.6259541984732825,
+            "exact_bond_class_precision": 0.01077387991065563
+          },
+          {
+            "quintile_low_to_high": 2,
+            "count": 7610,
+            "mean_score": 1.0049869709979846,
+            "bond_precision": 0.06872536136662287,
+            "bond_type_accuracy_given_true_bond": 0.8795411089866156,
+            "exact_bond_class_precision": 0.06044678055190539
+          },
+          {
+            "quintile_low_to_high": 3,
+            "count": 7610,
+            "mean_score": 1.0050284575852082,
+            "bond_precision": 0.15256241787122207,
+            "bond_type_accuracy_given_true_bond": 0.917312661498708,
+            "exact_bond_class_precision": 0.13994743758212877
+          },
+          {
+            "quintile_low_to_high": 4,
+            "count": 7610,
+            "mean_score": 1.0050773706135392,
+            "bond_precision": 0.2164257555847569,
+            "bond_type_accuracy_given_true_bond": 0.904675166970249,
+            "exact_bond_class_precision": 0.19579500657030224
+          },
+          {
+            "quintile_low_to_high": 5,
+            "count": 7610,
+            "mean_score": 1.0051662230616958,
+            "bond_precision": 0.2739816031537451,
+            "bond_type_accuracy_given_true_bond": 0.8407673860911271,
+            "exact_bond_class_precision": 0.23035479632063074
+          }
+        ]
+      },
+      "predicted_positive_edge_joint_evidence_strata_fixed_bins": {
+        "effective_peak_count_x_mapping_confidence": {
+          "x_bins": [
+            "<0.1",
+            "0.1\u2013<1",
+            "1\u2013<3",
+            "\u22653"
+          ],
+          "y_bins": [
+            "<0.25",
+            "0.25\u2013<0.5",
+            "0.5\u2013<0.75",
+            "\u22650.75"
+          ],
+          "cells": [
+            {
+              "x_bin": "<0.1",
+              "y_bin": "<0.25",
+              "count": 0,
+              "bond_precision": null,
+              "bond_type_accuracy_given_true_bond": null,
+              "exact_bond_class_precision": null,
+              "equal_spectrum_bond_precision": null,
+              "spectra_with_edges": 0
+            },
+            {
+              "x_bin": "<0.1",
+              "y_bin": "0.25\u2013<0.5",
+              "count": 0,
+              "bond_precision": null,
+              "bond_type_accuracy_given_true_bond": null,
+              "exact_bond_class_precision": null,
+              "equal_spectrum_bond_precision": null,
+              "spectra_with_edges": 0
+            },
+            {
+              "x_bin": "<0.1",
+              "y_bin": "0.5\u2013<0.75",
+              "count": 0,
+              "bond_precision": null,
+              "bond_type_accuracy_given_true_bond": null,
+              "exact_bond_class_precision": null,
+              "equal_spectrum_bond_precision": null,
+              "spectra_with_edges": 0
+            },
+            {
+              "x_bin": "<0.1",
+              "y_bin": "\u22650.75",
+              "count": 0,
+              "bond_precision": null,
+              "bond_type_accuracy_given_true_bond": null,
+              "exact_bond_class_precision": null,
+              "equal_spectrum_bond_precision": null,
+              "spectra_with_edges": 0
+            },
+            {
+              "x_bin": "0.1\u2013<1",
+              "y_bin": "<0.25",
+              "count": 0,
+              "bond_precision": null,
+              "bond_type_accuracy_given_true_bond": null,
+              "exact_bond_class_precision": null,
+              "equal_spectrum_bond_precision": null,
+              "spectra_with_edges": 0
+            },
+            {
+              "x_bin": "0.1\u2013<1",
+              "y_bin": "0.25\u2013<0.5",
+              "count": 0,
+              "bond_precision": null,
+              "bond_type_accuracy_given_true_bond": null,
+              "exact_bond_class_precision": null,
+              "equal_spectrum_bond_precision": null,
+              "spectra_with_edges": 0
+            },
+            {
+              "x_bin": "0.1\u2013<1",
+              "y_bin": "0.5\u2013<0.75",
+              "count": 0,
+              "bond_precision": null,
+              "bond_type_accuracy_given_true_bond": null,
+              "exact_bond_class_precision": null,
+              "equal_spectrum_bond_precision": null,
+              "spectra_with_edges": 0
+            },
+            {
+              "x_bin": "0.1\u2013<1",
+              "y_bin": "\u22650.75",
+              "count": 0,
+              "bond_precision": null,
+              "bond_type_accuracy_given_true_bond": null,
+              "exact_bond_class_precision": null,
+              "equal_spectrum_bond_precision": null,
+              "spectra_with_edges": 0
+            },
+            {
+              "x_bin": "1\u2013<3",
+              "y_bin": "<0.25",
+              "count": 7786,
+              "bond_precision": 0.11983046493706653,
+              "bond_type_accuracy_given_true_bond": 0.917470525187567,
+              "exact_bond_class_precision": 0.10994091959928076,
+              "equal_spectrum_bond_precision": 0.1564702174697336,
+              "spectra_with_edges": 410
+            },
+            {
+              "x_bin": "1\u2013<3",
+              "y_bin": "0.25\u2013<0.5",
+              "count": 4528,
+              "bond_precision": 0.15768551236749118,
+              "bond_type_accuracy_given_true_bond": 0.8151260504201681,
+              "exact_bond_class_precision": 0.12853356890459364,
+              "equal_spectrum_bond_precision": 0.16210679403876943,
+              "spectra_with_edges": 456
+            },
+            {
+              "x_bin": "1\u2013<3",
+              "y_bin": "0.5\u2013<0.75",
+              "count": 107,
+              "bond_precision": 0.16822429906542055,
+              "bond_type_accuracy_given_true_bond": 0.8888888888888888,
+              "exact_bond_class_precision": 0.14953271028037382,
+              "equal_spectrum_bond_precision": 0.18407960199004975,
+              "spectra_with_edges": 67
+            },
+            {
+              "x_bin": "1\u2013<3",
+              "y_bin": "\u22650.75",
+              "count": 0,
+              "bond_precision": null,
+              "bond_type_accuracy_given_true_bond": null,
+              "exact_bond_class_precision": null,
+              "equal_spectrum_bond_precision": null,
+              "spectra_with_edges": 0
+            },
+            {
+              "x_bin": "\u22653",
+              "y_bin": "<0.25",
+              "count": 10909,
+              "bond_precision": 0.13420111834265286,
+              "bond_type_accuracy_given_true_bond": 0.9180327868852459,
+              "exact_bond_class_precision": 0.1232010266752223,
+              "equal_spectrum_bond_precision": 0.18700571274421807,
+              "spectra_with_edges": 338
+            },
+            {
+              "x_bin": "\u22653",
+              "y_bin": "0.25\u2013<0.5",
+              "count": 14087,
+              "bond_precision": 0.16092851565272948,
+              "bond_type_accuracy_given_true_bond": 0.8566387295985884,
+              "exact_bond_class_precision": 0.13785759920494073,
+              "equal_spectrum_bond_precision": 0.19739399701232466,
+              "spectra_with_edges": 422
+            },
+            {
+              "x_bin": "\u22653",
+              "y_bin": "0.5\u2013<0.75",
+              "count": 633,
+              "bond_precision": 0.23854660347551343,
+              "bond_type_accuracy_given_true_bond": 0.7284768211920529,
+              "exact_bond_class_precision": 0.17377567140600317,
+              "equal_spectrum_bond_precision": 0.24325962896441622,
+              "spectra_with_edges": 188
+            },
+            {
+              "x_bin": "\u22653",
+              "y_bin": "\u22650.75",
+              "count": 1,
+              "bond_precision": 0.0,
+              "bond_type_accuracy_given_true_bond": null,
+              "exact_bond_class_precision": 0.0,
+              "equal_spectrum_bond_precision": 0.0,
+              "spectra_with_edges": 1
+            }
+          ]
+        },
+        "effective_peak_count_x_candidate_margin": {
+          "x_bins": [
+            "<0.1",
+            "0.1\u2013<1",
+            "1\u2013<3",
+            "\u22653"
+          ],
+          "y_bins": [
+            "<0.25",
+            "0.25\u2013<0.5",
+            "0.5\u2013<0.75",
+            "\u22650.75"
+          ],
+          "cells": [
+            {
+              "x_bin": "<0.1",
+              "y_bin": "<0.25",
+              "count": 0,
+              "bond_precision": null,
+              "bond_type_accuracy_given_true_bond": null,
+              "exact_bond_class_precision": null,
+              "equal_spectrum_bond_precision": null,
+              "spectra_with_edges": 0
+            },
+            {
+              "x_bin": "<0.1",
+              "y_bin": "0.25\u2013<0.5",
+              "count": 0,
+              "bond_precision": null,
+              "bond_type_accuracy_given_true_bond": null,
+              "exact_bond_class_precision": null,
+              "equal_spectrum_bond_precision": null,
+              "spectra_with_edges": 0
+            },
+            {
+              "x_bin": "<0.1",
+              "y_bin": "0.5\u2013<0.75",
+              "count": 0,
+              "bond_precision": null,
+              "bond_type_accuracy_given_true_bond": null,
+              "exact_bond_class_precision": null,
+              "equal_spectrum_bond_precision": null,
+              "spectra_with_edges": 0
+            },
+            {
+              "x_bin": "<0.1",
+              "y_bin": "\u22650.75",
+              "count": 0,
+              "bond_precision": null,
+              "bond_type_accuracy_given_true_bond": null,
+              "exact_bond_class_precision": null,
+              "equal_spectrum_bond_precision": null,
+              "spectra_with_edges": 0
+            },
+            {
+              "x_bin": "0.1\u2013<1",
+              "y_bin": "<0.25",
+              "count": 0,
+              "bond_precision": null,
+              "bond_type_accuracy_given_true_bond": null,
+              "exact_bond_class_precision": null,
+              "equal_spectrum_bond_precision": null,
+              "spectra_with_edges": 0
+            },
+            {
+              "x_bin": "0.1\u2013<1",
+              "y_bin": "0.25\u2013<0.5",
+              "count": 0,
+              "bond_precision": null,
+              "bond_type_accuracy_given_true_bond": null,
+              "exact_bond_class_precision": null,
+              "equal_spectrum_bond_precision": null,
+              "spectra_with_edges": 0
+            },
+            {
+              "x_bin": "0.1\u2013<1",
+              "y_bin": "0.5\u2013<0.75",
+              "count": 0,
+              "bond_precision": null,
+              "bond_type_accuracy_given_true_bond": null,
+              "exact_bond_class_precision": null,
+              "equal_spectrum_bond_precision": null,
+              "spectra_with_edges": 0
+            },
+            {
+              "x_bin": "0.1\u2013<1",
+              "y_bin": "\u22650.75",
+              "count": 0,
+              "bond_precision": null,
+              "bond_type_accuracy_given_true_bond": null,
+              "exact_bond_class_precision": null,
+              "equal_spectrum_bond_precision": null,
+              "spectra_with_edges": 0
+            },
+            {
+              "x_bin": "1\u2013<3",
+              "y_bin": "<0.25",
+              "count": 12421,
+              "bond_precision": 0.13404717816600917,
+              "bond_type_accuracy_given_true_bond": 0.8732732732732733,
+              "exact_bond_class_precision": 0.11705981805007648,
+              "equal_spectrum_bond_precision": 0.1630095364307056,
+              "spectra_with_edges": 479
+            },
+            {
+              "x_bin": "1\u2013<3",
+              "y_bin": "0.25\u2013<0.5",
+              "count": 0,
+              "bond_precision": null,
+              "bond_type_accuracy_given_true_bond": null,
+              "exact_bond_class_precision": null,
+              "equal_spectrum_bond_precision": null,
+              "spectra_with_edges": 0
+            },
+            {
+              "x_bin": "1\u2013<3",
+              "y_bin": "0.5\u2013<0.75",
+              "count": 0,
+              "bond_precision": null,
+              "bond_type_accuracy_given_true_bond": null,
+              "exact_bond_class_precision": null,
+              "equal_spectrum_bond_precision": null,
+              "spectra_with_edges": 0
+            },
+            {
+              "x_bin": "1\u2013<3",
+              "y_bin": "\u22650.75",
+              "count": 0,
+              "bond_precision": null,
+              "bond_type_accuracy_given_true_bond": null,
+              "exact_bond_class_precision": null,
+              "equal_spectrum_bond_precision": null,
+              "spectra_with_edges": 0
+            },
+            {
+              "x_bin": "\u22653",
+              "y_bin": "<0.25",
+              "count": 25630,
+              "bond_precision": 0.1514631291455326,
+              "bond_type_accuracy_given_true_bond": 0.874806800618238,
+              "exact_bond_class_precision": 0.13250097541943034,
+              "equal_spectrum_bond_precision": 0.19756018972339506,
+              "spectra_with_edges": 433
+            },
+            {
+              "x_bin": "\u22653",
+              "y_bin": "0.25\u2013<0.5",
+              "count": 0,
+              "bond_precision": null,
+              "bond_type_accuracy_given_true_bond": null,
+              "exact_bond_class_precision": null,
+              "equal_spectrum_bond_precision": null,
+              "spectra_with_edges": 0
+            },
+            {
+              "x_bin": "\u22653",
+              "y_bin": "0.5\u2013<0.75",
+              "count": 0,
+              "bond_precision": null,
+              "bond_type_accuracy_given_true_bond": null,
+              "exact_bond_class_precision": null,
+              "equal_spectrum_bond_precision": null,
+              "spectra_with_edges": 0
+            },
+            {
+              "x_bin": "\u22653",
+              "y_bin": "\u22650.75",
+              "count": 0,
+              "bond_precision": null,
+              "bond_type_accuracy_given_true_bond": null,
+              "exact_bond_class_precision": null,
+              "equal_spectrum_bond_precision": null,
+              "spectra_with_edges": 0
+            }
+          ]
+        },
+        "effective_peak_count_x_cross_peak_consistency": {
+          "x_bins": [
+            "<0.1",
+            "0.1\u2013<1",
+            "1\u2013<3",
+            "\u22653"
+          ],
+          "y_bins": [
+            "<0.25",
+            "0.25\u2013<0.5",
+            "0.5\u2013<0.75",
+            "\u22650.75"
+          ],
+          "cells": [
+            {
+              "x_bin": "<0.1",
+              "y_bin": "<0.25",
+              "count": 0,
+              "bond_precision": null,
+              "bond_type_accuracy_given_true_bond": null,
+              "exact_bond_class_precision": null,
+              "equal_spectrum_bond_precision": null,
+              "spectra_with_edges": 0
+            },
+            {
+              "x_bin": "<0.1",
+              "y_bin": "0.25\u2013<0.5",
+              "count": 0,
+              "bond_precision": null,
+              "bond_type_accuracy_given_true_bond": null,
+              "exact_bond_class_precision": null,
+              "equal_spectrum_bond_precision": null,
+              "spectra_with_edges": 0
+            },
+            {
+              "x_bin": "<0.1",
+              "y_bin": "0.5\u2013<0.75",
+              "count": 0,
+              "bond_precision": null,
+              "bond_type_accuracy_given_true_bond": null,
+              "exact_bond_class_precision": null,
+              "equal_spectrum_bond_precision": null,
+              "spectra_with_edges": 0
+            },
+            {
+              "x_bin": "<0.1",
+              "y_bin": "\u22650.75",
+              "count": 0,
+              "bond_precision": null,
+              "bond_type_accuracy_given_true_bond": null,
+              "exact_bond_class_precision": null,
+              "equal_spectrum_bond_precision": null,
+              "spectra_with_edges": 0
+            },
+            {
+              "x_bin": "0.1\u2013<1",
+              "y_bin": "<0.25",
+              "count": 0,
+              "bond_precision": null,
+              "bond_type_accuracy_given_true_bond": null,
+              "exact_bond_class_precision": null,
+              "equal_spectrum_bond_precision": null,
+              "spectra_with_edges": 0
+            },
+            {
+              "x_bin": "0.1\u2013<1",
+              "y_bin": "0.25\u2013<0.5",
+              "count": 0,
+              "bond_precision": null,
+              "bond_type_accuracy_given_true_bond": null,
+              "exact_bond_class_precision": null,
+              "equal_spectrum_bond_precision": null,
+              "spectra_with_edges": 0
+            },
+            {
+              "x_bin": "0.1\u2013<1",
+              "y_bin": "0.5\u2013<0.75",
+              "count": 0,
+              "bond_precision": null,
+              "bond_type_accuracy_given_true_bond": null,
+              "exact_bond_class_precision": null,
+              "equal_spectrum_bond_precision": null,
+              "spectra_with_edges": 0
+            },
+            {
+              "x_bin": "0.1\u2013<1",
+              "y_bin": "\u22650.75",
+              "count": 0,
+              "bond_precision": null,
+              "bond_type_accuracy_given_true_bond": null,
+              "exact_bond_class_precision": null,
+              "equal_spectrum_bond_precision": null,
+              "spectra_with_edges": 0
+            },
+            {
+              "x_bin": "1\u2013<3",
+              "y_bin": "<0.25",
+              "count": 0,
+              "bond_precision": null,
+              "bond_type_accuracy_given_true_bond": null,
+              "exact_bond_class_precision": null,
+              "equal_spectrum_bond_precision": null,
+              "spectra_with_edges": 0
+            },
+            {
+              "x_bin": "1\u2013<3",
+              "y_bin": "0.25\u2013<0.5",
+              "count": 0,
+              "bond_precision": null,
+              "bond_type_accuracy_given_true_bond": null,
+              "exact_bond_class_precision": null,
+              "equal_spectrum_bond_precision": null,
+              "spectra_with_edges": 0
+            },
+            {
+              "x_bin": "1\u2013<3",
+              "y_bin": "0.5\u2013<0.75",
+              "count": 1,
+              "bond_precision": 0.0,
+              "bond_type_accuracy_given_true_bond": null,
+              "exact_bond_class_precision": 0.0,
+              "equal_spectrum_bond_precision": 0.0,
+              "spectra_with_edges": 1
+            },
+            {
+              "x_bin": "1\u2013<3",
+              "y_bin": "\u22650.75",
+              "count": 12420,
+              "bond_precision": 0.13405797101449277,
+              "bond_type_accuracy_given_true_bond": 0.8732732732732733,
+              "exact_bond_class_precision": 0.11706924315619968,
+              "equal_spectrum_bond_precision": 0.16301655385145258,
+              "spectra_with_edges": 479
+            },
+            {
+              "x_bin": "\u22653",
+              "y_bin": "<0.25",
+              "count": 0,
+              "bond_precision": null,
+              "bond_type_accuracy_given_true_bond": null,
+              "exact_bond_class_precision": null,
+              "equal_spectrum_bond_precision": null,
+              "spectra_with_edges": 0
+            },
+            {
+              "x_bin": "\u22653",
+              "y_bin": "0.25\u2013<0.5",
+              "count": 0,
+              "bond_precision": null,
+              "bond_type_accuracy_given_true_bond": null,
+              "exact_bond_class_precision": null,
+              "equal_spectrum_bond_precision": null,
+              "spectra_with_edges": 0
+            },
+            {
+              "x_bin": "\u22653",
+              "y_bin": "0.5\u2013<0.75",
+              "count": 0,
+              "bond_precision": null,
+              "bond_type_accuracy_given_true_bond": null,
+              "exact_bond_class_precision": null,
+              "equal_spectrum_bond_precision": null,
+              "spectra_with_edges": 0
+            },
+            {
+              "x_bin": "\u22653",
+              "y_bin": "\u22650.75",
+              "count": 25630,
+              "bond_precision": 0.1514631291455326,
+              "bond_type_accuracy_given_true_bond": 0.874806800618238,
+              "exact_bond_class_precision": 0.13250097541943034,
+              "equal_spectrum_bond_precision": 0.19756018972339506,
+              "spectra_with_edges": 433
+            }
+          ]
+        }
+      }
+    }
+  }
+}

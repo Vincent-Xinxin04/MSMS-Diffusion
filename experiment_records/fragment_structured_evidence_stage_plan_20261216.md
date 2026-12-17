@@ -11,10 +11,10 @@
 | A 生成基线 | 已完成64谱×100链固定筛查，Base36 与旧 Stage-3 pool exact 都是8/64，Top-1/5/10无净变化 | 不扩至876谱；需等完整联合 treatment 后再做配对小样本生成 |
 | B 四槽局部图 | 候选—槽一对一匹配、局部活性监督通过代码与训练 smoke；基线候选图完整命中0，oracle活性F1约0.66、元素准确率约0.78、键存在F1约0.23 | 可保留B组件作为后续联合实验；不能声称生成准确率已提升。元素CE 0.25+singleton 的既往长筛选虽提高映射Top-1 0.86个百分点，但局部键F1从26.40%降至24.88%，全局投影F1从23.47%降至22.84%，故不采纳 |
 | C 峰间关系 | 候选条件化关系损失通过训练 smoke；峰对上限16的训练 smoke 比64约快2.4倍 | 关系模块可留作实验组件；16只代表训练开销更低，准确率未验证，不升为正式默认 |
-| D 映射与support | 多轮映射、来源和校准审计已完成；unmatched CE 32步使验证F1 0.7426降至0.7033；matched-only assignment 128步使验证F1 0.73549降至0.73395 | 两种新增映射loss保持关闭。现有映射/support精度不足，D未验收，不进入E |
-| E 修正器 | 尚未开始来源特异联合训练 | 保留原Base残差修正和采样逻辑；待D输出可靠三态support及来源后再做有界修正与no-harm验证 |
+| D 映射与support | 多轮映射、来源和校准审计已完成；unmatched CE 32步使验证F1 0.7426降至0.7033；matched-only assignment 128步使验证F1 0.73549降至0.73395。来源分层在独立 validation 364 谱复现了小范围高 precision 组合 | 两种新增映射loss保持关闭。高来源组可作为E的软证据输入候选，但覆盖约1.17%、边precision约22.3%，D未验收 |
+| E 修正器 | 尚未开始来源特异联合训练。旧修正器在独立验证后半段高来源组301条边中没有argmax更改；整体支持边4次更改，3对1错 | 保留原Base残差修正和采样逻辑；高来源分层仅作为软输入候选，需新修正器验证纠错/误改和NLL后再决定 |
 
-**目前可采纳**：冻结Base diffusion和谱图编码器；保持四模块大流程；保留候选—槽一对一、候选条件关系、unknown遮蔽等实现作为实验路径。**目前不采纳为已验证的精度改进**：atom-type CE 0.25、unmatched CE、大 dustbin bias、matched-only assignment CE、基于峰数或confidence的硬gate、硬全谱搜索/重掩码。尚无新一轮碎片分支分子生成的Top-k或pool-exact提升数据。
+**目前可采纳**：冻结Base diffusion和谱图编码器；保持四模块大流程；保留候选—槽一对一、候选条件关系、unknown遮蔽等实现作为实验路径。**目前不采纳为已验证的精度改进**：atom-type CE 0.25、unmatched CE、大 dustbin bias、matched-only assignment CE、基于峰数或confidence的硬gate、硬全谱搜索/重掩码。可在E的有界残差实验中测试 `effective_independent_peak_count≥3` 且 `mapping_confidence∈[0.5,0.75)` 的组合特征，但只作为软 gate 输入；其独立验证投影正边 precision 为22.3%，覆盖1.17%，且旧修正器没有在该组产生argmax纠错。尚无新一轮碎片分支分子生成的Top-k或pool-exact提升数据。
 
 ## 总目标与实验协议
 
@@ -196,3 +196,8 @@ train/validation 各16谱的只读筛查显示，旧饱和 coverage 的 P50/P90 
 
 
 **matched-only assignment 128步配对结果（2026-12-17）**：control 与 treatment 同 Stage-3 初始化、seed42、batch16、B/C设置，各128批、2,048样本。Treatment 仅对按当前 score Hungarian 对齐到已注释母体原子的局部行，以 full partial-Sinkhorn assignment logits训练 parent label；未匹配行在 mapping CE 中忽略。固定 train/validation各128谱、timestep100、bias0的 native global MAP：train F1 0.70634→0.70567，validation 0.73549→0.73395；validation precision 0.65848→0.65986、recall 0.85862→0.85147，exact 1/3,334→3/3,334。重复率 validation 26.94%→27.47%，显式unmatched fraction 4.94%→4.99%，dustbin Brier 0.48215→0.47891。虽 mapping loss 1.8268→1.7469，候选级 F1/召回仍未提升；小幅exact变化不足以通过Stage D质量门槛。因此 unmatched CE与matched-only assignment CE均保持默认关闭，均不把当前映射送入Stage E。训练共2048样本/臂，峰值显存12.09 GiB，无FP32 retry/OOM。结果见 `stageD_matched_assignment_20261217.md` 和 `remote_stageD_unmatched_audit_20261217/matched128_*_128.json`。下一步回到Stage D目标，提升局部结构与母体映射的一致性及来源可追溯性，再用同一验证协议检查；不启动分子生成评测。
+
+
+**来源组合的独立验证及当前修正收益审计（2026-12-17）**：在旧Stage-3 checkpoint、固定t=100下，审计 train[0:512]、validation[0:512]，再用不重叠 validation[512:876]确认组合 `effective_independent_peak_count≥3` 且 `mapping_confidence∈[0.5,0.75)`。三组投影为正的母体边 precision 分别为23.97%、23.85%、22.26%，每谱等权 precision 为25.73%、24.33%、23.85%；样本边数为580、633、301，独立 holdout 中301条边覆盖101条谱。该组占各划分所有预测正边约1.17%–1.66%，其余预测正边precision约14%–16%；该信号可作E阶段软特征候选，但假阳性仍约四分之三，不能做硬边约束。
+
+进一步在不重叠 validation[512:876]、同一噪声种子、t=100上检查旧corrector：全364谱共25,801条投影正边，Base判错408条，guided只纠正3条、误改1条、改变4条；高来源组301条中Base判错10条，旧corrector没有argmax更改，NLL均值仅从0.087008降至0.086635。说明来源组合有一定边级真值排序能力，但旧修正器没有把它转为离散纠错。本次仅为teacher-forced diagnostic，不是生成准确率，不证明新B/C/D checkpoint上成立，也不训练新gate。代码新增固定偏移审计与来源分层纠错统计，服务器定向测试4项通过，GPU审计未OOM。报告见 `stageD_selective_source_support_holdout_20261217.md` 和 `remote_stageD_joint_source_strata_validation_20261217/`、`remote_stageD_joint_source_strata_holdout_20261217/`、`remote_stageE_source_conditioned_audit_20261217/`。
