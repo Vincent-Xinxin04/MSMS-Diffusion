@@ -939,11 +939,11 @@ class FragmentRelationEncoder(nn.Module):
                 per_peak_mapping_support.scatter_add_(
                     2, reverse_ids_chunk, mapping_weight_chunk
                 )
-                # Count a peak as an independent source only when it carries
-                # at least 0.1 effective mapping mass for this parent pair.
-                # This excludes tiny tails from a diffuse soft assignment.
+                # Fractional effective independent-source count. Each peak
+                # contributes at most one vote to a parent pair, while diffuse
+                # or low-mass assignments contribute proportionally less.
                 cross_peak_mapping_count_total.add_(
-                    per_peak_mapping_support.ge(0.1).sum(1).float()
+                    per_peak_mapping_support.clamp(0, 1).sum(1)
                 )
 
         edge_evidence = edge_evidence.reshape(batch, n, n, self.bond_dim)
