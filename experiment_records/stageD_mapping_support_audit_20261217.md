@@ -37,3 +37,7 @@ confidence quintile 中，validation 的映射置信分箱 bond precision 从低
 已有 capacity-constrained 与 Sinkhorn 映射方向的 64 谱生成筛查没有 exact 增益，因此不把“更硬的一对一约束”直接当作下一步答案。阶段 D 下一步先补齐**映射层面的直接诊断**，至少分别统计 any-slot 与 selected-slot 的完整 parent-atom set P/R/F1、整组 exact、重复 parent assignment、unmatched、映射熵，并按候选结构与映射来源分层。随后在 train 上比较候选条件映射损失、显式 unmatched 监督和整组方案边缘化，保留高质量多个整组假设的概率分布；validation 只作一次预登记检查。
 
 本次 1,024 条审计约耗时 35 分钟，主要为逐谱图前向及候选映射统计；GPU 未 OOM。为避免后续审计拖慢生成实验，新的映射算法筛查先用固定 128 条 train/validation 子集验证接口与方向，确认有信号后再扩大。**没有运行 876 条分子生成**；这次是映射诊断，不能作为推理速度基准。
+
+## 后续定义更正（2026-12-17）
+
+本报告中的“平均映射未匹配比例 29.28%”采用旧实现的 `1 - selected top-k mapping mass`。该量包含明确 dustbin、容量投影移除和 top-k 剪枝，不能解释为显式 unmatched 比例。后续已增加单独质量分解，并在 train/validation 各128谱上复核。新审计 explicit unmatched 为13.14%/15.91%，total unassigned 为26.93%/29.06%。由于样本数不同，这些值用于澄清指标定义，不是旧512谱结果的精确重算。完整定义、support结果和限制见 [`stageD_tristate_support_reaudit_20261217.md`](</F:/github/MSMS Diffusion/experiment_records/stageD_tristate_support_reaudit_20261217.md>)。
