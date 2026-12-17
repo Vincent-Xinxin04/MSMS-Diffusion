@@ -1,0 +1,189 @@
+{
+  "protocol": "Inference-only mapping audit. The model forward pass receives no annotations. Afterward, predicted parent atom sets are compared with each candidate's alternative annotated atom sets. Selected slot is argmax(choice * confidence). Any-slot is an oracle upper bound. Local-active threshold is fixed and reported.",
+  "checkpoint": "checkpoints/decoders/fragments/stage2proj/03stage3/stageD_matched_assignment_control_b16_steps128_e15_20261217/last_epoch.pt",
+  "config": "checkpoints/decoders/fragments/stage2proj/03stage3/stageD_matched_assignment_control_b16_steps128_e15_20261217/run_config.yaml",
+  "annotations": "data/Processed data/NIST20_third_subset/annotation_data/train_annotation.jsonl.gz",
+  "experiment": {
+    "input_fields": [
+      "peaks.mz",
+      "peaks.intensity",
+      "formula"
+    ],
+    "backbone": "hybrid",
+    "weights": "composite",
+    "guidance": "structured",
+    "correction_iterations": 3,
+    "mapping_topk": 4,
+    "fragment_local_nodes": 32,
+    "relation_neighbors": 8,
+    "retain_unannotated": true,
+    "kekulize_aromatic_bonds": false,
+    "hidden_dim": 256,
+    "layers": 6,
+    "data_sources": [
+      "/hpc2hdd/home/fye374/LDX/MSMS-Diffusion/data/Processed data/NIST20_third_subset/annotation_data/train_annotation.jsonl.gz",
+      "None",
+      "None"
+    ],
+    "projected_edge_losses": {
+      "projected_edge_presence_loss_weight": 0.5,
+      "projected_edge_type_loss_weight": 0.5,
+      "projected_edge_presence_loss_scope": "annotation_pairs"
+    }
+  },
+  "seed": 42,
+  "timestep": 100,
+  "max_samples": 128,
+  "samples": 128,
+  "eligible_peak_candidate_groups": 4149,
+  "peaks_with_candidates": 1068,
+  "local_active_threshold": 0.5,
+  "selected_slot_rule": "argmax(choice * confidence)",
+  "injective_unmatched_scores": [
+    0.0
+  ],
+  "joint_mapping_top_k": 4,
+  "joint_assignment_metrics_conditional_on_top_k": {
+    "0": {
+      "selected_slot": {
+        "candidate_groups": 4149,
+        "mean_metrics": {
+          "precision": 0.6585561019572836,
+          "recall": 0.7955831591694377,
+          "f1": 0.7063135183800734,
+          "exact": 0.0007230657989877079,
+          "top1_weight": 0.27757818525416905,
+          "effective_hypotheses": 3.963717960670279,
+          "unique_parent_sets": 2.054470956857074
+        }
+      },
+      "any_slot": {
+        "candidate_groups": 4149,
+        "mean_metrics": {
+          "precision": 0.6631291331297198,
+          "recall": 0.8040605048910848,
+          "f1": 0.7123951013473018,
+          "exact": 0.0008390597472304395,
+          "top1_weight": 0.2776601981919702,
+          "effective_hypotheses": 3.9644992865958057,
+          "unique_parent_sets": 2.0281995661605206
+        }
+      }
+    }
+  },
+  "bond_aware_assignment_metrics_conditional_on_beam": {},
+  "bond_aware_beam_protocol": {
+    "algorithm": "beam search with unary mapping score and pairwise local/Base bond log-overlap",
+    "beam_width": 64,
+    "parent_candidates_per_local_atom": 12,
+    "compatibility_weights": [],
+    "posterior_note": "weights normalize only over returned top-k hypotheses; not calibrated"
+  },
+  "mapping_temperature": 1.0,
+  "mapping_unmatched_bias": 0.0,
+  "selected_independent_assignment_rows": 20228,
+  "selected_independent_duplicate_excess": 5278,
+  "selected_independent_duplicate_rate": 0.2609254498714653,
+  "selected_injective_unmatched_by_score": {
+    "0": {
+      "active_rows": 20228,
+      "unmatched_rows": 690,
+      "unmatched_fraction": 0.03411113308285545
+    }
+  },
+  "selected_partial_sinkhorn_argmax": {
+    "active_rows": 20228,
+    "unmatched_rows": 219,
+    "unmatched_fraction": 0.010826577021949772,
+    "duplicate_excess": 5106
+  },
+  "selected_partial_sinkhorn_global_map": {
+    "active_rows": 20228,
+    "unmatched_rows": 695,
+    "unmatched_fraction": 0.03435831520664426
+  },
+  "selected_mapping_entropy_normalized_mean": 0.4377657216729584,
+  "all_slot_mapping_entropy_normalized_mean": 0.43694131551842236,
+  "selected_slot_dustbin_calibration": {
+    "count": 154432,
+    "positive_fraction": 0.5185065271446332,
+    "mean_probability": 0.007647318707133754,
+    "brier": 0.5064864656708808,
+    "log_loss": 4.28959504127659,
+    "ece": 0.5108592084374997,
+    "threshold": 0.5,
+    "precision": 1.0,
+    "recall": 0.007268276843919374,
+    "f1": 0.014431660384844275
+  },
+  "selected_slot_candidate_balanced_dustbin_brier": {
+    "candidate_mappings": 4149,
+    "mean": 0.487857425991554
+  },
+  "metrics": {
+    "independent_top1": {
+      "selected_slot": {
+        "candidate_count": 4149,
+        "mean_precision": 0.664856760793902,
+        "mean_recall": 0.6106855829966218,
+        "mean_f1": 0.6215539170962119,
+        "exact_rate": 0.0
+      },
+      "any_slot": {
+        "candidate_count": 4149,
+        "mean_precision": 0.6731648178216072,
+        "mean_recall": 0.6260269377447983,
+        "mean_f1": 0.6338024461226237,
+        "exact_rate": 0.00024102193299590263
+      }
+    },
+    "partial_sinkhorn_argmax": {
+      "selected_slot": {
+        "candidate_count": 4149,
+        "mean_precision": 0.6648055452855601,
+        "mean_recall": 0.6086597144806672,
+        "mean_f1": 0.6204174096791766,
+        "exact_rate": 0.0
+      },
+      "any_slot": {
+        "candidate_count": 4149,
+        "mean_precision": 0.6732713641097563,
+        "mean_recall": 0.6243545680639045,
+        "mean_f1": 0.6328760238856758,
+        "exact_rate": 0.00024102193299590263
+      }
+    },
+    "partial_sinkhorn_global_map": {
+      "selected_slot": {
+        "candidate_count": 4149,
+        "mean_precision": 0.6585383755807137,
+        "mean_recall": 0.7957057671078052,
+        "mean_f1": 0.70634197167139,
+        "exact_rate": 0.0007230657989877079
+      },
+      "any_slot": {
+        "candidate_count": 4149,
+        "mean_precision": 0.6638466843142379,
+        "mean_recall": 0.8042541520391229,
+        "mean_f1": 0.7129149353454514,
+        "exact_rate": 0.0007230657989877079
+      }
+    },
+    "injective_unmatched_0": {
+      "selected_slot": {
+        "candidate_count": 4149,
+        "mean_precision": 0.6588145788374122,
+        "mean_recall": 0.7960006497779589,
+        "mean_f1": 0.7066422187392446,
+        "exact_rate": 0.0007230657989877079
+      },
+      "any_slot": {
+        "candidate_count": 4149,
+        "mean_precision": 0.6643601202621384,
+        "mean_recall": 0.8047039442730806,
+        "mean_f1": 0.7134189754870253,
+        "exact_rate": 0.0007230657989877079
+      }
+    }
+  }
+}
