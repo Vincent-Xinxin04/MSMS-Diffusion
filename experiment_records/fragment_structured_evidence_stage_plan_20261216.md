@@ -88,7 +88,19 @@ train/validation 各16谱的只读筛查显示，旧饱和 coverage 的 P50/P90 
 
 **显式 unmatched 映射监督 smoke（2026-12-17）**：发现 partial-Sinkhorn assignment 有 dustbin，但原 mapping CE 只监督 Hungarian 匹配到 parent atom 的局部行，没有直接训练映射头将未匹配局部行送入 dustbin。新增默认关闭开关 `fragment_mapping_unmatched_supervision_enabled`。对有效候选，Hungarian 匹配行使用 parent atom 类，其他局部行监督为 dustbin；matched/null 两组分别平均后等权合并。复用既有 logits，不新增模型参数；assignment logits 只由训练 `project_edges=False` 路径返回。旧 checkpoint 与默认训练语义不变。服务器16谱、一个 optimizer update 的 B/C/D-loss smoke 完成：`L_mapping=4.2766`，`L_fragment_raw=11.2189`，耗时6.60秒，峰值显存6.18 GiB，FP32 retry/OOM均为0；40个变化张量全部在碎片编码器，Base diffusion 与谱图编码器未变化。定向测试本地及服务器均9/9通过，服务器 conda 环境没有 pytest，使用 importlib 逐个直接执行测试函数；服务器 py_compile 通过。该结果只证明监督路径和梯度可运行，不证明 mapping 或分子准确率提升。尚未对 unmatched 预测做 calibration、候选级 assignment exact 或 validation 复核，Stage D 仍未验收。细节见 `stageD_unmatched_mapping_supervision_smoke_20261217.md`。
 
-**unmatched 映射质量与 dustbin 校准复核（2026-12-17）**：同一128谱 train/validation fixed subset，比对 B/C one-update control 与 B/C/D unmatched-CE treatment。原生 partial-Sinkhorn final logits 重放 dual 并用 Hungarian 做 injective global map，bias=0 下 F1 为 train 0.72816→0.73743，validation 0.75441→0.75460；exact 为 train 5/4,149→6/4,149，validation 1/3,334→3/3,334。方向偏向更高 recall，但样本极少、只有一次 optimizer update，未证明稳定收益。真实 dustbin 校准显示训练标签 null 比例51.85%/56.22%，而bias0下 B/C/D dustbin均值仅1.87%/2.75%，Brier仍约0.49/0.52。train选出的 bias=10 可把 candidate-balanced Brier从0.4725降至0.1095，validation为0.1129；但原生整组MAP F1降至 train 0.61526、validation 0.63667，exact变为1/4,149和0/3,334。结论是dustbin概率校准和映射集合质量并不等价，禁止直接以大bias作硬弃配。bias=0的显式 unmatched loss仍作为候选训练目标，须通过足够步数、严格配对 B/C control 和候选级指标验证；本轮不进入E、不跑64/876谱生成。审计器新增校准及原生global MAP统计，定向测试本地/服务器12项通过。详见 `stageD_unmatched_mapping_comparison_20261217.md` 和 `remote_stageD_unmatched_audit_20261217/`。
+**unmatched 映射质量与 dustbin 校准复核（2026-12-17）**：同一128谱 train/validation fixed subset，比对 B/C one-update control 与 B/C/D unmatched-CE treatment。原生 partial-Sinkhorn final logits 重放 dual 并用 Hungarian 做 injective global map，bias=0 下 F1 为 train 0.72816→0.73743，validation 0.75441→0.75460；exact 为 train 5/4,149→6/4,149，validation 1/3,334→3/3,334。方向偏向更高 recall，但样本极少、只有一次 optimizer update，未证明稳定收益。真实 dustbin 校准显示训练标签 null 比例51.85%/56.22%，而bias0下 B/C/D dustbin均值仅1.87%/2.75%，Brier仍约0.49/0.52。train选出的 bias=10 可把 candidate-balanced Brier从0.4725降至0.1095，validation为0.1129；但原生整组MAP F1降至 train 0.61526、validation 0.63667，exact变为1/4,149和0/3,334。结论是dustbin概率校准和映射集合质量并不等价，禁止直接以大bias作硬弃配。bias=0的显式 unmatched loss需经过足够步数的严格配对 B/C control 和候选级指标验证；本轮不进入E、不跑64/876谱生成。审计器新增校准及原生global MAP统计，定向测试本地/服务器12项通过。详见 `stageD_unmatched_mapping_comparison_20261217.md` 和 `remote_stageD_unmatched_audit_20261217/`。
+
+
+**32步配对验证（2026-12-17）**：在完全相同的 Stage-3 初始化、seed=42、batch=16、32批次和 B/C 配置下，只切换 `fragment_mapping_unmatched_supervision_enabled`。两臂均到 epoch15/global_step5988，训练512样本；control 的 `L_mapping=1.8609`，treatment为2.4017。用固定 train/validation 各128谱、timestep100、bias0、score0评估原生 partial-Sinkhorn global MAP。
+
+| 划分 | 方案 | Precision | Recall | F1 | Exact | 候选组 | 重复率 | unmatched比例 |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| Train | control | 0.6543 | 0.8217 | 0.7126 | 3/4,149 | 4,149 | 27.49% | 4.21% |
+| Train | unmatched CE | 0.6551 | 0.7701 | 0.6858 | 5/4,149 | 4,149 | 37.09% | 26.73% |
+| Validation | control | 0.6548 | 0.8877 | 0.7426 | 2/3,334 | 3,334 | 28.57% | 5.69% |
+| Validation | unmatched CE | 0.6564 | 0.7991 | 0.7033 | 3/3,334 | 3,334 | 40.81% | 30.65% |
+
+该配对结果显示 unmatched CE 明显提高了 dustbin 概率校准（candidate-balanced Brier train 0.4842→0.2245，validation 0.4775→0.2043），但对 MAP 的影响是大量增加弃配、降低召回与 F1。验证 F1下降3.93个百分点，precision仅增加0.16个百分点，不能据少量 exact 组数宣称改善。因此**当前实现默认关闭，不进入 Stage E**。应保留概率校准诊断，下一步检查 unmatched 标签生成和行/候选权重是否与 assignment 目标一致，尤其排查注释只覆盖局部节点、同峰候选变体、多映射对称性造成的伪 null，再做更有针对性的 loss 形式和重新配对实验。代码与完整原始数值见 `stageD_unmatched_mapping_comparison_20261217.md`、`remote_stageD_unmatched_audit_20261217/bcd32_*_128.json`。GPU全程未OOM。
 
 ## 阶段 E：依据证据来源的修正器与联合验证（模块④）
 

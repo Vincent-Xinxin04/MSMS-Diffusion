@@ -48,3 +48,19 @@
 显式 unmatched CE 可保留为 Stage D 的训练候选，但需用足够训练步数和严格 B/C 同配置、同 seed 对照验证。不能用 bias10获得的校准改善宣称 mapping 改善。下一步优先做有完整训练曲线的匹配 treatment，联合观察 candidate-balanced dustbin Brier、selected-slot native global-map precision/recall/F1/exact、unmatched 数、重复 assignment 和来源冲突。只有 validation 的 exact/F1 有稳定收益，才把映射后验交给 Stage E。bias应固定为0参加这轮训练对照，避免以 validation 选择参数。
 
 服务器原始输出为 `remote_stageD_unmatched_audit_20261217/{base,bc,bcd}_{train,validation}_128.json`。运行前 GPU 可用显存81,154 MiB，完成后1 MiB已用、0%利用率；未发生 OOM。因审计脚本复用 GPU 前向，耗时受共享负载影响，本报告不把墙钟耗时作为算法比较指标。
+
+
+## 32步配对训练结果
+
+训练从同一个 Stage-3 checkpoint 开始，seed=42、batch=16、32 train batches、epoch15，B/C flags一致，只切换 unmatched CE。两臂都处理512样本并到 global_step 5988。control `L_mapping=1.8609`，treatment `L_mapping=2.4017`。固定同一 train/validation 128谱、timestep=100、bias=0、injective native global MAP 结果如下。
+
+| 划分 | 方案 | Precision | Recall | F1 | Exact | 独立 assignment 重复率 | unmatched fraction | dustbin candidate-balanced Brier |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| Train | control | 0.6543 | 0.8217 | 0.7126 | 3/4,149 | 27.49% | 4.21% | 0.4842 |
+| Train | unmatched CE | 0.6551 | 0.7701 | 0.6858 | 5/4,149 | 37.09% | 26.73% | 0.2245 |
+| Validation | control | 0.6548 | 0.8877 | 0.7426 | 2/3,334 | 28.57% | 5.69% | 0.4775 |
+| Validation | unmatched CE | 0.6564 | 0.7991 | 0.7033 | 3/3,334 | 40.81% | 30.65% | 0.2043 |
+
+结论：unmatched CE 改善了 dustbin 概率校准，却让全局 MAP 更频繁弃配。validation recall下降8.86个百分点，F1下降3.93个百分点；precision只增加0.16个百分点。exact 数量虽由2增至3，分母为3,334，不能抵消总体下降。现有 unmatched CE 不进入 Stage E，配置默认仍关闭。下一步审查标签构造、有效候选/映射权重与 null 行定义，考虑软目标或候选级归一化，再做独立配对验证。
+
+四份远端 JSON 已同步到 `remote_stageD_unmatched_audit_20261217/`。两个审计命令曾分别因未设 `PYTHONPATH` 和将验证文件名误写为 `val_annotation.jsonl.gz` 失败，均未覆盖结果；修正后四份审计完整通过。
