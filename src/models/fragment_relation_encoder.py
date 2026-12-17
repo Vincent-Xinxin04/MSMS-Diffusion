@@ -494,14 +494,22 @@ class FragmentRelationEncoder(nn.Module):
         evidence = evidence * peak_mask.unsqueeze(-1)
 
         upper_i, upper_j = self.upper_local_i, self.upper_local_j
-        if self.signed_evidence_enabled:
-            # When signed tri-state evidence is enabled, project active local pairs
-            # regardless of whether they predict a bond or explicit no-bond.
-            edge_scores = active_pair[..., upper_i, upper_j]
+        active_upper = active_pair[..., upper_i, upper_j]
+        pos_scores = local_bond[..., upper_i, upper_j, 1:].sum(-1) * active_upper
+        edge_count_local = min(self.max_local_edges, pos_scores.shape[-1])
+        if self.signed_evidence_enabled and edge_count_local >= 4:
+            # Preserve all top positive-bond pairs (75% budget) while reserving
+            # 25% of the budget for the most confident active no-bond pairs.
+            pos_k = max(1, (edge_count_local * 3) // 4)
+            neg_k = edge_count_local - pos_k
+            pos_vals, pos_idx = pos_scores.topk(pos_k, dim=-1)
+            neg_scores = local_bond[..., upper_i, upper_j, 0] * active_upper
+            neg_scores = neg_scores.scatter(-1, pos_idx, -1.0)
+            neg_vals, neg_idx = neg_scores.topk(neg_k, dim=-1)
+            selected = torch.cat([pos_idx, neg_idx], dim=-1)
+            selected_scores = torch.cat([pos_vals, neg_vals], dim=-1)
         else:
-            edge_scores = local_bond[..., upper_i, upper_j, 1:].sum(-1) * active_pair[..., upper_i, upper_j]
-        edge_count_local = min(self.max_local_edges, edge_scores.shape[-1])
-        selected_scores, selected = edge_scores.topk(edge_count_local, dim=-1)
+            selected_scores, selected = pos_scores.topk(edge_count_local, dim=-1)
         local_edge_index = torch.stack([upper_i[selected], upper_j[selected]], -1)
         gather_index = selected.unsqueeze(-1).expand(-1, -1, -1, -1, self.bond_dim)
         local_edge_prob = torch.gather(
