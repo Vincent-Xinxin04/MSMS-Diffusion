@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import random
 from collections import Counter
 from pathlib import Path
 
@@ -144,6 +145,9 @@ def main() -> None:
     parser.add_argument("--split-label", default="train")
     parser.add_argument("--max-samples", type=int, default=0,
                         help="0 means all annotation records")
+    parser.add_argument("--random-samples", type=int, default=0,
+                        help="fixed-size seeded sample from the annotation split")
+    parser.add_argument("--sample-seed", type=int, default=43)
     parser.add_argument("--timestep", type=int, default=100)
     parser.add_argument("--seed", type=int, default=43)
     parser.add_argument("--device", default="cuda:0")
@@ -151,6 +155,8 @@ def main() -> None:
     args = parser.parse_args()
     if not 0.0 < args.active_threshold < 1.0:
         parser.error("--active-threshold must be between 0 and 1")
+    if args.max_samples and args.random_samples:
+        parser.error("use only one of --max-samples and --random-samples")
 
     cfg = load_config(str(args.config.parent), args.config.name)
     cfg.train.training_stage = "legacy"
@@ -179,6 +185,23 @@ def main() -> None:
     local_nodes = int(cfg.model.get("fragment_local_nodes", 32))
     exclude_precursor = bool(cfg.model.get("fragment_supervision_exclude_precursor", False))
 
+    if args.random_samples:
+        available_records = len(dataset)
+        sample_count = min(args.random_samples, available_records)
+        selected_indices = set(random.Random(args.sample_seed).sample(
+            range(available_records), sample_count
+        ))
+        selected_samples = []
+        for record_index, record in enumerate(dataset._iter_records(shard=False)):
+            if record_index not in selected_indices:
+                continue
+            sample = dataset._to_sample(record)
+            if sample is not None:
+                selected_samples.append((record_index, sample))
+        sample_iterator = iter(selected_samples)
+    else:
+        sample_iterator = enumerate(dataset.iter_all())
+
     counts: Counter[str] = Counter()
     slot_candidate_hits = np.zeros(slots, dtype=np.int64)
     choice_argmax_counts = np.zeros(slots, dtype=np.int64)
@@ -206,7 +229,7 @@ def main() -> None:
     incomplete_candidate_count = 0
 
     with rdBase.BlockLogs(), torch.inference_mode():
-        for sample_index, sample in enumerate(dataset.iter_all()):
+        for sample_index, sample in sample_iterator:
             if args.max_samples and counts["samples"] >= args.max_samples:
                 break
             batch = _move(collate_fegdif_batch([sample]), device)
@@ -393,6 +416,9 @@ def main() -> None:
             "config": str(args.config),
             "annotations": str(args.annotations),
             "max_samples": args.max_samples,
+            "random_samples_requested": args.random_samples,
+            "random_sample_seed": args.sample_seed if args.random_samples else None,
+            "samples_materialized": counts["samples"],
             "samples_processed": counts["samples"],
             "timestep": args.timestep,
             "seed": args.seed,

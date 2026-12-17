@@ -8,7 +8,15 @@ CHECKPOINT="$ROOT/checkpoints/decoders/fragments/stage2proj/03stage3/control/las
 SPLIT="${STAGEB_SPLIT:-train}"
 ANNOTATIONS="${STAGEB_ANNOTATIONS:-$ROOT/data/Processed data/NIST20_third_subset/annotation_data/train_annotation.jsonl.gz}"
 GPU_ID="${STAGEB_GPU_ID:-0}"
-MAX_SAMPLES="${STAGEB_MAX_SAMPLES:-64}"
+RANDOM_SAMPLES="${STAGEB_RANDOM_SAMPLES:-0}"
+if [[ -n "${STAGEB_MAX_SAMPLES+x}" ]]; then
+  MAX_SAMPLES="$STAGEB_MAX_SAMPLES"
+elif [[ "$RANDOM_SAMPLES" -gt 0 ]]; then
+  MAX_SAMPLES=0
+else
+  MAX_SAMPLES=64
+fi
+SAMPLE_SEED="${STAGEB_SAMPLE_SEED:-43}"
 RUN_TAG="${STAGEB_RUN_TAG:-train64}"
 MIN_FREE_MIB="${STAGEB_MIN_FREE_MIB:-30000}"
 EXPECTED_CHECKPOINT_SHA256=ff58af2a40c5529d2907f7155fc6b5785efcc74e8bdc5f23f526aa0a21ed8af3
@@ -43,6 +51,8 @@ annotations=$ANNOTATIONS
 annotations_sha256=$(sha256sum "$ANNOTATIONS" | awk '{print $1}')
 split=$SPLIT
 max_samples=$MAX_SAMPLES
+random_samples=$RANDOM_SAMPLES
+sample_seed=$SAMPLE_SEED
 timestep=100
 seed=43
 active_threshold=0.5
@@ -57,6 +67,8 @@ python -m src.audit_fragment_slot_graph \
   --output "$OUTPUT" \
   --split-label "$SPLIT" \
   --max-samples "$MAX_SAMPLES" \
+  --random-samples "$RANDOM_SAMPLES" \
+  --sample-seed "$SAMPLE_SEED" \
   --timestep 100 \
   --seed 43 \
   --active-threshold 0.5 \
