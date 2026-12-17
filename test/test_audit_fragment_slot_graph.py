@@ -1,6 +1,6 @@
 import numpy as np
 
-from src.audit_fragment_slot_graph import _mapping_graph_match
+from src.audit_fragment_slot_graph import _mapping_graph_match, _seeded_reservoir_sample
 
 
 def _permuted_example():
@@ -42,3 +42,13 @@ def test_mapping_graph_match_rejects_extra_active_atom():
     assert result["count"] is False
     assert result["element"] is False
     assert result["graph"] is False
+
+
+def test_seeded_reservoir_sample_is_reproducible_and_unique():
+    records = list(range(100))
+    first, population = _seeded_reservoir_sample(iter(records), 12, 43)
+    second, second_population = _seeded_reservoir_sample(iter(records), 12, 43)
+    assert population == second_population == 100
+    assert first == second
+    assert len(first) == len({index for index, _ in first}) == 12
+    assert all(records[index] == value for index, value in first)

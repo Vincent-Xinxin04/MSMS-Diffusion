@@ -129,6 +129,21 @@ def _summarize_rate(hit: int, total: int) -> dict[str, float | int]:
     return {"hit": int(hit), "total": int(total), "rate": hit / max(total, 1)}
 
 
+def _seeded_reservoir_sample(records, sample_count: int, seed: int):
+    rng = random.Random(seed)
+    reservoir: list[tuple[int, object]] = []
+    population_count = 0
+    for record_index, record in enumerate(records):
+        population_count = record_index + 1
+        if len(reservoir) < sample_count:
+            reservoir.append((record_index, record))
+            continue
+        replacement = rng.randrange(record_index + 1)
+        if replacement < sample_count:
+            reservoir[replacement] = (record_index, record)
+    return sorted(reservoir, key=lambda item: item[0]), population_count
+
+
 def main() -> None:
     from rdkit import rdBase
     from src.datasets.fegdif_dataset import FEGDiffAnnotationDataset, collate_fegdif_batch
@@ -186,20 +201,17 @@ def main() -> None:
     exclude_precursor = bool(cfg.model.get("fragment_supervision_exclude_precursor", False))
 
     if args.random_samples:
-        available_records = len(dataset)
-        sample_count = min(args.random_samples, available_records)
-        selected_indices = set(random.Random(args.sample_seed).sample(
-            range(available_records), sample_count
-        ))
+        reservoir, population_records = _seeded_reservoir_sample(
+            dataset._iter_records(shard=False), args.random_samples, args.sample_seed
+        )
         selected_samples = []
-        for record_index, record in enumerate(dataset._iter_records(shard=False)):
-            if record_index not in selected_indices:
-                continue
+        for record_index, record in reservoir:
             sample = dataset._to_sample(record)
             if sample is not None:
                 selected_samples.append((record_index, sample))
         sample_iterator = iter(selected_samples)
     else:
+        population_records = None
         sample_iterator = enumerate(dataset.iter_all())
 
     counts: Counter[str] = Counter()
@@ -418,6 +430,7 @@ def main() -> None:
             "max_samples": args.max_samples,
             "random_samples_requested": args.random_samples,
             "random_sample_seed": args.sample_seed if args.random_samples else None,
+            "selection_population_records": population_records,
             "samples_materialized": counts["samples"],
             "samples_processed": counts["samples"],
             "timestep": args.timestep,
