@@ -34,7 +34,7 @@ def _mapping_graph_match(
     bond_prediction: np.ndarray,
     parent_atom_types: np.ndarray,
     parent_bonds: np.ndarray,
-) -> dict[str, bool] | None:
+) -> dict[str, bool | float] | None:
     """Align one slot to one annotated occurrence using the training matcher."""
     if not atom_ids or len(atom_ids) > active.shape[-1]:
         return None
@@ -50,30 +50,59 @@ def _mapping_graph_match(
         return None
     parent_ids = atom_array[atom_columns]
     active_mask = active[slot] >= 0.5
+    active_tp = int(active_mask[local_rows].sum())
+    active_fp = int(active_mask.sum()) - active_tp
+    active_fn = len(atom_array) - active_tp
     count_match = bool(
         int(active_mask.sum()) == len(atom_array)
-        and active_mask[local_rows].all()
+        and active_tp == len(atom_array)
     )
-    element_match = bool(np.array_equal(
-        atom_prediction[slot, local_rows], parent_atom_types[parent_ids]
+    element_correct = int(np.count_nonzero(
+        atom_prediction[slot, local_rows] == parent_atom_types[parent_ids]
     ))
+    element_count = int(len(local_rows))
+    bond_correct = 0
+    bond_count = 0
+    true_bonds = predicted_bonds = true_positive_bonds = bond_type_correct = 0
     pair_match = True
     if len(local_rows) >= 2:
-        for left in range(len(local_rows)):
-            for right in range(left + 1, len(local_rows)):
-                predicted = int(bond_prediction[
-                    slot, local_rows[left], local_rows[right]
-                ])
-                target = int(parent_bonds[parent_ids[left], parent_ids[right]])
-                if predicted != target:
-                    pair_match = False
-                    break
-            if not pair_match:
-                break
+        left, right = np.triu_indices(len(local_rows), k=1)
+        predicted = bond_prediction[slot, local_rows[left], local_rows[right]].astype(np.int64)
+        target = parent_bonds[parent_ids[left], parent_ids[right]].astype(np.int64)
+        bond_count = int(len(target))
+        bond_correct = int(np.count_nonzero(predicted == target))
+        true_mask = target != 0
+        predicted_mask = predicted != 0
+        true_bonds = int(true_mask.sum())
+        predicted_bonds = int(predicted_mask.sum())
+        true_positive_bonds = int((true_mask & predicted_mask).sum())
+        bond_type_correct = int(((predicted == target) & true_mask).sum())
+        pair_match = bond_correct == bond_count
+    active_precision = active_tp / max(active_tp + active_fp, 1)
+    active_recall = active_tp / max(active_tp + active_fn, 1)
+    active_f1 = (
+        2 * active_precision * active_recall
+        / max(active_precision + active_recall, 1e-12)
+    )
+    bond_precision = true_positive_bonds / max(predicted_bonds, 1)
+    bond_recall = true_positive_bonds / max(true_bonds, 1)
+    bond_f1 = (
+        2 * bond_precision * bond_recall
+        / max(bond_precision + bond_recall, 1e-12)
+    )
     return {
         "count": count_match,
-        "element": count_match and element_match,
-        "graph": count_match and element_match and pair_match,
+        "element": count_match and element_correct == element_count,
+        "graph": count_match and element_correct == element_count and pair_match,
+        "active_precision": active_precision,
+        "active_recall": active_recall,
+        "active_f1": active_f1,
+        "element_accuracy": element_correct / max(element_count, 1),
+        "bond_accuracy": bond_correct / max(bond_count, 1),
+        "bond_presence_precision": bond_precision,
+        "bond_presence_recall": bond_recall,
+        "bond_presence_f1": bond_f1,
+        "bond_type_accuracy": bond_type_correct / max(true_bonds, 1),
     }
 
 
@@ -223,6 +252,9 @@ def main() -> None:
     rdkit_graph_attempt_count = 0
     rdkit_valid_count = 0
     choice_probability_sum = np.zeros(slots, dtype=np.float64)
+    choice_probability_sq_sum = np.zeros(slots, dtype=np.float64)
+    choice_probability_min = np.full(slots, np.inf, dtype=np.float64)
+    choice_probability_max = np.full(slots, -np.inf, dtype=np.float64)
     confidence_sum = np.zeros(slots, dtype=np.float64)
     choice_mass_sum = np.zeros(slots, dtype=np.float64)
     choice_entropy_sum = 0.0
@@ -232,6 +264,15 @@ def main() -> None:
     active_probability_histogram = np.zeros((slots, 20), dtype=np.int64)
     active_probability_sum = np.zeros(slots, dtype=np.float64)
     active_probability_count = np.zeros(slots, dtype=np.int64)
+    oracle_best_candidate_metrics: Counter[str] = Counter()
+    choice_best_candidate_metrics: Counter[str] = Counter()
+    oracle_best_candidate_count = 0
+    choice_best_candidate_count = 0
+    candidate_diagnostic_names = (
+        "active_precision", "active_recall", "active_f1", "element_accuracy",
+        "bond_accuracy", "bond_presence_precision", "bond_presence_recall",
+        "bond_presence_f1", "bond_type_accuracy",
+    )
     active_count_histogram: Counter[int] = Counter()
     candidates_per_peak_histogram: Counter[int] = Counter()
     mappings_per_candidate_histogram: Counter[int] = Counter()
@@ -319,6 +360,9 @@ def main() -> None:
                 choice_argmax_slot = int(choice_mass.argmax())
                 choice_argmax_counts[choice_argmax_slot] += 1
                 choice_probability_sum += choice_probability
+                choice_probability_sq_sum += choice_probability ** 2
+                choice_probability_min = np.minimum(choice_probability_min, choice_probability)
+                choice_probability_max = np.maximum(choice_probability_max, choice_probability)
                 confidence_sum += choice_confidence
                 choice_mass_sum += choice_mass
                 sorted_choice = np.sort(choice_probability)
@@ -377,6 +421,8 @@ def main() -> None:
                     candidate_selected_count = False
                     candidate_selected_element = False
                     candidate_selected_graph = False
+                    candidate_best_any = None
+                    candidate_best_choice = None
                     for mapping in mappings:
                         candidate_size_any_slot |= bool(
                             np.any(predicted_active_counts == len(mapping))
@@ -395,6 +441,18 @@ def main() -> None:
                             )
                             if match is None:
                                 continue
+                            rank_key = (
+                                match["active_f1"], match["element_accuracy"],
+                                match["bond_presence_f1"], int(match["graph"]),
+                            )
+                            if (candidate_best_any is None
+                                    or rank_key > candidate_best_any[0]):
+                                candidate_best_any = (rank_key, match)
+                            if slot == choice_argmax_slot and (
+                                candidate_best_choice is None
+                                or rank_key > candidate_best_choice[0]
+                            ):
+                                candidate_best_choice = (rank_key, match)
                             candidate_any_count |= match["count"]
                             candidate_any_element |= match["element"]
                             candidate_slot_hits[slot] |= match["graph"]
@@ -413,6 +471,18 @@ def main() -> None:
                     counts["candidate_graph_choice_hits"] += int(candidate_selected_graph)
                     for slot in range(slots):
                         slot_candidate_hits[slot] += int(candidate_slot_hits[slot])
+                    if candidate_best_any is not None:
+                        oracle_best_candidate_count += 1
+                        oracle_best_candidate_metrics.update({
+                            name: candidate_best_any[1][name]
+                            for name in candidate_diagnostic_names
+                        })
+                    if candidate_best_choice is not None:
+                        choice_best_candidate_count += 1
+                        choice_best_candidate_metrics.update({
+                            name: candidate_best_choice[1][name]
+                            for name in candidate_diagnostic_names
+                        })
                     peak_any_slot_hit |= candidate_any_graph
                     peak_selected_slot_hit |= candidate_selected_graph
                 counts["peak_any_slot_graph_hits"] += int(peak_any_slot_hit)
@@ -486,6 +556,22 @@ def main() -> None:
                 str(slot): float(choice_probability_sum[slot] / max(choice_stat_count, 1))
                 for slot in range(slots)
             },
+            "choice_probability_std_by_slot": {
+                str(slot): float(np.sqrt(max(
+                    choice_probability_sq_sum[slot] / max(choice_stat_count, 1)
+                    - (choice_probability_sum[slot] / max(choice_stat_count, 1)) ** 2,
+                    0.0,
+                )))
+                for slot in range(slots)
+            },
+            "choice_probability_min_by_slot": {
+                str(slot): float(choice_probability_min[slot])
+                for slot in range(slots)
+            },
+            "choice_probability_max_by_slot": {
+                str(slot): float(choice_probability_max[slot])
+                for slot in range(slots)
+            },
             "mean_confidence_by_slot": {
                 str(slot): float(confidence_sum[slot] / max(choice_stat_count, 1))
                 for slot in range(slots)
@@ -521,6 +607,18 @@ def main() -> None:
             ),
             "rdkit_graph_attempt_count": int(rdkit_graph_attempt_count),
             "rdkit_sanitized_graph_count": int(rdkit_valid_count),
+            "oracle_best_slot_mapping_candidate_macro": {
+                name: float(oracle_best_candidate_metrics[name]
+                            / max(oracle_best_candidate_count, 1))
+                for name in candidate_diagnostic_names
+            },
+            "oracle_best_slot_mapping_candidate_count": int(oracle_best_candidate_count),
+            "choice_argmax_best_mapping_candidate_macro": {
+                name: float(choice_best_candidate_metrics[name]
+                            / max(choice_best_candidate_count, 1))
+                for name in candidate_diagnostic_names
+            },
+            "choice_argmax_best_mapping_candidate_count": int(choice_best_candidate_count),
             "canonicalizable_slot_pair_count": int(comparable_slot_pairs),
             "identical_canonical_slot_pair_count": int(duplicate_slot_pairs),
             "active_atom_count_histogram": {

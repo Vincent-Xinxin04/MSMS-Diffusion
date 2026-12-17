@@ -31,7 +31,13 @@ def _permuted_example():
 def test_mapping_graph_match_is_atom_order_invariant():
     arrays = _permuted_example()
     result = _mapping_graph_match([0, 1, 2], 0, *arrays)
-    assert result == {"count": True, "element": True, "graph": True}
+    assert result is not None
+    assert result["count"] is True
+    assert result["element"] is True
+    assert result["graph"] is True
+    assert result["active_f1"] == 1.0
+    assert result["element_accuracy"] == 1.0
+    assert result["bond_accuracy"] == 1.0
 
 
 def test_mapping_graph_match_rejects_extra_active_atom():
