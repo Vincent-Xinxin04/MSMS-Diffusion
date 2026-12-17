@@ -5,7 +5,8 @@ ROOT="${PROJECT_ROOT:-/hpc2hdd/home/fye374/LDX/MSMS-Diffusion}"
 CONFIG="$ROOT/checkpoints/decoders/fragments/stage2proj/03stage3/control/run_config.yaml"
 CHECKPOINT="$ROOT/checkpoints/decoders/fragments/stage2proj/03stage3/control/last_epoch.pt"
 TRAIN_ANNOTATIONS="$ROOT/data/Processed data/NIST20_third_subset/annotation_data/train_annotation.jsonl.gz"
-RUN_DIR="$ROOT/checkpoints/decoders/fragments/stage2proj/03stage3/stageC_candidate_relation_smoke_b16_v2_e15_20261217"
+PAIR_LIMIT="${STAGEC_PEAK_PAIR_LIMIT:-16}"
+RUN_DIR="$ROOT/checkpoints/decoders/fragments/stage2proj/03stage3/stageC_candidate_relation_smoke_b16_pairs${PAIR_LIMIT}_e15_20261217"
 GPU_ID="${STAGEC_GPU_ID:-0}"
 MIN_FREE_MIB="${STAGEC_MIN_FREE_MIB:-30000}"
 EXPECTED_CHECKPOINT_SHA256=ff58af2a40c5529d2907f7155fc6b5785efcc74e8bdc5f23f526aa0a21ed8af3
@@ -47,5 +48,6 @@ python -m src.train \
   --skip-validation \
   --set model.fragment_candidate_slot_matching_enabled=true \
         model.fragment_local_active_loss_weight=0.5 \
-        model.fragment_candidate_conditioned_relation_loss_enabled=true
+        model.fragment_candidate_conditioned_relation_loss_enabled=true \
+        model.fragment_candidate_relation_peak_pair_limit="$PAIR_LIMIT"
 echo "completed=$(date -Is)"
