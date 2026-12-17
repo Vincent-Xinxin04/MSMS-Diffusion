@@ -461,6 +461,10 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--device", default="cuda:0")
     parser.add_argument("--active-threshold", type=float, default=0.5)
+    parser.add_argument(
+        "--mapping-unmatched-bias", type=float,
+        help="override the partial-Sinkhorn dustbin logit for calibration audits",
+    )
     parser.add_argument("--unmatched-scores", nargs="+", type=float)
     parser.add_argument(
         "--joint-top-k", type=int, default=4,
@@ -496,6 +500,8 @@ def main() -> None:
     load_checkpoint(model, str(args.checkpoint))
     model.eval()
     encoder = model.fragment_relation_encoder
+    if args.mapping_unmatched_bias is not None:
+        encoder.mapping_unmatched_bias = float(args.mapping_unmatched_bias)
     total_steps = int(cfg.model.timesteps)
     if not 1 <= args.timestep <= total_steps:
         parser.error(f"--timestep must be within [1, {total_steps}]")
@@ -770,11 +776,15 @@ def main() -> None:
                                 probabilities.tolist()
                             )
                             selected_dustbin_labels.extend(labels.tolist())
-                            matched_brier = np.square(probabilities[labels == 0]).mean()
-                            unmatched_brier = np.square(
-                                probabilities[labels == 1] - 1.0
-                            ).mean()
-                            if np.any(labels == 0) and np.any(labels == 1):
+                            has_matched = bool(np.any(labels == 0))
+                            has_unmatched = bool(np.any(labels == 1))
+                            if has_matched and has_unmatched:
+                                matched_brier = np.square(
+                                    probabilities[labels == 0]
+                                ).mean()
+                                unmatched_brier = np.square(
+                                    probabilities[labels == 1] - 1.0
+                                ).mean()
                                 candidate_briers.append(
                                     0.5 * (matched_brier + unmatched_brier)
                                 )
@@ -901,6 +911,7 @@ def main() -> None:
             "posterior_note": "weights normalize only over returned top-k hypotheses; not calibrated",
         },
         "mapping_temperature": temperature,
+        "mapping_unmatched_bias": float(encoder.mapping_unmatched_bias),
         "selected_independent_assignment_rows": selected_independent_assignments,
         "selected_independent_duplicate_excess": selected_independent_duplicate_excess,
         "selected_independent_duplicate_rate": (

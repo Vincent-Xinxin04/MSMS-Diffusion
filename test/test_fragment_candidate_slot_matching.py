@@ -36,6 +36,13 @@ def test_binary_calibration_summary_reports_perfect_calibration():
     assert summary["ece"] < 0.2
 
 
+def test_binary_calibration_summary_handles_single_class_rows():
+    summary = _binary_calibration_summary([0.2, 0.3], [0, 0])
+    assert summary["count"] == 2
+    assert summary["positive_fraction"] == 0.0
+    assert np.isfinite(summary["brier"])
+
+
 def test_injective_slot_marginal_is_invariant_to_candidate_and_slot_order():
     losses = torch.tensor([[0.1, 1.8, 2.1, 0.9], [1.7, 0.2, 0.8, 2.0]])
     choice = torch.tensor([0.2, 0.3, 0.1, 0.4])
