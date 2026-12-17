@@ -84,6 +84,8 @@ train/validation 各16谱的只读筛查显示，旧饱和 coverage 的 P50/P90 
 
 **top-K 整组映射诊断**：本地新增 Murty k-best 审计器，服务器直接执行7项单测均通过，并完成 train/validation 各128谱的旧 checkpoint 诊断。top-4 内方案平均有效数约3.97、第一方案权重约0.274，但它们是 top-4 内条件归一化权重。top-4 加权 atom-set F1 与 unary MAP 几乎相同（0.73448/0.75711 对 0.73435/0.75705），exact 同为0.1446%/0.0300%；平均不同 parent atom set 仅1.60/1.42。说明仅多保留 unary 排名前列的整组映射没有带来可测量的候选映射质量提升。实现和结果见 `stageD_joint_topk_mapping_audit_20261217.md` 与 `remote_stageD_joint_topk_audit_20261217/`。这个审计不改生产投影。后续应把局部键与 Base clean-graph 键概率相容性纳入候选整组映射能量，并按 train 选取方法、validation 复核，同时审查不同峰来源的冲突；在此之前不进入 E。
 
+**局部键相容项筛查**：离线 beam 在每行限制 top-8 parent 候选、beam width=16，组合 mapping unary 分数与局部键预测/Base clean-graph bond distribution 的 pairwise log-overlap。train 128（4,149候选组）先测相容权重0.25/0.5/1.0，再测0.025/0.05/0.1，并加入相同 beam 的weight=0控制。受限 beam 控制本身F1为0.72744、exact 1/4,149，低于完整 unary Murty top-4 的F1 0.73448、exact 6/4,149；相容权重范围内F1仅0.72736–0.72768，exact均为1/4,149。故当前旧 Stage-3 权重下没有证据支持 pairwise bond 项进入 validation 或生产路径。曾有4谱 validation smoke 显示轻微F1变化，但exact为0，不纳入选择。报告和原始JSON见 `stageD_bond_aware_mapping_screen_20261217.md`、`remote_stageD_bond_aware_audit_20261217/`。Stage D 仍未验收，mapping 整组算法需在减少搜索截断、能处理来源冲突的条件下继续评估。没有正式 validation 网格、训练或分子生成。
+
 ## 阶段 E：依据证据来源的修正器与联合验证（模块④）
 
 **目标**：保留 `_correct_edge_distribution` 的 Base logit 加残差框架；只改变修正器输入、证据 gate 和可修正区域，再联合训练 B/C/D/E。
