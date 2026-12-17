@@ -86,6 +86,8 @@ train/validation 各16谱的只读筛查显示，旧饱和 coverage 的 P50/P90 
 
 **局部键相容项筛查**：离线 beam 在每行限制 top-8 parent 候选、beam width=16，组合 mapping unary 分数与局部键预测/Base clean-graph bond distribution 的 pairwise log-overlap。train 128（4,149候选组）先测相容权重0.25/0.5/1.0，再测0.025/0.05/0.1，并加入相同 beam 的weight=0控制。受限 beam 控制本身F1为0.72744、exact 1/4,149，低于完整 unary Murty top-4 的F1 0.73448、exact 6/4,149；相容权重范围内F1仅0.72736–0.72768，exact均为1/4,149。故当前旧 Stage-3 权重下没有证据支持 pairwise bond 项进入 validation 或生产路径。曾有4谱 validation smoke 显示轻微F1变化，但exact为0，不纳入选择。报告和原始JSON见 `stageD_bond_aware_mapping_screen_20261217.md`、`remote_stageD_bond_aware_audit_20261217/`。Stage D 仍未验收，mapping 整组算法需在减少搜索截断、能处理来源冲突的条件下继续评估。没有正式 validation 网格、训练或分子生成。
 
+**显式 unmatched 映射监督 smoke（2026-12-17）**：发现 partial-Sinkhorn assignment 有 dustbin，但原 mapping CE 只监督 Hungarian 匹配到 parent atom 的局部行，没有直接训练映射头将未匹配局部行送入 dustbin。新增默认关闭开关 `fragment_mapping_unmatched_supervision_enabled`。对有效候选，Hungarian 匹配行使用 parent atom 类，其他局部行监督为 dustbin；matched/null 两组分别平均后等权合并。复用既有 logits，不新增模型参数；assignment logits 只由训练 `project_edges=False` 路径返回。旧 checkpoint 与默认训练语义不变。服务器16谱、一个 optimizer update 的 B/C/D-loss smoke 完成：`L_mapping=4.2766`，`L_fragment_raw=11.2189`，耗时6.60秒，峰值显存6.18 GiB，FP32 retry/OOM均为0；40个变化张量全部在碎片编码器，Base diffusion 与谱图编码器未变化。定向测试本地及服务器均9/9通过，服务器 conda 环境没有 pytest，使用 importlib 逐个直接执行测试函数；服务器 py_compile 通过。该结果只证明监督路径和梯度可运行，不证明 mapping 或分子准确率提升。尚未对 unmatched 预测做 calibration、候选级 assignment exact 或 validation 复核，Stage D 仍未验收。细节见 `stageD_unmatched_mapping_supervision_smoke_20261217.md`。
+
 ## 阶段 E：依据证据来源的修正器与联合验证（模块④）
 
 **目标**：保留 `_correct_edge_distribution` 的 Base logit 加残差框架；只改变修正器输入、证据 gate 和可修正区域，再联合训练 B/C/D/E。
