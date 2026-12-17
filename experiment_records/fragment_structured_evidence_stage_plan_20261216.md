@@ -68,6 +68,8 @@
 
 **基线审计状态**：已对旧 Stage-3 `control/last_epoch.pt` 在 train/validation 各 512 谱完成只读审计。映射定位 Top-1 均约 41.6%，Top-4 为 83.6%/85.5%，平均 unmatched 约 29.3%。投影 bond-presence precision/recall 分别约 14.4%/49.6% 和 14.6%/49.9%；在注释覆盖区 precision 约 16.9%/17.2%，未覆盖区约 8.2%/8.7%。confidence 分箱有排序趋势但最高分箱 precision 约 18.6%至24.3%，当前 learned trust scale 几乎是常数。现有 `mapping_localization` 使用注释真 atom set 对局部行做 Hungarian 对齐，不能解释为无注释完整映射 exact；capacity projection 后的 collision mass 接近零也不是正确 assignment 的证据。本审计约耗时35分钟，详情和边界见 `stageD_mapping_support_audit_20261217.md` 及 `remote_stageD_mapping_support_audit_20261217/` 原始 JSON。下一步先补 any-slot/selected-slot 完整 parent-atom set 的 P/R/F1、exact 与匹配熵，并在固定128谱子集验证候选条件映射及 explicit unmatched 方案。此前 capacity 与 Sinkhorn 的64谱筛查均无 exact 增益，不直接重复硬约束方向。此处没有运行876条生成。
 
+**完整映射探针结果**：已新增 `src/audit_fragment_joint_mapping.py`，train/validation 各128谱。selected-slot independent top-1 的 parent atom-set F1 为66.6%/69.3%，exact仅0.048%/0.060%；离线 injective assignment + unmatched 将 F1 提至73.4%/75.7%，主要靠 recall 升至89.5%/94.9%，但 exact仍仅0.145%/0.030%。Independent selected mapping 有约30.8%/32.8%的重复 parent assignment。any-slot 与 selected-slot差距小。离线 assignment 使用固定 unmatched score 0，未训练也未复现 partial-Sinkhorn 迭代，不接入推理。结果见 `stageD_joint_mapping_probe_20261217.md` 和 `remote_stageD_joint_mapping_probe_20261217/`。下一步先只在 train 上校准 unmatched 与整组候选映射置信度，再冻结规则在 validation 上验证；不将提高 atom-set F1 等同于分子 exact，也不直接启用硬 MAP。
+
 ## 阶段 E：依据证据来源的修正器与联合验证（模块④）
 
 **目标**：保留 `_correct_edge_distribution` 的 Base logit 加残差框架；只改变修正器输入、证据 gate 和可修正区域，再联合训练 B/C/D/E。
