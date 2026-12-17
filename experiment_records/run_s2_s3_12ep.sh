@@ -49,9 +49,9 @@ python -m src.train \
     model.fragment_mapping_assignment=partial_sinkhorn \
     model.fragment_sparse_pretraining=true \
     model.fragment_message_passes=2 \
-    model.fragment_local_bond_chunk=16 \
-    model.fragment_local_bond_checkpoint=true \
-    model.fragment_local_bond_final_activation_checkpoint=true \
+    model.fragment_local_bond_chunk=32 \
+    model.fragment_local_bond_checkpoint=false \
+    model.fragment_local_bond_final_activation_checkpoint=false \
     model.fragment_local_bond_factorized=true \
     model.fragment_stage2_projected_edge_supervision_enabled=true \
     model.signed_fragment_evidence_enabled=true \
