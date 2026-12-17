@@ -60,11 +60,13 @@
 
 **目标**：一套局部图对应一套相容母体映射；support 能区分真实支持、明确排除和未知。
 
-1. 在 train 标签上测当前完整映射正确率、碰撞、熵、投影边 precision/coverage；区分同峰重复假设与独立峰来源。建立来源级 reliability 曲线。
+1. 在 train 标签上测当前映射定位、完整映射 exact、碰撞、未匹配、熵和投影边 precision/coverage；区分同峰重复假设与独立峰来源。建立来源级 reliability 曲线。先报告 any-slot 与 selected-slot，避免把注释集合约束下的局部行排序误称为完整映射准确率。
 2. 保留当前 query/key 映射头；对每个选中槽的活性原子求带元素兼容、局部键/母体邻域相容、容量和 unmatched 的完整 assignment。不同峰可映射到同一母体原子；同一局部图内部保持一对一。对称等价映射在训练中边缘化。训练与推理使用同一定义，不原样重复 bare Sinkhorn 或贪心 joint mapping。
 3. 每个母体原子对保留三态：完整已映射局部图明确有键、明确无键、未覆盖；另保留独立峰数、假设分歧和匹配置信度。投影记录 `(peak,slot,mapping)` 来源及对应的跨峰相容分数；同峰多个槽或同一槽的等价映射不能重复累计为独立支持。不可把无 support 当负证据。
 
 **交付**：完整 assignment、投影来源及校准报告。兼容旧 `edge_evidence/edge_support` 字段，新增明确有键、明确无键、未覆盖、独立峰数、映射置信度和假设冲突字段；这些直接作为阶段 E 的输入。
+
+**基线审计状态**：已对旧 Stage-3 `control/last_epoch.pt` 在 train/validation 各 512 谱完成只读审计。映射定位 Top-1 均约 41.6%，Top-4 为 83.6%/85.5%，平均 unmatched 约 29.3%。投影 bond-presence precision/recall 分别约 14.4%/49.6% 和 14.6%/49.9%；在注释覆盖区 precision 约 16.9%/17.2%，未覆盖区约 8.2%/8.7%。confidence 分箱有排序趋势但最高分箱 precision 约 18.6%至24.3%，当前 learned trust scale 几乎是常数。现有 `mapping_localization` 使用注释真 atom set 对局部行做 Hungarian 对齐，不能解释为无注释完整映射 exact；capacity projection 后的 collision mass 接近零也不是正确 assignment 的证据。本审计约耗时35分钟，详情和边界见 `stageD_mapping_support_audit_20261217.md` 及 `remote_stageD_mapping_support_audit_20261217/` 原始 JSON。下一步先补 any-slot/selected-slot 完整 parent-atom set 的 P/R/F1、exact 与匹配熵，并在固定128谱子集验证候选条件映射及 explicit unmatched 方案。此前 capacity 与 Sinkhorn 的64谱筛查均无 exact 增益，不直接重复硬约束方向。此处没有运行876条生成。
 
 ## 阶段 E：依据证据来源的修正器与联合验证（模块④）
 
@@ -135,7 +137,7 @@
 
 1. **数据契约与 CPU 样例**：固定若干有多候选、对称映射和中性丢失的 train 样本，保存原子集合及候选对真值。检查关系方向、负例语义和峰索引对齐。
 2. **模块接口**：先保证①→②→③→④前向形状、mask、梯度及旧 checkpoint 加载；在 `fragment_evidence_control=zero` 时新分支必须回退到相同 Base 行为。训练前保存一次来源 trace，保证每条改动边能回溯到峰/槽/映射。
-3. **联合训练**：冻结 Base36 与谱图编码器；从碎片 checkpoint 初始化可兼容权重，新头单独初始化。固定一个 seed、loss 权重、训练步数、on-policy 比例和输出目录。16 谱仅用于流程检查；训练完成后一次性运行已登记 validation。
+3. **联合训练**：冻结 Base36 与谱图编码器；从碎片 checkpoint 初始化可兼容权重，新头单独初始化。固定一个 seed、loss 权重、训练步数、on-policy 比例和输出目录。16 谱仅用于流程检查；训练完成后先按计划测16谱推理速度，再在速度可接受时跑64谱配对 validation。若映射算法筛查仍在阶段 D，先用128谱 train/validation 固定子集验证诊断方向，不提前进入876谱生成。
 4. **配对评价**：相同输入顺序和随机流，按原始 `candidate_index` 比较 Base36、旧 Stage-3、新分支；报告 exact pool 和 Top-1/5/10 的共同命中、新增、丢失与净变化，以及 100 原始链的 validity/formula match 和去重后有效候选数。
 5. **诊断与决策**：若 pool 增而 Top-k 降，先查旧排序对新增候选的位置；若 pool 不增，检查 any-slot 上限、实际选槽、完整映射、三态投影和 gate 介入率，定位首个失效接口。只有联合方案有收益才做模块消融；若误改集中于高置信 Base 边，优先检查 no-harm 与 gate 的训练定义。
 
