@@ -1486,15 +1486,20 @@ def _slot_pair_relation_logits(
     module, left_slot_embeddings: torch.Tensor, right_slot_embeddings: torch.Tensor
 ) -> torch.Tensor:
     """Apply the existing relation head to every ordered pair of local slots."""
-    if left_slot_embeddings.ndim != 2 or right_slot_embeddings.ndim != 2:
-        raise ValueError("slot embeddings must have shape [slots, hidden]")
+    squeeze_pair_axis = left_slot_embeddings.ndim == 2 and right_slot_embeddings.ndim == 2
+    if squeeze_pair_axis:
+        left_slot_embeddings = left_slot_embeddings.unsqueeze(0)
+        right_slot_embeddings = right_slot_embeddings.unsqueeze(0)
+    if (left_slot_embeddings.ndim != 3 or right_slot_embeddings.ndim != 3
+            or left_slot_embeddings.shape != right_slot_embeddings.shape):
+        raise ValueError("slot embeddings must have matching [pairs, slots, hidden] shapes")
     left_slot_embeddings = left_slot_embeddings.float()
     right_slot_embeddings = right_slot_embeddings.float()
-    left = left_slot_embeddings[:, None, :].expand(
-        -1, right_slot_embeddings.shape[0], -1
+    left = left_slot_embeddings[:, :, None, :].expand(
+        -1, -1, right_slot_embeddings.shape[1], -1
     )
-    right = right_slot_embeddings[None, :, :].expand(
-        left_slot_embeddings.shape[0], -1, -1
+    right = right_slot_embeddings[:, None, :, :].expand(
+        -1, left_slot_embeddings.shape[1], -1, -1
     )
     product = left * right
     difference = (left - right).abs()
@@ -1505,11 +1510,12 @@ def _slot_pair_relation_logits(
         torch.cat([right, left, product, difference], dim=-1)
     )
     shared = 0.5 * (forward[..., 0] + reverse[..., 0])
-    return torch.stack([
+    logits = torch.stack([
         shared,
         forward[..., 1], reverse[..., 1],
         forward[..., 2], reverse[..., 2],
     ], dim=-1)
+    return logits.squeeze(0) if squeeze_pair_axis else logits
 
 
 def _candidate_conditioned_relation_pair_loss(
@@ -1523,11 +1529,16 @@ def _candidate_conditioned_relation_pair_loss(
     *,
     same_precursor_state: bool,
     mapping_pair_limit: int = 1,
+    precomputed_slot_logits: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor | None, int, int]:
     """Train five relation channels against matched candidate-slot pairs."""
-    slot_logits = _slot_pair_relation_logits(
-        module, left_slot_embeddings, right_slot_embeddings
-    ).float()
+    slot_logits = (
+        precomputed_slot_logits.float()
+        if precomputed_slot_logits is not None
+        else _slot_pair_relation_logits(
+            module, left_slot_embeddings, right_slot_embeddings
+        ).float()
+    )
     left_by_candidate: dict[int, list[tuple[set[int], tuple[int, ...] | None, float]]] = {}
     right_by_candidate: dict[int, list[tuple[set[int], tuple[int, ...] | None, float]]] = {}
     for candidate_id, atom_set, formula, weight in left_choices:
@@ -2095,7 +2106,25 @@ def fragment_relation_loss(
                 mapping_pairs_per_candidate = max(1, int(cfg.get(
                     "fragment_candidate_relation_mappings_per_pair", 1
                 )))
-                for (k, left_choices), (l, right_choices) in supervised_peak_pairs:
+                if supervised_peak_pairs:
+                    left_slot_batch = torch.stack([
+                        prediction["slot_embedding"][b, left[0]]
+                        for left, _ in supervised_peak_pairs
+                    ])
+                    right_slot_batch = torch.stack([
+                        prediction["slot_embedding"][b, right[0]]
+                        for _, right in supervised_peak_pairs
+                    ])
+                    all_slot_pair_logits = _slot_pair_relation_logits(
+                        module, left_slot_batch, right_slot_batch
+                    )
+                else:
+                    all_slot_pair_logits = prediction["slot_embedding"].new_zeros(
+                        0, module.slots, module.slots, len(module.relation_names)
+                    )
+                for peak_pair_index, ((k, left_choices), (l, right_choices)) in enumerate(
+                    supervised_peak_pairs
+                ):
                     relation_pair_loss, candidate_pair_count, observation_count = _candidate_conditioned_relation_pair_loss(
                         module,
                         prediction["slot_embedding"][b, k],
@@ -2106,6 +2135,7 @@ def fragment_relation_loss(
                         candidate_slot_posteriors.get(l, {}),
                         same_precursor_state=same_precursor_state,
                         mapping_pair_limit=mapping_pairs_per_candidate,
+                        precomputed_slot_logits=all_slot_pair_logits[peak_pair_index],
                     )
                     if relation_pair_loss is not None:
                         relation_terms.append(relation_pair_loss)

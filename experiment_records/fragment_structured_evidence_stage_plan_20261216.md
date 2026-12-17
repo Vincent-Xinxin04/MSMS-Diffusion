@@ -54,7 +54,7 @@
 
 **交付**：候选对标签及冲突审计、关系损失实现和可复现样例。此阶段不引入碎裂树搜索或新峰编码器。
 
-**代码状态**：本地已实现候选条件化关系损失原型，复用旧 `relation_head`，在候选槽对上计算方向关系，并以阶段 B 后验边缘化；默认关闭，配置项为 `model.fragment_candidate_conditioned_relation_loss_enabled`。训练输出包含候选关系对和映射观察计数。测试覆盖候选/槽置换、峰对交换、unknown 中性丢失通道梯度遮蔽和真实双峰 fragment loss 前后向。定向测试 11 项通过。仍需服务器环境复核并做 16 谱真实 batch smoke，确认实际标签覆盖与额外耗时。
+**代码状态**：本地已实现候选条件化关系损失原型，复用旧 `relation_head`，在候选槽对上计算方向关系，并以阶段 B 后验边缘化；默认关闭，配置项为 `model.fragment_candidate_conditioned_relation_loss_enabled`。训练输出包含候选关系对和映射观察计数。测试覆盖候选/槽顺序置换、峰对交换后的方向标签、共享通道对称性、unknown 中性丢失通道梯度遮蔽和真实双峰 fragment loss 前后向，11 项定向测试通过。首轮服务器 smoke 覆盖 2,384 个候选关系观察但耗时约 20 秒，随后将关系头调用按峰对批量化以降低 Python/GPU launch 开销。优化版仍待服务器复核并做 16 谱真实 batch smoke。
 
 ## 阶段 D：完整映射与三态 support（模块③）
 

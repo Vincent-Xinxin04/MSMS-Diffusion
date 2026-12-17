@@ -58,6 +58,11 @@ def test_slot_pair_relation_logits_preserve_direction_when_peaks_are_swapped():
     right = torch.randn(4, 8, requires_grad=True)
     forward = _slot_pair_relation_logits(module, left, right)
     reverse = _slot_pair_relation_logits(module, right, left).transpose(0, 1)
+    batched = _slot_pair_relation_logits(
+        module, torch.stack([left, right]), torch.stack([right, left])
+    )
+    torch.testing.assert_close(batched[0], forward)
+    torch.testing.assert_close(batched[1], _slot_pair_relation_logits(module, right, left))
     torch.testing.assert_close(forward[..., 0], reverse[..., 0])
     torch.testing.assert_close(forward[..., 1], reverse[..., 2])
     torch.testing.assert_close(forward[..., 2], reverse[..., 1])
