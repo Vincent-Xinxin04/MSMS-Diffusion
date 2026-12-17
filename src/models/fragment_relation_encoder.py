@@ -1807,6 +1807,13 @@ def _candidate_conditioned_relation_pair_loss(
     return torch.stack(candidate_pair_losses).mean(), len(candidate_pair_losses), observation_count
 
 
+def _component_term_for_diagnostics(
+    value: torch.Tensor, preserve_gradients: bool = False,
+) -> torch.Tensor:
+    value = value.reshape(-1)
+    return value if preserve_gradients else value.detach()
+
+
 def fragment_relation_loss(
     module,
     prediction,
@@ -1825,6 +1832,14 @@ def fragment_relation_loss(
         "local_bond_presence": [], "local_bond_type": [],
         "local_atom_type": [], "local_active": [], "formula": [], "boundary": [],
     }
+    preserve_component_gradients = bool(
+        cfg.get("fragment_component_gradients_for_diagnostics", False)
+    )
+
+    def record_component(value: torch.Tensor) -> torch.Tensor:
+        return _component_term_for_diagnostics(
+            value, preserve_component_gradients
+        )
     mapping_terms, projection_ranking_terms = [], []
     relation_consistency_weight_terms = []
     projection_presence_terms, projection_type_terms = [], []
@@ -2093,33 +2108,33 @@ def fragment_relation_loss(
                     reduction="none",
                 ).mean(-1) * formula_valid[:, None]
                 component_terms["membership"].append(
-                    membership_loss.detach().reshape(-1)
+                    record_component(membership_loss)
                 )
                 component_terms["descriptor"].append(
-                    descriptor_loss.detach().reshape(-1)
+                    record_component(descriptor_loss)
                 )
                 component_terms["local_bond"].append(
-                    bond_losses.detach().reshape(-1)
+                    record_component(bond_losses)
                 )
                 component_terms["local_bond_presence"].append(
-                    bond_presence_losses.detach().reshape(-1)
+                    record_component(bond_presence_losses)
                 )
                 component_terms["local_bond_type"].append(
-                    bond_type_losses.detach().reshape(-1)
+                    record_component(bond_type_losses)
                 )
                 component_terms["local_atom_type"].append(
-                    atom_type_losses.detach().reshape(-1)
+                    record_component(atom_type_losses)
                 )
                 component_terms["local_active"].append(
-                    active_losses.detach().reshape(-1)
+                    record_component(active_losses)
                 )
                 component_terms["boundary"].append(
-                    boundary_loss.detach().reshape(-1)
+                    record_component(boundary_loss)
                 )
                 valid_formula_slots = formula_valid[:, None].expand_as(formula_loss)
                 if any(formula_valid_values):
                     component_terms["formula"].append(
-                        formula_loss.detach()[valid_formula_slots].reshape(-1)
+                        record_component(formula_loss[valid_formula_slots])
                     )
                 all_map_losses = (
                     membership_loss + descriptor_loss

@@ -2,6 +2,7 @@ import numpy as np
 import torch
 
 from src.models.fragment_relation_encoder import (
+    _component_term_for_diagnostics,
     FragmentRelationEncoder,
     _batched_candidate_local_losses,
     _candidate_conditioned_relation_pair_loss,
@@ -27,6 +28,16 @@ def test_single_candidate_marginal_matches_existing_choice_marginal():
     actual.backward()
     assert torch.isfinite(losses.grad).all()
     assert torch.isfinite(choice.grad).all()
+
+
+def test_component_gradient_diagnostic_preserves_graph_only_when_enabled():
+    value = torch.tensor([1.0, 2.0], requires_grad=True)
+    detached = _component_term_for_diagnostics(value, False)
+    preserved = _component_term_for_diagnostics(value, True)
+    assert not detached.requires_grad
+    assert preserved.requires_grad
+    preserved.sum().backward()
+    assert torch.equal(value.grad, torch.ones_like(value))
 
 
 def test_binary_calibration_summary_reports_perfect_calibration():
