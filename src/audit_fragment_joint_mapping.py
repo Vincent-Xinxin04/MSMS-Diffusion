@@ -131,6 +131,7 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--device", default="cuda:0")
     parser.add_argument("--active-threshold", type=float, default=0.5)
+    parser.add_argument("--unmatched-scores", nargs="+", type=float)
     args = parser.parse_args()
     if args.max_samples < 1:
         parser.error("--max-samples must be positive")
@@ -161,15 +162,24 @@ def main() -> None:
         kekulize_aromatic_bonds=bool(cfg.dataset.get("kekulize_aromatic_bonds", False)),
     )
     exclude_precursor = bool(cfg.model.get("fragment_supervision_exclude_precursor", False))
-    method_names = ("independent_top1", "injective_map_with_unmatched")
+    unmatched_scores = (
+        [float(value) for value in args.unmatched_scores]
+        if args.unmatched_scores else [float(encoder.mapping_unmatched_bias)]
+    )
+    if len(set(unmatched_scores)) != len(unmatched_scores):
+        parser.error("--unmatched-scores must contain unique values")
+    unmatched_method_names = {
+        value: f"injective_unmatched_{value:g}" for value in unmatched_scores
+    }
+    method_names = ("independent_top1", *unmatched_method_names.values())
     totals = {
         method: {scope: _empty_totals() for scope in ("selected_slot", "any_slot")}
         for method in method_names
     }
     selected_independent_assignments = 0
     selected_independent_duplicate_excess = 0
-    selected_injective_unmatched = 0
-    selected_injective_active_rows = 0
+    selected_injective_unmatched = {value: 0 for value in unmatched_scores}
+    selected_injective_active_rows = {value: 0 for value in unmatched_scores}
     selected_entropy_sum = 0.0
     selected_entropy_rows = 0
     any_entropy_sum = 0.0
@@ -209,7 +219,6 @@ def main() -> None:
             if not len(valid_parent_ids):
                 sample_count += 1
                 continue
-            unmatched_score = float(encoder.mapping_unmatched_bias)
             temperature = float(encoder.mapping_temperature)
 
             for peak, candidate_groups in enumerate(peak_maps):
@@ -217,9 +226,7 @@ def main() -> None:
                     continue
                 slot_count, local_count = active[peak].shape
                 selected_slot = int(np.argmax(choices[peak] * confidence[peak]))
-                predicted_by_method = {
-                    method: [] for method in method_names
-                }
+                predicted_by_method = {method: [] for method in method_names}
                 active_rows_by_slot = []
                 independent_duplicate_counts = []
                 injective_unmatched_counts = []
@@ -241,12 +248,19 @@ def main() -> None:
                         )
 
                         row_scores = scores[peak, slot, active_rows][:, valid_parent_ids] / temperature
-                        assignment = _injective_assignment(row_scores, unmatched_score)
-                        mapped = [int(valid_parent_ids[parent]) for parent in assignment if parent >= 0]
-                        predicted_by_method["injective_map_with_unmatched"].append(set(mapped))
-                        injective_unmatched_counts.append(int((assignment < 0).sum()))
-                        selected_injective_active_rows += int(active_rows.size) if slot == selected_slot else 0
-                        selected_injective_unmatched += int((assignment < 0).sum()) if slot == selected_slot else 0
+                        for unmatched_score in unmatched_scores:
+                            assignment = _injective_assignment(row_scores, unmatched_score)
+                            mapped = [
+                                int(valid_parent_ids[parent])
+                                for parent in assignment if parent >= 0
+                            ]
+                            method = unmatched_method_names[unmatched_score]
+                            predicted_by_method[method].append(set(mapped))
+                            if slot == selected_slot:
+                                selected_injective_active_rows[unmatched_score] += int(active_rows.size)
+                                selected_injective_unmatched[unmatched_score] += int(
+                                    (assignment < 0).sum()
+                                )
 
                         valid_scores = scores[peak, slot, active_rows][:, valid_parent_ids]
                         shifted = valid_scores - valid_scores.max(axis=-1, keepdims=True)
@@ -260,9 +274,9 @@ def main() -> None:
                             selected_entropy_rows += int(normalized.size)
                     else:
                         predicted_by_method["independent_top1"].append(set())
-                        predicted_by_method["injective_map_with_unmatched"].append(set())
+                        for method in unmatched_method_names.values():
+                            predicted_by_method[method].append(set())
                         independent_duplicate_counts.append(0)
-                        injective_unmatched_counts.append(0)
                         normalized_entropies.append(np.zeros(0, dtype=np.float64))
                 if independent_duplicate_counts:
                     selected_independent_duplicate_excess += independent_duplicate_counts[selected_slot]
@@ -313,18 +327,24 @@ def main() -> None:
         "peaks_with_candidates": eligible_peak_count,
         "local_active_threshold": args.active_threshold,
         "selected_slot_rule": "argmax(choice * confidence)",
-        "injective_unmatched_score": unmatched_score,
+        "injective_unmatched_scores": unmatched_scores,
         "mapping_temperature": temperature,
         "selected_independent_assignment_rows": selected_independent_assignments,
         "selected_independent_duplicate_excess": selected_independent_duplicate_excess,
         "selected_independent_duplicate_rate": (
             selected_independent_duplicate_excess / max(selected_independent_assignments, 1)
         ),
-        "selected_injective_active_rows": selected_injective_active_rows,
-        "selected_injective_unmatched_rows": selected_injective_unmatched,
-        "selected_injective_unmatched_fraction": (
-            selected_injective_unmatched / max(selected_injective_active_rows, 1)
-        ),
+        "selected_injective_unmatched_by_score": {
+            f"{score:g}": {
+                "active_rows": selected_injective_active_rows[score],
+                "unmatched_rows": selected_injective_unmatched[score],
+                "unmatched_fraction": (
+                    selected_injective_unmatched[score]
+                    / max(selected_injective_active_rows[score], 1)
+                ),
+            }
+            for score in unmatched_scores
+        },
         "selected_mapping_entropy_normalized_mean": (
             selected_entropy_sum / max(selected_entropy_rows, 1)
         ),
@@ -343,7 +363,7 @@ def main() -> None:
         "eligible_peak_candidate_groups": candidate_group_count,
         "metrics": output["metrics"],
         "selected_independent_duplicate_rate": output["selected_independent_duplicate_rate"],
-        "selected_injective_unmatched_fraction": output["selected_injective_unmatched_fraction"],
+        "selected_injective_unmatched_by_score": output["selected_injective_unmatched_by_score"],
         "selected_mapping_entropy_normalized_mean": output["selected_mapping_entropy_normalized_mean"],
     }))
 

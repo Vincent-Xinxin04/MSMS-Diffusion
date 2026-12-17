@@ -6,7 +6,8 @@ CONFIG="$ROOT/checkpoints/decoders/fragments/stage2proj/03stage3/control/run_con
 CHECKPOINT="$ROOT/checkpoints/decoders/fragments/stage2proj/03stage3/control/last_epoch.pt"
 TRAIN_ANNOTATIONS="$ROOT/data/Processed data/NIST20_third_subset/annotation_data/train_annotation.jsonl.gz"
 VALIDATION_ANNOTATIONS="$ROOT/data/Processed data/NIST20_third_subset/annotation_data/validation_annotation.jsonl.gz"
-OUTPUT_ROOT="$ROOT/checkpoints/decoders/fragments/stage2proj/03stage3/stageD_joint_mapping_probe_20261217"
+RUN_TAG="${STAGED_MAPPING_RUN_TAG:-threshold_sweep}"
+OUTPUT_ROOT="$ROOT/checkpoints/decoders/fragments/stage2proj/03stage3/stageD_joint_mapping_${RUN_TAG}_20261217"
 GPU_ID="${STAGED_GPU_ID:-0}"
 MIN_FREE_MIB="${STAGED_MIN_FREE_MIB:-30000}"
 MAX_SAMPLES="${STAGED_MAPPING_SAMPLES:-128}"
@@ -47,6 +48,7 @@ for split in train validation; do
     --timestep 100 \
     --seed 42 \
     --active-threshold 0.5 \
+    --unmatched-scores -1 0 1 \
     --device "cuda:$GPU_ID"
 done
 echo "completed=$(date -Is)"
