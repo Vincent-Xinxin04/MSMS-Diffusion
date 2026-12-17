@@ -46,7 +46,14 @@ run_arm() {
   local arm_name="$1"
   local run_dir="$2"
   local unmatched_enabled="$3"
+  local arm_free_mib
+  arm_free_mib="$(nvidia-smi --id="$GPU_ID" --query-gpu=memory.free --format=csv,noheader,nounits | tr -d '[:space:]')"
+  if [[ "$arm_free_mib" -lt "$MIN_FREE_MIB" ]]; then
+    echo "GPU $GPU_ID has only ${arm_free_mib} MiB free before arm=$arm_name" >&2
+    exit 5
+  fi
   echo "START arm=$arm_name unmatched_supervision=$unmatched_enabled run_dir=$run_dir"
+  echo "arm_gpu_free_mib=$arm_free_mib"
   python -m src.train \
     --config "$CONFIG" \
     --initialize-from-checkpoint "$CHECKPOINT" \
