@@ -48,9 +48,9 @@ python -m src.train \
   --set \
     model.fragment_mapping_assignment=partial_sinkhorn \
     model.fragment_message_passes=2 \
-    model.fragment_local_bond_chunk=64 \
-    model.fragment_local_bond_checkpoint=false \
-    model.fragment_local_bond_final_activation_checkpoint=false \
+    model.fragment_local_bond_chunk=16 \
+    model.fragment_local_bond_checkpoint=true \
+    model.fragment_local_bond_final_activation_checkpoint=true \
     model.fragment_local_bond_factorized=true \
     model.fragment_stage2_projected_edge_supervision_enabled=true \
     model.signed_fragment_evidence_enabled=true \
@@ -95,12 +95,12 @@ python -m src.train \
   --run-dir "$S3_DIR" \
   --seed 42 \
   --epochs "$S3_TARGET_EPOCHS" \
-  --batch-size 48 \
+  --batch-size 32 \
   --loader-workers 8 \
   --diagnostic-batches 0 \
   --set \
     model.fragment_message_passes=2 \
-    model.fragment_local_bond_chunk=64 \
+    model.fragment_local_bond_chunk=16 \
     model.fragment_local_bond_checkpoint=false \
     model.fragment_local_bond_final_activation_checkpoint=false \
     model.joint_fragment_mapping_enabled=false \
