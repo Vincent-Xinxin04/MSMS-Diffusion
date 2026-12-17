@@ -1,13 +1,27 @@
 import numpy as np
+import torch
 import unittest
 
 from src.audit_fragment_evidence_quality import (
     _iter_sample_window,
     _joint_evidence_bin_report,
 )
+from src.audit_fragment_correction import _source_conditioned_outcomes
 
 
 class JointEvidenceBinReportTests(unittest.TestCase):
+    def test_source_conditioned_outcomes_reports_fixes_and_harms(self):
+        truth = torch.tensor([1, 0])
+        base = torch.tensor([[0.8, 0.2], [0.8, 0.2]])
+        guided = torch.tensor([[0.2, 0.8], [0.2, 0.8]])
+        report = _source_conditioned_outcomes(
+            truth, base, guided, torch.tensor([True, False])
+        )
+        self.assertEqual(report["pairs"], 1)
+        self.assertEqual(report["fixed"], 1)
+        self.assertEqual(report["harmed"], 0)
+        self.assertEqual(report["changed"], 1)
+
     def test_sample_window_uses_fixed_offset_and_count(self):
         self.assertEqual(
             list(_iter_sample_window(list("abcdefgh"), 3, 2)),

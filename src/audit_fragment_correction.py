@@ -14,6 +14,7 @@ from src.diffusion.diffusion_utils import apply_noise
 from src.diffusion.noise_schedule import build_edge_transition
 from src.models.diffusion_model import FEGDiffModel
 from src.oracle_fragment import build_oracle_fragment
+from src.audit_fragment_evidence_quality import _iter_sample_window
 from src.utils import experiment_signature, load_checkpoint, load_config
 
 
@@ -44,6 +45,27 @@ def _to_device(value, device: torch.device):
     return value
 
 
+def _source_conditioned_outcomes(truth, base, guided, mask):
+    """Summarize teacher-forced correction changes on a selected edge stratum."""
+    base_class = base.argmax(-1)
+    guided_class = guided.argmax(-1)
+    base_wrong = base_class != truth
+    guided_wrong = guided_class != truth
+    base_nll = -base.gather(1, truth[:, None]).clamp_min(1e-8).log().squeeze(-1)
+    guided_nll = -guided.gather(1, truth[:, None]).clamp_min(1e-8).log().squeeze(-1)
+    selected = mask.bool()
+    return {
+        "pairs": int(selected.sum()),
+        "true_bonds": int((selected & (truth != 0)).sum()),
+        "base_wrong": int((selected & base_wrong).sum()),
+        "fixed": int((selected & base_wrong & ~guided_wrong).sum()),
+        "harmed": int((selected & ~base_wrong & guided_wrong).sum()),
+        "changed": int((selected & (base_class != guided_class)).sum()),
+        "base_nll_sum": float(base_nll[selected].sum()),
+        "guided_nll_sum": float(guided_nll[selected].sum()),
+    }
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, required=True)
@@ -53,6 +75,7 @@ def main() -> None:
     parser.add_argument("--shard-index", type=int, required=True)
     parser.add_argument("--num-shards", type=int, required=True)
     parser.add_argument("--max-samples", type=int, default=200)
+    parser.add_argument("--skip-samples", type=int, default=0)
     parser.add_argument("--timesteps", type=int, nargs="+", default=[300, 100, 20])
     parser.add_argument(
         "--diagnostic-input-index", type=int, default=None,
@@ -65,7 +88,8 @@ def main() -> None:
     parser.add_argument("--set", nargs="*", default=[],
                         help="临时覆盖模型配置；例如 model.correction_time_gate_enabled=true")
     args = parser.parse_args()
-    if not 0 <= args.shard_index < args.num_shards or args.max_samples < 1:
+    if (not 0 <= args.shard_index < args.num_shards
+            or args.max_samples < 1 or args.skip_samples < 0):
         parser.error("invalid shard or sample count")
     cfg = load_config(str(args.config.parent), args.config.name, overrides=args.set)
     signed_evidence = bool(cfg.model.get("signed_fragment_evidence_enabled", False))
@@ -78,6 +102,7 @@ def main() -> None:
     model = FEGDiffModel(cfg, marginals, device).to(device)
     load_checkpoint(model, str(args.checkpoint))
     model.eval()
+    model.projection_reliability_diagnostics = True
     if args.oracle_evidence and str(cfg.model.ablation) not in (
         "cascade_unsupervised", "cascade_supervised"
     ):
@@ -92,14 +117,26 @@ def main() -> None:
         kekulize_aromatic_bonds=bool(cfg.dataset.get("kekulize_aromatic_bonds", False)),
     )
     totals = {step: defaultdict(float) for step in args.timesteps}
+    source_totals = {
+        step: {
+            name: defaultdict(float) for name in (
+                "all_projected_positive",
+                "high_mapping_confidence_multi_peak",
+                "other_projected_positive",
+            )
+        }
+        for step in args.timesteps
+    }
     per_spectrum = []
+    audited_indices = []
     bond_class_names = ["no_bond", "single", "double", "triple", "aromatic"]
     with torch.inference_mode():
-        for index, sample in enumerate(dataset.iter_all()):
-            if index >= args.max_samples:
-                break
+        for index, sample in _iter_sample_window(
+            dataset.iter_all(), args.skip_samples, args.max_samples
+        ):
             if index % args.num_shards != args.shard_index:
                 continue
+            audited_indices.append(index)
             batch = _to_device(collate_fegdif_batch([sample]), device)
             n = int(batch["num_atoms"][0])
             valid = torch.triu(torch.ones(n, n, dtype=torch.bool, device=device), diagonal=1)
@@ -148,6 +185,23 @@ def main() -> None:
                 support = result["fragment_graph"].get(
                     support_name, result["fragment_graph"]["edge_support"]
                 )[0, :n, :n, 0][valid].float()
+                fragment_graph = result["fragment_graph"]
+                mapping_confidence = fragment_graph.get("edge_mapping_confidence")
+                independent_peak_count = fragment_graph.get("edge_independent_peak_count")
+                projected_positive = (-torch.expm1(-support)).clamp(0, 1) >= 0.5
+                if mapping_confidence is not None and independent_peak_count is not None:
+                    mapping_confidence = mapping_confidence[0, :n, :n, 0][valid].float()
+                    independent_peak_count = independent_peak_count[0, :n, :n, 0][valid].float()
+                    high_mapping_confidence_multi_peak = (
+                        projected_positive
+                        & (independent_peak_count >= 3.0)
+                        & (mapping_confidence >= 0.5)
+                        & (mapping_confidence < 0.75)
+                    )
+                else:
+                    high_mapping_confidence_multi_peak = torch.zeros_like(
+                        projected_positive
+                    )
                 base_class = base.argmax(-1)
                 guided_class = guided.argmax(-1)
                 base_wrong = base_class != truth
@@ -227,6 +281,20 @@ def main() -> None:
                 row["base_nll_sum"] += float(base_nll.sum())
                 row["guided_nll_sum"] += float(guided_nll.sum())
                 row["tv_sum"] += float(tv.sum())
+                source_masks = {
+                    "all_projected_positive": projected_positive,
+                    "high_mapping_confidence_multi_peak": high_mapping_confidence_multi_peak,
+                    "other_projected_positive": (
+                        projected_positive & ~high_mapping_confidence_multi_peak
+                    ),
+                }
+                for source_name, source_mask in source_masks.items():
+                    source_row = source_totals[step][source_name]
+                    source_counts = _source_conditioned_outcomes(
+                        truth, base, guided, source_mask
+                    )
+                    for key, value in source_counts.items():
+                        source_row[key] += value
                 auc = _auc(support.cpu().numpy(), labels)
                 if auc is not None:
                     row["support_auc_sum"] += auc
@@ -270,8 +338,6 @@ def main() -> None:
                     })
                 edge_diagnostics = None
                 if args.diagnostic_input_index == index:
-                    fragment_graph = result["fragment_graph"]
-
                     def pair_feature(name):
                         value = fragment_graph.get(name)
                         if value is None:
@@ -362,11 +428,22 @@ def main() -> None:
                if args.oracle_evidence else "no annotation mappings passed to model inference.")
         ),
         "checkpoint": str(args.checkpoint), "max_samples": args.max_samples,
+        "skip_samples": args.skip_samples,
+        "sample_start_index": min(audited_indices) if audited_indices else args.skip_samples,
+        "sample_stop_index": max(audited_indices) + 1 if audited_indices else args.skip_samples,
         "shard_index": args.shard_index, "num_shards": args.num_shards,
         "oracle_evidence": bool(args.oracle_evidence),
         "signed_evidence_enabled": signed_evidence,
         "experiment": experiment_signature(cfg),
-        "timesteps": {str(step): dict(totals[step]) for step in args.timesteps},
+        "timesteps": {
+            str(step): {
+                **dict(totals[step]),
+                "source_conditioned_outcomes": {
+                    name: dict(row) for name, row in source_totals[step].items()
+                },
+            }
+            for step in args.timesteps
+        },
         "per_spectrum": per_spectrum,
     }
     args.output.parent.mkdir(parents=True, exist_ok=True)
