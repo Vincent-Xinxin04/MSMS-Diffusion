@@ -176,8 +176,10 @@ def _local_peak_summary(local: dict, sample: dict, annotations: list[dict],
     return result
 
 
-def _edge_source_map(fragment: dict) -> dict[tuple[int, int], list[dict]]:
-    """Reconstruct projected support from the mapping actually used by edges."""
+def _edge_source_map(
+    fragment: dict, signed_evidence_enabled: bool = False
+) -> dict[tuple[int, int], list[dict]]:
+    """Reconstruct positive, negative, and coverage mass by peak/slot/map pair."""
     indices = fragment.get("edge_mapping_indices", fragment["mapping_indices"])[
         0
     ].detach().cpu().numpy()
@@ -195,10 +197,7 @@ def _edge_source_map(fragment: dict) -> dict[tuple[int, int], list[dict]]:
         slot_weight = choice * confidence * peak_mask[:, None] * gate_values[:, None]
     else:
         slot_weight = _array(projected_slot_weight[0])
-    source_values: dict[tuple[int, int], dict[tuple[int, int, int], float]] = defaultdict(
-        lambda: defaultdict(float)
-    )
-    source_examples: dict[tuple[int, int, int, int, int], dict] = {}
+    source_values: dict[tuple[int, int], dict[tuple[int, int, int, int, int], dict]] = defaultdict(dict)
     for k in range(indices.shape[0]):
         for s in range(indices.shape[1]):
             scale = float(slot_weight[k, s])
@@ -206,9 +205,8 @@ def _edge_source_map(fragment: dict) -> dict[tuple[int, int], list[dict]]:
                 continue
             for e, (u, v) in enumerate(edge_index[k, s]):
                 u, v = int(u), int(v)
-                p = float(edge_prob[k, s, e, 1:].sum())
-                if p <= 1e-8:
-                    continue
+                positive_probability = float(edge_prob[k, s, e, 1:].sum())
+                negative_probability = float(edge_prob[k, s, e, 0])
                 au, av = float(active[k, s, u]), float(active[k, s, v])
                 for a in range(indices.shape[-1]):
                     iu = int(indices[k, s, u, a])
@@ -217,27 +215,36 @@ def _edge_source_map(fragment: dict) -> dict[tuple[int, int], list[dict]]:
                         iv = int(indices[k, s, v, b])
                         if iu == iv:
                             continue
-                        value = scale * au * av * wu * float(weights[k, s, v, b]) * p
-                        if value > 1e-9:
-                            parent_pair = (min(iu, iv), max(iu, iv))
-                            source_key = (k, s, e)
-                            source_values[parent_pair][source_key] += value
-                            example_key = (parent_pair[0], parent_pair[1], k, s, e)
-                            source_examples[example_key] = {
-                                "peak_index_in_model_input": k,
-                                "slot": s,
-                                "local_atoms": [u, v],
-                                "local_bond_probabilities": [round(float(x), 4) for x in edge_prob[k, s, e]],
-                            }
+                        coverage = scale * au * av * wu * float(weights[k, s, v, b])
+                        positive = coverage * positive_probability
+                        negative = coverage * negative_probability
+                        if coverage <= 1e-9:
+                            continue
+                        parent_pair = (min(iu, iv), max(iu, iv))
+                        source_key = (k, s, e, a, b)
+                        source_values[parent_pair][source_key] = {
+                            "peak_index_in_model_input": k,
+                            "slot": s,
+                            "local_atoms": [u, v],
+                            "mapping_candidate_positions": [a, b],
+                            "mapped_parent_atoms": [iu, iv],
+                            "endpoint_mapping_weights": [wu, float(weights[k, s, v, b])],
+                            "local_bond_probabilities": [
+                                round(float(x), 4) for x in edge_prob[k, s, e]
+                            ],
+                            "support_contribution": positive,
+                            "negative_support_contribution": negative,
+                            "coverage_contribution": coverage,
+                            "negative_support_active_in_corrector": bool(
+                                signed_evidence_enabled
+                            ),
+                        }
     result = {}
     for parent_pair, source_rows in source_values.items():
         rows = []
-        for (k, s, e), value in source_rows.items():
-            row = dict(source_examples[(*parent_pair, k, s, e)])
-            row["support_contribution"] = value
-            rows.append(row)
+        rows.extend(source_rows.values())
         result[parent_pair] = sorted(
-            rows, key=lambda row: row["support_contribution"], reverse=True
+            rows, key=lambda row: row["coverage_contribution"], reverse=True
         )[:6]
     return result
 
@@ -246,6 +253,12 @@ def _step_summary(output: dict, step: int, model: FEGDiffModel,
                   before: torch.Tensor, after: torch.Tensor) -> dict:
     graph = output["fragment_graph"]
     support = _array(graph["edge_support"][0, :, :, 0])
+    coverage_support = _array(graph.get(
+        "edge_coverage_support", graph["edge_support"]
+    )[0, :, :, 0])
+    negative_support = _array(graph.get(
+        "edge_negative_support", graph["edge_support"] * 0
+    )[0, :, :, 0])
     evidence = _array(graph["edge_evidence"][0])
     base = _array(output["base_probs"][0])
     guided = _array(output["guided_probs"][0])
@@ -258,6 +271,7 @@ def _step_summary(output: dict, step: int, model: FEGDiffModel,
     upper = np.triu(np.ones((n, n), dtype=bool), 1)
     valid_support = support[upper]
     supported = support > 0
+    covered = coverage_support > 1e-8
     base_presence = 1.0 - base[..., 0]
     guided_presence = 1.0 - guided[..., 0]
     eps = 1e-8
@@ -269,9 +283,15 @@ def _step_summary(output: dict, step: int, model: FEGDiffModel,
     odds_delta = guided_odds - base_odds
     delta_values = odds_delta[upper]
     s_values = support[upper]
+    c_values = coverage_support[upper]
     corr_values = correction[upper]
     items = []
-    source_map = _edge_source_map(graph)
+    source_map = _edge_source_map(
+        graph,
+        signed_evidence_enabled=bool(
+            model.cfg.get("signed_fragment_evidence_enabled", False)
+        ),
+    )
     for i, j in zip(*np.where(upper)):
         bond_evidence = evidence[i, j, 1:]
         bond_total = float(bond_evidence.sum())
@@ -279,6 +299,8 @@ def _step_summary(output: dict, step: int, model: FEGDiffModel,
         items.append({
             "parent_atoms": [int(i), int(j)],
             "support": float(support[i, j]),
+            "negative_support": float(negative_support[i, j]),
+            "coverage_support": float(coverage_support[i, j]),
             "fragment_bond_distribution": [round(float(x), 4) for x in evidence[i, j]],
             "top_fragment_bond": BOND_NAMES[top_bond] if top_bond < len(BOND_NAMES) else top_bond,
             "base_raw_logits": [float(x) for x in raw_base_logits[i, j]],
@@ -296,7 +318,7 @@ def _step_summary(output: dict, step: int, model: FEGDiffModel,
     top_support = sorted(items, key=lambda row: row["support"], reverse=True)[:12]
     top_shift = sorted(items, key=lambda row: abs(row["effective_bond_log_odds_shift"]), reverse=True)[:12]
     unsupported_shift = sorted(
-        (row for row in items if row["support"] <= 0),
+        (row for row in items if row["coverage_support"] <= 1e-8),
         key=lambda row: abs(row["effective_bond_log_odds_shift"]), reverse=True,
     )[:8]
     gate = graph.get("peak_evidence_weight")
@@ -336,23 +358,39 @@ def _step_summary(output: dict, step: int, model: FEGDiffModel,
             edge_projection_collisions += len(active_ids) - len(
                 set(int(x) for x in assigned_parent)
             )
+    mapping_mass_summary = {}
+    for field in (
+        "mapping_unassigned_probability", "mapping_dustbin_probability",
+        "mapping_capacity_removed_probability", "mapping_topk_pruned_probability",
+    ):
+        values = graph.get(field)
+        if values is not None:
+            values_array = _array(values[0])
+            valid_values = values_array[local_active > 0]
+            mapping_mass_summary[field] = float(valid_values.mean()) if valid_values.size else 0.0
     return {
         "step": int(step),
         "normalized_time": float(step / int(model.cfg.timesteps)),
         "peak_time_gate_weights": gate_summary,
         "supported_parent_pairs": int(np.count_nonzero(upper & supported)),
+        "covered_parent_pairs": int(np.count_nonzero(upper & covered)),
+        "uncovered_parent_pairs": int(np.count_nonzero(upper & ~covered)),
         "all_valid_parent_pairs": int(upper.sum()),
         "support_quantiles": [float(x) for x in np.quantile(valid_support, [0, 0.5, 0.9, 0.99, 1])],
         "mean_abs_effective_bond_log_odds_shift_supported": float(np.mean(np.abs(delta_values[s_values > 0])) if np.any(s_values > 0) else 0),
         "mean_abs_effective_bond_log_odds_shift_unsupported": float(np.mean(np.abs(delta_values[s_values <= 0])) if np.any(s_values <= 0) else 0),
+        "mean_abs_effective_bond_log_odds_shift_covered": float(np.mean(np.abs(delta_values[c_values > 1e-8])) if np.any(c_values > 1e-8) else 0),
+        "mean_abs_effective_bond_log_odds_shift_uncovered": float(np.mean(np.abs(delta_values[c_values <= 1e-8])) if np.any(c_values <= 1e-8) else 0),
         "raw_corrector_delta_abs_mean_by_bond_class": [float(x) for x in np.mean(np.abs(corr_values), axis=0)],
         "mapping_argmax_collisions_among_active_local_atoms": int(collisions),
         "edge_projection_mapping_argmax_collisions": int(edge_projection_collisions),
         "active_local_atoms_counted": int(active_nodes),
         "mean_mapping_entropy_normalized": float(np.mean(entropies) if entropies else 0),
+        "mapping_mass_summary_over_active_local_atoms": mapping_mass_summary,
         "top_supported_parent_pairs": top_support,
         "top_logit_shift_parent_pairs": top_shift,
         "top_unsupported_pairs_by_logit_shift": unsupported_shift,
+        "top_uncovered_pairs_by_logit_shift": unsupported_shift,
     }
 
 

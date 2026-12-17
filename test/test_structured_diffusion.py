@@ -435,6 +435,67 @@ class StructuredDiffusionTests(unittest.TestCase):
         self.assertLessEqual(float(single_peak_count), 1.0)
         self.assertLess(float(single_peak_count), float(count))
 
+    def test_projection_separates_positive_negative_coverage_and_unassigned_mass(self):
+        from src.models.fragment_relation_encoder import FragmentRelationEncoder
+        from src.datasets.condition_vocab import FORMULA_ATOM_TYPES
+        atom_dim = len(FORMULA_ATOM_TYPES)
+        module = FragmentRelationEncoder(2, atom_dim, 5, slots=1,
+                                         local_nodes=2, mapping_topk=1,
+                                         mapping_assignment='partial_sinkhorn')
+        module.local_query = torch.nn.Identity()
+        module.parent_key = torch.nn.Identity()
+        module.mapping_norm = 1.
+        parent = torch.tensor([[[2., 0.], [0., 2.], [-2., -2.]]])
+        atoms = torch.zeros(1, 3, atom_dim)
+        atoms[..., 0] = 1.
+        fragment = {
+            'local_nodes': torch.eye(2).reshape(1, 1, 1, 2, 2),
+            'local_atom_probs': torch.zeros(1, 1, 1, 2, atom_dim),
+            'local_active': torch.ones(1, 1, 1, 2),
+            'local_boundary': torch.zeros(1, 1, 1, 2),
+            'choice': torch.zeros(1, 1, 1),
+            'confidence': torch.ones(1, 1, 1),
+            'evidence': torch.zeros(1, 1, 2),
+            'local_edge_index': torch.tensor([[[[[0, 1]]]]]),
+            'local_edge_prob': torch.tensor([[[[[.25, .75, 0., 0., 0.]]]]]),
+            'peak_mask': torch.ones(1, 1, dtype=torch.bool),
+        }
+        fragment['local_atom_probs'][..., 0] = 1.
+        output = module.map_to_parent(
+            fragment, parent, atoms, torch.ones(1, 3, dtype=torch.bool),
+        )
+        positive = output['edge_support'][0, ..., 0]
+        negative = output['edge_negative_support'][0, ..., 0]
+        coverage = output['edge_coverage_support'][0, ..., 0]
+        valid_coverage = coverage > 1e-6
+        self.assertGreater(int(valid_coverage.sum()), 0)
+        torch.testing.assert_close(
+            positive[valid_coverage] / coverage[valid_coverage],
+            torch.full_like(positive[valid_coverage], .75), atol=1e-5, rtol=0,
+        )
+        torch.testing.assert_close(
+            negative[valid_coverage] / coverage[valid_coverage],
+            torch.full_like(negative[valid_coverage], .25), atol=1e-5, rtol=0,
+        )
+        self.assertTrue(torch.equal(output['edge_total_support'], output['edge_support']))
+        self.assertEqual(float(coverage[0, 2]), 0.0)
+        torch.testing.assert_close(
+            output['mapping_unassigned_probability'],
+            output['mapping_dustbin_probability']
+            + output['mapping_capacity_removed_probability']
+            + output['mapping_topk_pruned_probability'],
+            atol=1e-5, rtol=0,
+        )
+        torch.testing.assert_close(
+            output['mapping_unassigned_fraction'],
+            output['mapping_unmatched_fraction']
+            + (
+                fragment['local_active']
+                * output['mapping_topk_pruned_probability']
+            ).sum() / fragment['local_active'].sum(),
+            atol=1e-5, rtol=0,
+        )
+
     def test_trust_gate_peak_count_feature_migrates_checkpoint_as_identity_input(self):
         source_cfg = copy.deepcopy(self.cfg)
         source_cfg.model.ablation = 'cascade_supervised'

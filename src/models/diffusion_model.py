@@ -374,6 +374,7 @@ class FEGDiffModel(nn.Module):
         sample_context = {
             "node_evidence", "edge_evidence", "edge_support",
             "edge_negative_support", "edge_total_support",
+            "edge_coverage_support",
         }
         result: dict[str, torch.Tensor] = {}
         for name, value in compact.items():
@@ -398,7 +399,8 @@ class FEGDiffModel(nn.Module):
                     ).index_add(0, sample_index, support)
                     result[name] = pooled_numerator / pooled_support.clamp_min(1e-6)
                 elif aggregate_projected_edges and name in (
-                    "edge_support", "edge_negative_support", "edge_total_support"
+                    "edge_support", "edge_negative_support", "edge_total_support",
+                    "edge_coverage_support",
                 ):
                     result[name] = value.new_zeros(
                         (batch_size, *value.shape[1:])
@@ -998,6 +1000,7 @@ class FEGDiffModel(nn.Module):
                 "edge_support": base_logits.new_zeros(batch, n, n, 1),
                 "edge_negative_support": base_logits.new_zeros(batch, n, n, 1),
                 "edge_total_support": base_logits.new_zeros(batch, n, n, 1),
+                "edge_coverage_support": base_logits.new_zeros(batch, n, n, 1),
                 "edge_independent_peak_count": base_logits.new_zeros(batch, n, n, 1),
             }
         else:
@@ -1052,7 +1055,7 @@ class FEGDiffModel(nn.Module):
         if (fragment_override is None and control != "normal"
                 and self.ablation in ("cascade_unsupervised", "cascade_supervised")):
             fields = ("edge_evidence", "edge_support", "edge_negative_support",
-                      "edge_total_support", "node_evidence",
+                      "edge_total_support", "edge_coverage_support", "node_evidence",
                       "parent_membership", "parent_boundary",
                       *(('edge_independent_peak_count',)
                         if 'edge_independent_peak_count' in fragment else ()))
@@ -1074,7 +1077,7 @@ class FEGDiffModel(nn.Module):
                 for key in ("node_evidence", "parent_membership", "parent_boundary"):
                     shuffled[key] = fragment[key][row, shifted]
                 edge_fields = ("edge_evidence", "edge_support", "edge_negative_support",
-                               "edge_total_support")
+                               "edge_total_support", "edge_coverage_support")
                 if "edge_independent_peak_count" in fragment:
                     edge_fields += ("edge_independent_peak_count",)
                 for key in edge_fields:

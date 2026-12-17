@@ -279,6 +279,7 @@ def main() -> None:
     mapped_candidate_count = 0
     collision_mass_sum = 0.0
     unmatched_sum = 0.0
+    unassigned_sum = 0.0
 
     with torch.inference_mode():
         for index, sample in enumerate(dataset.iter_all()):
@@ -464,6 +465,38 @@ def main() -> None:
                     supported_reliability_values[name].append(
                         values[valid & (support > 0)].detach().cpu().numpy()
                     )
+            coverage_mass = graph.get("edge_coverage_support")
+            negative_mass = graph.get("edge_negative_support")
+            if coverage_mass is not None:
+                coverage_mass = coverage_mass[0, :n, :n, 0].float().clamp_min(0)
+                values_by_name["mapped_pair_coverage_mass"] = coverage_mass
+                values_by_name["uncovered_pair_indicator"] = (
+                    coverage_mass <= 1e-8
+                ).float()
+                reliability_values["mapped_pair_coverage_mass"].append(
+                    coverage_mass[valid].detach().cpu().numpy()
+                )
+                reliability_values["uncovered_pair_indicator"].append(
+                    values_by_name["uncovered_pair_indicator"][valid]
+                    .detach().cpu().numpy()
+                )
+                supported_reliability_values["mapped_pair_coverage_mass"].append(
+                    coverage_mass[valid & (coverage_mass > 0)].detach().cpu().numpy()
+                )
+                supported_reliability_values["uncovered_pair_indicator"].append(
+                    values_by_name["uncovered_pair_indicator"][valid & (coverage_mass > 0)]
+                    .detach().cpu().numpy()
+                )
+            if negative_mass is not None:
+                negative_mass = negative_mass[0, :n, :n, 0].float().clamp_min(0)
+                values_by_name["raw_no_bond_support_mass"] = negative_mass
+                reliability_values["raw_no_bond_support_mass"].append(
+                    negative_mass[valid].detach().cpu().numpy()
+                )
+                supported_reliability_values["raw_no_bond_support_mass"].append(
+                    negative_mass[valid & (coverage_mass > 0)].detach().cpu().numpy()
+                    if coverage_mass is not None else negative_mass[valid].detach().cpu().numpy()
+                )
             trust_scale = result.get("correction_trust_scale")
             if trust_scale is not None:
                 trust_values = trust_scale[0, :n, :n].float().clamp(0, 2)
@@ -554,6 +587,7 @@ def main() -> None:
 
             collision_mass_sum += float(graph["mapping_collision_mass"].item())
             unmatched_sum += float(graph["mapping_unmatched_fraction"].item())
+            unassigned_sum += float(graph["mapping_unassigned_fraction"].item())
             sample_count += 1
 
     output = {
@@ -572,6 +606,7 @@ def main() -> None:
         "annotated_mapping_count": mapped_candidate_count,
         "mapping_collision_mass_mean": collision_mass_sum / max(sample_count, 1),
         "mapping_unmatched_fraction_mean": unmatched_sum / max(sample_count, 1),
+        "mapping_unassigned_fraction_mean": unassigned_sum / max(sample_count, 1),
         "metrics": {},
     }
     output["metrics"]["bond_class_labels"] = [

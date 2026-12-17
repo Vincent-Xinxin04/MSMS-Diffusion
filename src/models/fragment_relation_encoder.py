@@ -556,6 +556,8 @@ class FragmentRelationEncoder(nn.Module):
         scores = scores + atom_compatibility.log()
         scores = scores.masked_fill(~node_mask[:, None, None, None, :], -1e4)
         partial_assignment = None
+        partial_dustbin_probability = None
+        partial_capacity_removed_probability = None
         if self.mapping_assignment == "sinkhorn":
             # Candidate fragments are injective parent-subgraph occurrences:
             # distinct local atoms should not all collapse onto one parent atom.
@@ -588,12 +590,18 @@ class FragmentRelationEncoder(nn.Module):
             augmented = torch.cat(
                 [logits - dual.unsqueeze(-2), dustbin], dim=-1
             )
-            partial_assignment = augmented.softmax(-1)[..., :n]
+            augmented_probability = augmented.softmax(-1)
+            partial_assignment = augmented_probability[..., :n]
+            partial_dustbin_probability = augmented_probability[..., n]
             occupancy = (
                 partial_assignment * active.unsqueeze(-1)
             ).sum(-2)
+            parent_mass_before_capacity = partial_assignment.sum(-1)
             capacity_scale = occupancy.clamp_min(1.0).reciprocal()
             partial_assignment = partial_assignment * capacity_scale.unsqueeze(-2)
+            partial_capacity_removed_probability = (
+                parent_mass_before_capacity - partial_assignment.sum(-1)
+            ).clamp_min(0)
         # The full scores are used only to align annotated candidate atoms to
         # unordered local slots during training. Matching is non-differentiable.
         mapping_scores = scores.detach()
@@ -613,6 +621,9 @@ class FragmentRelationEncoder(nn.Module):
             ).clamp_min(1e-8)
 
         local_active = fragment["local_active"]
+        capacity_removed_probability = mapping_weights.new_zeros(
+            mapping_weights.shape[:-1]
+        )
         if self.mapping_assignment == "capacity_constrained":
             # Limit expected active local-atom mass mapped to any parent atom
             # within each peak/slot. Excess assignment mass is left unmatched
@@ -629,11 +640,38 @@ class FragmentRelationEncoder(nn.Module):
                 active_mapping.flatten(-2),
             )
             capacity_scale = parent_occupancy.clamp_min(1.0).reciprocal()
+            parent_mass_before_capacity = mapping_weights.sum(-1)
             capacity_scale_for_mapping = capacity_scale.unsqueeze(-2).expand(
                 -1, -1, -1, local_count, -1
             ).gather(-1, mapping_indices)
             mapping_weights = mapping_weights * capacity_scale_for_mapping.to(
                 mapping_weights.dtype
+            )
+            capacity_removed_probability = (
+                parent_mass_before_capacity - mapping_weights.sum(-1)
+            ).clamp_min(0)
+
+        selected_mapping_mass = mapping_weights.float().sum(-1).clamp(0, 1)
+        mapping_unassigned_probability = (1.0 - selected_mapping_mass).clamp(0, 1)
+        mapping_dustbin_probability = (
+            partial_dustbin_probability
+            if partial_dustbin_probability is not None
+            else torch.zeros_like(mapping_unassigned_probability)
+        )
+        if partial_capacity_removed_probability is not None:
+            # Partition missing mass into mutually exclusive causes. Capacity
+            # removal applies to the full assignment, while top-k pruning is
+            # the part of the post-capacity parent mass omitted from the
+            # selected candidates. Keep the dustbin separate from both.
+            capacity_removed_probability = partial_capacity_removed_probability
+            post_capacity_mass = partial_assignment.sum(-1).clamp(0, 1)
+            selected_post_capacity_mass = selected_mapping_mass
+            mapping_topk_pruned_probability = (
+                post_capacity_mass - selected_post_capacity_mass
+            ).clamp_min(0)
+        else:
+            mapping_topk_pruned_probability = torch.zeros_like(
+                mapping_unassigned_probability
             )
 
         active_mapping = local_active.float().unsqueeze(-1) * mapping_weights.float()
@@ -645,9 +683,14 @@ class FragmentRelationEncoder(nn.Module):
         )
         mapping_collision_mass = (parent_occupancy - 1.0).clamp_min(0).sum(-1).mean()
         active_mass = local_active.float().sum().clamp_min(1e-8)
+        explicit_unmatched_probability = (
+            mapping_dustbin_probability + capacity_removed_probability
+        ).clamp(0, 1)
         mapping_unmatched_fraction = (
-            local_active.float()
-            * (1.0 - mapping_weights.float().sum(-1)).clamp(0, 1)
+            local_active.float() * explicit_unmatched_probability
+        ).sum() / active_mass
+        mapping_unassigned_fraction = (
+            local_active.float() * mapping_unassigned_probability
         ).sum() / active_mass
 
         peak_mask = fragment.get("peak_mask")
@@ -713,6 +756,13 @@ class FragmentRelationEncoder(nn.Module):
                 "edge_support": parent_nodes.new_zeros(batch, n, n, 1),
                 "edge_negative_support": parent_nodes.new_zeros(batch, n, n, 1),
                 "edge_total_support": parent_nodes.new_zeros(batch, n, n, 1),
+                "edge_coverage_support": parent_nodes.new_zeros(batch, n, n, 1),
+                "mapping_unassigned_probability": mapping_unassigned_probability,
+                "mapping_dustbin_probability": mapping_dustbin_probability,
+                "mapping_capacity_removed_probability": capacity_removed_probability,
+                "mapping_topk_pruned_probability": mapping_topk_pruned_probability,
+                "mapping_unassigned_fraction": mapping_unassigned_fraction,
+                "mapping_unmatched_fraction": mapping_unmatched_fraction,
             }
 
         node_evidence = parent_nodes.new_zeros(batch, n, self.hidden_dim)
@@ -742,6 +792,7 @@ class FragmentRelationEncoder(nn.Module):
         signed_evidence = self.signed_evidence_enabled
         edge_negative_support = parent_nodes.new_zeros(batch, n * n, 1)
         edge_total_support = parent_nodes.new_zeros(batch, n * n, 1)
+        edge_coverage_support = parent_nodes.new_zeros(batch, n * n, 1)
         if compute_reliability:
             edge_quality_weight = parent_nodes.new_zeros(batch, n * n, 1, dtype=torch.float32)
             edge_mapping_weight = parent_nodes.new_zeros(batch, n * n, 1, dtype=torch.float32)
@@ -841,8 +892,24 @@ class FragmentRelationEncoder(nn.Module):
             support_flat = edge_support.reshape(batch, -1)
             support_flat.scatter_add_(1, pair_ids.reshape(batch, -1), support_values.reshape(batch, -1))
             support_flat.scatter_add_(1, reverse_pair_ids.reshape(batch, -1), support_values.reshape(batch, -1))
+            coverage_flat = edge_coverage_support.reshape(batch, -1)
+            coverage_flat.scatter_add_(
+                1, pair_ids.reshape(batch, -1), pair_weight.reshape(batch, -1)
+            )
+            coverage_flat.scatter_add_(
+                1, reverse_pair_ids.reshape(batch, -1), pair_weight.reshape(batch, -1)
+            )
+            no_bond_values = (
+                pair_weight * local_edge_prob[:, start:stop, ..., 0][..., None, None]
+            )
+            negative_flat = edge_negative_support.reshape(batch, -1)
+            negative_flat.scatter_add_(
+                1, pair_ids.reshape(batch, -1), no_bond_values.reshape(batch, -1)
+            )
+            negative_flat.scatter_add_(
+                1, reverse_pair_ids.reshape(batch, -1), no_bond_values.reshape(batch, -1)
+            )
             if signed_evidence:
-                no_bond_values = pair_weight * local_edge_prob[:, start:stop, ..., 0][..., None, None]
                 no_bond_ids = pair_ids * self.bond_dim
                 flat.scatter_add_(
                     1, no_bond_ids.reshape(batch, -1), no_bond_values.reshape(batch, -1)
@@ -850,13 +917,6 @@ class FragmentRelationEncoder(nn.Module):
                 reverse_no_bond_ids = reverse_pair_ids * self.bond_dim
                 flat.scatter_add_(
                     1, reverse_no_bond_ids.reshape(batch, -1), no_bond_values.reshape(batch, -1)
-                )
-                negative_flat = edge_negative_support.reshape(batch, -1)
-                negative_flat.scatter_add_(
-                    1, pair_ids.reshape(batch, -1), no_bond_values.reshape(batch, -1)
-                )
-                negative_flat.scatter_add_(
-                    1, reverse_pair_ids.reshape(batch, -1), no_bond_values.reshape(batch, -1)
                 )
                 total_flat = edge_total_support.reshape(batch, -1)
                 total_flat.scatter_add_(
@@ -953,6 +1013,7 @@ class FragmentRelationEncoder(nn.Module):
         edge_support = edge_support.reshape(batch, n, n, 1)
         edge_negative_support = edge_negative_support.reshape(batch, n, n, 1)
         edge_total_support = edge_total_support.reshape(batch, n, n, 1)
+        edge_coverage_support = edge_coverage_support.reshape(batch, n, n, 1)
         evidence_normalizer = (
             edge_total_support if signed_evidence else edge_support
         )
@@ -963,6 +1024,9 @@ class FragmentRelationEncoder(nn.Module):
             edge_negative_support + edge_negative_support.transpose(1, 2)
         ) / 2
         edge_total_support = (edge_total_support + edge_total_support.transpose(1, 2)) / 2
+        edge_coverage_support = (
+            edge_coverage_support + edge_coverage_support.transpose(1, 2)
+        ) / 2
         if not signed_evidence:
             edge_total_support = edge_support
         reliability_features = {}
@@ -1048,6 +1112,12 @@ class FragmentRelationEncoder(nn.Module):
             "edge_support": edge_support,
             "edge_negative_support": edge_negative_support,
             "edge_total_support": edge_total_support,
+            "edge_coverage_support": edge_coverage_support,
+            "mapping_unassigned_probability": mapping_unassigned_probability,
+            "mapping_dustbin_probability": mapping_dustbin_probability,
+            "mapping_capacity_removed_probability": capacity_removed_probability,
+            "mapping_topk_pruned_probability": mapping_topk_pruned_probability,
+            "mapping_unassigned_fraction": mapping_unassigned_fraction,
             **reliability_features,
         }
 

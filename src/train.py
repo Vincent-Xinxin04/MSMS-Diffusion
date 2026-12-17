@@ -412,8 +412,11 @@ def compute_losses(
     fragment_confidence = loss_diffusion.new_zeros(())
     fragment_bond_probability = loss_diffusion.new_zeros(())
     fragment_support = loss_diffusion.new_zeros(())
+    fragment_negative_support = loss_diffusion.new_zeros(())
+    fragment_coverage_support = loss_diffusion.new_zeros(())
     mapping_collision_mass = loss_diffusion.new_zeros(())
     mapping_unmatched_fraction = loss_diffusion.new_zeros(())
+    mapping_unassigned_fraction = loss_diffusion.new_zeros(())
     if "local_edge_prob" in fragment:
         valid_peaks = batch["peak_mask"].float()
         confidence = fragment["confidence"].detach().float()
@@ -426,11 +429,24 @@ def compute_losses(
         )
         fragment_support = ((fragment["edge_support"].detach().squeeze(-1) * node_pair_mask).sum()
                             / node_pair_mask.sum().clamp_min(1))
+        fragment_negative_support = (
+            fragment.get("edge_negative_support", torch.zeros_like(fragment["edge_support"]))
+            .detach().squeeze(-1).mul(node_pair_mask).sum()
+            / node_pair_mask.sum().clamp_min(1)
+        )
+        fragment_coverage_support = (
+            fragment.get("edge_coverage_support", fragment["edge_support"])
+            .detach().squeeze(-1).mul(node_pair_mask).sum()
+            / node_pair_mask.sum().clamp_min(1)
+        )
         mapping_collision_mass = fragment.get(
             "mapping_collision_mass", mapping_collision_mass
         ).detach()
         mapping_unmatched_fraction = fragment.get(
             "mapping_unmatched_fraction", mapping_unmatched_fraction
+        ).detach()
+        mapping_unassigned_fraction = fragment.get(
+            "mapping_unassigned_fraction", mapping_unassigned_fraction
         ).detach()
     return total, {
         "L_base": base_loss.detach(),
@@ -493,8 +509,11 @@ def compute_losses(
         "fragment_valid_confidence": fragment_confidence,
         "fragment_local_bond_probability": fragment_bond_probability,
         "fragment_support_per_pair": fragment_support,
+        "fragment_negative_support_per_pair": fragment_negative_support,
+        "fragment_coverage_support_per_pair": fragment_coverage_support,
         "mapping_collision_mass": mapping_collision_mass,
         "mapping_unmatched_fraction": mapping_unmatched_fraction,
+        "mapping_unassigned_fraction": mapping_unassigned_fraction,
         "correction_trust_scale_mean": out[
             "correction_trust_scale"
         ].detach().float().mean(),
