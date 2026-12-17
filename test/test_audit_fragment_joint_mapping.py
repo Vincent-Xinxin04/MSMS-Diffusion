@@ -5,6 +5,7 @@ from src.audit_fragment_joint_mapping import (
     _top_k_injective_assignments,
     _selected_and_any,
     _set_metrics,
+    _top_k_bond_aware_assignments,
     _valid_mappings,
 )
 
@@ -67,6 +68,29 @@ def test_top_k_joint_assignment_private_dustbins_allow_multiple_unmatched_rows()
     )
     assert hypotheses[0][0].tolist() == [-1, -1]
     assert hypotheses[0][2] >= hypotheses[1][2]
+
+
+def test_bond_compatibility_can_rerank_whole_mapping_hypotheses():
+    unary = np.array([[0.2, 0.0, 0.0], [0.0, 0.2, 0.0], [0.0, 0.0, 0.2]])
+    local_edges = np.array([[0, 1], [1, 2], [0, 2]])
+    local_bonds = np.eye(2)[[1, 0, 0]]
+    parent_bonds = np.zeros((3, 3, 2), dtype=np.float64)
+    parent_bonds[..., 0] = 1.0
+    parent_bonds[1, 2] = parent_bonds[2, 1] = [0.0, 1.0]
+
+    unary_only = _top_k_bond_aware_assignments(
+        unary, -10.0, np.array([0, 1, 2]), local_edges, local_bonds,
+        parent_bonds, compatibility_weight=0.0, k=4,
+        beam_width=64, parent_candidate_count=3,
+    )
+    bond_aware = _top_k_bond_aware_assignments(
+        unary, -10.0, np.array([0, 1, 2]), local_edges, local_bonds,
+        parent_bonds, compatibility_weight=1.0, k=4,
+        beam_width=64, parent_candidate_count=3,
+    )
+    assert unary_only[0][0].tolist() == [0, 1, 2]
+    assert bond_aware[0][0].tolist() in ([1, 2, 0], [2, 1, 0])
+    np.testing.assert_allclose(sum(row[2] for row in bond_aware), 1.0)
 
 
 def test_set_metrics_and_alternative_mapping_exact_match():

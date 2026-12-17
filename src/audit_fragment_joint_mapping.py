@@ -125,6 +125,126 @@ def _top_k_injective_assignments(
     ]
 
 
+def _top_k_bond_aware_assignments(
+    unary_scores: np.ndarray,
+    unmatched_score: float,
+    active_local_ids: np.ndarray,
+    local_edge_index: np.ndarray,
+    local_edge_probabilities: np.ndarray,
+    parent_bond_probabilities: np.ndarray,
+    compatibility_weight: float,
+    k: int = 4,
+    beam_width: int = 64,
+    parent_candidate_count: int = 12,
+) -> list[tuple[np.ndarray, float, float]]:
+    """Beam-search injective assignments with local/parent bond agreement.
+
+    Unary scores are mapping-head logits divided by mapping temperature.
+    Pairwise compatibility is the log overlap of the predicted local bond and
+    the Base clean-graph bond distribution, centered at uniform overlap and
+    normalized by the number of possible partners per local atom. The beam is
+    approximate and returned weights are conditional on its top-k results.
+    """
+    unary_scores = np.asarray(unary_scores, dtype=np.float64)
+    active_local_ids = np.asarray(active_local_ids, dtype=np.int64)
+    local_edge_index = np.asarray(local_edge_index, dtype=np.int64)
+    local_edge_probabilities = np.asarray(local_edge_probabilities, dtype=np.float64)
+    parent_bond_probabilities = np.asarray(parent_bond_probabilities, dtype=np.float64)
+    if unary_scores.ndim != 2:
+        raise ValueError("unary_scores must have shape [active_local_atoms, parent_atoms]")
+    if unary_scores.shape[0] != len(active_local_ids):
+        raise ValueError("active_local_ids must match unary score rows")
+    if local_edge_index.shape != (len(local_edge_probabilities), 2):
+        raise ValueError("local edge indices and probabilities must align")
+    if parent_bond_probabilities.ndim != 3 or (
+        parent_bond_probabilities.shape[0] != parent_bond_probabilities.shape[1]
+    ):
+        raise ValueError("parent bond probabilities must have shape [parent,parent,bond]")
+    if unary_scores.shape[1] != parent_bond_probabilities.shape[0]:
+        raise ValueError("unary and parent bond matrices must share parent dimension")
+    if k < 1 or beam_width < 1 or parent_candidate_count < 1:
+        raise ValueError("k, beam_width and parent_candidate_count must be positive")
+    if compatibility_weight < 0:
+        raise ValueError("compatibility_weight must be non-negative")
+    row_count, parent_count = unary_scores.shape
+    if row_count == 0:
+        return [(np.zeros(0, dtype=np.int64), 0.0, 1.0)]
+
+    local_to_row = {int(local_id): row for row, local_id in enumerate(active_local_ids)}
+    pair_probabilities = {}
+    local_degree = np.zeros(row_count, dtype=np.int64)
+    for edge, probability in zip(local_edge_index, local_edge_probabilities):
+        left, right = int(edge[0]), int(edge[1])
+        if left not in local_to_row or right not in local_to_row:
+            continue
+        left_row, right_row = local_to_row[left], local_to_row[right]
+        if left_row == right_row:
+            continue
+        key = tuple(sorted((left_row, right_row)))
+        normalized = np.maximum(probability, 0)
+        normalized /= max(float(normalized.sum()), 1e-12)
+        pair_probabilities[key] = normalized
+        local_degree[left_row] += 1
+        local_degree[right_row] += 1
+
+    candidate_count = min(parent_count, int(parent_candidate_count))
+    row_candidates = [
+        np.argsort(unary_scores[row])[-candidate_count:][::-1]
+        for row in range(row_count)
+    ]
+    order = sorted(range(row_count), key=lambda row: (-local_degree[row], row))
+    # Each beam state stores score and assignments indexed by active-row order.
+    beam = [(0.0, tuple([-2] * row_count))]
+    pair_normalizer = max(row_count - 1, 1)
+    bond_count = int(parent_bond_probabilities.shape[-1])
+    uniform_log_overlap = -np.log(max(bond_count, 1))
+    for row in order:
+        expanded = []
+        for score, partial in beam:
+            used = {value for value in partial if value >= 0}
+            candidates = [int(parent) for parent in row_candidates[row] if int(parent) not in used]
+            candidates.append(-1)
+            for parent in candidates:
+                increment = float(unmatched_score if parent < 0 else unary_scores[row, parent])
+                if parent >= 0 and compatibility_weight > 0:
+                    for other_row, other_parent in enumerate(partial):
+                        if other_parent < 0:
+                            continue
+                        pair_key = tuple(sorted((row, other_row)))
+                        local_probability = pair_probabilities.get(pair_key)
+                        if local_probability is None:
+                            continue
+                        parent_probability = 0.5 * (
+                            parent_bond_probabilities[parent, other_parent]
+                            + parent_bond_probabilities[other_parent, parent]
+                        )
+                        parent_probability = np.maximum(parent_probability, 1e-12)
+                        parent_probability /= max(float(parent_probability.sum()), 1e-12)
+                        overlap = float(np.dot(local_probability, parent_probability))
+                        centered_log_overlap = np.log(max(overlap, 1e-12)) - uniform_log_overlap
+                        increment += (
+                            float(compatibility_weight)
+                            * centered_log_overlap / pair_normalizer
+                        )
+                completed = list(partial)
+                completed[row] = parent
+                expanded.append((score + increment, tuple(completed)))
+        expanded.sort(key=lambda item: item[0], reverse=True)
+        beam = expanded[:beam_width]
+
+    beam.sort(key=lambda item: item[0], reverse=True)
+    beam = beam[:k]
+    if not beam:
+        return []
+    scores = np.asarray([score for score, _ in beam], dtype=np.float64)
+    weights = np.exp(scores - scores.max())
+    weights /= max(float(weights.sum()), 1e-12)
+    return [
+        (np.asarray(assignment, dtype=np.int64), float(score), float(weight))
+        for (score, assignment), weight in zip(beam, weights)
+    ]
+
+
 def _set_metrics(predicted: set[int], target: set[int]) -> dict[str, float]:
     true_positive = len(predicted & target)
     precision = true_positive / max(len(predicted), 1)
@@ -265,11 +385,25 @@ def main() -> None:
         "--joint-top-k", type=int, default=4,
         help="number of whole injective mapping hypotheses to audit per slot",
     )
+    parser.add_argument(
+        "--bond-compatibility-weights", nargs="+", type=float, default=[],
+        help="optional local-bond/Base-graph compatibility weights for beam audit",
+    )
+    parser.add_argument("--bond-beam-width", type=int, default=64)
+    parser.add_argument("--bond-parent-candidates", type=int, default=12)
     args = parser.parse_args()
     if args.max_samples < 1:
         parser.error("--max-samples must be positive")
     if args.joint_top_k < 1:
         parser.error("--joint-top-k must be positive")
+    if args.bond_beam_width < args.joint_top_k:
+        parser.error("--bond-beam-width must be at least --joint-top-k")
+    if args.bond_parent_candidates < 1:
+        parser.error("--bond-parent-candidates must be positive")
+    if any(value < 0 for value in args.bond_compatibility_weights):
+        parser.error("bond compatibility weights must be non-negative")
+    if len(set(args.bond_compatibility_weights)) != len(args.bond_compatibility_weights):
+        parser.error("bond compatibility weights must be unique")
     if not 0 < args.active_threshold < 1:
         parser.error("--active-threshold must be in (0, 1)")
 
@@ -321,6 +455,17 @@ def main() -> None:
         }
         for value in unmatched_scores
     }
+    bond_aware_totals = {
+        (unmatched_score, compatibility_weight): {
+            scope: {name: 0.0 for name in (
+                "candidate_groups", "precision", "recall", "f1", "exact",
+                "top1_weight", "effective_hypotheses", "unique_parent_sets",
+            )}
+            for scope in ("selected_slot", "any_slot")
+        }
+        for unmatched_score in unmatched_scores
+        for compatibility_weight in args.bond_compatibility_weights
+    }
     selected_independent_assignments = 0
     selected_independent_duplicate_excess = 0
     selected_injective_unmatched = {value: 0 for value in unmatched_scores}
@@ -351,6 +496,13 @@ def main() -> None:
                 conditions=batch["conditions"], supervision=None,
             )
             graph = result["fragment_graph"]
+            parent_bond_probabilities = (
+                result["base_probs"][0].detach().float().cpu().numpy()
+            )
+            local_edge_indices = graph["local_edge_index"][0].detach().cpu().numpy()
+            local_edge_probabilities = (
+                graph["local_edge_prob"][0].detach().float().cpu().numpy()
+            )
             peak_maps = sample.get("candidate_mappings", [])
             metadata = sample.get("fragment_candidates", [])
             indices = graph["mapping_indices"][0].detach().cpu().numpy()
@@ -374,6 +526,11 @@ def main() -> None:
                 predicted_by_method = {method: [] for method in method_names}
                 joint_hypotheses_by_score = {
                     value: [] for value in unmatched_scores
+                }
+                bond_hypotheses_by_config = {
+                    (unmatched_score, compatibility_weight): []
+                    for unmatched_score in unmatched_scores
+                    for compatibility_weight in args.bond_compatibility_weights
                 }
                 active_rows_by_slot = []
                 independent_duplicate_counts = []
@@ -425,6 +582,36 @@ def main() -> None:
                             joint_hypotheses_by_score[unmatched_score].append(
                                 mapped_hypotheses
                             )
+                            valid_parent_bonds = parent_bond_probabilities[
+                                valid_parent_ids[:, None],
+                                valid_parent_ids[None, :],
+                            ]
+                            for compatibility_weight in args.bond_compatibility_weights:
+                                bond_hypotheses = _top_k_bond_aware_assignments(
+                                    row_scores,
+                                    unmatched_score,
+                                    active_rows,
+                                    local_edge_indices[peak, slot],
+                                    local_edge_probabilities[peak, slot],
+                                    valid_parent_bonds,
+                                    compatibility_weight,
+                                    k=args.joint_top_k,
+                                    beam_width=args.bond_beam_width,
+                                    parent_candidate_count=args.bond_parent_candidates,
+                                )
+                                mapped_bond_hypotheses = []
+                                for local_assignment, log_score, probability in bond_hypotheses:
+                                    parent_assignment = np.where(
+                                        local_assignment >= 0,
+                                        valid_parent_ids[np.maximum(local_assignment, 0)],
+                                        -1,
+                                    ).astype(np.int64)
+                                    mapped_bond_hypotheses.append(
+                                        (parent_assignment, log_score, probability)
+                                    )
+                                bond_hypotheses_by_config[
+                                    (unmatched_score, compatibility_weight)
+                                ].append(mapped_bond_hypotheses)
 
                         valid_scores = scores[peak, slot, active_rows][:, valid_parent_ids]
                         shifted = valid_scores - valid_scores.max(axis=-1, keepdims=True)
@@ -446,6 +633,10 @@ def main() -> None:
                             joint_hypotheses_by_score[unmatched_score].append(
                                 [(np.zeros(0, dtype=np.int64), 0.0, 1.0)]
                             )
+                            for compatibility_weight in args.bond_compatibility_weights:
+                                bond_hypotheses_by_config[
+                                    (unmatched_score, compatibility_weight)
+                                ].append([(np.zeros(0, dtype=np.int64), 0.0, 1.0)])
                 if independent_duplicate_counts:
                     selected_independent_duplicate_excess += independent_duplicate_counts[selected_slot]
                     selected_independent_assignments += int(active_rows_by_slot[selected_slot].size)
@@ -496,6 +687,29 @@ def main() -> None:
                                 "effective_hypotheses", "unique_parent_sets",
                             ):
                                 aggregate[key] += row[key]
+                    for config_key, slot_hypotheses in bond_hypotheses_by_config.items():
+                        per_slot_expected = [
+                            _expected_joint_metrics(hypotheses, targets)
+                            for hypotheses in slot_hypotheses
+                        ]
+                        selected_expected = per_slot_expected[selected_slot]
+                        any_expected = max(
+                            per_slot_expected,
+                            key=lambda row: (
+                                row["f1"], row["exact"], row["recall"], row["precision"]
+                            ),
+                        )
+                        for scope, row in (
+                            ("selected_slot", selected_expected),
+                            ("any_slot", any_expected),
+                        ):
+                            aggregate = bond_aware_totals[config_key][scope]
+                            aggregate["candidate_groups"] += 1
+                            for key in (
+                                "precision", "recall", "f1", "exact", "top1_weight",
+                                "effective_hypotheses", "unique_parent_sets",
+                            ):
+                                aggregate[key] += row[key]
                 eligible_peak_count += int(valid_candidate_count > 0)
             sample_count += 1
 
@@ -533,6 +747,28 @@ def main() -> None:
                 for scope, aggregate in scopes.items()
             }
             for score, scopes in joint_totals.items()
+        },
+        "bond_aware_assignment_metrics_conditional_on_beam": {
+            f"unmatched={unmatched_score:g}|compatibility={compatibility_weight:g}": {
+                scope: {
+                    "candidate_groups": int(aggregate["candidate_groups"]),
+                    "mean_metrics": {
+                        key: value / max(aggregate["candidate_groups"], 1)
+                        for key, value in aggregate.items()
+                        if key != "candidate_groups"
+                    },
+                }
+                for scope, aggregate in scopes.items()
+            }
+            for (unmatched_score, compatibility_weight), scopes
+            in bond_aware_totals.items()
+        },
+        "bond_aware_beam_protocol": {
+            "algorithm": "beam search with unary mapping score and pairwise local/Base bond log-overlap",
+            "beam_width": args.bond_beam_width,
+            "parent_candidates_per_local_atom": args.bond_parent_candidates,
+            "compatibility_weights": args.bond_compatibility_weights,
+            "posterior_note": "weights normalize only over returned top-k hypotheses; not calibrated",
         },
         "mapping_temperature": temperature,
         "selected_independent_assignment_rows": selected_independent_assignments,
