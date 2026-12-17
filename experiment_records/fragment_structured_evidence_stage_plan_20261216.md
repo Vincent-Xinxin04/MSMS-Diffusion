@@ -88,6 +88,8 @@ train/validation 各16谱的只读筛查显示，旧饱和 coverage 的 P50/P90 
 
 **显式 unmatched 映射监督 smoke（2026-12-17）**：发现 partial-Sinkhorn assignment 有 dustbin，但原 mapping CE 只监督 Hungarian 匹配到 parent atom 的局部行，没有直接训练映射头将未匹配局部行送入 dustbin。新增默认关闭开关 `fragment_mapping_unmatched_supervision_enabled`。对有效候选，Hungarian 匹配行使用 parent atom 类，其他局部行监督为 dustbin；matched/null 两组分别平均后等权合并。复用既有 logits，不新增模型参数；assignment logits 只由训练 `project_edges=False` 路径返回。旧 checkpoint 与默认训练语义不变。服务器16谱、一个 optimizer update 的 B/C/D-loss smoke 完成：`L_mapping=4.2766`，`L_fragment_raw=11.2189`，耗时6.60秒，峰值显存6.18 GiB，FP32 retry/OOM均为0；40个变化张量全部在碎片编码器，Base diffusion 与谱图编码器未变化。定向测试本地及服务器均9/9通过，服务器 conda 环境没有 pytest，使用 importlib 逐个直接执行测试函数；服务器 py_compile 通过。该结果只证明监督路径和梯度可运行，不证明 mapping 或分子准确率提升。尚未对 unmatched 预测做 calibration、候选级 assignment exact 或 validation 复核，Stage D 仍未验收。细节见 `stageD_unmatched_mapping_supervision_smoke_20261217.md`。
 
+**unmatched 映射质量试查（2026-12-17）**：用同一固定审计程序比较旧 Stage-3、此前 B/C 单步 smoke，以及 B/C/D unmatched 单步 smoke。train/validation 各128谱、4,149/3,334个峰—候选组，在离线 unmatched score=0 的 selected-slot 结果下，B/C/D 的 atom-set F1 为0.73752/0.75574，B/C 对照为0.72872/0.75554，exact分别6/4,149与2/3,334，对照5/4,149与1/3,334。相对 B/C 对照，unmatched 比例提高3.64/4.21个百分点，recall提升而 precision略降；F1 的验证差异仅0.02个百分点。结果是弱的召回方向信号，不能证明 dustbin 概率校准或分子级收益。离线 score=0 使用原始 mapping score，不是模型真实的 partial-Sinkhorn dustbin 概率。故不据此启动64/876谱生成，也不将此损失晋级正式 treatment。下一步先扩展 audit，验证训练 assignment logits 和推理 dustbin probability 的校准及候选标签对齐。详见 `stageD_unmatched_mapping_comparison_20261217.md` 和原始输出目录 `remote_stageD_unmatched_audit_20261217/`。
+
 ## 阶段 E：依据证据来源的修正器与联合验证（模块④）
 
 **目标**：保留 `_correct_edge_distribution` 的 Base logit 加残差框架；只改变修正器输入、证据 gate 和可修正区域，再联合训练 B/C/D/E。
