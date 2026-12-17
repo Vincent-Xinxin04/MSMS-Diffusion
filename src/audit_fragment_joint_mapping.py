@@ -32,6 +32,33 @@ def _injective_assignment(scores: np.ndarray, unmatched_score: float) -> np.ndar
     return result
 
 
+def _partial_sinkhorn_assignment_logits(
+    scores: np.ndarray,
+    activity: np.ndarray,
+    unmatched_bias: float,
+    temperature: float,
+    iterations: int,
+) -> np.ndarray:
+    """Reproduce partial-Sinkhorn row logits, including its learned null option."""
+    scores = np.asarray(scores, dtype=np.float64)
+    activity = np.asarray(activity, dtype=np.float64).reshape(-1)
+    if scores.ndim != 2 or scores.shape[0] != activity.size:
+        raise ValueError("scores/activity must have shapes [local,parent] and [local]")
+    if temperature <= 0 or iterations < 1:
+        raise ValueError("temperature and iterations must be positive")
+    logits = scores / float(temperature)
+    dual = np.zeros(scores.shape[1], dtype=np.float64)
+    dustbin = np.full((scores.shape[0], 1), float(unmatched_bias))
+    for _ in range(iterations):
+        augmented = np.concatenate([logits - dual[None, :], dustbin], axis=-1)
+        shifted = augmented - augmented.max(axis=-1, keepdims=True)
+        probability = np.exp(shifted)
+        probability /= np.maximum(probability.sum(axis=-1, keepdims=True), 1e-12)
+        occupancy = (probability[:, :-1] * activity[:, None]).sum(axis=0)
+        dual += np.log(np.maximum(occupancy, 1.0))
+    return np.concatenate([logits - dual[None, :], dustbin], axis=-1)
+
+
 def _top_k_injective_assignments(
     scores: np.ndarray, unmatched_score: float, k: int
 ) -> list[tuple[np.ndarray, float, float]]:
@@ -529,6 +556,7 @@ def main() -> None:
     }
     method_names = (
         "independent_top1", "partial_sinkhorn_argmax",
+        "partial_sinkhorn_global_map",
         *unmatched_method_names.values(),
     )
     totals = {
@@ -563,6 +591,8 @@ def main() -> None:
     selected_partial_active_rows = 0
     selected_partial_unmatched_rows = 0
     selected_partial_duplicate_excess = 0
+    selected_global_unmatched_rows = 0
+    selected_global_active_rows = 0
     selected_entropy_sum = 0.0
     selected_entropy_rows = 0
     any_entropy_sum = 0.0
@@ -686,6 +716,27 @@ def main() -> None:
                             predicted_by_method["partial_sinkhorn_argmax"].append(
                                 set(independent_ids)
                             )
+                        augmented_logits = _partial_sinkhorn_assignment_logits(
+                            scores[peak, slot], active[peak, slot],
+                            float(encoder.mapping_unmatched_bias), temperature,
+                            int(encoder.mapping_sinkhorn_iterations),
+                        )
+                        global_local_assignment = _injective_assignment(
+                            augmented_logits[active_rows][:, valid_parent_ids],
+                            float(encoder.mapping_unmatched_bias),
+                        )
+                        global_parent_ids = [
+                            int(valid_parent_ids[parent])
+                            for parent in global_local_assignment if parent >= 0
+                        ]
+                        predicted_by_method["partial_sinkhorn_global_map"].append(
+                            set(global_parent_ids)
+                        )
+                        if slot == selected_slot:
+                            selected_global_active_rows += int(active_rows.size)
+                            selected_global_unmatched_rows += int(
+                                (global_local_assignment < 0).sum()
+                            )
                         independent_duplicate_counts.append(
                             len(independent_ids) - len(set(independent_ids))
                         )
@@ -764,6 +815,7 @@ def main() -> None:
                     else:
                         predicted_by_method["independent_top1"].append(set())
                         predicted_by_method["partial_sinkhorn_argmax"].append(set())
+                        predicted_by_method["partial_sinkhorn_global_map"].append(set())
                         for method in unmatched_method_names.values():
                             predicted_by_method[method].append(set())
                         independent_duplicate_counts.append(0)
@@ -979,6 +1031,13 @@ def main() -> None:
                 selected_partial_unmatched_rows / max(selected_partial_active_rows, 1)
             ),
             "duplicate_excess": selected_partial_duplicate_excess,
+        },
+        "selected_partial_sinkhorn_global_map": {
+            "active_rows": selected_global_active_rows,
+            "unmatched_rows": selected_global_unmatched_rows,
+            "unmatched_fraction": (
+                selected_global_unmatched_rows / max(selected_global_active_rows, 1)
+            ),
         },
         "selected_mapping_entropy_normalized_mean": (
             selected_entropy_sum / max(selected_entropy_rows, 1)

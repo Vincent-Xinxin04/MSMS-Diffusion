@@ -11,7 +11,10 @@ from src.models.fragment_relation_encoder import (
 )
 from src.datasets.condition_vocab import FORMULA_ATOM_TYPES
 from src.models.fragment_relation_encoder import parse_fragment_formula
-from src.audit_fragment_joint_mapping import _binary_calibration_summary
+from src.audit_fragment_joint_mapping import (
+    _binary_calibration_summary,
+    _partial_sinkhorn_assignment_logits,
+)
 
 
 def test_single_candidate_marginal_matches_existing_choice_marginal():
@@ -41,6 +44,17 @@ def test_binary_calibration_summary_handles_single_class_rows():
     assert summary["count"] == 2
     assert summary["positive_fraction"] == 0.0
     assert np.isfinite(summary["brier"])
+
+
+def test_partial_sinkhorn_audit_logits_include_column_capacity_and_dustbin():
+    scores = np.asarray([[3.0, 0.0], [2.0, 0.0]])
+    activity = np.asarray([1.0, 1.0])
+    logits = _partial_sinkhorn_assignment_logits(scores, activity, 0.0, 1.0, 8)
+    assert logits.shape == (2, 3)
+    assert np.isfinite(logits).all()
+    # Both rows compete for parent 0, so its column dual reduces both scores.
+    assert logits[0, 0] < scores[0, 0]
+    assert logits[1, 0] < scores[1, 0]
 
 
 def test_injective_slot_marginal_is_invariant_to_candidate_and_slot_order():
