@@ -74,6 +74,10 @@
 
 train/validation 各16谱的只读筛查显示，旧饱和 coverage 的 P50/P90 均约为1，而有效峰数保留动态范围。预测正边按有效峰数分五组后的真键 precision，train 为0.147/0.132/0.117/0.117/0.148，validation 为0.154/0.107/0.125/0.144/0.181。train 非单调，样本量有限，尚不能证明峰数越多边越可信。因此 gate 特征继续关闭，不进入 Stage E 联合训练；下一步在 train 上联合分析峰数、映射熵、候选冲突和边正确性，再用 validation 独立复核。详细统计和限制见 `stageD_effective_peak_support_audit_20261217.md`，原始结果在服务器 `experiment_records/remote_stageD_effective_peak_support_20261217/`。不做 gate-only 重训。
 
+**128谱固定分箱联合复核**：在同一旧 Stage-3 checkpoint 上，train/validation 各128谱，按固定阈值交叉分析有效峰数×映射置信度、有效峰数×候选间隔、有效峰数×跨峰一致性，并同时报告 pooled-edge 与 per-spectrum 等权 precision。有效峰数本身没有呈现稳定跨划分收益；候选间隔几乎塌缩在0.0158附近，跨峰一致性 P50 约0.983–0.984且多数正边均处于最高桶，二者当前几乎不能区分冲突。mapping confidence 的部分分箱只表现小幅、且 pooled 与谱图等权结果不完全一致的相关。故不把这些量当可信概率，gate 输入继续关闭。详细表格见 `stageD_joint_source_strata_audit_20261217.md`，原始结果在服务器 `experiment_records/remote_stageD_joint_source_strata_20261217/`。该诊断仅针对旧 Stage-3 权重，不代替 Stage B/C 新训练后的复核。
+
+来源质量诊断子项完成，但 Stage D 尚未整体交付，不能据此视为进入 Stage E。下一步核对 B/C/D 联合训练配置路由和 checkpoint 初始化，随后只跑16谱训练 smoke 验证损失/梯度/显存，不提前进行64/876谱生成。完整 assignment、三态 support 来源 trace 仍需按本阶段交付要求实现或核验。
+
 ## 阶段 E：依据证据来源的修正器与联合验证（模块④）
 
 **目标**：保留 `_correct_edge_distribution` 的 Base logit 加残差框架；只改变修正器输入、证据 gate 和可修正区域，再联合训练 B/C/D/E。
