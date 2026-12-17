@@ -523,8 +523,12 @@ def main() -> None:
         "joint_assignment_metrics_conditional_on_top_k": {
             f"{score:g}": {
                 scope: {
-                    key: value / max(aggregate["candidate_groups"], 1)
-                    for key, value in aggregate.items()
+                    "candidate_groups": int(aggregate["candidate_groups"]),
+                    "mean_metrics": {
+                        key: value / max(aggregate["candidate_groups"], 1)
+                        for key, value in aggregate.items()
+                        if key != "candidate_groups"
+                    },
                 }
                 for scope, aggregate in scopes.items()
             }
