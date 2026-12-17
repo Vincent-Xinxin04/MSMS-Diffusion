@@ -340,11 +340,47 @@ class StructuredDiffusionTests(unittest.TestCase):
         torch.testing.assert_close(support, expected, atol=1e-6, rtol=0)
         peak_count = output['edge_independent_peak_count'][0, ..., 0]
         torch.testing.assert_close(peak_count, peak_count.T, atol=0, rtol=0)
-        self.assertGreater(float(peak_count.sum()), 0.0)
-        self.assertTrue(torch.allclose(peak_count, peak_count.round()))
         reversed_fragment = {**fragment, 'local_edge_index': fragment['local_edge_index'].flip(-1)}
         reverse = module.map_to_parent(reversed_fragment, parent, atoms, mask)
         torch.testing.assert_close(output['edge_support'], reverse['edge_support'], atol=1e-6, rtol=0)
+
+    def test_independent_peak_count_deduplicates_slots_and_thresholds_soft_mass(self):
+        from src.models.fragment_relation_encoder import FragmentRelationEncoder
+        from src.datasets.condition_vocab import FORMULA_ATOM_TYPES
+        atom_dim = len(FORMULA_ATOM_TYPES)
+        module = FragmentRelationEncoder(2, atom_dim, 5, slots=2,
+                                         local_nodes=2, mapping_topk=2)
+        module.local_query = torch.nn.Identity()
+        module.parent_key = torch.nn.Identity()
+        module.mapping_norm = 1.
+        # Three slots across two peaks map onto the same parent pair. Two
+        # strong slot contributions in peak 0 count once. Peak 1 contributes
+        # only 0.05 effective mapping mass and is excluded by the 0.1 rule.
+        parent = torch.tensor([[[1., 0.], [0., 1.]]])
+        atoms = torch.zeros(1, 2, atom_dim)
+        atoms[..., 0] = 1.
+        local_nodes = torch.eye(2).view(1, 1, 1, 2, 2).expand(1, 2, 2, 2, 2).clone()
+        local_atom_probs = torch.zeros(1, 2, 2, 2, atom_dim)
+        local_atom_probs[..., 0] = 1.
+        local_edge_index = torch.tensor([0, 1]).view(1, 1, 1, 1, 2).expand(1, 2, 2, 1, 2).clone()
+        fragment = {
+            'local_nodes': local_nodes,
+            'local_atom_probs': local_atom_probs,
+            'local_active': torch.ones(1, 2, 2, 2),
+            'local_boundary': torch.zeros(1, 2, 2, 2),
+            'choice': torch.log(torch.tensor([[[.5, .5], [.05, .95]]])),
+            'confidence': torch.ones(1, 2, 2),
+            'evidence': torch.zeros(1, 2, 2),
+            'local_edge_index': local_edge_index,
+            'local_edge_prob': torch.tensor([0., 1., 0., 0., 0.]).view(1,1,1,1,5).expand(1,2,2,1,5).clone(),
+            'peak_mask': torch.ones(1, 2, dtype=torch.bool),
+        }
+        output = module.map_to_parent(
+            fragment, parent, atoms, torch.ones(1, 2, dtype=torch.bool),
+            compute_reliability=True,
+        )
+        count = output['edge_independent_peak_count'][0, 0, 1, 0]
+        self.assertEqual(float(count), 1.0)
 
     def test_trust_gate_peak_count_feature_migrates_checkpoint_as_identity_input(self):
         source_cfg = copy.deepcopy(self.cfg)
