@@ -1168,6 +1168,8 @@ class FEGDiffModel(nn.Module):
                 "fragment_supervised_spectra": relation_losses.get("supervised_spectra", zero) if relation_losses else zero,
                 "fragment_supervised_peaks": relation_losses.get("supervised_peaks", zero) if relation_losses else zero,
                 "fragment_supervised_mappings": relation_losses.get("supervised_mappings", zero) if relation_losses else zero,
+                "fragment_candidate_relation_pairs": relation_losses.get("candidate_relation_pairs", zero) if relation_losses else zero,
+                "fragment_candidate_relation_observations": relation_losses.get("candidate_relation_observations", zero) if relation_losses else zero,
                 "fragment_relation_consistency_weight": relation_losses["relation_consistency_weight"] if relation_losses else zero.detach(),
                 "fragment_mapping_loss": relation_losses["mapping"] if relation_losses else zero,
                 "fragment_peak_presence_loss": relation_losses["peak_presence"] if relation_losses else zero,
@@ -1218,6 +1220,8 @@ class FEGDiffModel(nn.Module):
                 out["fragment_supervised_spectra"] = relation_losses["supervised_spectra"]
                 out["fragment_supervised_peaks"] = relation_losses["supervised_peaks"]
                 out["fragment_supervised_mappings"] = relation_losses["supervised_mappings"]
+                out["fragment_candidate_relation_pairs"] = relation_losses["candidate_relation_pairs"]
+                out["fragment_candidate_relation_observations"] = relation_losses["candidate_relation_observations"]
                 out["fragment_relation_consistency_weight"] = relation_losses[
                     "relation_consistency_weight"
                 ]

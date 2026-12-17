@@ -286,6 +286,8 @@ def compute_losses(
             "fragment_supervised_spectra_per_sample": out.get("fragment_supervised_spectra", zero).detach(),
             "fragment_supervised_peaks_per_sample": out.get("fragment_supervised_peaks", zero).detach(),
             "fragment_supervised_mappings_per_sample": out.get("fragment_supervised_mappings", zero).detach(),
+            "fragment_candidate_relation_pairs": out.get("fragment_candidate_relation_pairs", zero).detach(),
+            "fragment_candidate_relation_observations": out.get("fragment_candidate_relation_observations", zero).detach(),
             "L_fragment_projection": projection_loss.detach(),
             "L_mapping": out.get("fragment_mapping_loss", zero).detach(),
             "L_projection_presence": out.get("projection_presence_loss", zero).detach(),
@@ -449,6 +451,8 @@ def compute_losses(
         "fragment_supervised_spectra_per_sample": out.get("fragment_supervised_spectra", loss_diffusion * 0).detach(),
         "fragment_supervised_peaks_per_sample": out.get("fragment_supervised_peaks", loss_diffusion * 0).detach(),
         "fragment_supervised_mappings_per_sample": out.get("fragment_supervised_mappings", loss_diffusion * 0).detach(),
+        "fragment_candidate_relation_pairs": out.get("fragment_candidate_relation_pairs", loss_diffusion * 0).detach(),
+        "fragment_candidate_relation_observations": out.get("fragment_candidate_relation_observations", loss_diffusion * 0).detach(),
         "L_fragment_projection": projection_loss.detach(),
         "L_relation_consistency_weight": out.get(
             "fragment_relation_consistency_weight", loss_diffusion * 0
@@ -1008,6 +1012,8 @@ def run_epoch(
             "fragment_supervised_spectra_per_sample",
             "fragment_supervised_peaks_per_sample",
             "fragment_supervised_mappings_per_sample",
+            "fragment_candidate_relation_pairs",
+            "fragment_candidate_relation_observations",
             "L_relation_consistency_weight",
             "L_correction_focus", "correction_focus_pairs",
             "L_correction_no_harm", "correction_no_harm_pairs",

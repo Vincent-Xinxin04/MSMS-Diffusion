@@ -1482,6 +1482,144 @@ def _injective_candidate_slot_marginal(
     return log_prior_normalizer - log_joint_normalizer, slot_marginals
 
 
+def _slot_pair_relation_logits(
+    module, left_slot_embeddings: torch.Tensor, right_slot_embeddings: torch.Tensor
+) -> torch.Tensor:
+    """Apply the existing relation head to every ordered pair of local slots."""
+    if left_slot_embeddings.ndim != 2 or right_slot_embeddings.ndim != 2:
+        raise ValueError("slot embeddings must have shape [slots, hidden]")
+    left_slot_embeddings = left_slot_embeddings.float()
+    right_slot_embeddings = right_slot_embeddings.float()
+    left = left_slot_embeddings[:, None, :].expand(
+        -1, right_slot_embeddings.shape[0], -1
+    )
+    right = right_slot_embeddings[None, :, :].expand(
+        left_slot_embeddings.shape[0], -1, -1
+    )
+    product = left * right
+    difference = (left - right).abs()
+    forward = module.relation_head(
+        torch.cat([left, right, product, difference], dim=-1)
+    )
+    reverse = module.relation_head(
+        torch.cat([right, left, product, difference], dim=-1)
+    )
+    shared = 0.5 * (forward[..., 0] + reverse[..., 0])
+    return torch.stack([
+        shared,
+        forward[..., 1], reverse[..., 1],
+        forward[..., 2], reverse[..., 2],
+    ], dim=-1)
+
+
+def _candidate_conditioned_relation_pair_loss(
+    module,
+    left_slot_embeddings: torch.Tensor,
+    right_slot_embeddings: torch.Tensor,
+    left_choices: list[tuple[int, set[int], tuple[int, ...] | None, float]],
+    right_choices: list[tuple[int, set[int], tuple[int, ...] | None, float]],
+    left_slot_posteriors: dict[int, torch.Tensor],
+    right_slot_posteriors: dict[int, torch.Tensor],
+    *,
+    same_precursor_state: bool,
+    mapping_pair_limit: int = 1,
+) -> tuple[torch.Tensor | None, int, int]:
+    """Train five relation channels against matched candidate-slot pairs."""
+    slot_logits = _slot_pair_relation_logits(
+        module, left_slot_embeddings, right_slot_embeddings
+    ).float()
+    left_by_candidate: dict[int, list[tuple[set[int], tuple[int, ...] | None, float]]] = {}
+    right_by_candidate: dict[int, list[tuple[set[int], tuple[int, ...] | None, float]]] = {}
+    for candidate_id, atom_set, formula, weight in left_choices:
+        if candidate_id in left_slot_posteriors:
+            left_by_candidate.setdefault(candidate_id, []).append((atom_set, formula, weight))
+    for candidate_id, atom_set, formula, weight in right_choices:
+        if candidate_id in right_slot_posteriors:
+            right_by_candidate.setdefault(candidate_id, []).append((atom_set, formula, weight))
+
+    candidate_pair_losses = []
+    observation_count = 0
+    relation_cache: dict[tuple[tuple[int, ...] | None, tuple[int, ...] | None], tuple[bool, bool]] = {}
+    for left_candidate, left_mappings in left_by_candidate.items():
+        for right_candidate, right_mappings in right_by_candidate.items():
+            mapping_pairs = [
+                (left, right)
+                for left in left_mappings
+                for right in right_mappings
+            ]
+            if not mapping_pairs:
+                continue
+            take = min(len(mapping_pairs), max(1, int(mapping_pair_limit)))
+            if take == len(mapping_pairs):
+                positions = list(range(len(mapping_pairs)))
+            elif module.training:
+                positions = np.random.permutation(len(mapping_pairs))[:take].tolist()
+            else:
+                positions = [
+                    round(index * (len(mapping_pairs) - 1) / max(take - 1, 1))
+                    for index in range(take)
+                ]
+
+            target_rows = []
+            mask_rows = []
+            row_weights = []
+            left_posterior = left_slot_posteriors[left_candidate].detach().float()
+            right_posterior = right_slot_posteriors[right_candidate].detach().float()
+            for position in positions:
+                (left_atoms, left_formula, left_weight), (
+                    right_atoms, right_formula, right_weight
+                ) = mapping_pairs[position]
+                neutral_key = (left_formula, right_formula)
+                known = (
+                    left_formula is not None
+                    and right_formula is not None
+                    and same_precursor_state
+                )
+                if neutral_key not in relation_cache:
+                    if known:
+                        difference = tuple(
+                            left_value - right_value
+                            for left_value, right_value in zip(left_formula, right_formula)
+                        )
+                        reverse_difference = tuple(-value for value in difference)
+                        relation_cache[neutral_key] = (
+                            difference in NEUTRAL_LOSS_SET,
+                            reverse_difference in NEUTRAL_LOSS_SET,
+                        )
+                    else:
+                        relation_cache[neutral_key] = (False, False)
+                neutral_left, neutral_right = relation_cache[neutral_key]
+                target_rows.append([
+                    len(left_atoms & right_atoms) / max(len(left_atoms | right_atoms), 1),
+                    float(right_atoms.issubset(left_atoms)),
+                    float(left_atoms.issubset(right_atoms)),
+                    float(neutral_left), float(neutral_right),
+                ])
+                mask_rows.append([True, True, True, known, known])
+                row_weights.append(max(left_weight * right_weight, 1e-12))
+            observation_count += len(positions)
+
+            targets = slot_logits.new_tensor(target_rows)
+            masks = torch.as_tensor(mask_rows, dtype=torch.bool, device=slot_logits.device)
+            weights = slot_logits.new_tensor(row_weights)
+            weights = weights / weights.sum().clamp_min(1e-12)
+            left_prob = left_posterior.to(slot_logits.device)
+            right_prob = right_posterior.to(slot_logits.device)
+            slot_assignment_mass = left_prob[:, None] * right_prob[None, :]
+            logits = slot_logits.unsqueeze(0).expand(len(positions), -1, -1, -1)
+            bce = F.binary_cross_entropy_with_logits(
+                logits, targets[:, None, None, :].expand_as(logits), reduction="none"
+            )
+            masked_bce = bce * masks[:, None, None, :]
+            per_slot_loss = masked_bce.sum(-1) / masks.sum(-1).clamp_min(1)[:, None, None]
+            per_mapping_loss = (per_slot_loss * slot_assignment_mass[None]).sum((-1, -2))
+            candidate_pair_losses.append((per_mapping_loss * weights).sum())
+
+    if not candidate_pair_losses:
+        return None, 0, 0
+    return torch.stack(candidate_pair_losses).mean(), len(candidate_pair_losses), observation_count
+
+
 def fragment_relation_loss(
     module,
     prediction,
@@ -1506,6 +1644,8 @@ def fragment_relation_loss(
     supervised_spectrum_count = 0
     supervised_peak_count = 0
     supervised_mapping_count = 0
+    candidate_relation_pair_count = 0
+    candidate_relation_observation_count = 0
     projection_true_positive = zero.detach().clone()
     projection_predicted_positive = zero.detach().clone()
     projection_target_positive = zero.detach().clone()
@@ -1530,6 +1670,9 @@ def fragment_relation_loss(
     mapping_weight = float(cfg.get("fragment_mapping_loss_weight", 0.5))
     local_active_weight = float(cfg.get("fragment_local_active_loss_weight", 0.0))
     slot_matching_enabled = bool(cfg.get("fragment_candidate_slot_matching_enabled", False))
+    candidate_conditioned_relation_enabled = bool(
+        cfg.get("fragment_candidate_conditioned_relation_loss_enabled", False)
+    )
     local_atom_type_weight = float(cfg.get("fragment_local_atom_type_loss_weight", 0.0))
     supervise_singleton_mappings = bool(
         cfg.get("fragment_mapping_singleton_loss_enabled", False)
@@ -1549,6 +1692,16 @@ def fragment_relation_loss(
         raise ValueError("fragment_local_atom_type_loss_weight 必须为非负数")
     if local_active_weight < 0:
         raise ValueError("fragment_local_active_loss_weight 必须为非负数")
+    if candidate_conditioned_relation_enabled and not slot_matching_enabled:
+        raise ValueError(
+            "候选条件关系损失要求 fragment_candidate_slot_matching_enabled=true"
+        )
+    if candidate_conditioned_relation_enabled and relation_consistency_enabled:
+        raise ValueError(
+            "候选条件关系损失已经逐候选监督，不能再启用 relation consistency variance weighting"
+        )
+    if candidate_conditioned_relation_enabled and "slot_embedding" not in prediction:
+        raise ValueError("候选条件关系损失需要 prediction['slot_embedding']")
     if not 0 < peak_presence_positive_weight < 1:
         raise ValueError("fragment_peak_presence_positive_weight 必须在 0 与 1 之间")
     loss_mapping_limit = int(cfg.get("loss_max_mappings_per_candidate", 4))
@@ -1586,6 +1739,7 @@ def fragment_relation_loss(
             condition_rows = batch.get("supervision_metadata", [])
             spectrum_condition = condition_rows[b] if b < len(condition_rows) else {}
             supervised = []
+            candidate_slot_posteriors: dict[int, dict[int, torch.Tensor]] = {}
             peak_loss_records = []
             all_mapping_records = []
             for k, candidate_groups in enumerate(peaks):
@@ -1808,6 +1962,10 @@ def fragment_relation_loss(
                             candidate_slot_losses, log_choice.exp()
                         )
                         graph_terms.append(graph_loss)
+                        candidate_slot_posteriors[k] = {
+                            int(candidate_id): slot_posterior[index]
+                            for index, candidate_id in enumerate(candidate_ids)
+                        }
                         slot_mass = slot_posterior.sum(0)
                         confidence_target = (
                             slot_posterior * x.new_tensor(candidate_qualities)[:, None]
@@ -1851,7 +2009,7 @@ def fragment_relation_loss(
                             continue
                         quality = _candidate_quality(meta, mappings, candidate_quality_cfg) / len(selected)
                         relation_choices.extend(
-                            (set(mappings[mapping_index]), ion_formula, quality)
+                            (candidate_index, set(mappings[mapping_index]), ion_formula, quality)
                             for mapping_index in selected
                         )
                     if relation_choices:
@@ -1911,95 +2069,142 @@ def fragment_relation_loss(
             relation_observation_weight_rows = []
             relation_peak_pairs = []
             relation_known_rows = []
-            for left_pos, (k, left_choices) in enumerate(supervised if train_relations else []):
-                for l, right_choices in supervised[left_pos + 1:]:
-                    observations = []
-                    observation_weights = []
-                    total = len(left_choices) * len(right_choices)
-                    if total == 0:
-                        continue
-                    count = min(total, relation_limit)
-                    positions = (
-                        range(total) if total <= relation_limit else
-                        [round(i * (total - 1) / max(count - 1, 1)) for i in range(count)]
-                    )
-                    for position in positions:
-                        a, left_formula, left_weight = left_choices[
-                            position // len(right_choices)
-                        ]
-                        z, right_formula, right_weight = right_choices[
-                            position % len(right_choices)
-                        ]
-                        loss_left = loss_right = 0.0
-                        if left_formula is not None and right_formula is not None and same_precursor_state:
-                            formula_pair = (left_formula, right_formula)
-                            cached_losses = neutral_loss_pair_cache.get(formula_pair)
-                            if cached_losses is None:
-                                difference = tuple(
-                                    a_i - z_i for a_i, z_i in zip(left_formula, right_formula)
-                                )
-                                reverse_difference = tuple(-value for value in difference)
-                                cached_losses = (
-                                    difference in NEUTRAL_LOSS_SET,
-                                    reverse_difference in NEUTRAL_LOSS_SET,
-                                )
-                                neutral_loss_pair_cache[formula_pair] = cached_losses
-                            loss_left, loss_right = map(float, cached_losses)
-                        loss_relation_known = (
-                            left_formula is not None and right_formula is not None and same_precursor_state
-                        )
-                        observations.append([
-                            len(a & z) / max(len(a | z), 1),
-                            float(z.issubset(a)), float(a.issubset(z)),
-                            loss_left, loss_right,
-                            float(loss_relation_known),
-                        ])
-                        observation_weights.append(left_weight * right_weight)
-                    relation_known = any(
-                        observation[5] > 0 for observation in observations
-                    )
-                    if vectorize_relation_targets:
-                        relation_observation_rows.append(observations)
-                        relation_observation_weight_rows.append(observation_weights)
-                        relation_peak_pairs.append((k, l))
-                        relation_known_rows.append(relation_known)
-                        continue
-                    observation_tensor = x.new_tensor(observations)
-                    relation_weights = x.new_tensor(observation_weights).clamp_min(1e-12)
-                    relation_weights = relation_weights / relation_weights.sum()
-                    target = (
-                        observation_tensor * relation_weights[:, None]
-                    ).sum(0).clamp(0.0, 1.0)
-                    relation_mask = torch.tensor(
-                        [True, True, True, relation_known, relation_known],
-                        device=x.device,
-                    )
-                    predicted = prediction["relations"][b, k, l].float().clamp(1e-6, 1 - 1e-6)
-                    if relation_consistency_enabled:
-                        # Candidate/mapping disagreement makes this relation target
-                        # uncertain. Normalize variance to [0, 1] for labels in
-                        # [0, 1], so unanimous targets keep full weight and maximal
-                        # disagreement (variance 0.25) contributes no gradient.
-                        relation_bce = F.binary_cross_entropy(
-                            predicted[relation_mask], target[:5][relation_mask],
-                            reduction="none",
-                        )
-                        target_variance = (
-                            relation_weights[:, None]
-                            * (observation_tensor[:, :5] - target[:5]).square()
-                        ).sum(0)
-                        consistency_weight = (1.0 - 4.0 * target_variance).clamp(0, 1)
-                        active_consistency = consistency_weight[relation_mask]
-                        relation_terms.append((relation_bce * active_consistency).mean())
-                        relation_consistency_weight_terms.append(
-                            active_consistency.detach().mean()
-                        )
+            supervised_peak_pairs = [
+                (left, right)
+                for left_index, left in enumerate(supervised if train_relations else [])
+                for right in (supervised if train_relations else [])[left_index + 1:]
+            ]
+            if candidate_conditioned_relation_enabled:
+                peak_pair_limit = max(1, int(cfg.get(
+                    "fragment_candidate_relation_peak_pair_limit", 64
+                )))
+                if len(supervised_peak_pairs) > peak_pair_limit:
+                    if module.training:
+                        selected_pair_ids = np.random.permutation(
+                            len(supervised_peak_pairs)
+                        )[:peak_pair_limit].tolist()
                     else:
-                        relation_terms.append(F.binary_cross_entropy(
-                            predicted[relation_mask], target[:5][relation_mask]
-                        ))
+                        selected_pair_ids = [
+                            round(index * (len(supervised_peak_pairs) - 1)
+                                  / max(peak_pair_limit - 1, 1))
+                            for index in range(peak_pair_limit)
+                        ]
+                    supervised_peak_pairs = [
+                        supervised_peak_pairs[index] for index in selected_pair_ids
+                    ]
+                mapping_pairs_per_candidate = max(1, int(cfg.get(
+                    "fragment_candidate_relation_mappings_per_pair", 1
+                )))
+                for (k, left_choices), (l, right_choices) in supervised_peak_pairs:
+                    relation_pair_loss, candidate_pair_count, observation_count = _candidate_conditioned_relation_pair_loss(
+                        module,
+                        prediction["slot_embedding"][b, k],
+                        prediction["slot_embedding"][b, l],
+                        left_choices,
+                        right_choices,
+                        candidate_slot_posteriors.get(k, {}),
+                        candidate_slot_posteriors.get(l, {}),
+                        same_precursor_state=same_precursor_state,
+                        mapping_pair_limit=mapping_pairs_per_candidate,
+                    )
+                    if relation_pair_loss is not None:
+                        relation_terms.append(relation_pair_loss)
+                        candidate_relation_pair_count += candidate_pair_count
+                        candidate_relation_observation_count += observation_count
+                        relation_consistency_weight_terms.append(
+                            relation_pair_loss.detach().new_ones(())
+                        )
+            else:
+                for left_pos, (k, left_choices) in enumerate(supervised if train_relations else []):
+                    for l, right_choices in supervised[left_pos + 1:]:
+                        observations = []
+                        observation_weights = []
+                        total = len(left_choices) * len(right_choices)
+                        if total == 0:
+                            continue
+                        count = min(total, relation_limit)
+                        positions = (
+                            range(total) if total <= relation_limit else
+                            [round(i * (total - 1) / max(count - 1, 1)) for i in range(count)]
+                        )
+                        for position in positions:
+                            _, a, left_formula, left_weight = left_choices[
+                                position // len(right_choices)
+                            ]
+                            _, z, right_formula, right_weight = right_choices[
+                                position % len(right_choices)
+                            ]
+                            loss_left = loss_right = 0.0
+                            if left_formula is not None and right_formula is not None and same_precursor_state:
+                                formula_pair = (left_formula, right_formula)
+                                cached_losses = neutral_loss_pair_cache.get(formula_pair)
+                                if cached_losses is None:
+                                    difference = tuple(
+                                        a_i - z_i for a_i, z_i in zip(left_formula, right_formula)
+                                    )
+                                    reverse_difference = tuple(-value for value in difference)
+                                    cached_losses = (
+                                        difference in NEUTRAL_LOSS_SET,
+                                        reverse_difference in NEUTRAL_LOSS_SET,
+                                    )
+                                    neutral_loss_pair_cache[formula_pair] = cached_losses
+                                loss_left, loss_right = map(float, cached_losses)
+                            loss_relation_known = (
+                                left_formula is not None and right_formula is not None and same_precursor_state
+                            )
+                            observations.append([
+                                len(a & z) / max(len(a | z), 1),
+                                float(z.issubset(a)), float(a.issubset(z)),
+                                loss_left, loss_right,
+                                float(loss_relation_known),
+                            ])
+                            observation_weights.append(left_weight * right_weight)
+                        relation_known = any(
+                            observation[5] > 0 for observation in observations
+                        )
+                        if vectorize_relation_targets:
+                            relation_observation_rows.append(observations)
+                            relation_observation_weight_rows.append(observation_weights)
+                            relation_peak_pairs.append((k, l))
+                            relation_known_rows.append(relation_known)
+                            continue
+                        observation_tensor = x.new_tensor(observations)
+                        relation_weights = x.new_tensor(observation_weights).clamp_min(1e-12)
+                        relation_weights = relation_weights / relation_weights.sum()
+                        target = (
+                            observation_tensor * relation_weights[:, None]
+                        ).sum(0).clamp(0.0, 1.0)
+                        relation_mask = torch.tensor(
+                            [True, True, True, relation_known, relation_known],
+                            device=x.device,
+                        )
+                        predicted = prediction["relations"][b, k, l].float().clamp(1e-6, 1 - 1e-6)
+                        if relation_consistency_enabled:
+                            # Candidate/mapping disagreement makes this relation target
+                            # uncertain. Normalize variance to [0, 1] for labels in
+                            # [0, 1], so unanimous targets keep full weight and maximal
+                            # disagreement (variance 0.25) contributes no gradient.
+                            relation_bce = F.binary_cross_entropy(
+                                predicted[relation_mask], target[:5][relation_mask],
+                                reduction="none",
+                            )
+                            target_variance = (
+                                relation_weights[:, None]
+                                * (observation_tensor[:, :5] - target[:5]).square()
+                            ).sum(0)
+                            consistency_weight = (1.0 - 4.0 * target_variance).clamp(0, 1)
+                            active_consistency = consistency_weight[relation_mask]
+                            relation_terms.append((relation_bce * active_consistency).mean())
+                            relation_consistency_weight_terms.append(
+                                active_consistency.detach().mean()
+                            )
+                        else:
+                            relation_terms.append(F.binary_cross_entropy(
+                                predicted[relation_mask], target[:5][relation_mask]
+                            ))
 
-            if vectorize_relation_targets and relation_observation_rows:
+            if (vectorize_relation_targets and relation_observation_rows
+                    and not candidate_conditioned_relation_enabled):
                 row_count = len(relation_observation_rows)
                 observation_counts = np.asarray(
                     [len(row) for row in relation_observation_rows], dtype=np.int64
@@ -2314,6 +2519,14 @@ def fragment_relation_loss(
         ),
         "supervised_mappings": torch.tensor(
             float(supervised_mapping_count), dtype=torch.float32,
+            device=zero.device,
+        ),
+        "candidate_relation_pairs": torch.tensor(
+            float(candidate_relation_pair_count), dtype=torch.float32,
+            device=zero.device,
+        ),
+        "candidate_relation_observations": torch.tensor(
+            float(candidate_relation_observation_count), dtype=torch.float32,
             device=zero.device,
         ),
         "mapping": mapping_loss,
