@@ -141,6 +141,7 @@ def main() -> None:
     parser.add_argument("--checkpoint", type=Path, required=True)
     parser.add_argument("--annotations", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--split-label", default="train")
     parser.add_argument("--max-samples", type=int, default=0,
                         help="0 means all annotation records")
     parser.add_argument("--timestep", type=int, default=100)
@@ -386,7 +387,7 @@ def main() -> None:
     peak_total = counts["annotated_peaks"]
     output = {
         "protocol": {
-            "split": "train annotations",
+            "split": args.split_label,
             "checkpoint": str(args.checkpoint),
             "checkpoint_sha256": hashlib.sha256(args.checkpoint.read_bytes()).hexdigest(),
             "config": str(args.config),

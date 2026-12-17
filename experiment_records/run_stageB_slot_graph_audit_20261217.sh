@@ -5,7 +5,8 @@ ROOT="${PROJECT_ROOT:-/hpc2hdd/home/fye374/LDX/MSMS-Diffusion}"
 RUN_DIR="$ROOT/checkpoints/decoders/fragments/stage2proj/03stage3/stageB_slot_audit_20261217"
 CONFIG="$ROOT/checkpoints/decoders/fragments/stage2proj/03stage3/control/run_config.yaml"
 CHECKPOINT="$ROOT/checkpoints/decoders/fragments/stage2proj/03stage3/control/last_epoch.pt"
-ANNOTATIONS="$ROOT/data/Processed data/NIST20_third_subset/annotation_data/train_annotation.jsonl.gz"
+SPLIT="${STAGEB_SPLIT:-train}"
+ANNOTATIONS="${STAGEB_ANNOTATIONS:-$ROOT/data/Processed data/NIST20_third_subset/annotation_data/train_annotation.jsonl.gz}"
 GPU_ID="${STAGEB_GPU_ID:-0}"
 MAX_SAMPLES="${STAGEB_MAX_SAMPLES:-64}"
 RUN_TAG="${STAGEB_RUN_TAG:-train64}"
@@ -40,7 +41,7 @@ checkpoint_sha256=$EXPECTED_CHECKPOINT_SHA256
 config=$CONFIG
 annotations=$ANNOTATIONS
 annotations_sha256=$(sha256sum "$ANNOTATIONS" | awk '{print $1}')
-split=train
+split=$SPLIT
 max_samples=$MAX_SAMPLES
 timestep=100
 seed=43
@@ -54,6 +55,7 @@ python -m src.audit_fragment_slot_graph \
   --checkpoint "$CHECKPOINT" \
   --annotations "$ANNOTATIONS" \
   --output "$OUTPUT" \
+  --split-label "$SPLIT" \
   --max-samples "$MAX_SAMPLES" \
   --timestep 100 \
   --seed 43 \
