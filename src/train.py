@@ -187,7 +187,7 @@ def apply_permutation(
 
 def correction_error_focus_loss(
     out: dict, clean_edges: torch.Tensor, node_pair_mask: torch.Tensor,
-    edge_nll: torch.Tensor,
+    edge_nll: torch.Tensor, *, signed_evidence: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Train the correction on supported base errors and hard no-bond pairs."""
     zero = edge_nll.sum() * 0.0
@@ -197,20 +197,31 @@ def correction_error_focus_loss(
     target_class = clean_edges.argmax(-1)
     base_probs = out["base_probs"].detach().float()
     base_class = base_probs.argmax(-1)
-    support = fragment["edge_support"].detach().float().squeeze(-1)
-    eligible = node_pair_mask & (support > 1e-6)
-    missed_bonds = eligible & (target_class != 0) & (base_class != target_class)
-    no_bonds = eligible & (target_class == 0)
-    hardness = (1 - base_probs[..., 0]) + 0.25 * (support / (1 + support))
+    positive_support = fragment["edge_support"].detach().float().squeeze(-1).clamp_min(0)
+    if signed_evidence:
+        total_support = fragment.get(
+            "edge_total_support", positive_support
+        ).detach().float().squeeze(-1).clamp_min(0)
+    else:
+        total_support = positive_support
+    eligible = node_pair_mask & (total_support > 1e-6)
+    if signed_evidence:
+        base_errors = eligible & (base_class != target_class)
+    else:
+        base_errors = eligible & (target_class != 0) & (base_class != target_class)
+    no_bonds = eligible & (target_class == 0) & (base_class == 0)
+    hardness = (1 - base_probs[..., 0]) + 0.25 * (total_support / (1 + total_support))
     terms = []
     selected_pairs = 0
     for row in range(clean_edges.shape[0]):
-        positive = missed_bonds[row]
+        positive = base_errors[row]
         count = int(positive.sum())
         if not count:
             continue
         negative_count = min(int(no_bonds[row].sum()), 2 * count)
         if not negative_count:
+            terms.append(edge_nll[row][positive].mean())
+            selected_pairs += count
             continue
         ranked = hardness[row].masked_fill(~no_bonds[row], float("-inf"))
         hard_negative = ranked.flatten().topk(negative_count).indices
@@ -225,6 +236,7 @@ def correction_error_focus_loss(
 
 def correction_no_harm_loss(
     out: dict, clean_edges: torch.Tensor, node_pair_mask: torch.Tensor,
+    *, signed_evidence: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Preserve Base predictions when supported fragment evidence is wrong."""
     zero = clean_edges.sum() * 0.0
@@ -238,11 +250,18 @@ def correction_no_harm_loss(
     base_probs = base_probs / base_probs.sum(-1, keepdim=True).clamp_min(1e-8)
     guided_probs = out["guided_probs"].float().clamp_min(1e-8)
     guided_probs = guided_probs / guided_probs.sum(-1, keepdim=True).clamp_min(1e-8)
-    support = fragment["edge_support"].detach().float().squeeze(-1).clamp_min(0)
+    positive_support = fragment["edge_support"].detach().float().squeeze(-1).clamp_min(0)
+    total_support = (
+        fragment.get("edge_total_support", positive_support).detach().float().squeeze(-1).clamp_min(0)
+        if signed_evidence else positive_support
+    )
     edge_evidence = fragment["edge_evidence"].detach().float()
     bond_types = edge_evidence[..., 1:].clamp_min(0)
     bond_types = bond_types / bond_types.sum(-1, keepdim=True).clamp_min(1e-8)
-    presence = (-torch.expm1(-support)).clamp(0, 1)
+    if signed_evidence:
+        presence = (positive_support / total_support.clamp_min(1e-8)).clamp(0, 1)
+    else:
+        presence = (-torch.expm1(-positive_support)).clamp(0, 1)
     fragment_probs = torch.cat(
         ((1 - presence).unsqueeze(-1), presence.unsqueeze(-1) * bond_types),
         dim=-1,
@@ -252,7 +271,7 @@ def correction_no_harm_loss(
     base_correct = base_probs.argmax(-1) == target_class
     fragment_wrong = fragment_probs.argmax(-1) != target_class
     protected_pairs = (
-        node_pair_mask & (support > 1e-6) & base_correct & fragment_wrong
+        node_pair_mask & (total_support > 1e-6) & base_correct & fragment_wrong
     )
     kl_base_guided = (
         base_probs * (base_probs.log() - guided_probs.log())
@@ -369,6 +388,7 @@ def compute_losses(
     )
     if ablation == "cascade_supervised":
         loss_relation = loss_relation * float(cfg.model.get("cascade_fragment_weight", 0.1))
+    signed_evidence = bool(cfg.model.get("signed_fragment_evidence_enabled", False))
     focus_weight = float(cfg.model.get("correction_error_focus_weight", 0.0))
     if focus_weight < 0:
         raise ValueError("model.correction_error_focus_weight 必须为非负数")
@@ -376,7 +396,8 @@ def compute_losses(
     focus_pairs = focus_loss.detach()
     if focus_weight > 0 and use_fragment_supervision:
         focus_loss, focus_pairs = correction_error_focus_loss(
-            out, clean_edges, node_pair_mask, edge_nll
+            out, clean_edges, node_pair_mask, edge_nll,
+            signed_evidence=signed_evidence,
         )
     no_harm_weight = float(cfg.model.get("correction_no_harm_weight", 0.0))
     if no_harm_weight < 0:
@@ -385,16 +406,26 @@ def compute_losses(
     no_harm_pairs = no_harm_loss.detach()
     if no_harm_weight > 0 and use_fragment_supervision:
         no_harm_loss, no_harm_pairs = correction_no_harm_loss(
-            out, clean_edges, node_pair_mask
+            out, clean_edges, node_pair_mask,
+            signed_evidence=signed_evidence,
         )
     local_fragment_loss = out.get("fragment_local_loss", loss_diffusion * 0)
     projection_loss = out.get("fragment_projection_loss", loss_diffusion * 0)
     if training_stage == "corrector_train":
         # The spectrum encoder, backbone, and fragment branch are frozen by
-        # --training-stage; L_diff updates the correction module only.
-        total = loss_diffusion
+        # --training-stage; L_diff + focus + no_harm updates the correction module only.
+        total = (
+            loss_diffusion
+            + focus_weight * focus_loss
+            + no_harm_weight * no_harm_loss
+        )
     elif training_stage == "projection_corrector":
-        total = loss_diffusion + projection_loss + no_harm_weight * no_harm_loss
+        total = (
+            loss_diffusion
+            + projection_loss
+            + focus_weight * focus_loss
+            + no_harm_weight * no_harm_loss
+        )
     elif training_stage == "joint_finetune":
         total = (
             loss_diffusion
