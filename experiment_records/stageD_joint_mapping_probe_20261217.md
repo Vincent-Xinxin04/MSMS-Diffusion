@@ -35,3 +35,11 @@ Independent selected-slot assignment 的重复 parent atom 比例为 train 30.8%
 3. injective probe 的 unmatched score 固定等于旧配置的 `mapping_unmatched_bias`（0.0），不是从 train 校准出来的阈值。不能据此把硬 MAP 接入推理；需要在 train 上锁定 unmatched/assignment 规则，再对 validation 做一次确认。
 4. 指标按候选结构组计数，每个候选的多个注释映射方案中取最匹配者，允许对称/多种 parent occurrence。它评价的是母体 atom set，不检查被映射子图的键是否正确，也不等同分子 exact。
 5. 所以本轮没有改模型权重、Base diffusion、谱图编码器、修正器或生产 mapping assignment。当前结论支持继续完善候选分组的不确定性、unmatched 校准和来源级 support，再考虑训练或推理改法。
+
+## Train-only unmatched score 网格与 validation 确认
+
+按预登记的 `-1, 0, 1` 三个 unmatched score 重复同一批 train/validation 各128谱。这里只用于诊断完整集合 MAP 的拒配阈值，不训练模型。按 train 的 candidate-level exact rate，score 0 略高（0.145%），F1 为73.44%；score -1 的 F1 略高（73.57%），exact为0.121%；score 1 的 F1为73.25%，exact为0.096%。这些差距都很小。
+
+将 train 选出的 score 0 固定后，validation selected-slot F1 为75.71%，exact为0.030%。score -1/1 的 validation exact 也均为0.030%，F1在75.63%至75.71%之间。阈值改变 unmatched 比例（train 9.24%/9.66%/10.40%，validation 12.75%/13.19%/13.88%），但没有带来 validation 整组 exact 的可见变化。
+
+本次阈值网格在两 split 上都计算了预登记的三个值。模型或 production 规则没有按 validation 调整；train 选出的 score 0 仅作为一次 validation 确认。结论是固定 dustbin bias 不是当前整组映射 exact 的主要瓶颈，停止继续扫描这个阈值。原始网格输出在 `experiment_records/remote_stageD_mapping_threshold_sweep_20261217/`。
