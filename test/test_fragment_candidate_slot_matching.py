@@ -259,6 +259,47 @@ def test_mapping_unmatched_supervision_trains_parent_and_dustbin_rows():
     assert grad[2:, parent_nodes].sum() < 0
 
 
+def test_matched_assignment_supervision_ignores_rows_outside_annotated_fragment():
+    batch_size, peaks, slots, local_nodes, parent_nodes = 1, 1, 4, 4, 2
+    bond_dim, atom_types = 4, 4
+    active = torch.full((batch_size, peaks, slots, local_nodes), 0.5)
+    mapping_logits = torch.zeros(batch_size, peaks, slots, local_nodes, parent_nodes)
+    assignment_logits = torch.zeros(
+        batch_size, peaks, slots, local_nodes, parent_nodes + 1, requires_grad=True
+    )
+    local_bond_logits = torch.zeros(
+        batch_size, peaks, slots, local_nodes, local_nodes, bond_dim
+    )
+    local_atom_logits = torch.zeros(batch_size, peaks, slots, local_nodes, atom_types)
+    prediction = {
+        "local_active": active,
+        "mapping_logits": mapping_logits,
+        "mapping_assignment_logits": assignment_logits,
+        "local_bond_logits": local_bond_logits,
+        "local_atom_logits": local_atom_logits,
+    }
+    parent_edges = torch.zeros(parent_nodes, parent_nodes, bond_dim)
+    parent_edges[..., 0] = 1
+    parent_atom_types = torch.eye(atom_types)[:parent_nodes]
+    mapping_scores = np.zeros((batch_size, peaks, slots, local_nodes, parent_nodes))
+    mapping_scores[0, 0, :, 0, 0] = 10
+    mapping_scores[0, 0, :, 1, 1] = 10
+    activity_cpu = active.numpy().copy()
+    active_weights = torch.ones(1, slots, local_nodes)
+
+    outputs = _batched_candidate_local_losses(
+        prediction, parent_edges, parent_atom_types, 0, [0], 0.5,
+        mapping_scores, activity_cpu, active_weights, [[0, 1]],
+        0.5, 0.0, False, supervise_matched_assignment_rows=True,
+    )
+    outputs[3].mean().backward()
+    grad = assignment_logits.grad[0, 0, 0]
+    assert grad[:2, :parent_nodes].abs().sum() > 0
+    # The other rows are absent from this annotated fragment. Their activity
+    # is trained separately, so mapping loss must not call them dustbin cases.
+    torch.testing.assert_close(grad[2:], torch.zeros_like(grad[2:]))
+
+
 def test_fragment_relation_loss_runs_with_injective_candidate_slot_matching():
     torch.manual_seed(7)
     module = FragmentRelationEncoder(

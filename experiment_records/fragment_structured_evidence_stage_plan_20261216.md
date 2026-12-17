@@ -178,3 +178,6 @@ train/validation 各16谱的只读筛查显示，旧饱和 coverage 的 P50/P90 
 ## 成功与停止标准
 
 主成功标准为 validation exact pool 净增，并且 Top-5/10 的配对变化不呈明确负向；第二 seed 复核后再决定是否用于最终测试。若只有局部图 F1、投影 precision、validity 或公式一致性改善，不宣称分子准确率突破。若正确局部图在四槽中的召回很低，优先修②；若召回高但选槽冲突多，优先修①/②的相容选择；若选槽正确而投影错，优先修③；若证据到达正确位置却误改 Base，优先修④。全谱搜索器仅在跨峰选择明确成为主瓶颈时另行评估；重新掩码生成不属于当前路线。
+
+
+**unmatched 监督失败后的标签语义修正（待配对验证）**：32步实验中 dustbin Brier 改善、但验证 MAP F1下降3.93个百分点，unmatched fraction 从5.69%升至30.65%。回查 `_batched_candidate_local_losses` 后发现，针对某个候选的未匹配局部行会被直接设为 dustbin；然而这些行可能只是该候选碎片之外的未启用槽位，`local_active` 已有独立监督它们是否属于局部图。因此“本候选未映射”不能一律等同于“活性局部原子无母体对应”。已新增默认关闭的 `fragment_mapping_matched_assignment_supervision_enabled`，只在候选 Hungarian 对齐到的局部行上，以完整 parent+dustbin assignment logits监督母体原子类别，其余行在映射 loss 忽略、继续由 local-active loss 负责。新增定向梯度测试后，匹配槽位测试文件13项通过。配对脚本 `run_stageD_matched_assignment_pair_20261217.sh` 预设同一Stage-3初始化、B/C、seed42、batch16、128批次；等待服务器拉取后运行。此处只是针对现有结果提出并实现的可检验修正，未预称其提升；须先看128步配对及固定128/128 train/validation的映射审计，再决定 Stage D 是否验收。

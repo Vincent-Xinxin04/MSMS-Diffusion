@@ -1394,6 +1394,7 @@ def _batched_candidate_local_losses(
     supervise_singleton_mappings: bool,
     compute_active_loss: bool = True,
     supervise_unmatched_mappings: bool = False,
+    supervise_matched_assignment_rows: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     """Compute separate bond-presence and conditional bond-order objectives."""
     count = len(candidates)
@@ -1505,10 +1506,10 @@ def _batched_candidate_local_losses(
     ).reshape_as(parent_ids)
     row_weight = active_weights[map_ids, slot_ids, local_rows]
     row_weight = row_weight * valid_position[:, None, :]
-    if supervise_unmatched_mappings and assignment_logits is not None:
-        # Hungarian-matched rows target their annotated parent atom. Every
-        # remaining local row in a valid candidate/slot targets the explicit
-        # dustbin. Invalid or intentionally skipped candidates remain ignored.
+    if (supervise_unmatched_mappings or supervise_matched_assignment_rows) and assignment_logits is not None:
+        # Hungarian-matched rows target their annotated parent atom. Unmatched
+        # rows can either be ignored (they may simply be inactive local slots)
+        # or explicitly target the dustbin for the legacy experiment.
         assignment_target = torch.full(
             (count, slots, local_nodes), -1, dtype=torch.long, device=device
         )
@@ -1519,14 +1520,25 @@ def _batched_candidate_local_losses(
                 and atom_type_loss_weight <= 0
             ) or len(candidate) > local_nodes:
                 continue
-            assignment_target[candidate_index].fill_(mapping_logits.shape[-1])
+            if supervise_unmatched_mappings:
+                assignment_target[candidate_index].fill_(mapping_logits.shape[-1])
             for slot_index in range(slots):
                 for position in range(len(candidate)):
                     row_index = local_rows[candidate_index, slot_index, position]
                     parent_index = parent_ids[candidate_index, slot_index, position]
                     assignment_target[candidate_index, slot_index, row_index] = parent_index
 
-        supervised = assignment_target >= 0
+        if supervise_matched_assignment_rows and not supervise_unmatched_mappings:
+            # A candidate's omitted local rows are outside that fragment's
+            # annotated atom set. The local-active loss supervises those rows
+            # as inactive. They are not evidence that an active atom has no
+            # parent, so do not use them as dustbin negatives here.
+            supervised = (
+                (assignment_target >= 0)
+                & (assignment_target < mapping_logits.shape[-1])
+            )
+        else:
+            supervised = assignment_target >= 0
         # Invalid candidates were skipped above but have no explicit flag in
         # the tensor, so restrict supervision using the same candidate rule.
         for candidate_index, candidate in enumerate(candidates):
@@ -1546,11 +1558,14 @@ def _batched_candidate_local_losses(
         unmatched = supervised & (safe_assignment_target == mapping_logits.shape[-1])
         matched_mean = (full_ce * matched).sum(-1) / matched.sum(-1).clamp_min(1)
         unmatched_mean = (full_ce * unmatched).sum(-1) / unmatched.sum(-1).clamp_min(1)
-        mapping_losses = torch.where(
-            matched.any(-1) & unmatched.any(-1),
-            0.5 * (matched_mean + unmatched_mean),
-            torch.where(matched.any(-1), matched_mean, unmatched_mean),
-        )
+        if supervise_unmatched_mappings:
+            mapping_losses = torch.where(
+                matched.any(-1) & unmatched.any(-1),
+                0.5 * (matched_mean + unmatched_mean),
+                torch.where(matched.any(-1), matched_mean, unmatched_mean),
+            )
+        else:
+            mapping_losses = matched_mean
         mapping_losses = torch.where(supervised.any(-1), mapping_losses, mapping_zero[:, None])
     else:
         mapping_losses = (row_loss * row_weight).sum(-1) / row_weight.sum(-1).clamp_min(1e-6)
@@ -1844,9 +1859,12 @@ def fragment_relation_loss(
     mapping_unmatched_supervision = bool(
         cfg.get("fragment_mapping_unmatched_supervision_enabled", False)
     )
-    if mapping_unmatched_supervision and prediction.get("mapping_assignment_logits") is None:
+    mapping_matched_assignment_supervision = bool(
+        cfg.get("fragment_mapping_matched_assignment_supervision_enabled", False)
+    )
+    if (mapping_unmatched_supervision or mapping_matched_assignment_supervision) and prediction.get("mapping_assignment_logits") is None:
         raise ValueError(
-            "fragment_mapping_unmatched_supervision_enabled requires partial_sinkhorn mapping logits"
+            "mapping assignment supervision requires partial_sinkhorn mapping logits"
         )
     slot_matching_enabled = bool(cfg.get("fragment_candidate_slot_matching_enabled", False))
     candidate_conditioned_relation_enabled = bool(
@@ -2014,6 +2032,7 @@ def fragment_relation_loss(
                     supervise_singleton_mappings,
                     compute_active_loss=local_active_weight > 0,
                     supervise_unmatched_mappings=mapping_unmatched_supervision,
+                    supervise_matched_assignment_rows=mapping_matched_assignment_supervision,
                 )
 
                 record_count = len(all_mapping_records)
