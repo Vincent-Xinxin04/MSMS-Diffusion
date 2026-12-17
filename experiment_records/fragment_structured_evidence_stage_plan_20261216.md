@@ -78,6 +78,8 @@ train/validation 各16谱的只读筛查显示，旧饱和 coverage 的 P50/P90 
 
 来源质量诊断子项完成，但 Stage D 尚未整体交付，不能据此视为进入 Stage E。已核对旧 Stage-3 配置的 B/C 开关默认关闭，随后以显式 overrides 跑通16样本、单 optimizer update 的 B/C 组合训练 smoke：候选槽匹配与候选条件关系均进入 loss，观察874个候选关系对，峰值显存6.18 GiB；Base diffusion 与谱图编码器冻结。该 smoke 不含 D 的新 assignment，也冻结 correction head，不能代表 B/C/D/E 正式联合训练。记录见 `stageBCD_joint_route_smoke_20261217.md`。一次 `--epochs=1` 的 warm-start 空跑因 checkpoint epoch=14 而没有训练步，已保留独立目录并在记录中披露，后续有效 smoke 以 `--epochs=15` 执行一轮。下一步仍按 Stage D 交付实现/核验完整 assignment、明确有键/明确无键/未知 support 与来源 trace，不启动64/876谱生成。
 
+**来源 trace 对齐**：发现可选 greedy `joint_fragment_mapping` 投影使用 argmax assignment 和 joint slot weight，但 trace 曾按原始 top-k mapping 重建来源。代码现在输出并让 trace 读取实际 `edge_mapping_indices/weights` 与 `edge_projection_slot_weight`，并单独报告实际投影的 assignment collision；原 top-k mapping 仍保留作 entropy 诊断。服务器两项定向测试通过。该修复只保证 trace 和现有投影一致，不使 greedy joint path 成为有效完整 assignment；完整一对一映射、unmatched 和来源分歧仍未交付。详情见 `stageD_projection_trace_alignment_20261217.md`。不改默认采样或模型参数，不训练、不生成。
+
 ## 阶段 E：依据证据来源的修正器与联合验证（模块④）
 
 **目标**：保留 `_correct_edge_distribution` 的 Base logit 加残差框架；只改变修正器输入、证据 gate 和可修正区域，再联合训练 B/C/D/E。
