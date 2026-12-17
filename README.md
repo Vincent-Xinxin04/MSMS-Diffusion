@@ -315,6 +315,17 @@ $$
 
 ## 6. 分阶段训练目标
 
+### 全项目四阶段训练流程总览
+
+项目整体训练按以下**四个阶段**依次推进（与 `src/train.py` 的 `--training-stage` 完全对应）：
+
+| 阶段 | 训练内容与入口 | 冻结模块 | 可训练模块 | 核心目标 |
+|---|---|---|---|---|
+| **第一阶段** | **谱图编码器与 Base36 基础扩散**<br>（`src.pretrain_nist20_encoder` → `src.reproduce_base36`） | 编码器预训练后，Base36 初期冻结编码器、末段 `joint36` 联合微调 | `GlobalSpectrumEncoder` → `Base36` 图扩散去噪器 | 学习全谱/逐峰表征与基础分子图扩散生成（当前锁定 `checkpoint_epoch36.pt`） |
+| **第二阶段** | **碎片分支预训练**<br>（`--training-stage fragment_pretrain`） | 谱图编码器、Base36、修正器、`peak_time_gate` | `FragmentRelationEncoder`（峰间关系 + 四槽局部碎片图 + 映射） | 专注优化局部碎片结构、元素组成、活性原子、映射及（可选）端到端投影边监督 |
+| **第三阶段** | **投影与修正器训练**<br>（`--training-stage projection_corrector`） | 谱图编码器、Base36、局部碎片图主体 | 动态母体映射投影层、`peak_time_gate`、`edge_corrector`（及 `correction_trust_gate`） | 联合校准局部到母体的边投影与残差修正器（`L_diff + L_projection + focus/no_harm`） |
+| **第四阶段** | **联合微调**<br>（`--training-stage joint_finetune`） | 默认仍冻结谱图编码器与 Base36（可通过 `--joint-unfreeze-*` 显式解冻） | `FragmentRelationEncoder` + 动态投影 + `peak_time_gate` + `edge_corrector` | 全碎片级联端到端联合微调与最终收敛 |
+
 ### 历史最佳 Base36 复现入口
 
 先单独预训练共享编码器，再从 Base24 开始训练逐峰注意力：该冻结运行到总第 33 轮，并保留第 30 轮 checkpoint；从第 30 轮分支冻结续到第 32 轮，再联合微调到第 36 轮。两张 GPU 时，编码器使用每卡 64、累积 4 次（有效 batch 512）；decoder launcher 自动使用每卡 batch 16（有效 batch 32）。输出根目录由调用者传入，不在代码中固定到某个实验路径。若中断，可使用相同参数重跑 launcher，它会根据清单和阶段 checkpoint 续接；输入、GPU 数或代码版本改变时会拒绝复用该输出目录。
