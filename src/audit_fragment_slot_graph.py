@@ -490,9 +490,9 @@ def main() -> None:
         "samples": counts["samples"],
         "annotated_peaks": peak_total,
         "candidate_graph_any_slot": output["metrics"]["candidate_complete_graph_any_slot"],
-        "candidate_graph_choice_selected": output["metrics"]["candidate_complete_graph_choice_selected"],
+        "candidate_graph_choice_argmax": output["metrics"]["candidate_complete_graph_choice_argmax"],
         "peak_graph_any_slot": output["metrics"]["annotated_peak_complete_graph_any_slot"],
-        "peak_graph_choice_selected": output["metrics"]["annotated_peak_complete_graph_choice_selected"],
+        "peak_graph_choice_argmax": output["metrics"]["annotated_peak_complete_graph_choice_argmax"],
     }))
 
 
