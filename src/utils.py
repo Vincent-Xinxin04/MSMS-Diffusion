@@ -208,6 +208,9 @@ def experiment_signature(cfg):
                 ("test_data", "test_annotations"),
             )
         ] }
+    membership_loss_weight = float(cfg.model.get("fragment_membership_loss_weight", 1.0))
+    if membership_loss_weight != 1.0:
+        signature["fragment_membership_loss_weight"] = membership_loss_weight
     control = str(cfg.model.get("fragment_evidence_control", "normal"))
     if control != "normal":
         signature["fragment_evidence_control"] = control

@@ -1,7 +1,7 @@
 # Stage B 候选—槽匹配 512-batch 配对复核
 
-日期：2026-12-17  
-训练脚本提交：`c7d18ac54d8819ebd306e9975aa4980bb988102c`  
+日期：2026-12-17
+训练脚本提交：`c7d18ac54d8819ebd306e9975aa4980bb988102c`
 初始化 Stage-3 checkpoint SHA-256：`ff58af2a40c5529d2907f7155fc6b5785efcc74e8bdc5f23f526aa0a21ed8af3`
 
 ## 配对协议

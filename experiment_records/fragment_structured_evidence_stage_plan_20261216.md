@@ -9,7 +9,7 @@
 | 阶段 | 当前状态 | 决定 |
 |---|---|---|
 | A 生成基线 | 已完成64谱×100链固定筛查，Base36 与旧 Stage-3 pool exact 都是8/64，Top-1/5/10无净变化 | 不扩至876谱；需等完整联合 treatment 后再做配对小样本生成 |
-| B 四槽局部图 | 候选—槽匹配512-batch配对已完成；固定validation 128谱上 treatment 相对 control 的活性F1 0.6975→0.6927、键存在F1 0.2362→0.2325，图类型命中均0 | 不采纳候选—槽开关为默认精度改进；两组相比128批均有进步但同训练步数 treatment 未胜 control。先诊断active/bond概率校准和损失梯度，再决定下一项单因素训练 |
+| B 四槽局部图 | 候选—槽匹配512-batch配对已完成；固定validation 128谱上 treatment 相对 control 的活性F1 0.6975→0.6927、键存在F1 0.2362→0.2325，图类型命中均0；4个train batch的梯度审计发现active与membership平均余弦-0.607 | 不采纳候选—槽开关为默认精度改进；梯度结果仅用于提出下一项membership权重配对，不能当作冲突成因的证明 |
 | C 峰间关系 | 候选条件化关系损失通过训练 smoke；峰对上限16的训练 smoke 比64约快2.4倍 | 关系模块可留作实验组件；16只代表训练开销更低，准确率未验证，不升为正式默认 |
 | D 映射与support | 多轮映射、来源和校准审计已完成；unmatched CE 32步使验证F1 0.7426降至0.7033；matched-only assignment 128步使验证F1 0.73549降至0.73395。来源分层在独立 validation 364 谱复现了小范围高 precision 组合 | 两种新增映射loss保持关闭。高来源组可作为E的软证据输入候选，但覆盖约1.17%、边precision约22.3%，D未验收 |
 | E 修正器 | 尚未开始来源特异联合训练。旧修正器在独立验证后半段高来源组301条边中没有argmax更改；整体支持边4次更改，3对1错 | 保留原Base残差修正和采样逻辑；高来源分层仅作为软输入候选，需新修正器验证纠错/误改和NLL后再决定 |
@@ -19,6 +19,8 @@
 **B阶段新增核验（2026-12-17）**：旧Stage-3 checkpoint在train/validation随机各512谱上，预测canonical槽图对注释诱导子图类型均为0命中；每峰注释通常包含多个不同图类型，因此旧槽重复不能归因于“标签只有一个结构”。候选—槽路径代码将同一候选的多个occurrence mapping先边缘化/平均，再对候选与四槽作注入式匹配，“每个occurrence独占一个槽”的先前猜测不成立。随后固定Stage-3初始化、seed42、batch16、128批次，control/treatment仅切换候选—槽匹配，validation固定128谱复核。Treatment的键存在F1与条件键型准确率小幅提高，但active F1、元素准确率下降，active exact由15/2,905变为0/2,905，canonical图类型仍0命中。故该短程实验不支持直接采纳，也不足以否定充分训练后的潜力。详细结果见 `stageB_annotated_graph_type_audit_20261217.md` 和 `stageB_candidate_slot_pair_20261217.md`，原始审计在 `remote_stageB_slot_graph_type_audit_20261217/`、`remote_stageB_candidate_slot_pair_20261217/`。下一步检查active与bond损失之间的梯度/校准和候选覆盖，再预登记单因素实验；不进入D/E或分子生成。
 
 **512-batch 配对复核（2026-12-17）**：同一初始化、seed42、batch16，control与候选—槽 treatment 各训练512批（8,192样本），唯一开关仍为候选—槽匹配；validation使用与128-batch配对相同的固定128谱。Control/treatment oracle active F1为0.69747/0.69270、元素准确率0.75090/0.75123、键存在F1 0.23620/0.23251、条件键型准确率0.20571/0.20073；两组注释图类型命中仍为0/1,097。相对各自128批，两组都有改善，说明训练量影响结果，但 treatment 未超过 control。峰值显存14.59GiB，无FP32 retry/OOM；参数变化限于碎片编码器。故候选—槽匹配保持实验开关，不提升为默认。当前不再单纯增加训练步数，下一步应以同一batch记录各损失头概率校准和梯度贡献，定位局部活性与键预测的具体瓶颈。结果见 `stageB_candidate_slot_pair_512_20261217.md`，原始JSON位于 `remote_stageB_candidate_slot_pair_512_20261217/`。
+
+**局部损失梯度诊断（2026-12-17）**：在512-batch candidate-slot treatment checkpoint上，对固定train reservoir的4个batch×16谱计算独立损失对共享局部编码参数的梯度。active vs parent-membership cosine 四批平均为-0.607，3/4批为负（-0.80至-0.88）；active vs bond-presence平均+0.123，active vs conditional bond-type平均+0.396。只覆盖272,896个共享参数元素、64谱，未更新参数，故只能作为提出实验的线索。已增加默认关闭的分项梯度审计开关。下一项严格配对检验 membership loss 权重1.0与0.5，候选—槽开关两组均启用，固定512批和同一validation 128谱，并同时报告映射质量。若无改善则恢复默认1.0，不按梯度余弦直接定权。细节和原始数据见 `stageB_loss_gradient_audit_20261217.md`、`remote_stageB_loss_gradient_audit_20261217/train_treatment512_seed43.json`。
 
 ## 总目标与实验协议
 

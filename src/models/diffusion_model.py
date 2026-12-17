@@ -86,6 +86,7 @@ class FEGDiffModel(nn.Module):
             "confidence_temperature": (1.0, 0.0, False),
             "confidence_loss_weight": (0.2, 0.0, True),
             "fragment_peak_presence_loss_weight": (0.0, 0.0, True),
+            "fragment_membership_loss_weight": (1.0, 0.0, True),
             "fragment_formula_loss_weight": (0.25, 0.0, True),
             "fragment_local_bond_loss_weight": (0.5, 0.0, True),
             "fragment_boundary_loss_weight": (0.5, 0.0, True),

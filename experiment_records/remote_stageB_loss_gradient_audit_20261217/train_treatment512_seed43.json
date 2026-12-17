@@ -1,0 +1,302 @@
+{
+  "protocol": {
+    "checkpoint": "checkpoints/decoders/fragments/stage2proj/03stage3/stageB_candidate_slot_treatment_b16_steps512_e15_20261217/checkpoint_epoch15.pt",
+    "checkpoint_sha256": "883f2b251911d9ed1245f1b1b7b85b94da5ca86c97959472a22626aa59e0b26f",
+    "annotations": "data/Processed data/NIST20_third_subset/annotation_data/train_annotation.jsonl.gz",
+    "population_records": 28842,
+    "requested_batches": 4,
+    "batch_size": 16,
+    "sample_seed": 43,
+    "noise_seed": 10043,
+    "timestep": 100,
+    "candidate_slot_matching_enabled": true,
+    "parameters_updated": false,
+    "shared_parameters": 272896,
+    "shared_parameter_selection": [
+      "slot_query",
+      "slot_seed",
+      "local_position",
+      "local_init",
+      "local_message",
+      "local_norm"
+    ]
+  },
+  "batches": [
+    {
+      "batch_index": 0,
+      "source_record_indices": [
+        476,
+        944,
+        1113,
+        1227,
+        1324,
+        1451,
+        1934,
+        1935,
+        2074,
+        2238,
+        2329,
+        3168,
+        3266,
+        4386,
+        5183,
+        5365
+      ],
+      "supervised_peaks": 93.0,
+      "supervised_mappings": 224.0,
+      "losses": {
+        "fragment_local_active_component_loss": 0.5895374417304993,
+        "fragment_local_bond_presence_loss": 0.7760098576545715,
+        "fragment_local_bond_type_loss": 0.3154555857181549,
+        "fragment_local_atom_type_component_loss": 0.0,
+        "fragment_membership_loss": 1.0856835842132568
+      },
+      "shared_gradient_norms": {
+        "fragment_local_active_component_loss": {
+          "parameter_elements": 272896,
+          "l2_norm": 6.834127426147461,
+          "nonzero_fraction": 1.0
+        },
+        "fragment_local_bond_presence_loss": {
+          "parameter_elements": 272896,
+          "l2_norm": 6.270623207092285,
+          "nonzero_fraction": 1.0
+        },
+        "fragment_local_bond_type_loss": {
+          "parameter_elements": 272896,
+          "l2_norm": 6.570505142211914,
+          "nonzero_fraction": 1.0
+        },
+        "fragment_local_atom_type_component_loss": {
+          "parameter_elements": 272896,
+          "l2_norm": 0.0,
+          "nonzero_fraction": 0.0
+        },
+        "fragment_membership_loss": {
+          "parameter_elements": 272896,
+          "l2_norm": 3.3435475826263428,
+          "nonzero_fraction": 1.0
+        }
+      },
+      "pairwise_shared_gradient_cosines": {
+        "fragment_local_active_component_loss|fragment_local_bond_presence_loss": 0.1444409191608429,
+        "fragment_local_active_component_loss|fragment_local_bond_type_loss": 0.6243771910667419,
+        "fragment_local_active_component_loss|fragment_local_atom_type_component_loss": 0.0,
+        "fragment_local_active_component_loss|fragment_membership_loss": -0.8658097982406616,
+        "fragment_local_bond_presence_loss|fragment_local_bond_type_loss": 0.011202886700630188,
+        "fragment_local_bond_presence_loss|fragment_membership_loss": 0.07000666111707687,
+        "fragment_local_bond_type_loss|fragment_membership_loss": -0.5257518291473389,
+        "fragment_local_atom_type_component_loss|fragment_local_bond_presence_loss": 0.0,
+        "fragment_local_atom_type_component_loss|fragment_local_bond_type_loss": 0.0,
+        "fragment_local_atom_type_component_loss|fragment_membership_loss": 0.0
+      }
+    },
+    {
+      "batch_index": 1,
+      "source_record_indices": [
+        5972,
+        6026,
+        7007,
+        7388,
+        7426,
+        8168,
+        8220,
+        8853,
+        9127,
+        9719,
+        9738,
+        9942,
+        10258,
+        10527,
+        10830,
+        10960
+      ],
+      "supervised_peaks": 130.0,
+      "supervised_mappings": 247.0,
+      "losses": {
+        "fragment_local_active_component_loss": 0.6700131893157959,
+        "fragment_local_bond_presence_loss": 0.7516246438026428,
+        "fragment_local_bond_type_loss": 0.31479620933532715,
+        "fragment_local_atom_type_component_loss": 0.0,
+        "fragment_membership_loss": 1.0143684148788452
+      },
+      "shared_gradient_norms": {
+        "fragment_local_active_component_loss": {
+          "parameter_elements": 272896,
+          "l2_norm": 4.942046165466309,
+          "nonzero_fraction": 1.0
+        },
+        "fragment_local_bond_presence_loss": {
+          "parameter_elements": 272896,
+          "l2_norm": 4.963830947875977,
+          "nonzero_fraction": 1.0
+        },
+        "fragment_local_bond_type_loss": {
+          "parameter_elements": 272896,
+          "l2_norm": 9.081341743469238,
+          "nonzero_fraction": 1.0
+        },
+        "fragment_local_atom_type_component_loss": {
+          "parameter_elements": 272896,
+          "l2_norm": 0.0,
+          "nonzero_fraction": 0.0
+        },
+        "fragment_membership_loss": {
+          "parameter_elements": 272896,
+          "l2_norm": 1.7178725004196167,
+          "nonzero_fraction": 1.0
+        }
+      },
+      "pairwise_shared_gradient_cosines": {
+        "fragment_local_active_component_loss|fragment_local_bond_presence_loss": 0.272139310836792,
+        "fragment_local_active_component_loss|fragment_local_bond_type_loss": 0.5273332595825195,
+        "fragment_local_active_component_loss|fragment_local_atom_type_component_loss": 0.0,
+        "fragment_local_active_component_loss|fragment_membership_loss": -0.798489511013031,
+        "fragment_local_bond_presence_loss|fragment_local_bond_type_loss": 0.17578881978988647,
+        "fragment_local_bond_presence_loss|fragment_membership_loss": -0.09703429788351059,
+        "fragment_local_bond_type_loss|fragment_membership_loss": -0.5051093697547913,
+        "fragment_local_atom_type_component_loss|fragment_local_bond_presence_loss": 0.0,
+        "fragment_local_atom_type_component_loss|fragment_local_bond_type_loss": 0.0,
+        "fragment_local_atom_type_component_loss|fragment_membership_loss": 0.0
+      }
+    },
+    {
+      "batch_index": 2,
+      "source_record_indices": [
+        11805,
+        13671,
+        15088,
+        16689,
+        16952,
+        17005,
+        17967,
+        18235,
+        18324,
+        18540,
+        19321,
+        19554,
+        19738,
+        19745,
+        19902,
+        20330
+      ],
+      "supervised_peaks": 78.0,
+      "supervised_mappings": 153.0,
+      "losses": {
+        "fragment_local_active_component_loss": 0.5554701089859009,
+        "fragment_local_bond_presence_loss": 0.7282611131668091,
+        "fragment_local_bond_type_loss": 0.33197879791259766,
+        "fragment_local_atom_type_component_loss": 0.0,
+        "fragment_membership_loss": 0.7298857569694519
+      },
+      "shared_gradient_norms": {
+        "fragment_local_active_component_loss": {
+          "parameter_elements": 272896,
+          "l2_norm": 1.5486500263214111,
+          "nonzero_fraction": 1.0
+        },
+        "fragment_local_bond_presence_loss": {
+          "parameter_elements": 272896,
+          "l2_norm": 3.7047359943389893,
+          "nonzero_fraction": 1.0
+        },
+        "fragment_local_bond_type_loss": {
+          "parameter_elements": 272896,
+          "l2_norm": 2.265504837036133,
+          "nonzero_fraction": 1.0
+        },
+        "fragment_local_atom_type_component_loss": {
+          "parameter_elements": 272896,
+          "l2_norm": 0.0,
+          "nonzero_fraction": 0.0
+        },
+        "fragment_membership_loss": {
+          "parameter_elements": 272896,
+          "l2_norm": 3.2645208835601807,
+          "nonzero_fraction": 1.0
+        }
+      },
+      "pairwise_shared_gradient_cosines": {
+        "fragment_local_active_component_loss|fragment_local_bond_presence_loss": -0.09275997430086136,
+        "fragment_local_active_component_loss|fragment_local_bond_type_loss": -0.04987096041440964,
+        "fragment_local_active_component_loss|fragment_local_atom_type_component_loss": 0.0,
+        "fragment_local_active_component_loss|fragment_membership_loss": 0.11482880264520645,
+        "fragment_local_bond_presence_loss|fragment_local_bond_type_loss": 0.10593405365943909,
+        "fragment_local_bond_presence_loss|fragment_membership_loss": -0.3797362744808197,
+        "fragment_local_bond_type_loss|fragment_membership_loss": -0.5222662687301636,
+        "fragment_local_atom_type_component_loss|fragment_local_bond_presence_loss": 0.0,
+        "fragment_local_atom_type_component_loss|fragment_local_bond_type_loss": 0.0,
+        "fragment_local_atom_type_component_loss|fragment_membership_loss": 0.0
+      }
+    },
+    {
+      "batch_index": 3,
+      "source_record_indices": [
+        20896,
+        21168,
+        22176,
+        22752,
+        23146,
+        23153,
+        23936,
+        25359,
+        25840,
+        26434,
+        26635,
+        26722,
+        27426,
+        27631,
+        28153,
+        28571
+      ],
+      "supervised_peaks": 102.0,
+      "supervised_mappings": 249.0,
+      "losses": {
+        "fragment_local_active_component_loss": 0.5739303231239319,
+        "fragment_local_bond_presence_loss": 0.6910111904144287,
+        "fragment_local_bond_type_loss": 0.29407405853271484,
+        "fragment_local_atom_type_component_loss": 0.0,
+        "fragment_membership_loss": 0.9046908617019653
+      },
+      "shared_gradient_norms": {
+        "fragment_local_active_component_loss": {
+          "parameter_elements": 272896,
+          "l2_norm": 7.849056243896484,
+          "nonzero_fraction": 1.0
+        },
+        "fragment_local_bond_presence_loss": {
+          "parameter_elements": 272896,
+          "l2_norm": 3.657947540283203,
+          "nonzero_fraction": 1.0
+        },
+        "fragment_local_bond_type_loss": {
+          "parameter_elements": 272896,
+          "l2_norm": 1.9315471649169922,
+          "nonzero_fraction": 1.0
+        },
+        "fragment_local_atom_type_component_loss": {
+          "parameter_elements": 272896,
+          "l2_norm": 0.0,
+          "nonzero_fraction": 0.0
+        },
+        "fragment_membership_loss": {
+          "parameter_elements": 272896,
+          "l2_norm": 1.5609039068222046,
+          "nonzero_fraction": 1.0
+        }
+      },
+      "pairwise_shared_gradient_cosines": {
+        "fragment_local_active_component_loss|fragment_local_bond_presence_loss": 0.16894586384296417,
+        "fragment_local_active_component_loss|fragment_local_bond_type_loss": 0.4823635220527649,
+        "fragment_local_active_component_loss|fragment_local_atom_type_component_loss": 0.0,
+        "fragment_local_active_component_loss|fragment_membership_loss": -0.8802260160446167,
+        "fragment_local_bond_presence_loss|fragment_local_bond_type_loss": 0.12394461780786514,
+        "fragment_local_bond_presence_loss|fragment_membership_loss": -0.0916566550731659,
+        "fragment_local_bond_type_loss|fragment_membership_loss": -0.3290213644504547,
+        "fragment_local_atom_type_component_loss|fragment_local_bond_presence_loss": 0.0,
+        "fragment_local_atom_type_component_loss|fragment_local_bond_type_loss": 0.0,
+        "fragment_local_atom_type_component_loss|fragment_membership_loss": 0.0
+      }
+    }
+  ]
+}

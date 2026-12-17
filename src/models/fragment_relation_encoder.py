@@ -1868,6 +1868,7 @@ def fragment_relation_loss(
     )
     formula_weight = float(cfg.get("fragment_formula_loss_weight", 0.25))
     boundary_weight = float(cfg.get("fragment_boundary_loss_weight", 0.5))
+    membership_weight = float(cfg.get("fragment_membership_loss_weight", 1.0))
     local_bond_weight = float(cfg.get("fragment_local_bond_loss_weight", 0.5))
     mapping_weight = float(cfg.get("fragment_mapping_loss_weight", 0.5))
     local_active_weight = float(cfg.get("fragment_local_active_loss_weight", 0.0))
@@ -2137,7 +2138,7 @@ def fragment_relation_loss(
                         record_component(formula_loss[valid_formula_slots])
                     )
                 all_map_losses = (
-                    membership_loss + descriptor_loss
+                    membership_weight * membership_loss + descriptor_loss
                     + local_bond_weight * bond_losses
                     + mapping_weight * mapping_losses
                     + local_active_weight * active_losses
