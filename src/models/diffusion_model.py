@@ -57,6 +57,11 @@ class FEGDiffModel(nn.Module):
         self.correction_trust_gate_enabled = bool(
             self.cfg.get("correction_trust_gate_enabled", False)
         )
+        self.correction_trust_gate_peak_count_feature_enabled = bool(
+            self.cfg.get(
+                "correction_trust_gate_peak_count_feature_enabled", False
+            )
+        )
         self.fragment_peak_time_gate_enabled = bool(
             self.cfg.get("fragment_peak_time_gate_enabled", False)
         )
@@ -68,6 +73,11 @@ class FEGDiffModel(nn.Module):
             self.cfg.get("guidance", "structured")
         ) != "structured":
             raise ValueError("逐边碎片可信度门控要求 model.guidance=structured")
+        if (self.correction_trust_gate_peak_count_feature_enabled
+                and not self.correction_trust_gate_enabled):
+            raise ValueError(
+                "独立峰数可信度特征要求 correction_trust_gate_enabled=true"
+            )
 
         finite_parameters = {
             "lambda0": (1.0, 0.0, True),
@@ -183,10 +193,15 @@ class FEGDiffModel(nn.Module):
         if self.correction_trust_gate_enabled:
             # Per-edge trust uses mapping, local-bond, candidate-margin, and
             # cross-peak consistency features. Cumulative support is excluded.
+            # The optional count feature distinguishes one source peak from
+            # repeated independent peak support without changing the residual MLP.
             # A zero final layer makes the multiplier exactly one at initialization,
             # so loading a trained cascade starts with identical correction logits.
+            trust_feature_dim = 12 + int(
+                self.correction_trust_gate_peak_count_feature_enabled
+            )
             self.correction_trust_gate = nn.Sequential(
-                nn.Linear(12, 64), nn.GELU(), nn.LayerNorm(64),
+                nn.Linear(trust_feature_dim, 64), nn.GELU(), nn.LayerNorm(64),
                 nn.Linear(64, 32), nn.GELU(), nn.Linear(32, 1),
             )
             nn.init.zeros_(self.correction_trust_gate[-1].weight)
@@ -640,7 +655,7 @@ class FEGDiffModel(nn.Module):
             cross_peak_consistency = fragment.get(
                 "edge_cross_peak_consistency", torch.zeros_like(support)
             ).float().squeeze(-1).clamp(0, 1)
-            gate_features = torch.stack((
+            gate_feature_values = [
                 t.float().view(batch, 1, 1).expand(-1, n, n),
                 local_bond_presence_confidence,
                 cross_boundary,
@@ -653,7 +668,22 @@ class FEGDiffModel(nn.Module):
                 local_bond_confidence,
                 candidate_margin,
                 cross_peak_consistency,
-            ), dim=-1)
+            ]
+            if self.correction_trust_gate_peak_count_feature_enabled:
+                independent_peak_count = fragment.get(
+                    "edge_independent_peak_count", torch.zeros_like(support)
+                ).float().squeeze(-1).clamp_min(0)
+                peak_mask = fragment.get("peak_mask")
+                if peak_mask is None:
+                    peak_count_denominator = independent_peak_count.new_ones(batch)
+                else:
+                    peak_count_denominator = peak_mask.bool().sum(-1).float().clamp_min(1)
+                independent_peak_feature = (
+                    torch.log1p(independent_peak_count)
+                    / torch.log1p(peak_count_denominator).view(batch, 1, 1).clamp_min(1e-8)
+                ).clamp(0, 1)
+                gate_feature_values.append(independent_peak_feature)
+            gate_features = torch.stack(gate_feature_values, dim=-1)
             gate_logits = self.correction_trust_gate(gate_features).squeeze(-1)
             gate_logits = 0.5 * (gate_logits + gate_logits.transpose(1, 2))
             trust_scale = 2.0 * torch.sigmoid(gate_logits)
@@ -968,6 +998,7 @@ class FEGDiffModel(nn.Module):
                 "edge_support": base_logits.new_zeros(batch, n, n, 1),
                 "edge_negative_support": base_logits.new_zeros(batch, n, n, 1),
                 "edge_total_support": base_logits.new_zeros(batch, n, n, 1),
+                "edge_independent_peak_count": base_logits.new_zeros(batch, n, n, 1),
             }
         else:
             peak_evidence_weight = None
@@ -1022,7 +1053,9 @@ class FEGDiffModel(nn.Module):
                 and self.ablation in ("cascade_unsupervised", "cascade_supervised")):
             fields = ("edge_evidence", "edge_support", "edge_negative_support",
                       "edge_total_support", "node_evidence",
-                      "parent_membership", "parent_boundary")
+                      "parent_membership", "parent_boundary",
+                      *(('edge_independent_peak_count',)
+                        if 'edge_independent_peak_count' in fragment else ()))
             if control == "zero":
                 fragment = {**fragment, **{key: torch.zeros_like(fragment[key]) for key in fields}}
             else:
@@ -1040,8 +1073,11 @@ class FEGDiffModel(nn.Module):
                 shuffled = {}
                 for key in ("node_evidence", "parent_membership", "parent_boundary"):
                     shuffled[key] = fragment[key][row, shifted]
-                for key in ("edge_evidence", "edge_support", "edge_negative_support",
-                            "edge_total_support"):
+                edge_fields = ("edge_evidence", "edge_support", "edge_negative_support",
+                               "edge_total_support")
+                if "edge_independent_peak_count" in fragment:
+                    edge_fields += ("edge_independent_peak_count",)
+                for key in edge_fields:
                     shuffled[key] = fragment[key][square, shifted[:, :, None], shifted[:, None, :]]
                 fragment = {**fragment, **shuffled}
 

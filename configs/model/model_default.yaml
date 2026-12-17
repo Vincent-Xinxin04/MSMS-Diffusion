@@ -103,6 +103,7 @@ correction_time_gate_enabled: false  # Optional Gaussian time window for fragmen
 correction_time_gate_center: 0.2  # Normalized diffusion time t/T
 correction_time_gate_width: 0.05
 correction_trust_gate_enabled: false  # Learned per-edge trust for time-varying fragment evidence
+correction_trust_gate_peak_count_feature_enabled: false  # Expose distinct supporting-peak count to the existing trust gate
 correction_trust_gate_train_only: false  # Fail unless only the trust gate remains trainable
 freeze_fragment_relation_encoder: false
 freeze_edge_corrector: false

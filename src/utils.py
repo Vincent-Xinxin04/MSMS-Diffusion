@@ -217,6 +217,9 @@ def experiment_signature(cfg):
     if bool(cfg.model.get("signed_fragment_evidence_enabled", False)):
         signature["signed_fragment_evidence"] = "positive_and_no_bond_v1"
     if bool(cfg.model.get(
+            "correction_trust_gate_peak_count_feature_enabled", False)):
+        signature["correction_trust_gate_peak_count_feature"] = "normalized_log_count_v1"
+    if bool(cfg.model.get(
             "explicit_positive_fragment_guidance_enabled", False)):
         signature["explicit_positive_fragment_guidance"] = {
             "weight": float(cfg.model.get(

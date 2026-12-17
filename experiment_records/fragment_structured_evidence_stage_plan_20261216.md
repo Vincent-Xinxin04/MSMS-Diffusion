@@ -70,6 +70,8 @@
 
 **完整映射探针结果**：已新增 `src/audit_fragment_joint_mapping.py`，train/validation 各128谱。selected-slot independent top-1 的 parent atom-set F1 为66.6%/69.3%，exact仅0.048%/0.060%；离线 injective assignment + unmatched 将 F1 提至73.4%/75.7%，主要靠 recall 升至89.5%/94.9%，但 exact仍仅0.145%/0.030%。Independent selected mapping 有约30.8%/32.8%的重复 parent assignment。any-slot 与 selected-slot差距小。离线 assignment 使用固定 unmatched score 0，未训练也未复现 partial-Sinkhorn 迭代，不接入推理。预登记的 unmatched score `-1,0,1` 网格中，train 选出的0在 validation 与其它值的 atom-set exact 持平，停止阈值扫描。结果见 `stageD_joint_mapping_probe_20261217.md`、`remote_stageD_joint_mapping_probe_20261217/` 和 `remote_stageD_mapping_threshold_sweep_20261217/`。下一步聚焦 candidate/mapping 整组后验和来源级 support 的可区分性，不把提高 atom-set F1 等同分子 exact，也不直接启用硬 MAP。
 
+**来源峰数接口**：在 projection reliability 计算中新增未饱和的 `edge_independent_peak_count`，按每个母体原子对实际收到映射质量超过 `1e-6` 的不同峰计数；同一峰的多个槽/候选先合并，只计一个来源。旧 `edge_supporting_peak_count` 保持原语义。现有 trust gate 可选增加归一化 log 峰数输入，配置 `correction_trust_gate_peak_count_feature_enabled` 默认关闭，因此默认推理、残差 MLP、12维 gate 和旧 checkpoint 均不变。开启时从旧12维 gate checkpoint 初始化，会复制原输入权重并将新列置零，初始化时 gate 输出与旧 gate 相同。该改动只把来源信息保留并提供给现有 gate，不意味着已学会置信度。需要服务器单测验证后，再在 E 的联合训练中决定是否启用；不做 gate-only 重训。
+
 ## 阶段 E：依据证据来源的修正器与联合验证（模块④）
 
 **目标**：保留 `_correct_edge_distribution` 的 Base logit 加残差框架；只改变修正器输入、证据 gate 和可修正区域，再联合训练 B/C/D/E。

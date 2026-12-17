@@ -330,15 +330,67 @@ class StructuredDiffusionTests(unittest.TestCase):
         }
         fragment['local_atom_probs'][..., 0] = 1.
         mask = torch.ones(1, 3, dtype=torch.bool)
-        output = module.map_to_parent(fragment, parent, atoms, mask)
+        output = module.map_to_parent(
+            fragment, parent, atoms, mask, compute_reliability=True
+        )
         expected = torch.tensor([[0., .8*2/3, .8/3],
                                  [.8*2/3, 0., .2/3],
                                  [.8/3, .2/3, 0.]])
         support = output['edge_support'][0, ..., 0]
         torch.testing.assert_close(support, expected, atol=1e-6, rtol=0)
+        peak_count = output['edge_independent_peak_count'][0, ..., 0]
+        torch.testing.assert_close(peak_count, peak_count.T, atol=0, rtol=0)
+        self.assertGreater(float(peak_count.sum()), 0.0)
+        self.assertTrue(torch.allclose(peak_count, peak_count.round()))
         reversed_fragment = {**fragment, 'local_edge_index': fragment['local_edge_index'].flip(-1)}
         reverse = module.map_to_parent(reversed_fragment, parent, atoms, mask)
         torch.testing.assert_close(output['edge_support'], reverse['edge_support'], atol=1e-6, rtol=0)
+
+    def test_trust_gate_peak_count_feature_migrates_checkpoint_as_identity_input(self):
+        source_cfg = copy.deepcopy(self.cfg)
+        source_cfg.model.ablation = 'cascade_supervised'
+        source_cfg.model.correction_trust_gate_enabled = True
+        source = FEGDiffModel(
+            source_cfg, torch.ones(5) / 5, torch.device('cpu')
+        ).eval()
+        with torch.no_grad():
+            source.correction_trust_gate[-1].weight.normal_(std=0.02)
+            source.correction_trust_gate[-1].bias.normal_(std=0.02)
+
+        target_cfg = copy.deepcopy(source_cfg)
+        target_cfg.model.correction_trust_gate_peak_count_feature_enabled = True
+        target = FEGDiffModel(
+            target_cfg, torch.ones(5) / 5, torch.device('cpu')
+        ).eval()
+        _load_initial_model_state(target, source.state_dict())
+        self.assertEqual(tuple(target.correction_trust_gate[0].weight.shape), (64, 13))
+        torch.testing.assert_close(
+            target.correction_trust_gate[0].weight[:, :12],
+            source.correction_trust_gate[0].weight,
+        )
+        torch.testing.assert_close(
+            target.correction_trust_gate[0].weight[:, 12],
+            torch.zeros_like(target.correction_trust_gate[0].weight[:, 12]),
+        )
+
+        batch = collate_fegdif_batch([self.sample])
+        t = torch.tensor([0.35])
+        with torch.no_grad():
+            source_out = source(
+                batch['X'], batch['A'], batch['S'], batch['peak_mask'],
+                batch['node_mask'], t, conditions=batch['conditions'],
+            )
+            target_out = target(
+                batch['X'], batch['A'], batch['S'], batch['peak_mask'],
+                batch['node_mask'], t, conditions=batch['conditions'],
+            )
+        torch.testing.assert_close(
+            target_out['correction_trust_scale'],
+            source_out['correction_trust_scale'], atol=1e-7, rtol=0,
+        )
+        torch.testing.assert_close(
+            target_out['guided_probs'], source_out['guided_probs'], atol=1e-7, rtol=0,
+        )
 
     def test_fragment_hypothesis_topk_sparsifies_parent_projection(self):
         batch = collate_fegdif_batch([self.sample])

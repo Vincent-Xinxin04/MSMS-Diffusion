@@ -58,6 +58,18 @@ def _load_initial_model_state(model, state, ignore_prefixes: tuple[str, ...] = (
         if not any(name.startswith(prefix) for prefix in ignore_prefixes)
     }
     target = model.state_dict()
+    if bool(model.cfg.get(
+            "correction_trust_gate_peak_count_feature_enabled", False)):
+        weight_name = "correction_trust_gate.0.weight"
+        source_weight = state.get(weight_name)
+        target_weight = target.get(weight_name)
+        if (source_weight is not None and target_weight is not None
+                and source_weight.ndim == target_weight.ndim == 2
+                and source_weight.shape[0] == target_weight.shape[0]
+                and source_weight.shape[1] + 1 == target_weight.shape[1]):
+            expanded_weight = source_weight.new_zeros(target_weight.shape)
+            expanded_weight[:, :source_weight.shape[1]] = source_weight
+            state[weight_name] = expanded_weight
     missing = set(target) - set(state)
     unexpected = set(state) - set(target)
     allowed = {

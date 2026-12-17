@@ -756,6 +756,9 @@ class FragmentRelationEncoder(nn.Module):
             cross_peak_norm = parent_nodes.new_zeros(batch, n * n, dtype=torch.float32)
             cross_peak_norm_sq = parent_nodes.new_zeros(batch, n * n, dtype=torch.float32)
             cross_peak_count_total = parent_nodes.new_zeros(batch, n * n, dtype=torch.float32)
+            cross_peak_mapping_count_total = parent_nodes.new_zeros(
+                batch, n * n, dtype=torch.float32
+            )
         local_edges = fragment["local_edge_index"]
         local_edge_prob = fragment["local_edge_prob"]
         local_edge_count = local_edges.shape[-2]
@@ -924,6 +927,24 @@ class FragmentRelationEncoder(nn.Module):
                 cross_peak_norm.add_(peak_norm.sum(1))
                 cross_peak_norm_sq.add_(peak_norm.square().sum(1))
                 cross_peak_count_total.add_(peak_mass.gt(0).sum(1).float())
+                per_peak_mapping_support = parent_nodes.new_zeros(
+                    batch, chunk_peaks, n * n, dtype=torch.float32
+                )
+                mapping_weight_chunk = pair_weight.float().reshape(
+                    batch, chunk_peaks, -1
+                )
+                per_peak_mapping_support.scatter_add_(
+                    2, pair_ids_chunk, mapping_weight_chunk
+                )
+                per_peak_mapping_support.scatter_add_(
+                    2, reverse_ids_chunk, mapping_weight_chunk
+                )
+                # Count a peak as an independent source only when it carries
+                # at least 0.1 effective mapping mass for this parent pair.
+                # This excludes tiny tails from a diffuse soft assignment.
+                cross_peak_mapping_count_total.add_(
+                    per_peak_mapping_support.ge(0.1).sum(1).float()
+                )
 
         edge_evidence = edge_evidence.reshape(batch, n, n, self.bond_dim)
         edge_support = edge_support.reshape(batch, n, n, 1)
@@ -966,6 +987,9 @@ class FragmentRelationEncoder(nn.Module):
             cross_peak_count = (-torch.expm1(
                 -cross_peak_count_total.reshape(batch, n, n, 1).clamp_min(0)
             )).clamp(0, 1)
+            independent_peak_count = cross_peak_mapping_count_total.reshape(
+                batch, n, n, 1
+            )
             mapping_confidence = mapping_confidence.reshape(batch, n, n, 1)
             local_bond_presence_confidence = local_bond_presence_confidence.reshape(
                 batch, n, n, 1
@@ -989,6 +1013,9 @@ class FragmentRelationEncoder(nn.Module):
             candidate_margin = (candidate_margin + candidate_margin.transpose(1, 2)) / 2
             cross_peak_consistency = (cross_peak_consistency + cross_peak_consistency.transpose(1, 2)) / 2
             cross_peak_count = (cross_peak_count + cross_peak_count.transpose(1, 2)) / 2
+            independent_peak_count = (
+                independent_peak_count + independent_peak_count.transpose(1, 2)
+            ) / 2
             reliability_features = {
                 "edge_mapping_confidence": mapping_confidence,
                 "edge_local_bond_presence_confidence": local_bond_presence_confidence,
@@ -997,6 +1024,7 @@ class FragmentRelationEncoder(nn.Module):
                 "edge_candidate_margin": candidate_margin,
                 "edge_cross_peak_consistency": cross_peak_consistency,
                 "edge_supporting_peak_count": cross_peak_count,
+                "edge_independent_peak_count": independent_peak_count,
             }
         return {
             **fragment,
