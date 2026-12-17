@@ -32,7 +32,7 @@ Independent selected-slot assignment 的重复 parent atom 比例为 train 30.8%
 
 1. 一对一全局匹配在这个离线探针中提高 atom-set F1，主要来自 recall 上升；precision 略降，完整 atom-set exact 仍低于 0.15%。这说明消除重复 parent assignment 本身不足以保证整组映射正确。
 2. any-slot 与 selected-slot 的差距小。这个子集上，单独把 choice 变尖锐看起来不是映射失败的主要来源，但 128 条不能作为全量结论。
-3. injective probe 的 unmatched score 固定等于旧配置的 `mapping_unmatched_bias`（0.0），不是从 train 校准出来的阈值。不能据此把硬 MAP 接入推理；需要在 train 上锁定 unmatched/assignment 规则，再对 validation 做一次确认。
+3. 初始 injective probe 的 unmatched score 固定等于旧配置的 `mapping_unmatched_bias`（0.0）。后续已单独完成预登记的 train-only 阈值选择与 validation 确认，见下节；结果仍不足以把硬 MAP 接入推理。
 4. 指标按候选结构组计数，每个候选的多个注释映射方案中取最匹配者，允许对称/多种 parent occurrence。它评价的是母体 atom set，不检查被映射子图的键是否正确，也不等同分子 exact。
 5. 所以本轮没有改模型权重、Base diffusion、谱图编码器、修正器或生产 mapping assignment。当前结论支持继续完善候选分组的不确定性、unmatched 校准和来源级 support，再考虑训练或推理改法。
 
