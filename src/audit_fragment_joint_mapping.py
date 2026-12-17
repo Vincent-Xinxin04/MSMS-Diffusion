@@ -173,6 +173,7 @@ def _top_k_bond_aware_assignments(
     local_to_row = {int(local_id): row for row, local_id in enumerate(active_local_ids)}
     pair_probabilities = {}
     local_degree = np.zeros(row_count, dtype=np.int64)
+    uniform_log_overlap = -np.log(max(parent_bond_probabilities.shape[-1], 1))
     for edge, probability in zip(local_edge_index, local_edge_probabilities):
         left, right = int(edge[0]), int(edge[1])
         if left not in local_to_row or right not in local_to_row:
@@ -192,42 +193,63 @@ def _top_k_bond_aware_assignments(
         np.argsort(unary_scores[row])[-candidate_count:][::-1]
         for row in range(row_count)
     ]
+    pair_compatibility = {}
+    for (left_row, right_row), local_probability in pair_probabilities.items():
+        left_parent = row_candidates[left_row]
+        right_parent = row_candidates[right_row]
+        parent_pairs = 0.5 * (
+            parent_bond_probabilities[
+                left_parent[:, None], right_parent[None, :]
+            ]
+            + parent_bond_probabilities[
+                right_parent[None, :], left_parent[:, None]
+            ]
+        )
+        parent_pairs = np.maximum(parent_pairs, 1e-12)
+        parent_pairs /= np.maximum(parent_pairs.sum(-1, keepdims=True), 1e-12)
+        overlap = np.einsum("ijd,d->ij", parent_pairs, local_probability)
+        pair_compatibility[(left_row, right_row)] = (
+            np.log(np.maximum(overlap, 1e-12)) - uniform_log_overlap
+        ) / max(row_count - 1, 1)
     order = sorted(range(row_count), key=lambda row: (-local_degree[row], row))
-    # Each beam state stores score and assignments indexed by active-row order.
+    # Each beam state stores candidate positions indexed by active-row order.
     beam = [(0.0, tuple([-2] * row_count))]
-    pair_normalizer = max(row_count - 1, 1)
-    bond_count = int(parent_bond_probabilities.shape[-1])
-    uniform_log_overlap = -np.log(max(bond_count, 1))
     for row in order:
         expanded = []
         for score, partial in beam:
-            used = {value for value in partial if value >= 0}
-            candidates = [int(parent) for parent in row_candidates[row] if int(parent) not in used]
-            candidates.append(-1)
-            for parent in candidates:
-                increment = float(unmatched_score if parent < 0 else unary_scores[row, parent])
+            used = {
+                int(row_candidates[other_row][candidate_position])
+                for other_row, candidate_position in enumerate(partial)
+                if candidate_position >= 0
+            }
+            candidate_positions = [
+                position for position, parent in enumerate(row_candidates[row])
+                if int(parent) not in used
+            ]
+            candidate_positions.append(-1)
+            for candidate_position in candidate_positions:
+                parent = (
+                    -1 if candidate_position < 0
+                    else int(row_candidates[row][candidate_position])
+                )
+                increment = float(
+                    unmatched_score if parent < 0 else unary_scores[row, parent]
+                )
                 if parent >= 0 and compatibility_weight > 0:
-                    for other_row, other_parent in enumerate(partial):
-                        if other_parent < 0:
+                    for other_row, other_position in enumerate(partial):
+                        if other_position < 0:
                             continue
-                        pair_key = tuple(sorted((row, other_row)))
-                        local_probability = pair_probabilities.get(pair_key)
-                        if local_probability is None:
+                        left_row, right_row = sorted((row, other_row))
+                        pair_values = pair_compatibility.get((left_row, right_row))
+                        if pair_values is None:
                             continue
-                        parent_probability = 0.5 * (
-                            parent_bond_probabilities[parent, other_parent]
-                            + parent_bond_probabilities[other_parent, parent]
-                        )
-                        parent_probability = np.maximum(parent_probability, 1e-12)
-                        parent_probability /= max(float(parent_probability.sum()), 1e-12)
-                        overlap = float(np.dot(local_probability, parent_probability))
-                        centered_log_overlap = np.log(max(overlap, 1e-12)) - uniform_log_overlap
-                        increment += (
-                            float(compatibility_weight)
-                            * centered_log_overlap / pair_normalizer
-                        )
+                        if row < other_row:
+                            compatibility = pair_values[candidate_position, other_position]
+                        else:
+                            compatibility = pair_values[other_position, candidate_position]
+                        increment += float(compatibility_weight) * float(compatibility)
                 completed = list(partial)
-                completed[row] = parent
+                completed[row] = candidate_position
                 expanded.append((score + increment, tuple(completed)))
         expanded.sort(key=lambda item: item[0], reverse=True)
         beam = expanded[:beam_width]
@@ -239,9 +261,16 @@ def _top_k_bond_aware_assignments(
     scores = np.asarray([score for score, _ in beam], dtype=np.float64)
     weights = np.exp(scores - scores.max())
     weights /= max(float(weights.sum()), 1e-12)
+    mapped_solutions = []
+    for (_, candidate_positions), score, weight in zip(beam, scores, weights):
+        assignment = np.asarray([
+            -1 if position < 0 else row_candidates[row][position]
+            for row, position in enumerate(candidate_positions)
+        ], dtype=np.int64)
+        mapped_solutions.append((assignment, float(score), float(weight)))
     return [
-        (np.asarray(assignment, dtype=np.int64), float(score), float(weight))
-        for (score, assignment), weight in zip(beam, weights)
+        (assignment, score, weight)
+        for assignment, score, weight in mapped_solutions
     ]
 
 
