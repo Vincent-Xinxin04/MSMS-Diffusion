@@ -78,6 +78,7 @@ fragment_candidate_relation_mappings_per_pair: 1
 fragment_positive_bond_weight: 0.5  # 无键/有键二分类损失中的正负样本平衡系数
 fragment_local_atom_type_loss_weight: 0.0  # opt-in per-local-atom element supervision through annotated parent mappings
 fragment_mapping_singleton_loss_enabled: false  # opt-in parent-atom mapping supervision for one-atom fragments
+fragment_mapping_unmatched_supervision_enabled: false  # Stage D opt-in parent-plus-dustbin mapping CE
 fragment_boundary_loss_weight: 0.5
 fragment_relation_loss_weight: 0.2
 fragment_supervision_exclude_precursor: true  # precursor spectra do not supervise fragment hypotheses

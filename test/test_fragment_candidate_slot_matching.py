@@ -184,6 +184,49 @@ def test_local_active_loss_supervises_mapped_and_unmapped_rows():
     assert active.grad[0, 0, 0, 2:].sum() > 0
 
 
+def test_mapping_unmatched_supervision_trains_parent_and_dustbin_rows():
+    batch_size, peaks, slots, local_nodes, parent_nodes = 1, 1, 4, 4, 2
+    bond_dim, atom_types = 4, 4
+    active = torch.full((batch_size, peaks, slots, local_nodes), 0.5)
+    mapping_logits = torch.zeros(batch_size, peaks, slots, local_nodes, parent_nodes)
+    assignment_logits = torch.zeros(
+        batch_size, peaks, slots, local_nodes, parent_nodes + 1, requires_grad=True
+    )
+    local_bond_logits = torch.zeros(
+        batch_size, peaks, slots, local_nodes, local_nodes, bond_dim
+    )
+    local_atom_logits = torch.zeros(batch_size, peaks, slots, local_nodes, atom_types)
+    prediction = {
+        "local_active": active,
+        "mapping_logits": mapping_logits,
+        "mapping_assignment_logits": assignment_logits,
+        "local_bond_logits": local_bond_logits,
+        "local_atom_logits": local_atom_logits,
+    }
+    parent_edges = torch.zeros(parent_nodes, parent_nodes, bond_dim)
+    parent_edges[..., 0] = 1
+    parent_atom_types = torch.eye(atom_types)[:parent_nodes]
+    mapping_scores = np.zeros((batch_size, peaks, slots, local_nodes, parent_nodes))
+    mapping_scores[0, 0, :, 0, 0] = 10
+    mapping_scores[0, 0, :, 1, 1] = 10
+    activity_cpu = active.numpy().copy()
+    active_weights = torch.ones(1, slots, local_nodes)
+
+    outputs = _batched_candidate_local_losses(
+        prediction, parent_edges, parent_atom_types, 0, [0], 0.5,
+        mapping_scores, activity_cpu, active_weights, [[0, 1]],
+        0.5, 0.0, False, supervise_unmatched_mappings=True,
+    )
+    mapping_losses = outputs[3]
+    assert torch.all(mapping_losses > 0)
+    mapping_losses.mean().backward()
+    assert assignment_logits.grad is not None
+    # Two mapped rows and two null rows both receive balanced CE gradients.
+    grad = assignment_logits.grad[0, 0, 0]
+    assert grad[:2, :parent_nodes].abs().sum() > 0
+    assert grad[2:, parent_nodes].sum() < 0
+
+
 def test_fragment_relation_loss_runs_with_injective_candidate_slot_matching():
     torch.manual_seed(7)
     module = FragmentRelationEncoder(
@@ -240,6 +283,7 @@ def test_fragment_relation_loss_runs_with_injective_candidate_slot_matching():
         "fragment_boundary_loss_weight": 0.5,
         "fragment_local_bond_loss_weight": 0.5,
         "fragment_mapping_loss_weight": 0.5,
+        "fragment_mapping_unmatched_supervision_enabled": True,
         "fragment_mapping_singleton_loss_enabled": False,
         "fragment_peak_presence_loss_weight": 0.0,
         "fragment_positive_bond_weight": 0.5,
@@ -269,6 +313,7 @@ def test_fragment_relation_loss_runs_with_injective_candidate_slot_matching():
         module, mapped, batch, cfg, compute_local=True, compute_projection=False
     )
     assert torch.isfinite(losses["total"])
+    assert torch.isfinite(losses["mapping"])
     assert torch.isfinite(losses["component_local_active"])
     torch.testing.assert_close(losses["candidate_relation_pairs"], torch.tensor(4.0))
     torch.testing.assert_close(losses["candidate_relation_observations"], torch.tensor(4.0))
