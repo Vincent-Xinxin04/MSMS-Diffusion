@@ -527,7 +527,10 @@ def main() -> None:
     unmatched_method_names = {
         value: f"injective_unmatched_{value:g}" for value in unmatched_scores
     }
-    method_names = ("independent_top1", *unmatched_method_names.values())
+    method_names = (
+        "independent_top1", "partial_sinkhorn_argmax",
+        *unmatched_method_names.values(),
+    )
     totals = {
         method: {scope: _empty_totals() for scope in ("selected_slot", "any_slot")}
         for method in method_names
@@ -557,6 +560,9 @@ def main() -> None:
     selected_independent_duplicate_excess = 0
     selected_injective_unmatched = {value: 0 for value in unmatched_scores}
     selected_injective_active_rows = {value: 0 for value in unmatched_scores}
+    selected_partial_active_rows = 0
+    selected_partial_unmatched_rows = 0
+    selected_partial_duplicate_excess = 0
     selected_entropy_sum = 0.0
     selected_entropy_rows = 0
     any_entropy_sum = 0.0
@@ -597,13 +603,20 @@ def main() -> None:
             metadata = sample.get("fragment_candidates", [])
             indices = graph["mapping_indices"][0].detach().cpu().numpy()
             weights = graph["mapping_weights"][0].detach().float().cpu().numpy()
+            dustbin_probability = graph.get("mapping_dustbin_probability")
+            dustbin_probability = (
+                dustbin_probability[0].detach().float().cpu().numpy()
+                if dustbin_probability is not None else None
+            )
+            capacity_removed_probability = graph.get(
+                "mapping_capacity_removed_probability"
+            )
+            capacity_removed_probability = (
+                capacity_removed_probability[0].detach().float().cpu().numpy()
+                if capacity_removed_probability is not None else None
+            )
             scores = graph["mapping_scores"][0, :, :, :, :n].detach().float().cpu().numpy()
             active = graph["local_active"][0].detach().float().cpu().numpy()
-            dustbin_probability_tensor = graph.get("mapping_dustbin_probability")
-            dustbin_probability = (
-                dustbin_probability_tensor[0].detach().float().cpu().numpy()
-                if dustbin_probability_tensor is not None else None
-            )
             choices = graph["choice"][0].detach().float().cpu().numpy()
             confidence = graph["confidence"][0].detach().float().cpu().numpy()
             parent_mask = batch["node_mask"][0, :n].detach().cpu().numpy().astype(bool)
@@ -643,6 +656,36 @@ def main() -> None:
                             int(parent) for parent in parent_ids if int(parent) in set(valid_parent_ids)
                         ]
                         predicted_by_method["independent_top1"].append(set(independent_ids))
+                        if dustbin_probability is not None:
+                            explicit_unmatched = dustbin_probability[peak, slot, active_rows]
+                            if capacity_removed_probability is not None:
+                                explicit_unmatched = explicit_unmatched + (
+                                    capacity_removed_probability[peak, slot, active_rows]
+                                )
+                            selected_parent_weights = row_weights.max(-1)
+                            partial_ids = [
+                                int(parent)
+                                for parent, mass, null_mass in zip(
+                                    parent_ids, selected_parent_weights, explicit_unmatched
+                                )
+                                if int(parent) in set(valid_parent_ids)
+                                and float(mass) > float(null_mass)
+                            ]
+                            predicted_by_method["partial_sinkhorn_argmax"].append(
+                                set(partial_ids)
+                            )
+                            if slot == selected_slot:
+                                selected_partial_active_rows += int(active_rows.size)
+                                selected_partial_unmatched_rows += int(
+                                    active_rows.size - len(partial_ids)
+                                )
+                                selected_partial_duplicate_excess += (
+                                    len(partial_ids) - len(set(partial_ids))
+                                )
+                        else:
+                            predicted_by_method["partial_sinkhorn_argmax"].append(
+                                set(independent_ids)
+                            )
                         independent_duplicate_counts.append(
                             len(independent_ids) - len(set(independent_ids))
                         )
@@ -720,6 +763,7 @@ def main() -> None:
                             selected_entropy_rows += int(normalized.size)
                     else:
                         predicted_by_method["independent_top1"].append(set())
+                        predicted_by_method["partial_sinkhorn_argmax"].append(set())
                         for method in unmatched_method_names.values():
                             predicted_by_method[method].append(set())
                         independent_duplicate_counts.append(0)
@@ -927,6 +971,14 @@ def main() -> None:
                 ),
             }
             for score in unmatched_scores
+        },
+        "selected_partial_sinkhorn_argmax": {
+            "active_rows": selected_partial_active_rows,
+            "unmatched_rows": selected_partial_unmatched_rows,
+            "unmatched_fraction": (
+                selected_partial_unmatched_rows / max(selected_partial_active_rows, 1)
+            ),
+            "duplicate_excess": selected_partial_duplicate_excess,
         },
         "selected_mapping_entropy_normalized_mean": (
             selected_entropy_sum / max(selected_entropy_rows, 1)
