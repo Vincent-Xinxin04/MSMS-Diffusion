@@ -2376,6 +2376,13 @@ def parse_formula_counts(formula):
     return counts
 
 
+def _adjust_formula_counts(counts, element, delta):
+    """Apply a count change even when the element is absent."""
+    adjusted = Counter(counts)
+    adjusted[element] += int(delta)
+    return adjusted
+
+
 def format_formula_counts(counts):
     """Return a deterministic Hill-style formula for nonnegative atom counts."""
     clean = {element: int(count) for element, count in counts.items() if int(count)}
@@ -3142,10 +3149,10 @@ def fragment_chemical_events(engine, fragment, settings, ion_mode):
                 engine, complement_indices,
                 hydrogen_changes={complement_edited_atom: -hydrogen_delta},
             )
-            expected_counts = base_counts.copy()
-            expected_counts['H'] += hydrogen_delta
-            expected_complement_counts = complement_base_counts.copy()
-            expected_complement_counts['H'] -= hydrogen_delta
+            expected_counts = _adjust_formula_counts(base_counts, 'H', hydrogen_delta)
+            expected_complement_counts = _adjust_formula_counts(
+                complement_base_counts, 'H', -hydrogen_delta,
+            )
             if (product['status'] != 'rdkit_sanitized'
                     or product['formula_counts'] != _normalized_formula_counts(expected_counts)
                     or complement_product['status'] != 'rdkit_sanitized'
@@ -3239,10 +3246,10 @@ def fragment_chemical_events(engine, fragment, settings, ion_mode):
                                 (beta_index, gamma_index): Chem.rdchem.BondType.DOUBLE,
                             },
                         )
-                        expected_counts = base_counts.copy()
-                        expected_counts['H'] += 1
-                        expected_complement_counts = complement_base_counts.copy()
-                        expected_complement_counts['H'] -= 1
+                        expected_counts = _adjust_formula_counts(base_counts, 'H', 1)
+                        expected_complement_counts = _adjust_formula_counts(
+                            complement_base_counts, 'H', -1,
+                        )
                         if (product['status'] != 'rdkit_sanitized'
                                 or product['formula_counts'] != _normalized_formula_counts(expected_counts)
                                 or complement_product['status'] != 'rdkit_sanitized'
