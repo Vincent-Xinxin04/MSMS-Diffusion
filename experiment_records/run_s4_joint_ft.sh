@@ -29,8 +29,8 @@ fi
 mkdir -p "$S4_AUDIT"
 
 S3_EPOCH="$(python -c "import torch; d=torch.load('$S3_CKPT', map_location='cpu', weights_only=False); print(int(d.get('epoch', 22)))")"
-S4_TARGET_EPOCHS=$((S3_EPOCH + 6))
-echo "=== STAGE 4: joint_finetune FULL UNFREEZE (6 epochs: $S3_EPOCH -> $S4_TARGET_EPOCHS) from $S3_CKPT $(date -Is) ==="
+S4_TARGET_EPOCHS=$((S3_EPOCH + 3))
+echo "=== STAGE 4: joint_finetune FULL UNFREEZE (3 epochs: $S3_EPOCH -> $S4_TARGET_EPOCHS) from $S3_CKPT $(date -Is) ==="
 
 python -m src.train \
   --config "$S3_DIR/run_config.yaml" \
@@ -49,8 +49,8 @@ python -m src.train \
   --diagnostic-batches 0 \
   --set \
     model.fragment_message_passes=2 \
-    model.fragment_local_bond_chunk=16 \
-    model.fragment_local_bond_checkpoint=true \
+    model.fragment_local_bond_chunk=32 \
+    model.fragment_local_bond_checkpoint=false \
     model.fragment_local_bond_final_activation_checkpoint=true \
     model.joint_fragment_mapping_enabled=false \
     model.signed_fragment_evidence_enabled=true \
