@@ -29,17 +29,17 @@ mkdir -p "$S2_OUT" "$S3_OUT" "$AUDIT_OUT"
 echo "=== STEP 1: STAGE 2 DUSTBIN + ATOM + RANKING CALIBRATION (3 ep from s2_frag_12ep/best.pt) $(date -Is) ==="
 CUDA_VISIBLE_DEVICES=0 python -m src.train \
   --config configs/config.yaml \
+  --train-annotations "$TRAIN_ANN" \
+  --val-annotations "$VAL_ANN" \
   --ablation cascade_supervised \
   --training-stage fragment_pretrain \
-  --init-from "$S2_BASE" \
-  --save-dir "$S2_OUT" \
-  --override \
-    train.epochs=3 \
-    train.batch_size=32 \
-    train.num_workers=8 \
+  --initialize-from-checkpoint "$S2_BASE" \
+  --run-dir "$S2_OUT" \
+  --epochs 3 \
+  --batch-size 32 \
+  --loader-workers 8 \
+  --set \
     train.lr=1.0e-4 \
-    dataset.train_annotation_path="$TRAIN_ANN" \
-    dataset.val_annotation_path="$VAL_ANN" \
     model.fragment_sparse_pretraining=true \
     model.fragment_message_passes=2 \
     model.fragment_local_bond_chunk=32 \
@@ -67,17 +67,17 @@ CUDA_VISIBLE_DEVICES=0 python -m src.audit_fragment_joint_mapping \
 echo "=== STEP 2: STAGE 3 RELATIONAL EDGE CORRECTOR (4 ep from s2_dustbin_3ep/best.pt) $(date -Is) ==="
 CUDA_VISIBLE_DEVICES=0 python -m src.train \
   --config configs/config.yaml \
+  --train-annotations "$TRAIN_ANN" \
+  --val-annotations "$VAL_ANN" \
   --ablation cascade_supervised \
   --training-stage projection_corrector \
-  --init-from "$S2_CKPT" \
-  --save-dir "$S3_OUT" \
-  --override \
-    train.epochs=4 \
-    train.batch_size=64 \
-    train.num_workers=8 \
+  --initialize-from-checkpoint "$S2_CKPT" \
+  --run-dir "$S3_OUT" \
+  --epochs 4 \
+  --batch-size 64 \
+  --loader-workers 8 \
+  --set \
     train.lr=2.0e-4 \
-    dataset.train_annotation_path="$TRAIN_ANN" \
-    dataset.val_annotation_path="$VAL_ANN" \
     model.projection_peak_chunk=16 \
     model.joint_fragment_mapping_enabled=false \
     model.signed_fragment_evidence_enabled=true \
