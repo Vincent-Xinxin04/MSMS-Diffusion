@@ -60,8 +60,12 @@ def test_sparse_full_confidence_and_learnable_dustbin():
         atol=1e-6,
     )
 
-    # 3. Gradient flows into dustbin_head from mapping_assignment_logits dustbin column
-    dustbin_loss = m_learn["mapping_assignment_logits"][..., -1].square().mean()
+    # 3. Gradient flows into dustbin_head under real cross-entropy targeting the dustbin class
+    logits = m_learn["mapping_assignment_logits"]
+    target = torch.full(logits.shape[:-1], logits.shape[-1] - 1, dtype=torch.long)
+    dustbin_loss = torch.nn.functional.cross_entropy(
+        logits.reshape(-1, logits.shape[-1]), target.reshape(-1)
+    )
     dustbin_loss.backward()
     assert enc_learn.dustbin_head.weight.grad is not None
     assert enc_learn.dustbin_head.weight.grad.abs().sum().item() > 0.0
