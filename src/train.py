@@ -818,7 +818,12 @@ def run_epoch(
 
             bs = batch["X"].shape[0]
             T = int(cfg.model.timesteps)
-            t_int = torch.randint(1, T + 1, (bs,), device=device)  # 离散步 t ∈ [1, T]
+            stage_max_t = T
+            if str(cfg.train.get("training_stage", "legacy")) == "fragment_pretrain":
+                pretrain_max_t = int(cfg.model.get("fragment_pretrain_max_t", T))
+                if 1 <= pretrain_max_t < T:
+                    stage_max_t = pretrain_max_t
+            t_int = torch.randint(1, stage_max_t + 1, (bs,), device=device)  # 离散步 t ∈ [1, stage_max_t]
             t = t_int.float() / T  # 归一化时间，供模型 PE/λ 使用
             alpha_bar_t = schedule.get_alpha_bar_int(t_int)
             E_t = apply_noise(batch["A"], alpha_bar_t, transition, batch["node_mask"])

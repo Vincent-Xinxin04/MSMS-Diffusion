@@ -48,8 +48,9 @@ fragment_slots: 4
 fragment_local_nodes: 32
 fragment_local_edges: 64
 relation_neighbors: 8
-mapping_topk: 4
-fragment_mapping_temperature: 1.0  # <1 sharpens competition among top-k parent mappings
+mapping_topk: 2
+fragment_mapping_temperature: 0.5  # <1 sharpens competition among top-k parent mappings (2x2=4 instead of 4x4=16)
+fragment_pretrain_max_t: 250  # Stage 2 fragment_pretrain only: focus mapping supervision on t in [1, 250] where parent topology is identifiable
 fragment_mapping_assignment: partial_sinkhorn  # per-slot capacity-constrained partial assignment with unmatched mass
 fragment_mapping_sinkhorn_iterations: 8
 fragment_mapping_unmatched_bias: 0.0
