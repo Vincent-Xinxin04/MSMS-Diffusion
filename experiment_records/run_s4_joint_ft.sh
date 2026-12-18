@@ -49,8 +49,8 @@ python -m src.train \
   --diagnostic-batches 0 \
   --set \
     model.fragment_message_passes=2 \
-    model.fragment_local_bond_chunk=32 \
-    model.fragment_local_bond_checkpoint=false \
+    model.fragment_local_bond_chunk=16 \
+    model.fragment_local_bond_checkpoint=true \
     model.fragment_local_bond_final_activation_checkpoint=true \
     model.joint_fragment_mapping_enabled=false \
     model.signed_fragment_evidence_enabled=true \
