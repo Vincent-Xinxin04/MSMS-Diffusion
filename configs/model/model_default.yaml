@@ -34,7 +34,7 @@ noise_schedule: cosine   # cosine | custom
 
 # 逐步修正反向边分布；t=1 时弱，接近 t=0 时增强
 lambda0: 1.0
-gamma: 0.75
+gamma: 1.0
 correction_iterations: 3
 correction_row_chunk: 16
 fragment_valence_weight: 0.1
@@ -84,7 +84,7 @@ fragment_boundary_loss_weight: 0.5
 fragment_relation_loss_weight: 0.2
 fragment_supervision_exclude_precursor: true  # precursor spectra do not supervise fragment hypotheses
 correction_error_focus_weight: 0.0  # keep 0 for calibrated posterior NLL
-correction_no_harm_weight: 0.1  # balanced protection without freezing corrector updates
+correction_no_harm_weight: 0.2  # balanced protection without freezing corrector updates
 fragment_mapping_loss_weight: 0.5  # direct CE from local slots to annotated parent atoms
 projected_edge_presence_loss_weight: 1.0
 projected_edge_type_loss_weight: 1.0
