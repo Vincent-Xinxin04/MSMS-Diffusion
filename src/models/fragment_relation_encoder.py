@@ -2275,16 +2275,18 @@ def fragment_relation_loss(
 
             if peak_presence_weight > 0:
                 peak_mask = prediction["peak_mask"][b].bool()
-                has_evidence = torch.tensor(
-                    [any(
+                max_peaks_b = int(peak_mask.shape[0])
+                has_evidence = torch.zeros(
+                    max_peaks_b, dtype=torch.bool, device=prediction["confidence"].device
+                )
+                for k, candidate_groups in enumerate(peaks[:max_peaks_b]):
+                    if any(
                         not (exclude_precursor and k < len(metadata)
                              and c < len(metadata[k])
                              and metadata[k][c].get("candidate_role") == "precursor")
                         for c, _ in enumerate(candidate_groups)
-                    ) for k, candidate_groups in enumerate(peaks)],
-                    dtype=torch.bool,
-                    device=prediction["confidence"].device,
-                )
+                    ):
+                        has_evidence[k] = True
                 full_conf = prediction.get("full_confidence", prediction["confidence"])
                 hypothesis_confidence = full_conf[b].float().clamp(
                     1e-6, 1 - 1e-6
