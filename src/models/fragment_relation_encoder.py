@@ -1119,6 +1119,7 @@ class FragmentRelationEncoder(nn.Module):
             "edge_projection_slot_weight": slot_weight,
             "mapping_scores": mapping_scores,
             "mapping_logits": scores,
+            "mapping_assignment_logits": partial_assignment_logits,
             "mapping_collision_mass": mapping_collision_mass,
             "mapping_unmatched_fraction": mapping_unmatched_fraction,
             "membership": membership,
