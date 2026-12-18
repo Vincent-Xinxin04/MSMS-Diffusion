@@ -34,7 +34,7 @@ noise_schedule: cosine   # cosine | custom
 
 # 逐步修正反向边分布；t=1 时弱，接近 t=0 时增强
 lambda0: 1.0
-gamma: 1.0
+gamma: 0.75
 correction_iterations: 3
 correction_row_chunk: 16
 fragment_valence_weight: 0.1
@@ -53,7 +53,7 @@ fragment_mapping_temperature: 1.0  # <1 sharpens competition among top-k parent 
 fragment_mapping_assignment: partial_sinkhorn  # per-slot capacity-constrained partial assignment with unmatched mass
 fragment_mapping_sinkhorn_iterations: 8
 fragment_mapping_unmatched_bias: 0.0
-fragment_learnable_dustbin_enabled: false  # Optional per-local-node learnable dustbin logit for partial_sinkhorn
+fragment_learnable_dustbin_enabled: true  # Per-local-node learnable dustbin logit for partial_sinkhorn
 fragment_message_passes: 2  # reuse the local message layer; no new parameters
 projection_peak_chunk: 16
 fragment_local_bond_chunk: 32  # A800 80G 加速分块（配合 fragment_sparse_pretraining=true）
@@ -65,7 +65,7 @@ candidate_weights: composite  # uniform | mass | composite
 fragment_evidence_tier_prior_decay: 0.5  # exp(-decay * ordinal priority); weak hypotheses receive less supervision
 mass_sigma_ppm: 10.0
 confidence_loss_weight: 0.2
-fragment_peak_presence_loss_weight: 0.0  # calibrate whether any slot on a peak contains fragment evidence
+fragment_peak_presence_loss_weight: 0.3  # calibrate whether any slot on a peak contains fragment evidence (sparse-compatible)
 fragment_sparse_pretraining: true  # fragment_pretrain only: skip local heads without usable mapped supervision
 fragment_stage2_projected_edge_supervision_enabled: true  # supervise parent-edge projections during Stage 2
 fragment_peak_presence_positive_weight: 0.5  # balance annotated and unannotated peaks
@@ -77,18 +77,18 @@ fragment_candidate_conditioned_relation_loss_enabled: false  # Stage C: train pe
 fragment_candidate_relation_peak_pair_limit: 64
 fragment_candidate_relation_mappings_per_pair: 1
 fragment_positive_bond_weight: 0.5  # 无键/有键二分类损失中的正负样本平衡系数
-fragment_local_atom_type_loss_weight: 0.0  # opt-in per-local-atom element supervision through annotated parent mappings
+fragment_local_atom_type_loss_weight: 0.5  # per-local-atom element supervision through annotated parent mappings
 fragment_mapping_singleton_loss_enabled: false  # opt-in parent-atom mapping supervision for one-atom fragments
-fragment_mapping_unmatched_supervision_enabled: false  # Stage D opt-in parent-plus-dustbin mapping CE
+fragment_mapping_unmatched_supervision_enabled: true  # parent-plus-dustbin mapping CE
 fragment_boundary_loss_weight: 0.5
 fragment_relation_loss_weight: 0.2
 fragment_supervision_exclude_precursor: true  # precursor spectra do not supervise fragment hypotheses
 correction_error_focus_weight: 0.0  # keep 0 for calibrated posterior NLL
-correction_no_harm_weight: 0.5  # protect already-correct Base36 predictions
+correction_no_harm_weight: 0.1  # balanced protection without freezing corrector updates
 fragment_mapping_loss_weight: 0.5  # direct CE from local slots to annotated parent atoms
 projected_edge_presence_loss_weight: 1.0
 projected_edge_type_loss_weight: 1.0
-projected_edge_ranking_loss_weight: 0.0  # multi-positive listwise ranking on covered parent pairs
+projected_edge_ranking_loss_weight: 0.2  # multi-positive listwise ranking on covered parent pairs
 projected_edge_presence_loss_scope: annotation_pairs  # only pairs observed within an annotated mapped fragment
 fragment_relation_consistency_weighting: false  # candidate reliability remains active; variance weighting had no paired Top-k gain
 loss_max_mappings_per_candidate: 4  # 每个候选参与损失的映射数；超出的映射仍保留在数据中
@@ -108,7 +108,7 @@ correction_time_gate_width: 0.05
 correction_trust_gate_enabled: true  # Learned per-edge trust for time-varying fragment evidence
 correction_trust_gate_peak_count_feature_enabled: true  # Expose distinct supporting-peak count to the existing trust gate
 correction_trust_gate_train_only: false  # Fail unless only the trust gate remains trainable
-edge_corrector_relational_enabled: false  # Optional edge-node-edge + triangle relational corrector block
+edge_corrector_relational_enabled: true  # Edge-node-edge + low-rank triangle relational corrector block
 edge_corrector_tri_rank: 32
 freeze_fragment_relation_encoder: false
 freeze_edge_corrector: false
