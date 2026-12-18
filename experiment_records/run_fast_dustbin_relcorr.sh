@@ -28,7 +28,7 @@ mkdir -p "$S2_OUT" "$S3_OUT" "$AUDIT_OUT"
 
 echo "=== STEP 1: STAGE 2 DUSTBIN + ATOM + RANKING CALIBRATION (3 ep from s2_frag_12ep/best.pt) $(date -Is) ==="
 CUDA_VISIBLE_DEVICES=0 python -m src.train \
-  --config configs/config.yaml \
+  --config "$ROOT/checkpoints/decoders/fragments/s2_frag_12ep/run_config.yaml" \
   --train-annotations "$TRAIN_ANN" \
   --val-annotations "$VAL_ANN" \
   --ablation cascade_supervised \
@@ -66,7 +66,7 @@ CUDA_VISIBLE_DEVICES=0 python -m src.audit_fragment_joint_mapping \
 
 echo "=== STEP 2: STAGE 3 RELATIONAL EDGE CORRECTOR (4 ep from s2_dustbin_3ep/best.pt) $(date -Is) ==="
 CUDA_VISIBLE_DEVICES=0 python -m src.train \
-  --config configs/config.yaml \
+  --config "$S2_OUT/run_config.yaml" \
   --train-annotations "$TRAIN_ANN" \
   --val-annotations "$VAL_ANN" \
   --ablation cascade_supervised \
