@@ -34,6 +34,7 @@ CUDA_VISIBLE_DEVICES=0 python -m src.train \
   --ablation cascade_supervised \
   --training-stage fragment_pretrain \
   --initialize-from-checkpoint "$S2_BASE" \
+  --resume-restart-epoch \
   --run-dir "$S2_OUT" \
   --epochs 3 \
   --batch-size 32 \
@@ -76,6 +77,7 @@ CUDA_VISIBLE_DEVICES=0 python -m src.train \
   --ablation cascade_supervised \
   --training-stage projection_corrector \
   --initialize-from-checkpoint "$S2_CKPT" \
+  --resume-restart-epoch \
   --run-dir "$S3_OUT" \
   --epochs 4 \
   --batch-size 64 \
