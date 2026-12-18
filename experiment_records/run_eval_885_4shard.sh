@@ -39,6 +39,7 @@ for shard in $(seq 0 $((NUM_SHARDS - 1))); do
     --bond-presence-logit-bias 0.0 \
     --common-random-numbers \
     --inference-mode \
+    --bf16 \
     --skip-mces \
     --metric-workers 8 \
     --seed 43 \

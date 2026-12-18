@@ -14,6 +14,7 @@ import os
 import re
 import time
 from collections import Counter, defaultdict
+from contextlib import nullcontext
 from itertools import islice
 from pathlib import Path
 from typing import Callable
@@ -851,6 +852,10 @@ def main():
         help="使用 PyTorch inference_mode 替代 no_grad；候选预算和采样逻辑不变",
     )
     parser.add_argument(
+        "--bf16", action="store_true",
+        help="在 CUDA 上启用 bfloat16 autocast 加速推理（与训练精度一致，后验概率仍保持 FP32）",
+    )
+    parser.add_argument(
         "--final-step-attempts", type=int, default=None,
         help="每个候选最多从最终边分布抽取的图数；仅用分子式和化学合法性选图",
     )
@@ -1130,7 +1135,11 @@ def main():
                 "ranking_score": row.get("ranking_score"),
             })
     inference_context = torch.inference_mode if args.inference_mode else torch.no_grad
-    with inference_context():
+    amp_context = (
+        torch.autocast(device_type="cuda", dtype=torch.bfloat16)
+        if (args.bf16 and device.type == "cuda") else nullcontext()
+    )
+    with inference_context(), amp_context:
         # 单谱图构造图张量，避免将整个测试集填充到最大的分子尺寸。
         for input_index, sample in enumerate(tqdm(
             samples,
