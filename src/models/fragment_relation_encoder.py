@@ -1553,44 +1553,41 @@ def _batched_candidate_local_losses(
         # Hungarian-matched rows target their annotated parent atom. Unmatched
         # rows can either be ignored (they may simply be inactive local slots)
         # or explicitly target the dustbin for the legacy experiment.
-        assignment_target = torch.full(
-            (count, slots, local_nodes), -1, dtype=torch.long, device=device
-        )
+        # Build targets in NumPy on CPU in one shot to avoid O(C*S*L) scalar GPU
+        # indexing launches inside Python loops.
+        dustbin_class = int(mapping_logits.shape[-1])
+        assignment_target_np = np.full((count, slots, local_nodes), -1, dtype=np.int64)
+        valid_candidate_mask = np.zeros(count, dtype=bool)
         for candidate_index, candidate in enumerate(candidates):
-            if len(candidate) < 1 or (
-                len(candidate) == 1
+            cand_len = len(candidate)
+            if cand_len < 1 or (
+                cand_len == 1
                 and not supervise_singleton_mappings
                 and atom_type_loss_weight <= 0
-            ) or len(candidate) > local_nodes:
+            ) or cand_len > local_nodes:
                 continue
+            valid_candidate_mask[candidate_index] = True
             if supervise_unmatched_mappings:
-                assignment_target[candidate_index].fill_(mapping_logits.shape[-1])
-            for slot_index in range(slots):
-                for position in range(len(candidate)):
-                    row_index = local_rows[candidate_index, slot_index, position]
-                    parent_index = parent_ids[candidate_index, slot_index, position]
-                    assignment_target[candidate_index, slot_index, row_index] = parent_index
+                assignment_target_np[candidate_index] = dustbin_class
+            rows_slice = assignment_rows[candidate_index, :, :cand_len]
+            parents_slice = assignment_parents[candidate_index, :, :cand_len]
+            slot_grid = np.arange(slots, dtype=np.int64)[:, None]
+            assignment_target_np[candidate_index, slot_grid, rows_slice] = parents_slice
 
+        assignment_target = torch.as_tensor(assignment_target_np, dtype=torch.long, device=device)
+        valid_cand_t = torch.as_tensor(valid_candidate_mask, dtype=torch.bool, device=device)[:, None, None]
         if supervise_matched_assignment_rows and not supervise_unmatched_mappings:
             # A candidate's omitted local rows are outside that fragment's
             # annotated atom set. The local-active loss supervises those rows
             # as inactive. They are not evidence that an active atom has no
             # parent, so do not use them as dustbin negatives here.
             supervised = (
-                (assignment_target >= 0)
-                & (assignment_target < mapping_logits.shape[-1])
+                valid_cand_t
+                & (assignment_target >= 0)
+                & (assignment_target < dustbin_class)
             )
         else:
-            supervised = assignment_target >= 0
-        # Invalid candidates were skipped above but have no explicit flag in
-        # the tensor, so restrict supervision using the same candidate rule.
-        for candidate_index, candidate in enumerate(candidates):
-            if len(candidate) < 1 or (
-                len(candidate) == 1
-                and not supervise_singleton_mappings
-                and atom_type_loss_weight <= 0
-            ) or len(candidate) > local_nodes:
-                supervised[candidate_index] = False
+            supervised = valid_cand_t & (assignment_target >= 0)
         mapping_zero = mapping_logits.sum(dim=(-1, -2, -3)) * 0.0
         safe_assignment_target = assignment_target.clamp_min(0)
         full_ce = F.cross_entropy(
