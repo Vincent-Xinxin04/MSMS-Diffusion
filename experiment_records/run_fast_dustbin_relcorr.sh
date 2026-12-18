@@ -26,7 +26,9 @@ fi
 
 mkdir -p "$S2_OUT" "$S3_OUT" "$AUDIT_OUT"
 
-echo "=== STEP 1: STAGE 2 DUSTBIN + ATOM + RANKING CALIBRATION (3 ep from s2_frag_12ep/best.pt) $(date -Is) ==="
+S2_START_EP="$(python -c "import torch; print(int(torch.load('$S2_BASE', map_location='cpu', weights_only=False).get('epoch', 0)))")"
+S2_TARGET_EP=$((S2_START_EP + 3))
+echo "=== STEP 1: STAGE 2 DUSTBIN + ATOM + RANKING CALIBRATION (3 ep: ${S2_START_EP} -> ${S2_TARGET_EP}) $(date -Is) ==="
 CUDA_VISIBLE_DEVICES=0 python -m src.train \
   --config "$ROOT/checkpoints/decoders/fragments/s2_frag_12ep/run_config.yaml" \
   --train-annotations "$TRAIN_ANN" \
@@ -34,9 +36,8 @@ CUDA_VISIBLE_DEVICES=0 python -m src.train \
   --ablation cascade_supervised \
   --training-stage fragment_pretrain \
   --initialize-from-checkpoint "$S2_BASE" \
-  --resume-restart-epoch \
   --run-dir "$S2_OUT" \
-  --epochs 3 \
+  --epochs "$S2_TARGET_EP" \
   --batch-size 32 \
   --loader-workers 8 \
   --set \
@@ -69,7 +70,9 @@ CUDA_VISIBLE_DEVICES=0 python -m src.audit_fragment_joint_mapping \
   --output "$AUDIT_OUT/map_val128.json" \
   --max-samples 128 --timestep 100 --seed 42
 
-echo "=== STEP 2: STAGE 3 RELATIONAL EDGE CORRECTOR (4 ep from s2_dustbin_3ep/best.pt) $(date -Is) ==="
+S3_START_EP="$(python -c "import torch; print(int(torch.load('$S2_CKPT', map_location='cpu', weights_only=False).get('epoch', 0)))")"
+S3_TARGET_EP=$((S3_START_EP + 4))
+echo "=== STEP 2: STAGE 3 RELATIONAL EDGE CORRECTOR (4 ep: ${S3_START_EP} -> ${S3_TARGET_EP}) $(date -Is) ==="
 CUDA_VISIBLE_DEVICES=0 python -m src.train \
   --config "$S2_OUT/run_config.yaml" \
   --train-annotations "$TRAIN_ANN" \
@@ -77,9 +80,8 @@ CUDA_VISIBLE_DEVICES=0 python -m src.train \
   --ablation cascade_supervised \
   --training-stage projection_corrector \
   --initialize-from-checkpoint "$S2_CKPT" \
-  --resume-restart-epoch \
   --run-dir "$S3_OUT" \
-  --epochs 4 \
+  --epochs "$S3_TARGET_EP" \
   --batch-size 64 \
   --loader-workers 8 \
   --set \
