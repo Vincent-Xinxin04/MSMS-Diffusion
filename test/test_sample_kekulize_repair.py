@@ -54,10 +54,10 @@ def test_repair_stray_non_ring_aromatic_bond_to_toluene():
     assert tested >= 1
 
 
-def test_repair_broken_aromatic_ring_single_bond_to_benzene():
-    # Benzene ring where bond (5, 0) was sampled as SINGLE instead of AROMATIC
+def test_repair_open_aromatic_chain_missing_closure_to_benzene():
+    # Benzene ring missing closure bond (5, 0) -> open aromatic chain causes KekulizeException
     atoms = _one_hot_atoms(["C"] * 6)
-    pairs = [(0, 1, 4), (1, 2, 4), (2, 3, 4), (3, 4, 4), (4, 5, 4), (5, 0, 1)]
+    pairs = [(0, 1, 4), (1, 2, 4), (2, 3, 4), (3, 4, 4), (4, 5, 4)]
     edges = _one_hot_edges(6, pairs)
     mol0, diag0 = graph_to_mol_with_diagnostics(atoms, edges, DEFAULT_ATOM_TYPES, target_formula="C6H6")
     assert mol0 is None
@@ -68,8 +68,8 @@ def test_repair_broken_aromatic_ring_single_bond_to_benzene():
     for i, j, bt in pairs:
         probs[i, j] = torch.tensor([0.01, 0.02, 0.01, 0.01, 0.95])
         probs[j, i] = probs[i, j]
-    # On (5, 0), SINGLE=0.52 and AROMATIC=0.45
-    probs[5, 0] = torch.tensor([0.01, 0.52, 0.01, 0.01, 0.45])
+    # On missing closure bond (5, 0), NO_BOND=0.52 and AROMATIC=0.45
+    probs[5, 0] = torch.tensor([0.52, 0.01, 0.01, 0.01, 0.45])
     probs[0, 5] = probs[5, 0]
 
     repaired, diag, rep_edges, tested = _repair_invalid_graph_for_formula(
