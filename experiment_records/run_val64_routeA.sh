@@ -5,11 +5,12 @@ export PYTHONNOUSERSITE=1
 export PATH="/hpc2hdd/home/fye374/.conda/envs/dexinliu_MSDiffusion/bin:$PATH"
 cd /hpc2hdd/home/fye374/LDX/MSMS-Diffusion
 
-S3_DIR="checkpoints/decoders/fragments/s3_proj_corr_12ep"
+ROOT="/hpc2hdd/home/fye374/LDX/MSMS-Diffusion"
+S3_DIR="$ROOT/checkpoints/decoders/fragments/s3_proj_corr_12ep"
 S3_CKPT="$S3_DIR/best.pt"
-VAL_IN="data/NIST20_third_subset/validation_inference.json.gz"
-VAL_REF="data/NIST20_third_subset/validation_references.json.gz"
-OUT_DIR="experiment_records/remote_routeA_val64"
+VAL_IN="$ROOT/data/Processed data/NIST20_third_subset/raw_data/validation_inputs.jsonl.gz"
+VAL_REF="$ROOT/data/Processed data/NIST20_third_subset/annotation_data/validation_references.json.gz"
+OUT_DIR="$ROOT/experiment_records/remote_routeA_val64"
 
 mkdir -p "$OUT_DIR"
 rm -f "$OUT_DIR"/val64_samples.json*
