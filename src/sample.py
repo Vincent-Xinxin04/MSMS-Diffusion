@@ -470,6 +470,9 @@ def sample_molecules(
     bond_presence_logit_bias: float = 0.0,
     common_random_generator: torch.Generator | None = None,
     fragment_override: dict[str, torch.Tensor] | None = None,
+    mid_temp: float = 1.0,
+    mid_temp_min_t: float = 0.3,
+    mid_temp_max_t: float = 0.8,
 ) -> torch.Tensor:
     """反向采样；固定谱图/碎片表征在整条链中只编码一次。"""
     bs, n, _ = X.shape
@@ -507,6 +510,9 @@ def sample_molecules(
         Qtb = transition.get_Qt_bar(alpha_bar_t)
 
         p_prev = reverse_posterior_given_clean(p_clean, E, Qt, Qsb, Qtb)
+        t_norm = t_int / T
+        if mid_temp != 1.0 and mid_temp_min_t <= t_norm <= mid_temp_max_t:
+            p_prev = _apply_sampling_temperature(p_prev, mid_temp)
         if t_int == 1 and bond_presence_logit_bias != 0.0:
             p_prev = _apply_bond_presence_logit_bias(
                 p_prev, bond_presence_logit_bias
@@ -548,6 +554,17 @@ def _sample_edges_with_uniforms(
     sampled = torch.triu(sampled, diagonal=1)
     sampled = sampled + sampled.transpose(1, 2)
     return torch.nn.functional.one_hot(sampled, num_classes=de).to(probabilities.dtype)
+
+
+def _apply_sampling_temperature(probabilities: torch.Tensor, temperature: float) -> torch.Tensor:
+    """Apply mild temperature scaling to reverse transition probabilities (T > 1 widens exploration)."""
+    if temperature == 1.0:
+        return probabilities
+    if not math.isfinite(temperature) or temperature <= 0.0:
+        raise ValueError(f"mid_temp 必须是有限正数，收到 {temperature}")
+    scaled = probabilities.float().clamp_min(1e-12).pow(1.0 / float(temperature))
+    scaled = scaled / scaled.sum(dim=-1, keepdim=True).clamp_min(1e-12)
+    return scaled.to(probabilities.dtype)
 
 
 def _apply_bond_presence_logit_bias(probabilities: torch.Tensor, bias: float) -> torch.Tensor:
@@ -1100,6 +1117,18 @@ def main():
         help="按 100 条独立采样链中同一分子(InChIKey)的出现频次优先排序（同频次按拟合分数排序）；默认关闭",
     )
     parser.add_argument(
+        "--mid-temp", type=float, default=1.0,
+        help="中早期反向扩散步的温度系数（>1.0 适度放宽探索、缓解多链坍缩，默认 1.0 不改变原采样）",
+    )
+    parser.add_argument(
+        "--mid-temp-min-t", type=float, default=0.3,
+        help="应用 --mid-temp 的最小归一化时间步（默认 0.3，后期恢复 T=1.0 保证化学合法性）",
+    )
+    parser.add_argument(
+        "--mid-temp-max-t", type=float, default=0.8,
+        help="应用 --mid-temp 的最大归一化时间步（默认 0.8）",
+    )
+    parser.add_argument(
         "--max-samples", type=int, default=None,
         help="最多读取多少条输入谱图，便于在固定测试 split 上做小规模评估",
     )
@@ -1264,6 +1293,9 @@ def main():
         "formula_guided_edge_repair": bool(args.formula_guided_edge_repair),
         "kekulize_guided_repair": bool(args.kekulize_guided_repair),
         "rank_by_frequency": bool(args.rank_by_frequency),
+        "mid_temp": float(args.mid_temp),
+        "mid_temp_min_t": float(args.mid_temp_min_t),
+        "mid_temp_max_t": float(args.mid_temp_max_t),
         "max_samples": args.max_samples,
         "spectrum_condition_control": args.spectrum_condition_control,
         "condition_encoding_mode": (
@@ -1496,6 +1528,9 @@ def main():
                 bond_presence_logit_bias=args.bond_presence_logit_bias,
                 common_random_generator=common_rng,
                 fragment_override=oracle_fragment,
+                mid_temp=args.mid_temp,
+                mid_temp_min_t=args.mid_temp_min_t,
+                mid_temp_max_t=args.mid_temp_max_t,
             )
             final_attempt_uniforms = None
             if common_rng is not None:
@@ -1935,6 +1970,9 @@ def main():
             "formula_guided_edge_repair": bool(args.formula_guided_edge_repair),
         "kekulize_guided_repair": bool(args.kekulize_guided_repair),
         "rank_by_frequency": bool(args.rank_by_frequency),
+        "mid_temp": float(args.mid_temp),
+        "mid_temp_min_t": float(args.mid_temp_min_t),
+        "mid_temp_max_t": float(args.mid_temp_max_t),
             "bond_presence_logit_bias": float(args.bond_presence_logit_bias),
             "common_random_numbers": bool(args.common_random_numbers),
             "condition_encoding_mode": condition_encoding_mode,

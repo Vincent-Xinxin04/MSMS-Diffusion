@@ -6,7 +6,7 @@ from src.analysis.rdkit_functions import (
     graph_to_mol_with_diagnostics,
     matches_formula,
 )
-from src.sample import _repair_invalid_graph_for_formula
+from src.sample import _apply_sampling_temperature, _repair_invalid_graph_for_formula
 
 
 def _one_hot_atoms(elements: list[str]) -> torch.Tensor:
@@ -104,3 +104,16 @@ def test_repair_overvalent_carbon_to_ethane():
     assert matches_formula(repaired, "C3H4")
     assert Chem.MolToSmiles(repaired, canonical=True) == "C#CC"
     assert tested >= 1
+
+
+def test_mid_sampling_temperature_increases_entropy_and_preserves_simplex():
+    probs = torch.tensor([[[[0.85, 0.10, 0.03, 0.01, 0.01]]]])
+    same = _apply_sampling_temperature(probs, 1.0)
+    assert torch.allclose(same, probs, atol=1e-7)
+
+    wider = _apply_sampling_temperature(probs, 1.15)
+    assert torch.allclose(wider.sum(dim=-1), torch.ones(1, 1, 1), atol=1e-6)
+    ent0 = -(probs * probs.log()).sum().item()
+    ent1 = -(wider * wider.log()).sum().item()
+    assert ent1 > ent0
+    assert wider[0, 0, 0, 0] < probs[0, 0, 0, 0]
