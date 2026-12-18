@@ -78,4 +78,33 @@
 ## 5. 结论与当前最优权重
 
 - **当前全项目最优生成权重**：**`checkpoints/decoders/fragments/s3_proj_corr_12ep/best.pt`**（冻结 Base36 + 12+12 轮干净重训），在固定 64 验证谱上全面超越 Base36（Top-5 **+33%**、Top-10 **+40%** 达 `10.94%`、MRR@10 **+75%**、`Tanimoto@10` **+0.0214**、Validity/Formula Match 全线上涨，Pool-100 零退化）。
-- **结论**：第四阶段粗粒度全解冻（`base_diffusion_lr=1e-5`）**不采纳**，已保留权重备份但回退至最优的 `s3_proj_corr_12ep/best.pt`。后续若要将 Top-10（10.94%）与 Pool-100（12.50%）转化为超越 FRIGID（85/107/119）的 Top-1/5/10，核心抓手是接入架构图右下角的 **Spectrum-Graph Reranker** 及修复 31.7% 的 `KekulizeException` 解码损失。
+- **结论**：第四阶段粗粒度全解冻（`base_diffusion_lr=1e-5`）**不采纳**，已保留权重备份但回退至最优的 `s3_proj_corr_12ep/best.pt`。
+
+---
+
+## 5. 路线 A 解码修复与共识频次排序消融（`remote_routeA_val64`，64 验证谱 × 100 链，`seed=43`）
+
+基于最优权重 `s3_proj_corr_12ep/best.pt`，在 [sample.py](file:///f:/github/MSMS%20Diffusion/src/sample.py) 新增 `--kekulize-guided-repair`（后验引导的游离芳香键重投影与单键凯库勒/化合价修复）与 `--rank-by-frequency`（多链共识频次优先排序），联合 `--formula-guided-edge-repair` + `--bf16` 运行 64 验证谱配对评测：
+
+| 指标 | Base36（锁定） | Stage 3 原版 | **Stage 3 + 路线 A** | 相对 Stage 3 变化 |
+|---|---:|---:|---:|---:|
+| **Validity** | 0.61750 | 0.62062 | **0.92563** | **+30.50%** |
+| **Formula Match** | 0.32328 | 0.33016 | **0.67406** | **+34.39%** |
+| **Formula Consistency** | 0.94375 | 0.95625 | **0.99844** | **+4.22%** |
+| `KekulizeException` 失败数 | 2,009 | 2,015 | **288** | **-85.7%** |
+| **Top-1 Exact** | 0 / 64 (0.00%) | 0 / 64 (0.00%) | **1 / 64 (1.56%)** | **+1** |
+| **Top-5 Exact** | 3 / 64 (4.69%) | **4 / 64 (6.25%)** | 2 / 64 (3.13%) | `-2` |
+| **Top-10 Exact** | 5 / 64 (7.81%) | **7 / 64 (10.94%)** | 4 / 64 (6.25%) | `-3` |
+| **Pool-100 Exact** | **8 / 64 (12.50%)** | **8 / 64 (12.50%)** | 7 / 64 (10.94%) | `-1` |
+| **`MRR@10`** | 0.01289 | 0.02254 | **0.02305** | **+0.00051** |
+| **`Tanimoto@1` / `Morgan@1`** | 0.2816 / 0.1822 | 0.2664 / 0.1724 | **0.3041 / 0.2029** | **+0.0376 / +0.0306** |
+| **`FGSim`** | 0.64266 | 0.64837 | **0.65319** | **+0.00482** |
+
+- **关键发现**：
+  1. 解码后验修复清除了 85.7% 的凯库勒失败，使合法率飙升至 `92.56%`、分子式匹配率翻倍至 `67.41%`，但把原本骨架画错的 2,200 个失败图修合法后反而稀释了 Top-5/10 排名，未能提高 `Pool-100`；
+  2. 单独使用 `--rank-by-frequency`（不引入修复噪声）在离线复算中可稳定将 Top-1 与 MRR@10 提升 +72% 且不伤 Pool-100；
+  3. 逐头审计（`slot_val512.json`、`map_val128.json`、`corr_val200.json`）定位出 `Pool-100` 卡在 Base36 上限的真正源头：`model_default.yaml` 中 `fragment_mapping_unmatched_supervision_enabled=false` 导致 Dustbin 严重失准（真实未匹配 56.0% vs 预测 3.3%，`ECE=0.527`），投影边精度被稀释至 17%~19%；叠加纯逐边 MLP 修正器与 `no_harm=0.5` 过保守，导致 `t=100` 200 谱仅翻转 2 条边。
+
+## 6. 当前最优权重
+
+- **当前全项目最优生成权重**：**`checkpoints/decoders/fragments/s3_proj_corr_12ep/best.pt`**（验证集 Top-5/10 全面超越 Base36，Pool-100 零退化）。
