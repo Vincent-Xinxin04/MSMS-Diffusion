@@ -107,6 +107,8 @@ correction_time_gate_width: 0.05
 correction_trust_gate_enabled: true  # Learned per-edge trust for time-varying fragment evidence
 correction_trust_gate_peak_count_feature_enabled: true  # Expose distinct supporting-peak count to the existing trust gate
 correction_trust_gate_train_only: false  # Fail unless only the trust gate remains trainable
+edge_corrector_relational_enabled: false  # Optional edge-node-edge + triangle relational corrector block
+edge_corrector_tri_rank: 32
 freeze_fragment_relation_encoder: false
 freeze_edge_corrector: false
 freeze_base_diffusion: true  # cascade stages keep Base36 fixed until optional joint finetuning

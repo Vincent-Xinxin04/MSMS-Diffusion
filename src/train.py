@@ -86,6 +86,10 @@ def _load_initial_model_state(model, state, ignore_prefixes: tuple[str, ...] = (
         allowed.update(
             name for name in target if name.startswith("fragment_peak_time_gate.")
         )
+    if bool(model.cfg.get("edge_corrector_relational_enabled", False)):
+        allowed.update(
+            name for name in target if name.startswith("edge_corrector_relational.")
+        )
     if unexpected or not missing.issubset(allowed):
         raise ValueError(
             "初始化权重差异超出已启用的可选模块: "
@@ -1702,6 +1706,7 @@ def main():
             base_state["model"],
             ignore_prefixes=(
                 "fragment_relation_encoder.", "edge_corrector.",
+                "edge_corrector_relational.",
                 "fragment_peak_time_gate.", "correction_trust_gate.",
             ),
         )
@@ -1726,12 +1731,16 @@ def main():
         model.fragment_relation_encoder.requires_grad_(False)
     if bool(cfg.model.get("freeze_edge_corrector", False)):
         model.edge_corrector.requires_grad_(False)
+        if model.edge_corrector_relational is not None:
+            model.edge_corrector_relational.requires_grad_(False)
     if (model.fragment_peak_time_gate is not None
             and bool(cfg.model.get("freeze_fragment_peak_time_gate", False))):
         model.fragment_peak_time_gate.requires_grad_(False)
     if str(cfg.model.ablation) == "global_only" and bool(cfg.model.get("freeze_unused_baseline", False)):
         model.fragment_relation_encoder.requires_grad_(False)
         model.edge_corrector.requires_grad_(False)
+        if model.edge_corrector_relational is not None:
+            model.edge_corrector_relational.requires_grad_(False)
     if cascade:
         if bool(cfg.model.get("freeze_base_diffusion", True)):
             model.backbone.requires_grad_(False)

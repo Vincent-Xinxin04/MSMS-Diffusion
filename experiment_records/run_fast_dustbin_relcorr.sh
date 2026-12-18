@@ -1,0 +1,128 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+ROOT="${PROJECT_ROOT:-/hpc2hdd/home/fye374/LDX/MSMS-Diffusion}"
+S2_BASE="$ROOT/checkpoints/decoders/fragments/s2_frag_12ep/best.pt"
+TRAIN_ANN="$ROOT/data/Processed data/NIST20_third_subset/annotation_data/train_annotation.jsonl.gz"
+VAL_ANN="$ROOT/data/Processed data/NIST20_third_subset/annotation_data/validation_annotation.jsonl.gz"
+VAL_IN="$ROOT/data/Processed data/NIST20_third_subset/raw_data/validation_inputs.jsonl.gz"
+VAL_REF="$ROOT/data/Processed data/NIST20_third_subset/annotation_data/validation_references.json.gz"
+
+S2_OUT="$ROOT/checkpoints/decoders/fragments/s2_dustbin_3ep"
+S3_OUT="$ROOT/checkpoints/decoders/fragments/s3_relcorr_4ep"
+AUDIT_OUT="$ROOT/experiment_records/remote_relcorr_fast"
+
+cd "$ROOT"
+export PYTHONNOUSERSITE=1 OMP_NUM_THREADS=4 MKL_NUM_THREADS=4
+export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
+export PATH="/hpc2hdd/home/fye374/.conda/envs/dexinliu_MSDiffusion/bin:$PATH"
+
+free_mib="$(nvidia-smi --id=0 --query-gpu=memory.free --format=csv,noheader,nounits | tr -d '[:space:]')"
+echo "START_FAST_RELCORR $(date -Is) commit=$(git rev-parse --short HEAD) gpu0_free_mib=$free_mib"
+if [[ "$free_mib" -lt 45000 ]]; then
+  echo "GPU 0 free memory ${free_mib} MiB < 45000 MiB, aborting safely." >&2
+  exit 5
+fi
+
+mkdir -p "$S2_OUT" "$S3_OUT" "$AUDIT_OUT"
+
+echo "=== STEP 1: STAGE 2 DUSTBIN + ATOM + RANKING CALIBRATION (3 ep from s2_frag_12ep/best.pt) $(date -Is) ==="
+CUDA_VISIBLE_DEVICES=0 python -m src.train \
+  --config configs/config.yaml \
+  --ablation cascade_supervised \
+  --training-stage fragment_pretrain \
+  --init-from "$S2_BASE" \
+  --save-dir "$S2_OUT" \
+  --override \
+    train.epochs=3 \
+    train.batch_size=32 \
+    train.num_workers=8 \
+    train.lr=1.0e-4 \
+    dataset.train_annotation_path="$TRAIN_ANN" \
+    dataset.val_annotation_path="$VAL_ANN" \
+    model.fragment_sparse_pretraining=true \
+    model.fragment_message_passes=2 \
+    model.fragment_local_bond_chunk=32 \
+    model.fragment_local_bond_checkpoint=false \
+    model.fragment_local_bond_final_activation_checkpoint=false \
+    model.fragment_stage2_projected_edge_supervision_enabled=true \
+    model.signed_fragment_evidence_enabled=true \
+    model.fragment_mapping_unmatched_supervision_enabled=true \
+    model.fragment_local_atom_type_loss_weight=0.5 \
+    model.projected_edge_ranking_loss_weight=0.2 \
+    model.projected_edge_presence_loss_weight=1.0 \
+    model.projected_edge_type_loss_weight=1.0 \
+    model.fragment_local_bond_loss_weight=1.0
+
+S2_CKPT="$S2_OUT/best.pt"
+[[ -s "$S2_CKPT" ]] || S2_CKPT="$S2_OUT/last_epoch.pt"
+echo "=== STEP 1 AUDIT: 128-SPECTRUM MAPPING & DUSTBIN CALIBRATION $(date -Is) ==="
+CUDA_VISIBLE_DEVICES=0 python -m src.audit_fragment_joint_mapping \
+  --config "$S2_OUT/run_config.yaml" \
+  --checkpoint "$S2_CKPT" \
+  --annotations "$VAL_ANN" \
+  --output "$AUDIT_OUT/map_val128.json" \
+  --max-samples 128 --timestep 100 --seed 42
+
+echo "=== STEP 2: STAGE 3 RELATIONAL EDGE CORRECTOR (4 ep from s2_dustbin_3ep/best.pt) $(date -Is) ==="
+CUDA_VISIBLE_DEVICES=0 python -m src.train \
+  --config configs/config.yaml \
+  --ablation cascade_supervised \
+  --training-stage projection_corrector \
+  --init-from "$S2_CKPT" \
+  --save-dir "$S3_OUT" \
+  --override \
+    train.epochs=4 \
+    train.batch_size=64 \
+    train.num_workers=8 \
+    train.lr=2.0e-4 \
+    dataset.train_annotation_path="$TRAIN_ANN" \
+    dataset.val_annotation_path="$VAL_ANN" \
+    model.projection_peak_chunk=16 \
+    model.joint_fragment_mapping_enabled=false \
+    model.signed_fragment_evidence_enabled=true \
+    model.fragment_mapping_unmatched_supervision_enabled=true \
+    model.projected_edge_ranking_loss_weight=0.2 \
+    model.edge_corrector_relational_enabled=true \
+    model.edge_corrector_tri_rank=32 \
+    model.correction_trust_gate_enabled=true \
+    model.correction_trust_gate_peak_count_feature_enabled=true \
+    model.correction_error_focus_weight=0.0 \
+    model.correction_no_harm_weight=0.1 \
+    model.gamma=0.75
+
+S3_CKPT="$S3_OUT/best.pt"
+[[ -s "$S3_CKPT" ]] || S3_CKPT="$S3_OUT/last_epoch.pt"
+echo "=== STEP 2 AUDIT: 200-SPECTRUM CORRECTION AUDIT $(date -Is) ==="
+CUDA_VISIBLE_DEVICES=0 python -m src.audit_fragment_correction \
+  --config "$S3_OUT/run_config.yaml" \
+  --checkpoint "$S3_CKPT" \
+  --annotations "$VAL_ANN" \
+  --output "$AUDIT_OUT/corr_val200.json" \
+  --shard-index 0 --num-shards 1 \
+  --max-samples 200 --timesteps 300 100 20
+
+echo "=== STEP 2 PAIRED 64-SPECTRUM VALIDATION GENERATION $(date -Is) ==="
+rm -f "$AUDIT_OUT"/val64_samples.json*
+CUDA_VISIBLE_DEVICES=0 python -m src.sample \
+  --config "$S3_OUT/run_config.yaml" \
+  --checkpoint "$S3_CKPT" \
+  --samples "$VAL_IN" \
+  --reference-file "$VAL_REF" \
+  --output "$AUDIT_OUT/val64_samples.json" \
+  --device cuda \
+  --samples-per-input 100 \
+  --max-samples 64 \
+  --final-step-attempts 32 \
+  --require-connected \
+  --bond-presence-logit-bias 0.0 \
+  --rank-by-frequency \
+  --common-random-numbers \
+  --inference-mode \
+  --bf16 \
+  --skip-mces \
+  --metric-workers 8 \
+  --seed 43 \
+  --no-progress
+
+echo "ALL_FAST_RELCORR_DONE $(date -Is)"

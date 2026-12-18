@@ -24,6 +24,77 @@ CASCADE_MODES = frozenset({
 })
 
 
+class RelationalEdgeCorrectorBlock(nn.Module):
+    """Lightweight edge-node-edge + low-rank triangle interaction for the corrector.
+
+    Enables coordinated bond addition/removal across incident edges (respecting
+    atom valence headroom) and shared-neighbor ring closure without modifying
+    the frozen Base36 backbone. Zero-initialized output preserves exact Base36
+    equivalence at step 0.
+    """
+
+    def __init__(self, hidden_dim: int, bond_dim: int, tri_rank: int = 32):
+        super().__init__()
+        self.tri_rank = int(tri_rank)
+        self.node_update = nn.Sequential(
+            nn.Linear(2 * hidden_dim + 1, hidden_dim),
+            nn.GELU(),
+            nn.LayerNorm(hidden_dim),
+        )
+        self.tri_u = nn.Linear(hidden_dim, self.tri_rank)
+        self.tri_v = nn.Linear(hidden_dim, self.tri_rank)
+        self.edge_fuse = nn.Sequential(
+            nn.Linear(2 * hidden_dim + self.tri_rank + 2, hidden_dim),
+            nn.GELU(),
+            nn.LayerNorm(hidden_dim),
+        )
+        self.out_head = nn.Linear(hidden_dim, bond_dim)
+        nn.init.zeros_(self.out_head.weight)
+        nn.init.zeros_(self.out_head.bias)
+
+    def forward(
+        self,
+        edge_hidden: torch.Tensor,
+        base_probs: torch.Tensor,
+        positive_support: torch.Tensor,
+        negative_support: torch.Tensor,
+        valence_headroom: torch.Tensor,
+        node_mask: torch.Tensor,
+    ) -> torch.Tensor:
+        batch, n, _, hidden = edge_hidden.shape
+        off_diag = ~torch.eye(n, device=edge_hidden.device, dtype=torch.bool).unsqueeze(0)
+        pair_mask = (node_mask[:, :, None] & node_mask[:, None, :] & off_diag).to(edge_hidden.dtype)
+        edge_sym = 0.5 * (edge_hidden + edge_hidden.transpose(1, 2)) * pair_mask.unsqueeze(-1)
+
+        # 1. Valence-aware edge -> node pooling (weighted by base bond mass & fragment support)
+        base_bond_weight = base_probs[..., 1:].sum(-1) * pair_mask
+        pos_log = torch.log1p(positive_support.squeeze(-1).clamp_min(0))
+        neg_log = torch.log1p(negative_support.squeeze(-1).clamp_min(0))
+        frag_weight = pos_log * pair_mask
+
+        base_pool = (edge_sym * base_bond_weight.unsqueeze(-1)).sum(dim=2) / base_bond_weight.sum(dim=2, keepdim=True).clamp_min(1.0)
+        frag_pool = (edge_sym * frag_weight.unsqueeze(-1)).sum(dim=2) / frag_weight.sum(dim=2, keepdim=True).clamp_min(1.0)
+        node_feat = self.node_update(torch.cat([base_pool, frag_pool, valence_headroom.unsqueeze(-1)], dim=-1))
+        node_feat = node_feat * node_mask.unsqueeze(-1).to(node_feat.dtype)
+
+        # 2. Low-rank symmetric triangle interaction over shared neighbors k
+        u = self.tri_u(edge_sym) * pair_mask.unsqueeze(-1)
+        v = self.tri_v(edge_sym) * pair_mask.unsqueeze(-1)
+        denom = node_mask.float().sum(dim=-1).clamp_min(1.0).sqrt().view(batch, 1, 1, 1)
+        tri = torch.einsum("bikr,bjkr->bijr", u, v) / denom.to(u.dtype)
+        tri = 0.5 * (tri + tri.transpose(1, 2)) * pair_mask.unsqueeze(-1)
+
+        # 3. Node -> edge broadcast + signed support channels -> zero-init logit delta
+        node_sum = node_feat[:, :, None, :] + node_feat[:, None, :, :]
+        node_diff = (node_feat[:, :, None, :] - node_feat[:, None, :, :]).abs()
+        fused = self.edge_fuse(torch.cat([
+            node_sum, node_diff, tri,
+            pos_log.unsqueeze(-1), neg_log.unsqueeze(-1),
+        ], dim=-1))
+        delta_rel = self.out_head(fused) * pair_mask.unsqueeze(-1)
+        return 0.5 * (delta_rel + delta_rel.transpose(1, 2))
+
+
 class FEGDiffModel(nn.Module):
     """Encode a spectrum and route fragment evidence through the reverse chain."""
 
@@ -189,6 +260,18 @@ class FEGDiffModel(nn.Module):
         self.edge_corrector = nn.Sequential(
             nn.Linear(correction_input, hidden), nn.GELU(), nn.LayerNorm(hidden),
             nn.Linear(hidden, hidden), nn.GELU(), nn.Linear(hidden, bond_dim),
+        )
+        self.edge_corrector_relational_enabled = bool(
+            self.cfg.get("edge_corrector_relational_enabled", False)
+        )
+        self.edge_corrector_relational = (
+            RelationalEdgeCorrectorBlock(
+                hidden_dim=hidden,
+                bond_dim=bond_dim,
+                tri_rank=int(self.cfg.get("edge_corrector_tri_rank", 32)),
+            )
+            if self.edge_corrector_relational_enabled
+            else None
         )
         self.correction_trust_gate = None
         if self.correction_trust_gate_enabled:
@@ -543,6 +626,11 @@ class FEGDiffModel(nn.Module):
             + boundary.unsqueeze(1) * (1 - membership.unsqueeze(2))
         ).clamp(0, 1)
         delta = base_logits.new_zeros(batch, n, n, de, dtype=torch.float32)
+        edge_hidden = (
+            base_logits.new_zeros(batch, n, n, parent_nodes.shape[-1], dtype=torch.float32)
+            if (not global_only and self.edge_corrector_relational is not None)
+            else None
+        )
         time_feature = t.float().view(batch, 1, 1, 1).expand(-1, 1, n, 1)
         if not global_only:
             for start in range(0, n, self.correction_row_chunk):
@@ -557,7 +645,28 @@ class FEGDiffModel(nn.Module):
                     node_i, node_j, evidence_i, evidence_j, support[:, start:stop],
                     cross_boundary[:, start:stop].unsqueeze(-1), time_chunk,
                 ], -1)
-                delta[:, start:stop] = self.edge_corrector(features)
+                if edge_hidden is not None:
+                    h_chunk = self.edge_corrector[:-1](features)
+                    edge_hidden[:, start:stop] = h_chunk
+                    delta[:, start:stop] = self.edge_corrector[-1](h_chunk)
+                else:
+                    delta[:, start:stop] = self.edge_corrector(features)
+            if edge_hidden is not None:
+                orders = self.bond_order.view(1, 1, 1, de).to(base_probs.dtype)
+                atom_limits = (
+                    fragment["parent_atom_types"].float()
+                    * self.max_valence.view(1, 1, -1)
+                ).sum(-1)
+                base_expected_valence = (base_probs * orders).sum(-1).sum(-1)
+                valence_headroom = ((atom_limits - base_expected_valence) / 4.0).clamp(-2.0, 2.0)
+                delta = delta + self.edge_corrector_relational(
+                    edge_hidden,
+                    base_probs,
+                    positive_support,
+                    negative_support,
+                    valence_headroom,
+                    node_mask,
+                )
         delta = (delta + delta.transpose(1, 2)) / 2
         trust_scale = base_probs.new_ones(batch, n, n)
         if self.correction_trust_gate is not None:
