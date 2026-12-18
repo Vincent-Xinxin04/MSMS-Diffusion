@@ -24,6 +24,52 @@ CASCADE_MODES = frozenset({
 })
 
 
+class FragmentBackboneAdapter(nn.Module):
+    """ControlNet-style zero-initialized dual adapter injecting peak fragment
+    evidence e_k into the frozen Graph Transformer denoiser's global (g_S)
+    and per-peak (h_k) condition streams from t=T down to t=1.
+    """
+
+    def __init__(self, hidden_dim: int):
+        super().__init__()
+        self.global_in = nn.Linear(hidden_dim, hidden_dim)
+        self.global_norm = nn.LayerNorm(hidden_dim)
+        self.global_out = nn.Linear(hidden_dim, hidden_dim)
+        nn.init.zeros_(self.global_out.weight)
+        nn.init.zeros_(self.global_out.bias)
+
+        self.peak_in = nn.Linear(hidden_dim, hidden_dim)
+        self.peak_norm = nn.LayerNorm(hidden_dim)
+        self.peak_out = nn.Linear(hidden_dim, hidden_dim)
+        nn.init.zeros_(self.peak_out.weight)
+        nn.init.zeros_(self.peak_out.bias)
+
+    def forward(
+        self,
+        global_cond: torch.Tensor,
+        spectrum_peaks: torch.Tensor,
+        fragment_evidence: torch.Tensor,
+        peak_confidence: torch.Tensor,
+        peak_mask: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        mask_f = peak_mask.to(fragment_evidence.dtype)
+        # Confidence-weighted global fragment summary g_frag (permutation-invariant)
+        conf_w = peak_confidence.to(fragment_evidence.dtype).mean(dim=-1) * mask_f
+        denom = conf_w.sum(dim=1, keepdim=True).clamp_min(1.0)
+        g_frag = (fragment_evidence * conf_w.unsqueeze(-1)).sum(dim=1) / denom
+        global_delta = self.global_out(F.gelu(self.global_norm(self.global_in(g_frag))))
+
+        # Per-peak fragment residual for spectrum-peak cross-attention
+        masked_ek = fragment_evidence * mask_f.unsqueeze(-1)
+        peak_delta = self.peak_out(F.gelu(self.peak_norm(self.peak_in(masked_ek))))
+        peak_delta = peak_delta * mask_f.unsqueeze(-1)
+
+        return (
+            global_cond + global_delta.to(global_cond.dtype),
+            spectrum_peaks + peak_delta.to(spectrum_peaks.dtype),
+        )
+
+
 class RelationalEdgeCorrectorBlock(nn.Module):
     """Lightweight edge-node-edge + low-rank triangle interaction for the corrector.
 
@@ -274,6 +320,14 @@ class FEGDiffModel(nn.Module):
                 tri_rank=int(self.cfg.get("edge_corrector_tri_rank", 32)),
             )
             if self.edge_corrector_relational_enabled
+            else None
+        )
+        self.fragment_backbone_adapter_enabled = bool(
+            self.cfg.get("fragment_backbone_adapter_enabled", False)
+        )
+        self.fragment_backbone_adapter = (
+            FragmentBackboneAdapter(hidden_dim=hidden)
+            if self.fragment_backbone_adapter_enabled
             else None
         )
         self.correction_trust_gate = None
@@ -1087,13 +1141,29 @@ class FEGDiffModel(nn.Module):
         fragment_override: dict[str, torch.Tensor] | None = None,
     ) -> dict[str, torch.Tensor]:
         """Project fragment evidence and correct edges; optional validation oracle override."""
+        local = encoded["fragment_local"]
+        global_cond = encoded["g_S"]
+        spectrum_peaks = encoded["h_k"]
+        if (
+            self.fragment_backbone_adapter is not None
+            and fragment_override is None
+            and self.ablation not in ("global_only", "cascade_masked")
+            and "evidence" in local
+            and "confidence" in local
+        ):
+            global_cond, spectrum_peaks = self.fragment_backbone_adapter(
+                global_cond,
+                spectrum_peaks,
+                local["evidence"],
+                local["confidence"],
+                encoded["peak_mask"],
+            )
         parent_nodes, _, base_logits = self.backbone(
             X, E, node_mask, t,
-            global_cond=encoded["g_S"],
-            spectrum_peaks=encoded["h_k"],
+            global_cond=global_cond,
+            spectrum_peaks=spectrum_peaks,
             spectrum_peak_mask=encoded["peak_mask"],
         )
-        local = encoded["fragment_local"]
         if fragment_override is not None:
             # Explicitly bypass fragment prediction and mapping heads. This input
             # is reserved for annotation-leakage upper-bound diagnostics.

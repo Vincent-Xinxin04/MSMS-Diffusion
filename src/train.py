@@ -90,6 +90,10 @@ def _load_initial_model_state(model, state, ignore_prefixes: tuple[str, ...] = (
         allowed.update(
             name for name in target if name.startswith("edge_corrector_relational.")
         )
+    if bool(model.cfg.get("fragment_backbone_adapter_enabled", False)):
+        allowed.update(
+            name for name in target if name.startswith("fragment_backbone_adapter.")
+        )
     if bool(model.cfg.get("fragment_learnable_dustbin_enabled", False)):
         allowed.update(
             name for name in target
@@ -1716,7 +1720,7 @@ def main():
             base_state["model"],
             ignore_prefixes=(
                 "fragment_relation_encoder.", "edge_corrector.",
-                "edge_corrector_relational.",
+                "edge_corrector_relational.", "fragment_backbone_adapter.",
                 "fragment_peak_time_gate.", "correction_trust_gate.",
             ),
         )
@@ -1743,6 +1747,8 @@ def main():
         model.edge_corrector.requires_grad_(False)
         if model.edge_corrector_relational is not None:
             model.edge_corrector_relational.requires_grad_(False)
+        if model.fragment_backbone_adapter is not None:
+            model.fragment_backbone_adapter.requires_grad_(False)
     if (model.fragment_peak_time_gate is not None
             and bool(cfg.model.get("freeze_fragment_peak_time_gate", False))):
         model.fragment_peak_time_gate.requires_grad_(False)
@@ -1751,6 +1757,8 @@ def main():
         model.edge_corrector.requires_grad_(False)
         if model.edge_corrector_relational is not None:
             model.edge_corrector_relational.requires_grad_(False)
+        if model.fragment_backbone_adapter is not None:
+            model.fragment_backbone_adapter.requires_grad_(False)
     if cascade:
         if bool(cfg.model.get("freeze_base_diffusion", True)):
             model.backbone.requires_grad_(False)
