@@ -651,6 +651,226 @@ def _repair_single_bond_for_formula(
     return best[1], best[2], best[3], tested
 
 
+_STANDARD_MAX_VALENCE = {
+    "H": 1.0, "B": 3.0, "C": 4.0, "N": 3.0, "O": 2.0,
+    "F": 1.0, "Si": 4.0, "P": 5.0, "S": 6.0, "Cl": 1.0,
+    "Br": 1.0, "I": 1.0,
+}
+
+
+def _set_edge_type(edges: torch.Tensor, i: int, j: int, bond_type: int) -> None:
+    if edges.dim() == 2:
+        edges[i, j] = bond_type
+        edges[j, i] = bond_type
+    else:
+        edges[i, j] = 0
+        edges[j, i] = 0
+        edges[i, j, bond_type] = 1
+        edges[j, i, bond_type] = 1
+
+
+def _reproject_invalid_aromatic_bonds(
+    X: torch.Tensor,
+    edges: torch.Tensor,
+    final_probabilities: torch.Tensor,
+    atom_types: list[str],
+) -> tuple[torch.Tensor, int]:
+    """Re-project aromatic bonds outside complete 5/6-membered rings to their
+    highest-probability non-aromatic bond class under final_probabilities."""
+    edge_classes = edges.argmax(dim=-1) if edges.dim() == 3 else edges.long()
+    n = int(X.shape[0])
+    atom_idx = X.argmax(dim=-1).tolist() if X.dim() == 2 else X.long().tolist()
+    bond_map = {
+        1: Chem.BondType.SINGLE,
+        2: Chem.BondType.DOUBLE,
+        3: Chem.BondType.TRIPLE,
+        4: Chem.BondType.AROMATIC,
+    }
+    rw = Chem.RWMol()
+    for idx in atom_idx[:n]:
+        rw.AddAtom(Chem.Atom(atom_types[int(idx)]))
+    arom_pairs = []
+    for i in range(n):
+        for j in range(i + 1, n):
+            bt = int(edge_classes[i, j])
+            if bt in bond_map:
+                rw.AddBond(i, j, bond_map[bt])
+                if bt == 4:
+                    arom_pairs.append((i, j))
+    if not arom_pairs:
+        return edges, 0
+    mol = rw.GetMol()
+    try:
+        Chem.FastFindRings(mol)
+    except Exception:
+        return edges, 0
+    ri = mol.GetRingInfo()
+    good_arom_bonds: set[int] = set()
+    for ring_atoms in ri.AtomRings():
+        if len(ring_atoms) in (5, 6):
+            ring_bonds = []
+            for k in range(len(ring_atoms)):
+                b = mol.GetBondBetweenAtoms(ring_atoms[k], ring_atoms[(k + 1) % len(ring_atoms)])
+                if b is None:
+                    ring_bonds = []
+                    break
+                ring_bonds.append(b)
+            if ring_bonds and all(b.GetBondType() == Chem.BondType.AROMATIC for b in ring_bonds):
+                for b in ring_bonds:
+                    good_arom_bonds.add(b.GetIdx())
+
+    probs = final_probabilities.float()
+    repaired = edges.clone()
+    changed = 0
+    for i, j in arom_pairs:
+        b = mol.GetBondBetweenAtoms(i, j)
+        if b is None or b.GetIdx() in good_arom_bonds:
+            continue
+        non_arom_probs = probs[i, j, :4]
+        new_type = int(non_arom_probs.argmax().item())
+        _set_edge_type(repaired, i, j, new_type)
+        changed += 1
+    return repaired, changed
+
+
+def _repair_invalid_graph_for_formula(
+    X: torch.Tensor,
+    edges: torch.Tensor,
+    final_probabilities: torch.Tensor,
+    atom_types: list[str],
+    target_formula: str,
+    require_connected: bool,
+    decode_diagnostic: dict | None = None,
+    max_edits: int = 48,
+) -> tuple[Chem.Mol | None, dict | None, torch.Tensor, int]:
+    """Posterior-guided repair for KekulizeException / AtomValenceException graphs.
+
+    Uses only the model's final_probabilities, RDKit sanitization, target formula,
+    and connectivity requirement. Never reads any reference structure.
+    """
+    def _is_acceptable(molecule: Chem.Mol | None) -> bool:
+        if molecule is None or not matches_formula(molecule, target_formula):
+            return False
+        return not require_connected or len(Chem.GetMolFrags(molecule)) == 1
+
+    error_type = (decode_diagnostic or {}).get("error_type") or ""
+    error_msg = (decode_diagnostic or {}).get("error") or ""
+    tested = 0
+    best_valid = None  # (score, mol, diag, edges)
+
+    # Step 1: For Kekulize/AtomKekulize errors, first re-project stray/invalid
+    # aromatic bonds outside complete 5/6-membered rings to their highest-prob
+    # non-aromatic class under final_probabilities.
+    if error_type in ("KekulizeException", "AtomKekulizeException"):
+        reproj_edges, n_changed = _reproject_invalid_aromatic_bonds(
+            X, edges, final_probabilities, atom_types
+        )
+        if n_changed > 0:
+            tested += 1
+            with rdBase.BlockLogs():
+                reproj_mol, reproj_diag = graph_to_mol_with_diagnostics(
+                    X, reproj_edges, atom_types, target_formula=target_formula
+                )
+            if _is_acceptable(reproj_mol):
+                return reproj_mol, reproj_diag, reproj_edges, tested
+            if reproj_mol is not None:
+                best_valid = (0.0, reproj_mol, reproj_diag, reproj_edges)
+                rep2, diag2, edges2, t2 = _repair_single_bond_for_formula(
+                    X, reproj_edges, final_probabilities, atom_types,
+                    target_formula, require_connected,
+                )
+                tested += t2
+                if _is_acceptable(rep2):
+                    return rep2, diag2, edges2, tested
+
+    # Step 2: Focused posterior-ranked 1-bond edits on problematic atoms.
+    edge_classes = edges.argmax(dim=-1) if edges.dim() == 3 else edges.long()
+    probs = final_probabilities.float()
+    n = int(X.shape[0])
+    num_classes = int(probs.shape[-1])
+    bond_orders = (0.0, 1.0, 2.0, 3.0, 1.5)
+
+    focus_atoms: set[int] = set()
+    reduce_only = False
+    if error_type in ("KekulizeException", "AtomKekulizeException"):
+        m = re.search(r"Unkekulized atoms:\s*([0-9\s]+)", error_msg)
+        if m:
+            for tok in m.group(1).split():
+                idx = int(tok)
+                if 0 <= idx < n:
+                    focus_atoms.add(idx)
+        if not focus_atoms:
+            for i in range(n):
+                for j in range(i + 1, n):
+                    if int(edge_classes[i, j]) == 4:
+                        focus_atoms.add(i)
+                        focus_atoms.add(j)
+    elif error_type == "AtomValenceException":
+        reduce_only = True
+        for row in (decode_diagnostic or {}).get("atom_valences") or []:
+            idx = int(row.get("index", -1))
+            el = str(row.get("element", ""))
+            bo = float(row.get("bond_order_sum", 0.0))
+            if 0 <= idx < n and bo > _STANDARD_MAX_VALENCE.get(el, 4.0) + 1e-6:
+                focus_atoms.add(idx)
+
+    if not focus_atoms:
+        if best_valid is not None:
+            return best_valid[1], best_valid[2], best_valid[3], tested
+        return None, decode_diagnostic, edges, tested
+
+    edits = []
+    for i in range(n):
+        for j in range(i + 1, n):
+            if i not in focus_atoms and j not in focus_atoms:
+                continue
+            old_type = int(edge_classes[i, j])
+            old_order = bond_orders[old_type] if old_type < len(bond_orders) else 0.0
+            row = probs[i, j]
+            old_prob = float(row[old_type].clamp_min(1e-12))
+            for new_type in range(min(len(bond_orders), num_classes)):
+                if new_type == old_type:
+                    continue
+                if reduce_only and bond_orders[new_type] >= old_order:
+                    continue
+                new_prob = float(row[new_type].clamp_min(1e-12))
+                edits.append((-(new_prob / old_prob), i, j, new_type))
+    edits.sort()
+
+    best_acceptable = None
+    for score, i, j, new_type in edits[:max_edits]:
+        cand_edges = edges.clone()
+        _set_edge_type(cand_edges, i, j, new_type)
+        tested += 1
+        with rdBase.BlockLogs():
+            cand_mol, cand_diag = graph_to_mol_with_diagnostics(
+                X, cand_edges, atom_types, target_formula=target_formula
+            )
+        if cand_mol is None:
+            continue
+        if _is_acceptable(cand_mol):
+            best_acceptable = (score, cand_mol, cand_diag, cand_edges)
+            break
+        if best_valid is None or score < best_valid[0]:
+            best_valid = (score, cand_mol, cand_diag, cand_edges)
+
+    if best_acceptable is not None:
+        return best_acceptable[1], best_acceptable[2], best_acceptable[3], tested
+
+    if best_valid is not None:
+        _, valid_mol, valid_diag, valid_edges = best_valid
+        rep2, diag2, edges2, t2 = _repair_single_bond_for_formula(
+            X, valid_edges, final_probabilities, atom_types,
+            target_formula, require_connected,
+        )
+        tested += t2
+        if _is_acceptable(rep2):
+            return rep2, diag2, edges2, tested
+        return valid_mol, valid_diag, valid_edges, tested
+
+    return None, decode_diagnostic, edges, tested
+
+
 def _chain_graph_stats(edge_classes: np.ndarray, atom_types: np.ndarray,
                        sizes: list[int], bond_orders: np.ndarray,
                        max_valence: np.ndarray) -> dict[str, float]:
@@ -872,6 +1092,14 @@ def main():
         help="末步重采样后，对合法但氢数不匹配的图尝试少量高不确定度键级修正；默认关闭",
     )
     parser.add_argument(
+        "--kekulize-guided-repair", action="store_true",
+        help="末步重采样后，对 KekulizeException/AtomValenceException 失败图使用末步后验概率做受控单键/芳香重投影修复；默认关闭",
+    )
+    parser.add_argument(
+        "--rank-by-frequency", action="store_true",
+        help="按 100 条独立采样链中同一分子(InChIKey)的出现频次优先排序（同频次按拟合分数排序）；默认关闭",
+    )
+    parser.add_argument(
         "--max-samples", type=int, default=None,
         help="最多读取多少条输入谱图，便于在固定测试 split 上做小规模评估",
     )
@@ -1034,6 +1262,8 @@ def main():
         "bond_presence_logit_bias": args.bond_presence_logit_bias,
         "require_connected": bool(args.require_connected),
         "formula_guided_edge_repair": bool(args.formula_guided_edge_repair),
+        "kekulize_guided_repair": bool(args.kekulize_guided_repair),
+        "rank_by_frequency": bool(args.rank_by_frequency),
         "max_samples": args.max_samples,
         "spectrum_condition_control": args.spectrum_condition_control,
         "condition_encoding_mode": (
@@ -1322,14 +1552,30 @@ def main():
                             break
                         if mol is None and other_mol is not None:
                             mol, decode_diagnostic, chosen_edge = other_mol, other_diagnostic, alternative
-                if args.formula_guided_edge_repair and not acceptable(mol):
-                    repaired, repaired_diagnostic, repaired_edges, repair_edits_tested = (
+                if args.kekulize_guided_repair and mol is None:
+                    repaired, repaired_diagnostic, repaired_edges, kek_edits_tested = (
+                        _repair_invalid_graph_for_formula(
+                            x[index, :n], chosen_edge[:n, :n],
+                            final_probs[index, :n, :n], atom_types, formulas[index],
+                            args.require_connected,
+                            decode_diagnostic=decode_diagnostic,
+                        )
+                    )
+                    repair_edits_tested += kek_edits_tested
+                    if acceptable(repaired) or (mol is None and repaired is not None):
+                        mol = repaired
+                        decode_diagnostic = repaired_diagnostic
+                        chosen_edge = chosen_edge.clone()
+                        chosen_edge[:n, :n] = repaired_edges
+                if args.formula_guided_edge_repair and mol is not None and not acceptable(mol):
+                    repaired, repaired_diagnostic, repaired_edges, formula_edits_tested = (
                         _repair_single_bond_for_formula(
                             x[index, :n], chosen_edge[:n, :n],
                             final_probs[index, :n, :n], atom_types, formulas[index],
                             args.require_connected,
                         )
                     )
+                    repair_edits_tested += formula_edits_tested
                     if acceptable(repaired):
                         mol = repaired
                         decode_diagnostic = repaired_diagnostic
@@ -1441,7 +1687,7 @@ def main():
             support_coverage_values = support_coverage_values.float().cpu()
             bond_type_logp_values = bond_type_logp_values.float().cpu()
 
-            # 排名只使用图生成拟合分数；参考结构随后仅进入评测。
+            # 排名只使用图生成拟合分数（及可选的采样共识频次）；参考结构随后仅进入评测。
             order = sorted(
                 range(budget),
                 key=lambda index: (
@@ -1451,21 +1697,50 @@ def main():
                 ),
                 reverse=True,
             )
-            seen_inchikeys, rows = set(), []
-            for index in order:
-                candidate = candidates[index]
-                smi = candidate["smiles"]
-                inchikey = smiles_inchikey(smi)
-                if inchikey is not None and inchikey not in seen_inchikeys:
-                    seen_inchikeys.add(inchikey)
+            if args.rank_by_frequency:
+                ik_counts: Counter = Counter()
+                ik_best_index: dict[str, int] = {}
+                for index in order:
+                    smi = candidates[index]["smiles"]
+                    inchikey = smiles_inchikey(smi)
+                    if inchikey is not None:
+                        ik_counts[inchikey] += 1
+                        if inchikey not in ik_best_index:
+                            ik_best_index[inchikey] = index
+                ranked_iks = sorted(
+                    ik_best_index.keys(),
+                    key=lambda ik: (ik_counts[ik], float(fit_values[ik_best_index[ik]])),
+                    reverse=True,
+                )
+                rows = []
+                for ik in ranked_iks:
+                    index = ik_best_index[ik]
+                    candidate = candidates[index]
                     rows.append({
                         **candidate,
                         "ranking_score": float(fit_values[index]),
                         "raw_fit_score": float(raw_fit_values[index]),
+                        "candidate_frequency": int(ik_counts[ik]),
                         "fragment_support_mean": float(support_mean_values[index]),
                         "fragment_support_coverage": float(support_coverage_values[index]),
                         "fragment_bond_type_logp": float(bond_type_logp_values[index]),
                     })
+            else:
+                seen_inchikeys, rows = set(), []
+                for index in order:
+                    candidate = candidates[index]
+                    smi = candidate["smiles"]
+                    inchikey = smiles_inchikey(smi)
+                    if inchikey is not None and inchikey not in seen_inchikeys:
+                        seen_inchikeys.add(inchikey)
+                        rows.append({
+                            **candidate,
+                            "ranking_score": float(fit_values[index]),
+                            "raw_fit_score": float(raw_fit_values[index]),
+                            "fragment_support_mean": float(support_mean_values[index]),
+                            "fragment_support_coverage": float(support_coverage_values[index]),
+                            "fragment_bond_type_logp": float(bond_type_logp_values[index]),
+                        })
             rows += [{
                 "smiles": None,
                 "raw_smiles": None,
@@ -1658,6 +1933,8 @@ def main():
             "final_step_attempts": int(args.final_step_attempts),
             "require_connected": bool(args.require_connected),
             "formula_guided_edge_repair": bool(args.formula_guided_edge_repair),
+        "kekulize_guided_repair": bool(args.kekulize_guided_repair),
+        "rank_by_frequency": bool(args.rank_by_frequency),
             "bond_presence_logit_bias": float(args.bond_presence_logit_bias),
             "common_random_numbers": bool(args.common_random_numbers),
             "condition_encoding_mode": condition_encoding_mode,
