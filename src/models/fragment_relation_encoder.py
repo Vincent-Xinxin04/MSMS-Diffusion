@@ -95,6 +95,7 @@ class FragmentRelationEncoder(nn.Module):
         mapping_assignment: str = "partial_sinkhorn",
         mapping_sinkhorn_iterations: int = 8,
         mapping_unmatched_bias: float = 0.0,
+        learnable_dustbin: bool = False,
         message_passes: int = 1,
         signed_evidence_enabled: bool = False,
     ):
@@ -130,6 +131,7 @@ class FragmentRelationEncoder(nn.Module):
         if not math.isfinite(mapping_unmatched_bias):
             raise ValueError("mapping_unmatched_bias 必须为有限数")
         self.mapping_unmatched_bias = float(mapping_unmatched_bias)
+        self.learnable_dustbin = bool(learnable_dustbin)
         self.message_passes = max(1, int(message_passes))
         self.signed_evidence_enabled = bool(signed_evidence_enabled)
         self.temperature = float(confidence_temperature)
@@ -172,6 +174,10 @@ class FragmentRelationEncoder(nn.Module):
         self.mapping_norm = math.sqrt(hidden_dim)
 
         self.register_buffer("upper_local_i", torch.triu_indices(self.local_nodes, self.local_nodes, offset=1)[0])
+        self.dustbin_head = nn.Linear(hidden_dim, 1) if self.learnable_dustbin else None
+        if self.dustbin_head is not None:
+            nn.init.zeros_(self.dustbin_head.weight)
+            nn.init.zeros_(self.dustbin_head.bias)
         self.register_buffer("upper_local_j", torch.triu_indices(self.local_nodes, self.local_nodes, offset=1)[1])
 
     def _relation_graph(self, peaks: torch.Tensor, peak_mask: torch.Tensor):
@@ -361,6 +367,7 @@ class FragmentRelationEncoder(nn.Module):
         full_relation_logits = relation_logits
         full_relational_peaks = relational_peaks
         full_peak_mask = peak_mask
+        full_confidence = None
         if local_peak_indices is not None:
             pairs = [
                 (sample_index, int(peak_index))
@@ -369,6 +376,15 @@ class FragmentRelationEncoder(nn.Module):
                 if 0 <= int(peak_index) < count
             ]
             if pairs:
+                # Compute lightweight full-spectrum peak confidence before sparse
+                # compaction so unannotated noise peaks still receive peak-presence
+                # negative supervision without decoding 32x32 local bond tensors.
+                full_slot = F.gelu(
+                    self.slot_query(full_relational_peaks).unsqueeze(2) + self.slot_seed
+                )
+                full_confidence = (
+                    self.confidence_head(full_slot).squeeze(-1) / self.temperature
+                ).sigmoid()
                 sparse_batch_index = torch.as_tensor(
                     [sample_index for sample_index, _ in pairs],
                     dtype=torch.long, device=peaks.device,
@@ -523,6 +539,7 @@ class FragmentRelationEncoder(nn.Module):
             "slot_embedding": slot,
             "choice": choice,
             "confidence": confidence,
+            "full_confidence": full_confidence if full_confidence is not None else confidence,
             "confidence_logits": confidence_logits,
             "local_nodes": local_nodes,
             "local_atom_logits": local_atom_logits,
@@ -589,9 +606,16 @@ class FragmentRelationEncoder(nn.Module):
             active = fragment["local_active"].float().clamp(0, 1)
             logits = scores.float() / self.mapping_temperature
             dual = logits.new_zeros(batch, peaks, slots, n)
-            dustbin = logits.new_full(
-                (*logits.shape[:-1], 1), self.mapping_unmatched_bias
-            )
+            if self.dustbin_head is not None:
+                dustbin = (
+                    self.dustbin_head(fragment["local_nodes"]).float()
+                    / self.mapping_temperature
+                    + self.mapping_unmatched_bias
+                )
+            else:
+                dustbin = logits.new_full(
+                    (*logits.shape[:-1], 1), self.mapping_unmatched_bias
+                )
             for _ in range(self.mapping_sinkhorn_iterations):
                 augmented = torch.cat(
                     [logits - dual.unsqueeze(-2), dustbin], dim=-1
@@ -2261,7 +2285,8 @@ def fragment_relation_loss(
                     dtype=torch.bool,
                     device=prediction["confidence"].device,
                 )
-                hypothesis_confidence = prediction["confidence"][b].float().clamp(
+                full_conf = prediction.get("full_confidence", prediction["confidence"])
+                hypothesis_confidence = full_conf[b].float().clamp(
                     1e-6, 1 - 1e-6
                 )
                 presence = 1 - torch.prod(1 - hypothesis_confidence, dim=-1)

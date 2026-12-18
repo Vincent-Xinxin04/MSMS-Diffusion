@@ -53,6 +53,7 @@ fragment_mapping_temperature: 1.0  # <1 sharpens competition among top-k parent 
 fragment_mapping_assignment: partial_sinkhorn  # per-slot capacity-constrained partial assignment with unmatched mass
 fragment_mapping_sinkhorn_iterations: 8
 fragment_mapping_unmatched_bias: 0.0
+fragment_learnable_dustbin_enabled: false  # Optional per-local-node learnable dustbin logit for partial_sinkhorn
 fragment_message_passes: 2  # reuse the local message layer; no new parameters
 projection_peak_chunk: 16
 fragment_local_bond_chunk: 32  # A800 80G 加速分块（配合 fragment_sparse_pretraining=true）

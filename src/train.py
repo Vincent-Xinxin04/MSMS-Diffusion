@@ -90,6 +90,11 @@ def _load_initial_model_state(model, state, ignore_prefixes: tuple[str, ...] = (
         allowed.update(
             name for name in target if name.startswith("edge_corrector_relational.")
         )
+    if bool(model.cfg.get("fragment_learnable_dustbin_enabled", False)):
+        allowed.update(
+            name for name in target
+            if name.startswith("fragment_relation_encoder.dustbin_head.")
+        )
     if unexpected or not missing.issubset(allowed):
         raise ValueError(
             "初始化权重差异超出已启用的可选模块: "
@@ -1750,6 +1755,8 @@ def main():
         model.fragment_relation_encoder.requires_grad_(False)
         model.fragment_relation_encoder.local_query.requires_grad_(True)
         model.fragment_relation_encoder.parent_key.requires_grad_(True)
+        if getattr(model.fragment_relation_encoder, "dustbin_head", None) is not None:
+            model.fragment_relation_encoder.dustbin_head.requires_grad_(True)
     if bool(cfg.model.get("correction_trust_gate_train_only", False)):
         # The stage-level projection setup normally re-enables local mapping
         # projections. A trust-only calibration run must override that rule.

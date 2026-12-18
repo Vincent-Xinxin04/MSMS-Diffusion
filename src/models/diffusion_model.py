@@ -246,6 +246,9 @@ class FEGDiffModel(nn.Module):
             mapping_unmatched_bias=float(
                 self.cfg.get("fragment_mapping_unmatched_bias", 0.0)
             ),
+            learnable_dustbin=bool(
+                self.cfg.get("fragment_learnable_dustbin_enabled", False)
+            ),
             message_passes=int(self.cfg.get("fragment_message_passes", 1)),
             signed_evidence_enabled=bool(
                 self.cfg.get("signed_fragment_evidence_enabled", False)
@@ -363,8 +366,6 @@ class FEGDiffModel(nn.Module):
                 and str(self.cfg_train.get("training_stage", "legacy"))
                 == "fragment_pretrain"
                 and bool(self.cfg.get("fragment_sparse_pretraining", False))
-                and float(self.cfg.get("fragment_peak_presence_loss_weight", 0.0))
-                == 0.0
             ):
                 candidate_mappings = supervision.get("candidate_mappings", [])
                 metadata_batch = supervision.get("fragment_candidates", [])
@@ -454,6 +455,7 @@ class FEGDiffModel(nn.Module):
         compact_batch = int(sample_index.numel())
         full_context = {
             "relations", "sparse_relations", "relation_logits", "relational_peaks",
+            "full_confidence",
         }
         sample_context = {
             "node_evidence", "edge_evidence", "edge_support",
