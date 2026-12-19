@@ -1500,20 +1500,7 @@ def main():
             cfg.model.freeze_fragment_relation_encoder = True
             cfg.model.freeze_edge_corrector = False
             cfg.model.freeze_fragment_peak_time_gate = True
-        elif training_stage == "backbone_adapt":
-        # Link 3 decoupled stage: train Encoder LoRA + Time-Gated Adapter + Denoiser LoRA
-        # directly on L_base (+ optional fragment auxiliary alignment for Encoder LoRA)
-        # with the backend edge corrector frozen/bypassed to eliminate tug-of-war.
-        base_diff_loss = (
-            (base_nll * weighted_mask).sum() / weighted_mask.sum().clamp(min=1)
-        ) + out.get("parameter_anchor", loss_diffusion * 0)
-        aux_frag_w = float(cfg.model.get("backbone_adapt_fragment_weight", 0.05))
-        total = base_diff_loss + (
-            aux_frag_w * local_fragment_loss
-            if aux_frag_w > 0 and use_fragment_supervision
-            else loss_diffusion * 0.0
-        )
-    elif training_stage == "projection_corrector":
+        elif training_stage == "projection_corrector":
             # Only the dynamic parent-mapping projections, peak gate, and
             # correction head learn; local fragment structure stays fixed.
             cfg.model.freeze_fragment_relation_encoder = False
