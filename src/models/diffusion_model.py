@@ -345,6 +345,9 @@ class FEGDiffModel(nn.Module):
             mapping_element_compatibility_scale=float(
                 self.cfg.get("mapping_element_compatibility_scale", 1.0)
             ),
+            separate_peak_presence_head=bool(
+                self.cfg.get("fragment_separate_peak_presence_head_enabled", False)
+            ),
             confidence_temperature=float(self.cfg.get("confidence_temperature", 1.0)),
             atom_types=self.atom_types,
         )

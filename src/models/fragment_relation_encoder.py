@@ -110,6 +110,7 @@ class FragmentRelationEncoder(nn.Module):
         signed_evidence_enabled: bool = False,
         parent_formula_conditioning: bool = False,
         mapping_element_compatibility_scale: float = 1.0,
+        separate_peak_presence_head: bool = False,
     ):
         super().__init__()
         if confidence_temperature <= 0 or not math.isfinite(confidence_temperature):
@@ -150,6 +151,7 @@ class FragmentRelationEncoder(nn.Module):
         if not math.isfinite(mapping_element_compatibility_scale) or mapping_element_compatibility_scale < 0:
             raise ValueError("mapping_element_compatibility_scale 必须为非负有限数")
         self.mapping_element_compatibility_scale = float(mapping_element_compatibility_scale)
+        self.separate_peak_presence_head = bool(separate_peak_presence_head)
         self.temperature = float(confidence_temperature)
         self.atom_types = tuple(atom_types or FORMULA_ATOM_TYPES)
         if self.atom_types != FORMULA_ATOM_TYPES:
@@ -178,6 +180,9 @@ class FragmentRelationEncoder(nn.Module):
             self.parent_formula_proj = None
         self.choice_head = nn.Linear(hidden_dim, 1)
         self.confidence_head = nn.Linear(hidden_dim, 1)
+        self.peak_presence_head = (
+            nn.Linear(hidden_dim, 1) if self.separate_peak_presence_head else None
+        )
         self.local_position = nn.Parameter(
             torch.randn(self.local_nodes, hidden_dim) / math.sqrt(hidden_dim)
         )
@@ -389,6 +394,11 @@ class FragmentRelationEncoder(nn.Module):
         full_relation_logits = relation_logits
         full_relational_peaks = relational_peaks
         full_peak_mask = peak_mask
+        full_peak_presence = (
+            self.peak_presence_head(full_relational_peaks).squeeze(-1).sigmoid()
+            if self.peak_presence_head is not None
+            else None
+        )
         full_confidence = None
         if local_peak_indices is not None:
             pairs = [
@@ -601,7 +611,19 @@ class FragmentRelationEncoder(nn.Module):
             "relation_logits": full_relation_logits,
             "slot_embedding": slot,
             "choice": choice,
-            "confidence": confidence,
+            "confidence": (
+                confidence * (
+                    full_peak_presence[sparse_batch_index, sparse_peak_index].unsqueeze(1).unsqueeze(-1)
+                    if (full_peak_presence is not None and sparse_batch_index is not None)
+                    else (
+                        full_peak_presence.unsqueeze(-1)
+                        if full_peak_presence is not None
+                        else 1.0
+                    )
+                )
+            ),
+            "raw_confidence": confidence,
+            "full_peak_presence": full_peak_presence,
             "full_confidence": full_confidence if full_confidence is not None else confidence,
             "confidence_logits": confidence_logits,
             "local_nodes": local_nodes,
@@ -2236,7 +2258,7 @@ def fragment_relation_loss(
                     element_masses = formula_pred.new_tensor(FORMULA_ELEMENT_MASSES[:formula_dim])
                     pred_mass = (formula_pred * element_masses.view(1, 1, -1)).sum(-1)
                     obs_mz = batch["S"][b, :, 0].index_select(0, peak_index_tensor).float()
-                    mz_valid = obs_mz > 1.0
+                    mz_valid = obs_mz > 1e-4
                     mass_loss = F.smooth_l1_loss(
                         pred_mass / 100.0,
                         (obs_mz / 100.0)[:, None].expand_as(pred_mass),
@@ -2341,8 +2363,9 @@ def fragment_relation_loss(
                             (posterior * x.new_tensor(map_qualities)[:, None]).sum(0)
                             / slot_mass.clamp_min(1e-8)
                         ).clamp(0, 1)
+                    slot_conf = prediction.get("raw_confidence", prediction["confidence"])[b, k].float().clamp(1e-6, 1 - 1e-6)
                     confidence_terms.append(F.binary_cross_entropy(
-                        prediction["confidence"][b, k].float().clamp(1e-6, 1 - 1e-6),
+                        slot_conf,
                         confidence_target,
                     ))
                     relation_choices = []
@@ -2384,12 +2407,16 @@ def fragment_relation_loss(
                         for c, _ in enumerate(candidate_groups)
                     ):
                         has_evidence[k] = True
-                full_conf = prediction.get("full_confidence", prediction["confidence"])
-                hypothesis_confidence = full_conf[b].float().clamp(
-                    1e-6, 1 - 1e-6
-                )
-                presence = 1 - torch.prod(1 - hypothesis_confidence, dim=-1)
-                presence = presence.clamp(1e-6, 1 - 1e-6)
+                full_pp = prediction.get("full_peak_presence")
+                if full_pp is not None:
+                    presence = full_pp[b].float().clamp(1e-6, 1 - 1e-6)
+                else:
+                    full_conf = prediction.get("full_confidence", prediction["confidence"])
+                    hypothesis_confidence = full_conf[b].float().clamp(
+                        1e-6, 1 - 1e-6
+                    )
+                    presence = 1 - torch.prod(1 - hypothesis_confidence, dim=-1)
+                    presence = presence.clamp(1e-6, 1 - 1e-6)
                 positive = peak_mask & has_evidence
                 negative = peak_mask & ~has_evidence
                 positive_loss = (

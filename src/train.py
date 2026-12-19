@@ -105,6 +105,11 @@ def _load_initial_model_state(model, state, ignore_prefixes: tuple[str, ...] = (
             name for name in target
             if name.startswith("fragment_relation_encoder.parent_formula_proj.")
         )
+    if bool(model.cfg.get("fragment_separate_peak_presence_head_enabled", False)):
+        allowed.update(
+            name for name in target
+            if name.startswith("fragment_relation_encoder.peak_presence_head.")
+        )
     if int(model.cfg.get("encoder_lora_rank", 0)) > 0:
         allowed.update(
             name for name in target

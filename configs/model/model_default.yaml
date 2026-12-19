@@ -69,6 +69,7 @@ fragment_evidence_tier_prior_decay: 0.5  # exp(-decay * ordinal priority); weak 
 mass_sigma_ppm: 10.0
 confidence_loss_weight: 0.2
 fragment_peak_presence_loss_weight: 0.3  # calibrate whether any slot on a peak contains fragment evidence (sparse-compatible)
+fragment_separate_peak_presence_head_enabled: true  # decouple peak presence (signal vs 70% noise) from slot quality confidence
 fragment_sparse_pretraining: true  # fragment_pretrain only: skip local heads without usable mapped supervision
 fragment_stage2_projected_edge_supervision_enabled: true  # supervise parent-edge projections during Stage 2
 fragment_peak_presence_positive_weight: 0.5  # balance annotated and unannotated peaks
@@ -81,7 +82,7 @@ fragment_local_active_count_loss_weight: 0.2  # SmoothL1 constraint on total act
 fragment_candidate_conditioned_relation_loss_enabled: false  # keep false: unvectorized Python loop causes 25x slowdown (30s/batch vs 1.2s/batch); use vectorized relation loss with weight 0.4 instead
 fragment_candidate_relation_peak_pair_limit: 64
 fragment_candidate_relation_mappings_per_pair: 1
-fragment_positive_bond_weight: 0.25  # realistic sparse-bond balance (15-20% true bonds vs 0.5 56% dense hallucination)
+fragment_positive_bond_weight: 0.35  # balanced sparse-bond weight (sweet spot between 0.5 coin-flip and 0.25 low recall)
 fragment_local_atom_type_loss_weight: 0.5  # per-local-atom element supervision through annotated parent mappings
 fragment_mapping_singleton_loss_enabled: false  # opt-in parent-atom mapping supervision for one-atom fragments
 fragment_mapping_unmatched_supervision_enabled: true  # parent-plus-dustbin mapping CE
