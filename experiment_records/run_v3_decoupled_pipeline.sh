@@ -8,9 +8,9 @@ VAL_ANN="$ROOT/data/Processed data/NIST20_third_subset/annotation_data/validatio
 VAL_IN="$ROOT/data/Processed data/NIST20_third_subset/raw_data/validation_inputs.jsonl.gz"
 VAL_REF="$ROOT/data/Processed data/NIST20_third_subset/annotation_data/validation_references.json.gz"
 
-S2_OUT="$ROOT/checkpoints/decoders/fragments/v3_s2_6ep"
-ADAPT_OUT="$ROOT/checkpoints/decoders/fragments/v3_adapt_4ep"
-CORR_OUT="$ROOT/checkpoints/decoders/fragments/v3_corr_4ep"
+S2_OUT="$ROOT/checkpoints/decoders/fragments/v3_s2_12ep"
+ADAPT_OUT="$ROOT/checkpoints/decoders/fragments/v3_adapt_6ep"
+CORR_OUT="$ROOT/checkpoints/decoders/fragments/v3_corr_6ep"
 AUDIT_OUT="$ROOT/experiment_records/remote_v3_pipeline"
 
 cd "$ROOT"
@@ -27,7 +27,7 @@ fi
 
 mkdir -p "$S2_OUT" "$ADAPT_OUT" "$CORR_OUT" "$AUDIT_OUT"
 
-echo "=== V3 STAGE A (LINKS 1+2): 6-EPOCH FRAGMENT PRETRAIN FROM BASE36 $(date -Is) ==="
+echo "=== V3 STAGE A (LINKS 1+2): 12-EPOCH FRAGMENT PRETRAIN FROM BASE36 $(date -Is) ==="
 CUDA_VISIBLE_DEVICES=0 python -m src.train \
   --config configs/config.yaml \
   --train-annotations "$TRAIN_ANN" \
@@ -39,7 +39,7 @@ CUDA_VISIBLE_DEVICES=0 python -m src.train \
   --allow-base-prior-mismatch \
   --run-dir "$S2_OUT" \
   --seed 42 \
-  --epochs 6 \
+  --epochs 12 \
   --batch-size 24 \
   --loader-workers 8 \
   --diagnostic-batches 0 \
@@ -65,8 +65,8 @@ CUDA_VISIBLE_DEVICES=0 python -m src.audit_fragment_joint_mapping \
   --max-samples 128 --timestep 100 --seed 42
 
 ADAPT_START_EP="$(python -c "import torch; print(int(torch.load('$S2_CKPT', map_location='cpu', weights_only=False).get('epoch', 0)))")"
-ADAPT_TARGET_EP=$((ADAPT_START_EP + 4))
-echo "=== V3 STAGE B (LINK 3): 4-EPOCH DECOUPLED BACKBONE ADAPT (${ADAPT_START_EP} -> ${ADAPT_TARGET_EP}) $(date -Is) ==="
+ADAPT_TARGET_EP=$((ADAPT_START_EP + 6))
+echo "=== V3 STAGE B (LINK 3): 6-EPOCH DECOUPLED BACKBONE ADAPT (${ADAPT_START_EP} -> ${ADAPT_TARGET_EP}) $(date -Is) ==="
 CUDA_VISIBLE_DEVICES=0 python -m src.train \
   --config configs/config.yaml \
   --train-annotations "$TRAIN_ANN" \
@@ -119,8 +119,8 @@ CUDA_VISIBLE_DEVICES=0 python -m src.sample \
   --no-progress
 
 CORR_START_EP="$(python -c "import torch; print(int(torch.load('$ADAPT_CKPT', map_location='cpu', weights_only=False).get('epoch', 0)))")"
-CORR_TARGET_EP=$((CORR_START_EP + 4))
-echo "=== V3 STAGE C (LINK 4): 4-EPOCH DECOUPLED LOW-NOISE CORRECTOR (${CORR_START_EP} -> ${CORR_TARGET_EP}) $(date -Is) ==="
+CORR_TARGET_EP=$((CORR_START_EP + 6))
+echo "=== V3 STAGE C (LINK 4): 6-EPOCH DECOUPLED LOW-NOISE CORRECTOR (${CORR_START_EP} -> ${CORR_TARGET_EP}) $(date -Is) ==="
 CUDA_VISIBLE_DEVICES=0 python -m src.train \
   --config configs/config.yaml \
   --train-annotations "$TRAIN_ANN" \
