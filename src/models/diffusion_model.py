@@ -677,8 +677,8 @@ class FEGDiffModel(nn.Module):
             self.cfg.get("base_valence_projection", False)
             or self.cfg.get("global_valence_projection", False)
         )
-        if ((global_only and not base_valence_projection)
-                or str(self.cfg.get("guidance", "structured")) == "none"):
+        no_guidance = str(self.cfg.get("guidance", "structured")) == "none"
+        if (global_only or no_guidance) and not base_valence_projection:
             probabilities = base_log_probs.exp()
             zero = parent_nodes.sum() * 0.0
             return (
@@ -747,7 +747,7 @@ class FEGDiffModel(nn.Module):
             base_logits, dtype=torch.float32
         )
 
-        if global_only:
+        if global_only or no_guidance:
             return (
                 base_reference_log_probs,
                 base_probs,
