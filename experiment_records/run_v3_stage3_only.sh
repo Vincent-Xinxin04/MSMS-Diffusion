@@ -31,7 +31,7 @@ S2_CKPT="$S2_OUT/best.pt"
 
 ADAPT_START_EP="$(python -c "import torch; print(int(torch.load('$S2_CKPT', map_location='cpu', weights_only=False).get('epoch', 0)))")"
 ADAPT_TARGET_EP=$((ADAPT_START_EP + 6))
-echo "=== V3 STAGE B (LINK 3): 6-EPOCH DECOUPLED BACKBONE ADAPT (${ADAPT_START_EP} -> ${ADAPT_TARGET_EP}, bs=24) $(date -Is) ==="
+echo "=== V3 STAGE B (LINK 3): 6-EPOCH DECOUPLED BACKBONE ADAPT (${ADAPT_START_EP} -> ${ADAPT_TARGET_EP}, bs=48, no_grad frozen frag) $(date -Is) ==="
 CUDA_VISIBLE_DEVICES=0 python -m src.train \
   --config configs/config.yaml \
   --train-annotations "$TRAIN_ANN" \
@@ -42,12 +42,12 @@ CUDA_VISIBLE_DEVICES=0 python -m src.train \
   --run-dir "$ADAPT_OUT" \
   --seed 42 \
   --epochs "$ADAPT_TARGET_EP" \
-  --batch-size 24 \
+  --batch-size 48 \
   --loader-workers 8 \
   --diagnostic-batches 0 \
   --set \
     train.lr=2.0e-4 \
-    model.backbone_adapt_fragment_weight=0.05
+    model.backbone_adapt_fragment_weight=0.0
 
 ADAPT_CKPT="$ADAPT_OUT/best.pt"
 [[ -s "$ADAPT_CKPT" ]] || ADAPT_CKPT="$ADAPT_OUT/last_epoch.pt"

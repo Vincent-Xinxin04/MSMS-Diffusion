@@ -562,12 +562,26 @@ class FEGDiffModel(nn.Module):
                         if has_local_target:
                             row.append(peak_index)
                     local_peak_indices.append(row)
-            fragment_graph = self.fragment_relation_encoder(
-                h_k, X, node_mask, peak_mask=peak_mask,
-                parent_formula_counts=conditions.get("formula_counts"),
-                use_relations=True,
-                local_peak_indices=local_peak_indices,
+            training_stage_now = str(self.cfg_train.get("training_stage", "legacy"))
+            frozen_backbone_adapt = (
+                training_stage_now == "backbone_adapt"
+                and float(self.cfg.get("backbone_adapt_fragment_weight", 0.05)) <= 0.0
             )
+            if frozen_backbone_adapt:
+                with torch.no_grad():
+                    fragment_graph = self.fragment_relation_encoder(
+                        h_k.detach(), X, node_mask, peak_mask=peak_mask,
+                        parent_formula_counts=conditions.get("formula_counts"),
+                        use_relations=True,
+                        local_peak_indices=None,
+                    )
+            else:
+                fragment_graph = self.fragment_relation_encoder(
+                    h_k, X, node_mask, peak_mask=peak_mask,
+                    parent_formula_counts=conditions.get("formula_counts"),
+                    use_relations=True,
+                    local_peak_indices=local_peak_indices,
+                )
         return {
             "h_k": h_k,
             "g_S": g_s,
@@ -1259,7 +1273,13 @@ class FEGDiffModel(nn.Module):
             # Explicitly bypass fragment prediction and mapping heads. This input
             # is reserved for annotation-leakage upper-bound diagnostics.
             fragment = {**fragment_override, "parent_atom_types": X}
-        elif self.ablation in ("global_only", "cascade_masked"):
+        elif (
+            self.ablation in ("global_only", "cascade_masked")
+            or (
+                str(self.cfg_train.get("training_stage", "legacy")) == "backbone_adapt"
+                and str(self.cfg.get("guidance", "structured")) == "none"
+            )
+        ):
             batch, n, _, de = base_logits.shape
             fragment = {
                 **local,
@@ -1506,14 +1526,20 @@ class FEGDiffModel(nn.Module):
 
         out = self.denoise(X, E, node_mask, t, encoded)
         relation_loss = out["base_logits"].sum() * 0.0
+        skip_backbone_adapt_frag_loss = (
+            training_stage == "backbone_adapt"
+            and float(self.cfg.get("backbone_adapt_fragment_weight", 0.05)) <= 0.0
+        )
         if (supervision is not None
                 and self.ablation == "cascade_supervised"
-                and training_stage != "corrector_train"):
+                and training_stage != "corrector_train"
+                and not skip_backbone_adapt_frag_loss):
             with torch.autocast(device_type=X.device.type, enabled=False):
                 relation_losses = fragment_relation_loss(
                     self.fragment_relation_encoder, out["fragment_graph"], supervision, self.cfg,
                     compute_local=training_stage != "projection_corrector",
                     compute_projection=training_stage != "backbone_adapt",
+                    vectorize_relation_targets=True,
                 )
                 relation_loss = relation_losses["total"]
                 out["fragment_local_loss"] = relation_losses["local_total"]
