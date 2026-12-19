@@ -171,3 +171,75 @@ def test_low_noise_correction_window_and_backbone_adapt_loss():
     assert torch.isclose(total, metrics["L_base"], atol=1e-5)
     total.backward()
     assert base_logits.grad is not None and base_logits.grad.abs().sum().item() > 0.0
+
+
+def test_backbone_adapter_topk_peak_filter_and_stage3_projection_weight():
+    torch.manual_seed(41)
+    # 1. Verify Top-K peak filter zeroes out low-confidence noise peaks
+    adapter = FragmentBackboneAdapter(hidden_dim=16, min_t_cutoff=0.12, gate_width=0.02, topk_peaks=2)
+    with torch.no_grad():
+        adapter.peak_out.weight.normal_(0.0, 0.2)
+        adapter.peak_out.bias.normal_(0.0, 0.2)
+    g_s = torch.randn(1, 16)
+    h_k = torch.randn(1, 6, 16)
+    e_k = torch.randn(1, 6, 16)
+    # Peaks 1 and 4 are high confidence; peaks 0, 2, 3, 5 are low-confidence noise peaks
+    conf = torch.tensor([[[0.05], [0.95], [0.10], [0.02], [0.90], [0.08]]]).expand(1, 6, 4)
+    peak_mask = torch.ones(1, 6, dtype=torch.bool)
+    t = torch.tensor([0.60])
+    _, h_out = adapter(g_s, h_k, e_k, conf, peak_mask, t=t)
+    # Filtered-out noise peaks must remain untouched
+    for noise_idx in (0, 2, 3, 5):
+        assert torch.allclose(h_out[0, noise_idx], h_k[0, noise_idx], atol=1e-6)
+    # Top-2 high-confidence peaks must receive non-zero residuals
+    assert (h_out[0, 1] - h_k[0, 1]).abs().max().item() > 1e-3
+    assert (h_out[0, 4] - h_k[0, 4]).abs().max().item() > 1e-3
+
+    # 2. Verify backbone_adapt allows correction_trust_gate_enabled=True with guidance='none'
+    atom_dim = len(FORMULA_ATOM_TYPES)
+    cfg = OmegaConf.create({
+        "dataset": {"num_atom_types": atom_dim, "num_bond_types": 5, "atom_types": list(FORMULA_ATOM_TYPES)},
+        "train": {"training_stage": "backbone_adapt"},
+        "model": {
+            "ablation": "cascade_supervised",
+            "hidden_dim": 32,
+            "num_layers": 1,
+            "num_heads": 4,
+            "global_spectrum_layers": 1,
+            "global_spectrum_num_heads": 4,
+            "dropout": 0.0,
+            "backbone": "hybrid",
+            "spectrum_peak_cross_attention": True,
+            "correction_trust_gate_enabled": True,
+            "guidance": "none",
+        },
+    })
+    model = FEGDiffModel(cfg, torch.tensor([0.8, 0.1, 0.05, 0.02, 0.03]), torch.device("cpu"))
+    assert model.correction_trust_gate is not None
+
+    # 3. Verify projection_stage3_loss_weight=0.1 scales projection_loss in projection_corrector
+    bs, n = 2, 4
+    probs = torch.softmax(torch.randn(bs, n, n, 5), dim=-1)
+    clean_edges = torch.zeros(bs, n, n, 5)
+    clean_edges[..., 0] = 1.0
+    batch = {"node_mask": torch.ones(bs, n, dtype=torch.bool), "A": clean_edges, "peak_mask": torch.ones(bs, 3, dtype=torch.bool)}
+    proj_loss = torch.tensor(2.0)
+    out = {
+        "base_probs": probs,
+        "guided_probs": probs,
+        "fragment_projection_loss": proj_loss,
+        "correction_trust_scale": torch.ones(bs, n, n, 1),
+    }
+    cfg_s3 = OmegaConf.create({
+        "train": {"training_stage": "projection_corrector"},
+        "model": {
+            "ablation": "cascade_supervised",
+            "fragment_backbone_adapter_enabled": False,
+            "projection_stage3_loss_weight": 0.1,
+            "bond_positive_weight": 1.0,
+            "correction_error_focus_weight": 0.0,
+            "correction_no_harm_weight": 0.0,
+        },
+    })
+    total_s3, m_s3 = compute_losses(out, batch, cfg_s3, training=False)
+    assert torch.isclose(total_s3, m_s3["L_diff"] + 0.1 * proj_loss, atol=1e-5)

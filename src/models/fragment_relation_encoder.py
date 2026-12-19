@@ -33,6 +33,16 @@ NEUTRAL_LOSSES = {
 NEUTRAL_LOSS_SET = frozenset(NEUTRAL_LOSSES.values())
 _SLOT_ASSIGNMENT_CACHE: dict[tuple[int, int, str], torch.Tensor] = {}
 
+_ELEMENT_MASS_BY_SYMBOL = {
+    "C": 12.000000, "N": 14.003074, "O": 15.994915, "S": 31.972071,
+    "P": 30.973762, "F": 18.998403, "Cl": 34.968853, "Br": 78.918337,
+    "I": 126.904473, "B": 11.009305, "Si": 27.976927, "Se": 79.916521,
+    "As": 74.921595, "Ag": 106.905092, "Au": 196.966570, "Co": 58.933194,
+    "Cu": 62.929597, "Fe": 55.934937, "Pt": 194.964791, "Sn": 119.902195,
+    "V": 50.943957, "D": 2.014102, "H": 1.007825,
+}
+FORMULA_ELEMENT_MASSES = tuple(_ELEMENT_MASS_BY_SYMBOL[el] for el in FORMULA_ELEMENTS)
+
 
 def parse_fragment_formula(value):
     """Parse a supported fragment formula into C,N,O,S,P,F,Cl,Br,H counts."""
@@ -1923,7 +1933,8 @@ def fragment_relation_loss(
     component_terms = {
         "membership": [], "descriptor": [], "local_bond": [],
         "local_bond_presence": [], "local_bond_type": [],
-        "local_atom_type": [], "local_active": [], "formula": [], "boundary": [],
+        "local_atom_type": [], "local_active": [], "formula": [],
+        "mass": [], "boundary": [],
     }
     preserve_component_gradients = bool(
         cfg.get("fragment_component_gradients_for_diagnostics", False)
@@ -1960,6 +1971,10 @@ def fragment_relation_loss(
         bool(vectorize_relation_targets) and not relation_consistency_enabled
     )
     formula_weight = float(cfg.get("fragment_formula_loss_weight", 0.25))
+    mass_weight = float(cfg.get("fragment_mass_loss_weight", 0.0))
+    local_active_count_weight = float(
+        cfg.get("fragment_local_active_count_loss_weight", 0.0)
+    )
     boundary_weight = float(cfg.get("fragment_boundary_loss_weight", 0.5))
     membership_weight = float(cfg.get("fragment_membership_loss_weight", 1.0))
     local_bond_weight = float(cfg.get("fragment_local_bond_loss_weight", 0.5))
@@ -2201,6 +2216,36 @@ def fragment_relation_loss(
                     formula_targets[:, None, :].expand_as(formula_pred),
                     reduction="none",
                 ).mean(-1) * formula_valid[:, None]
+                active_count_loss = formula_loss.new_zeros(formula_loss.shape)
+                if local_active_count_weight > 0:
+                    pred_active_sum = prediction["local_active"][b].index_select(
+                        0, peak_index_tensor
+                    ).float().sum(-1)
+                    target_active_count = torch.as_tensor(
+                        [float(len(m)) for m in all_mappings],
+                        dtype=pred_active_sum.dtype,
+                        device=pred_active_sum.device,
+                    )
+                    active_count_loss = F.smooth_l1_loss(
+                        pred_active_sum,
+                        target_active_count[:, None].expand_as(pred_active_sum),
+                        reduction="none",
+                    )
+                mass_loss = formula_loss.new_zeros(formula_loss.shape)
+                if mass_weight > 0 and "S" in batch and batch["S"] is not None:
+                    element_masses = formula_pred.new_tensor(FORMULA_ELEMENT_MASSES[:formula_dim])
+                    pred_mass = (formula_pred * element_masses.view(1, 1, -1)).sum(-1)
+                    obs_mz = batch["S"][b, :, 0].index_select(0, peak_index_tensor).float()
+                    mz_valid = obs_mz > 1.0
+                    mass_loss = F.smooth_l1_loss(
+                        pred_mass / 100.0,
+                        (obs_mz / 100.0)[:, None].expand_as(pred_mass),
+                        reduction="none",
+                    ) * mz_valid[:, None]
+                    if mz_valid.any():
+                        component_terms["mass"].append(
+                            record_component(mass_loss[mz_valid[:, None].expand_as(mass_loss)])
+                        )
                 component_terms["membership"].append(
                     record_component(membership_loss)
                 )
@@ -2235,8 +2280,10 @@ def fragment_relation_loss(
                     + local_bond_weight * bond_losses
                     + mapping_weight * mapping_losses
                     + local_active_weight * active_losses
+                    + local_active_count_weight * active_count_loss
                     + local_atom_type_weight * atom_type_losses
                     + formula_weight * formula_loss
+                    + mass_weight * mass_loss
                     + boundary_weight * boundary_loss
                 )
                 mapping_terms.extend(mapping_losses.mean(-1).unbind(0))
@@ -2838,6 +2885,7 @@ def fragment_relation_loss(
         "component_local_atom_type": component_losses["local_atom_type"],
         "component_local_active": component_losses["local_active"],
         "component_formula": component_losses["formula"],
+        "component_mass": component_losses["mass"],
         "component_boundary": component_losses["boundary"],
         "supervised_spectra": torch.tensor(
             float(supervised_spectrum_count), dtype=torch.float32,

@@ -41,10 +41,12 @@ class FragmentBackboneAdapter(nn.Module):
         hidden_dim: int,
         min_t_cutoff: float = 0.0,
         gate_width: float = 0.02,
+        topk_peaks: int = 0,
     ):
         super().__init__()
         self.min_t_cutoff = float(min_t_cutoff)
         self.gate_width = max(float(gate_width), 1e-4)
+        self.topk_peaks = max(0, int(topk_peaks))
 
         self.global_in = nn.Linear(hidden_dim, hidden_dim)
         self.global_norm = nn.LayerNorm(hidden_dim)
@@ -73,16 +75,27 @@ class FragmentBackboneAdapter(nn.Module):
         t: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         mask_f = peak_mask.to(fragment_evidence.dtype)
-        # Confidence-weighted global fragment summary g_frag (permutation-invariant)
         conf_w = peak_confidence.to(fragment_evidence.dtype).mean(dim=-1) * mask_f
+        # High-confidence sparse peak filter: block the ~70% low-confidence noise
+        # peaks from flooding the denoiser with noisy fragment embeddings.
+        if 0 < self.topk_peaks < conf_w.shape[1]:
+            top_idx = conf_w.topk(self.topk_peaks, dim=1).indices
+            keep = torch.zeros_like(mask_f)
+            keep.scatter_(1, top_idx, 1.0)
+            active_mask = mask_f * keep
+            conf_w = conf_w * keep
+        else:
+            active_mask = mask_f
+
+        # Confidence-weighted global fragment summary g_frag (permutation-invariant)
         denom = conf_w.sum(dim=1, keepdim=True).clamp_min(1.0)
         g_frag = (fragment_evidence * conf_w.unsqueeze(-1)).sum(dim=1) / denom
         global_delta = self.global_out(F.gelu(self.global_norm(self.global_in(g_frag))))
 
-        # Per-peak fragment residual for spectrum-peak cross-attention
-        masked_ek = fragment_evidence * mask_f.unsqueeze(-1)
+        # Per-peak fragment residual for spectrum-peak cross-attention (filtered to top-K peaks)
+        masked_ek = fragment_evidence * active_mask.unsqueeze(-1)
         peak_delta = self.peak_out(F.gelu(self.peak_norm(self.peak_in(masked_ek))))
-        peak_delta = peak_delta * mask_f.unsqueeze(-1)
+        peak_delta = peak_delta * active_mask.unsqueeze(-1)
 
         alpha_t = self.time_gate(t, global_delta.dtype)
         if isinstance(alpha_t, torch.Tensor):
@@ -211,9 +224,11 @@ class FEGDiffModel(nn.Module):
             raise ValueError("峰级时间条件碎片门控只支持 cascade 消融模式")
         if self.correction_trust_gate_enabled and self.ablation not in CASCADE_MODES:
             raise ValueError("逐边碎片可信度门控只支持 cascade 消融模式")
-        if self.correction_trust_gate_enabled and str(
-            self.cfg.get("guidance", "structured")
-        ) != "structured":
+        if (
+            self.correction_trust_gate_enabled
+            and str(self.cfg.get("guidance", "structured")) != "structured"
+            and str(self.cfg_train.get("training_stage", "legacy")) != "backbone_adapt"
+        ):
             raise ValueError("逐边碎片可信度门控要求 model.guidance=structured")
         if (self.correction_trust_gate_peak_count_feature_enabled
                 and not self.correction_trust_gate_enabled):
@@ -361,6 +376,7 @@ class FEGDiffModel(nn.Module):
                 hidden_dim=hidden,
                 min_t_cutoff=float(self.cfg.get("backbone_adapter_min_t", 0.0)),
                 gate_width=float(self.cfg.get("backbone_adapter_gate_width", 0.02)),
+                topk_peaks=int(self.cfg.get("backbone_adapter_topk_peaks", 0)),
             )
             if self.fragment_backbone_adapter_enabled
             else None
@@ -1457,6 +1473,7 @@ class FEGDiffModel(nn.Module):
                 "fragment_local_atom_type_component_loss": relation_losses.get("component_local_atom_type", zero) if relation_losses else zero,
                 "fragment_local_active_component_loss": relation_losses.get("component_local_active", zero) if relation_losses else zero,
                 "fragment_formula_component_loss": relation_losses.get("component_formula", zero) if relation_losses else zero,
+                "fragment_mass_component_loss": relation_losses.get("component_mass", zero) if relation_losses else zero,
                 "fragment_boundary_component_loss": relation_losses.get("component_boundary", zero) if relation_losses else zero,
                 "fragment_supervised_spectra": relation_losses.get("supervised_spectra", zero) if relation_losses else zero,
                 "fragment_supervised_peaks": relation_losses.get("supervised_peaks", zero) if relation_losses else zero,
@@ -1509,6 +1526,7 @@ class FEGDiffModel(nn.Module):
                 out["fragment_local_atom_type_component_loss"] = relation_losses["component_local_atom_type"]
                 out["fragment_local_active_component_loss"] = relation_losses["component_local_active"]
                 out["fragment_formula_component_loss"] = relation_losses["component_formula"]
+                out["fragment_mass_component_loss"] = relation_losses["component_mass"]
                 out["fragment_boundary_component_loss"] = relation_losses["component_boundary"]
                 out["fragment_supervised_spectra"] = relation_losses["supervised_spectra"]
                 out["fragment_supervised_peaks"] = relation_losses["supervised_peaks"]

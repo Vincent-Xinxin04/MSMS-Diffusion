@@ -343,6 +343,8 @@ def compute_losses(
             "L_fragment_local_atom_type": out.get("fragment_local_atom_type_component_loss", zero).detach(),
             "L_fragment_local_active": out.get("fragment_local_active_component_loss", zero).detach(),
             "L_fragment_formula": out.get("fragment_formula_component_loss", zero).detach(),
+            "L_fragment_mass": out.get("fragment_mass_component_loss", zero).detach(),
+            "L_fragment_peak_presence": out.get("fragment_peak_presence_loss", zero).detach(),
             "L_fragment_boundary": out.get("fragment_boundary_component_loss", zero).detach(),
             "L_fragment_relation_component": out.get("fragment_relation_component_loss", zero).detach(),
             "fragment_supervised_spectra_per_sample": out.get("fragment_supervised_spectra", zero).detach(),
@@ -480,20 +482,26 @@ def compute_losses(
             else loss_diffusion * 0.0
         )
     elif training_stage == "projection_corrector":
+        proj_s3_weight = float(cfg.model.get("projection_stage3_loss_weight", 1.0))
+        if proj_s3_weight < 0:
+            raise ValueError("model.projection_stage3_loss_weight 必须为非负数")
         total = (
             loss_diffusion
             + base_loss_aux
-            + projection_loss
+            + proj_s3_weight * projection_loss
             + focus_weight * focus_loss
             + no_harm_weight * no_harm_loss
         )
     elif training_stage == "joint_finetune":
+        proj_s3_weight = float(cfg.model.get("projection_stage3_loss_weight", 1.0))
+        if proj_s3_weight < 0:
+            raise ValueError("model.projection_stage3_loss_weight 必须为非负数")
         total = (
             loss_diffusion
             + base_loss_aux
             + float(cfg.model.get("cascade_fragment_weight", 0.1))
             * local_fragment_loss
-            + projection_loss
+            + proj_s3_weight * projection_loss
             + focus_weight * focus_loss
             + no_harm_weight * no_harm_loss
         )
@@ -870,10 +878,15 @@ def run_epoch(
             bs = batch["X"].shape[0]
             T = int(cfg.model.timesteps)
             stage_max_t = T
-            if str(cfg.train.get("training_stage", "legacy")) == "fragment_pretrain":
+            stage_name = str(cfg.train.get("training_stage", "legacy"))
+            if stage_name == "fragment_pretrain":
                 pretrain_max_t = int(cfg.model.get("fragment_pretrain_max_t", T))
                 if 1 <= pretrain_max_t < T:
                     stage_max_t = pretrain_max_t
+            elif stage_name == "corrector_train":
+                corrector_max_t = int(cfg.model.get("corrector_train_max_t", T))
+                if 1 <= corrector_max_t < T:
+                    stage_max_t = corrector_max_t
             t_int = torch.randint(1, stage_max_t + 1, (bs,), device=device)  # 离散步 t ∈ [1, stage_max_t]
             t = t_int.float() / T  # 归一化时间，供模型 PE/λ 使用
             alpha_bar_t = schedule.get_alpha_bar_int(t_int)
