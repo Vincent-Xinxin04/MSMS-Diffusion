@@ -47,7 +47,8 @@ CUDA_VISIBLE_DEVICES=0 python -m src.train \
   --diagnostic-batches 0 \
   --set \
     train.lr=2.0e-4 \
-    model.backbone_adapt_fragment_weight=0.0
+    model.backbone_adapt_fragment_weight=0.0 \
+    model.fragment_local_bond_chunk=8
 
 ADAPT_CKPT="$ADAPT_OUT/best.pt"
 [[ -s "$ADAPT_CKPT" ]] || ADAPT_CKPT="$ADAPT_OUT/last_epoch.pt"
@@ -102,7 +103,8 @@ CUDA_VISIBLE_DEVICES=0 python -m src.train \
   --set \
     train.lr=2.0e-4 \
     model.gamma=1.0 \
-    model.correction_no_harm_weight=0.2
+    model.correction_no_harm_weight=0.2 \
+    model.fragment_local_bond_chunk=8
 
 CORR_CKPT="$CORR_OUT/best.pt"
 [[ -s "$CORR_CKPT" ]] || CORR_CKPT="$CORR_OUT/last_epoch.pt"
