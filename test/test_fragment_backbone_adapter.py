@@ -48,7 +48,11 @@ def test_backbone_adapter_base_loss_weight_in_compute_losses():
     base_probs = torch.softmax(base_logits, dim=-1)
     # Guided probs detached from base_logits to prove L_base alone drives gradient into base_logits.
     guided_probs = torch.softmax(torch.randn(bs, n, n, bond_dim, requires_grad=True), dim=-1)
-    out = {"base_probs": base_probs, "guided_probs": guided_probs}
+    out = {
+        "base_probs": base_probs,
+        "guided_probs": guided_probs,
+        "correction_trust_scale": torch.ones(bs, n, n, 1),
+    }
     batch = {"node_mask": node_mask, "A": clean_edges, "peak_mask": torch.ones(bs, 3, dtype=torch.bool)}
 
     cfg_on = OmegaConf.create({
@@ -80,7 +84,11 @@ def test_backbone_adapter_base_loss_weight_in_compute_losses():
         },
     })
     total_off, metrics_off = compute_losses(
-        {"base_probs": base_probs.detach(), "guided_probs": guided_probs.detach()},
+        {
+            "base_probs": base_probs.detach(),
+            "guided_probs": guided_probs.detach(),
+            "correction_trust_scale": torch.ones(bs, n, n, 1),
+        },
         batch, cfg_off, training=False,
     )
     assert torch.isclose(total_off, metrics_off["L_diff"], atol=1e-5)
