@@ -101,7 +101,7 @@ def test_parent_formula_upper_bound_and_absent_element_mask():
     absent_probs = out["local_atom_probs"][..., 1:heavy_cols]
     assert absent_probs.max().item() < 1e-3
     # 2. Predicted heavy formula counts strictly bounded: 0 <= f_kj <= F_parent
-    pred_heavy = out["formula_counts"][..., :heavy_cols]
+    pred_heavy = out["fragment_formula_counts"][..., :heavy_cols]
     assert (pred_heavy >= 0.0).all()
     assert (pred_heavy <= parent_formula[:, None, None, :heavy_cols] + 1e-6).all()
     assert pred_heavy[..., 1:].abs().max().item() == 0.0
