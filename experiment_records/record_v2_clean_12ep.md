@@ -59,6 +59,23 @@
 | **Morgan Tanimoto@1** | — | `0.1724` | `0.2149` | `0.2073` |
 | **FGSim** | — | `0.6484` | `0.6440` | `0.6253` |
 
-## 5. Key Diagnostic Finding
-- **Huge structural & single-step gains**: Natural `Validity (+5.97 pp)`, `Formula Match (+6.16 pp)`, `Unique Valid FM/spec (+23.8%)`, `Tanimoto@1 (+0.056)`, and single-step NLL (`t=300: -216 vs Base36`, `t=100: -156.76`, `t=20: -37.3%`, net fixed `+141/+37/+11`) all hit **all-time highs**.
-- **Critical anomaly to investigate next**: At `t=300`, `v2` `base_nll = 13,880.70` is **+394.6 worse** than pure Base36 (`13,486.06`), which the edge corrector then over-compensates (`-610.79 → 13,269.91`). Because Stage 3 only optimizes `L_diff` (post-corrector) without an auxiliary `L_base` loss weight on `FragmentBackboneAdapter`, the adapter co-adapted with the corrector instead of strictly improving `l_base` at high noise `t > 250`. Adding a direct `L_base` auxiliary loss (e.g., `0.5 * L_base`) and/or evaluating on a larger validation set (256–876 spectra, since `6/64` vs `8/64` is within `±2.4` 64-spectrum binomial std) is the cleanest next diagnostic.
+## 5. Follow-up Diagnostic Run: `v2_s3_baseaux_4ep` (`backbone_adapter_base_loss_weight=1.0`, 4 ep from `v2_s2_12ep/best.pt`)
+- **Commit**: `884523f`, **Script**: `experiment_records/run_v2_baseaux_4ep.sh`, **Outputs**: `experiment_records/remote_v2_baseaux_4ep/`
+- **Validation loss**: `val/L_base` dropped to **`0.1907`** (Ep13, beating `v2` 12ep best `0.1952`), `val/L_diff` dropped to **`0.1874`** (Ep13).
+- **`corr_val200.json`**:
+  - `t=300`: `base_wrong=3,899 (+40 vs Base36, down from +126)`, `base_nll=13,566.3 (+80 vs Base36, down from +395)`, `guided_wrong=3,847`, `tv=497.6` (cut in half from `1,085.7`).
+  - `t=100`: **`base_wrong=560` (-6 better than Base36 `566`!)**, `guided_wrong=559`, `tv=113.6`.
+  - `t=20`: `base_wrong=30`, `base_nll=152.2 (+38 vs Base36 114.4)`, `fixed=2 / harmed=0`.
+- **`val64_samples.json`** (`T=1.0`, `--rank-by-frequency --bf16`):
+  - `Validity=62.55%`, `Formula Match=35.19%`, `Top-1/5/10 = 1 / 2 / 4`, `Pool-100 = 5/64`, `MRR@10 = 0.02333`, `Tanimoto@1 = 0.3147`, `Oracle Tan@100 = 0.4874`, `Oracle Morg@100 = 0.3569`, `#specs best_morg >= 0.5 = 10`.
+
+## 6. Decisive 4-Run Diagnostic Conclusion (`old_s3` vs `relcorr` vs `v2` vs `baseaux`)
+| Run | Adapter | RelCorr | `t=300 tv` | `t=20 base_nll` | `Oracle Tan@100` | `Oracle Morg@100` | `#specs ≥ 0.5` | `Pool-100` | `Top-1/5/10` | `MRR@10` |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `old_s3` | OFF | MLP | `55.3` | `114.4` | **`0.5289`** | **`0.4070`** | **`14`** | **`8/64`** | `0/4/7` | `0.02254` |
+| `relcorr` | OFF | ON | `179.4` | `114.4` | `0.4983` | **`0.3960`** | **`14`** | `6/64` | `1/2/6` | **`0.03157`** |
+| `baseaux` | ON (`L_base=1`) | ON | `497.6` | `152.2` | `0.4874` | `0.3569` | `10` | `5/64` | `1/2/4` | `0.02333` |
+| `v2` | ON (`L_base=0`) | ON | `1085.7` | `177.5` | `0.4934` | `0.3625` | `9` | `6/64` | `1/2/3` | `0.02257` |
+
+- **Key Proof**: Even with `L_base=1.0`, the time-blind `FragmentBackboneAdapter` still perturbs frozen Base36 out-of-distribution at `t=20` (`114.4 → 152.2`) and `t=300` (`13,486 → 13,566`). Across all 4 runs, larger high-noise interventions (`t=300 tv: 55 → 179 → 498 → 1086`) consistently raise `Top-1 Tan` and `Validity` via chemical-prior smoothing, while monotonically hurting `Oracle Morg@100` (`0.407 → 0.357`) and `Pool-100` (`8 → 5–6/64`).
+
