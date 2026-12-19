@@ -4,6 +4,7 @@ from __future__ import annotations
 import math
 import re
 from contextlib import nullcontext
+from functools import lru_cache
 
 import numpy as np
 import torch
@@ -44,11 +45,13 @@ _ELEMENT_MASS_BY_SYMBOL = {
 FORMULA_ELEMENT_MASSES = tuple(_ELEMENT_MASS_BY_SYMBOL[el] for el in FORMULA_ELEMENTS)
 
 
-def parse_fragment_formula(value):
-    """Parse a supported fragment formula into C,N,O,S,P,F,Cl,Br,H counts."""
-    if not isinstance(value, str) or not value.strip():
+@lru_cache(maxsize=16384)
+def _parse_fragment_formula_str(value: str):
+    """Cached parser for fragment formula strings."""
+    text = value.strip()
+    if not text:
         return None
-    text = value.strip().replace("[", "").replace("]", "").replace("·", "")
+    text = text.replace("[", "").replace("]", "").replace("·", "")
     text = re.sub(r"(?:\^?\d*[+-]|[+-]\d*)$", "", text)
     parts = FORMULA_TOKEN.findall(text)
     if not parts or "".join(element + count for element, count in parts) != text:
@@ -67,6 +70,13 @@ def parse_fragment_formula(value):
         if counts[element] > 10000:
             return None
     return tuple(counts[element] for element in FORMULA_ELEMENTS)
+
+
+def parse_fragment_formula(value):
+    """Parse a supported fragment formula into C,N,O,S,P,F,Cl,Br,H counts."""
+    if not isinstance(value, str):
+        return None
+    return _parse_fragment_formula_str(value)
 
 
 class FragmentRelationEncoder(nn.Module):
@@ -1312,20 +1322,15 @@ def _mapping_pair_coverage(
     fragments remain unobserved because an incomplete fragment is not evidence
     that a parent edge is absent.
     """
-    coverage = torch.zeros(atom_count, atom_count, dtype=torch.bool, device=device)
-    pairs = set()
-    for mapping in mappings:
-        unique = sorted(set(int(atom) for atom in mapping))
-        for left_pos, left in enumerate(unique):
-            for right in unique[left_pos + 1:]:
-                pairs.add((left, right))
-    if pairs:
-        pair_index = torch.tensor(
-            sorted(pairs), dtype=torch.long, device=device
-        )
-        coverage[pair_index[:, 0], pair_index[:, 1]] = True
-        coverage = coverage | coverage.transpose(0, 1)
-    return coverage
+    if not mappings or atom_count <= 1:
+        return torch.zeros(atom_count, atom_count, dtype=torch.bool, device=device)
+    indicator = np.zeros((len(mappings), atom_count), dtype=np.float32)
+    for row_index, mapping in enumerate(mappings):
+        if mapping:
+            indicator[row_index, mapping] = 1.0
+    cooccur = indicator.T @ indicator
+    np.fill_diagonal(cooccur, 0.0)
+    return torch.as_tensor(cooccur > 0.0, dtype=torch.bool, device=device)
 
 
 def _stack_pair_coverage(
@@ -1548,31 +1553,48 @@ def _batched_candidate_local_losses(
         if compute_active_loss else None
     )
 
-    log_activity_b = np.log(np.clip(activity_cpu[b], 1e-8, 1.0))
+    log_activity_b = activity_cpu[b]
     scores_b = mapping_scores_cpu[b]
+    build_assignment_targets = (
+        (supervise_unmatched_mappings or supervise_matched_assignment_rows)
+        and assignment_logits is not None
+    )
+    if build_assignment_targets:
+        dustbin_class = int(mapping_logits.shape[-1])
+        assignment_target_np = np.full((count, slots, local_nodes), -1, dtype=np.int64)
+        valid_candidate_mask = np.zeros(count, dtype=bool)
+        slot_grid = np.arange(slots, dtype=np.int64)[:, None]
+    else:
+        dustbin_class = 0
+        assignment_target_np = None
+        valid_candidate_mask = None
+        slot_grid = None
 
     for candidate_index, candidate in enumerate(candidates):
-        if len(candidate) < 1 or (
-            len(candidate) == 1
+        cand_len = len(candidate)
+        if cand_len < 1 or (
+            cand_len == 1
             and not supervise_singleton_mappings
             and atom_type_loss_weight <= 0
         ):
             continue
         candidate_array = np.asarray(candidate, dtype=np.int64)
         k = peak_indices[candidate_index]
-        scores_bk = scores_b[k]
-        log_act_bk = log_activity_b[k]
+        scores_bk_cand = scores_b[k][:, :, candidate_array] + log_activity_b[k][:, :, None]
         for slot_id in range(slots):
-            scores = (
-                scores_bk[slot_id][:, candidate_array]
-                + log_act_bk[slot_id][:, None]
-            )
-            local_rows, candidate_columns = linear_sum_assignment(-scores)
-            pair_count = len(local_rows)
-            assignment_rows[candidate_index, slot_id, :pair_count] = local_rows
+            local_rows_s, candidate_columns = linear_sum_assignment(-scores_bk_cand[slot_id])
+            pair_count = len(local_rows_s)
+            assignment_rows[candidate_index, slot_id, :pair_count] = local_rows_s
             assignment_parents[candidate_index, slot_id, :pair_count] = candidate_array[candidate_columns]
             if active_targets is not None:
-                active_targets[candidate_index, slot_id, local_rows] = 1.0
+                active_targets[candidate_index, slot_id, local_rows_s] = 1.0
+        if build_assignment_targets and cand_len <= local_nodes:
+            valid_candidate_mask[candidate_index] = True
+            if supervise_unmatched_mappings:
+                assignment_target_np[candidate_index] = dustbin_class
+            rows_slice = assignment_rows[candidate_index, :, :cand_len]
+            parents_slice = assignment_parents[candidate_index, :, :cand_len]
+            assignment_target_np[candidate_index, slot_grid, rows_slice] = parents_slice
 
     device = slot_logits.device
     local_rows = torch.as_tensor(assignment_rows, dtype=torch.long, device=device)
@@ -1640,31 +1662,7 @@ def _batched_candidate_local_losses(
     ).reshape_as(parent_ids)
     row_weight = active_weights[map_ids, slot_ids, local_rows]
     row_weight = row_weight * valid_position[:, None, :]
-    if (supervise_unmatched_mappings or supervise_matched_assignment_rows) and assignment_logits is not None:
-        # Hungarian-matched rows target their annotated parent atom. Unmatched
-        # rows can either be ignored (they may simply be inactive local slots)
-        # or explicitly target the dustbin for the legacy experiment.
-        # Build targets in NumPy on CPU in one shot to avoid O(C*S*L) scalar GPU
-        # indexing launches inside Python loops.
-        dustbin_class = int(mapping_logits.shape[-1])
-        assignment_target_np = np.full((count, slots, local_nodes), -1, dtype=np.int64)
-        valid_candidate_mask = np.zeros(count, dtype=bool)
-        for candidate_index, candidate in enumerate(candidates):
-            cand_len = len(candidate)
-            if cand_len < 1 or (
-                cand_len == 1
-                and not supervise_singleton_mappings
-                and atom_type_loss_weight <= 0
-            ) or cand_len > local_nodes:
-                continue
-            valid_candidate_mask[candidate_index] = True
-            if supervise_unmatched_mappings:
-                assignment_target_np[candidate_index] = dustbin_class
-            rows_slice = assignment_rows[candidate_index, :, :cand_len]
-            parents_slice = assignment_parents[candidate_index, :, :cand_len]
-            slot_grid = np.arange(slots, dtype=np.int64)[:, None]
-            assignment_target_np[candidate_index, slot_grid, rows_slice] = parents_slice
-
+    if build_assignment_targets:
         assignment_target = torch.as_tensor(assignment_target_np, dtype=torch.long, device=device)
         valid_cand_t = torch.as_tensor(valid_candidate_mask, dtype=torch.bool, device=device)[:, None, None]
         if supervise_matched_assignment_rows and not supervise_unmatched_mappings:
@@ -1787,6 +1785,82 @@ def _injective_candidate_slot_marginal(
             0, assignment_tensor[:, candidate_index], assignment_posterior
         )
     return log_prior_normalizer - log_joint_normalizer, slot_marginals
+
+
+def _injective_candidate_slot_marginal_batch(
+    candidate_slot_losses: torch.Tensor,
+    log_choice: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Batched version of ``_injective_candidate_slot_marginal``.
+
+    Args:
+        candidate_slot_losses: ``[P, C, S]`` per-peak candidate-by-slot losses.
+        log_choice: ``[P, S]`` log slot choice probabilities.
+    Returns:
+        ``(graph_losses [P], slot_marginals [P, C, S])``.
+    """
+    peak_count, candidate_count, slot_count = candidate_slot_losses.shape
+    clamped_log_choice = log_choice.float().clamp_min(math.log(1e-12))
+    cache_key = (candidate_count, slot_count, str(candidate_slot_losses.device))
+    assignment_tensor = _SLOT_ASSIGNMENT_CACHE.get(cache_key)
+    if assignment_tensor is None:
+        assignment_rows = []
+
+        def build_assignments(prefix: tuple[int, ...], available: tuple[int, ...]):
+            if len(prefix) == candidate_count:
+                assignment_rows.append(prefix)
+                return
+            for slot_index in available:
+                build_assignments(
+                    prefix + (slot_index,),
+                    tuple(value for value in available if value != slot_index),
+                )
+
+        build_assignments((), tuple(range(slot_count)))
+        assignment_tensor = torch.as_tensor(
+            assignment_rows, dtype=torch.long, device=candidate_slot_losses.device
+        )
+        _SLOT_ASSIGNMENT_CACHE[cache_key] = assignment_tensor
+    candidate_indices = torch.arange(candidate_count, device=assignment_tensor.device)
+    prior_scores = clamped_log_choice[:, assignment_tensor].sum(-1)  # [P, A]
+    joint_scores = prior_scores - candidate_slot_losses[
+        :, candidate_indices[None, :], assignment_tensor
+    ].sum(-1)  # [P, A]
+    log_prior_normalizer = torch.logsumexp(prior_scores, dim=1)
+    log_joint_normalizer = torch.logsumexp(joint_scores, dim=1)
+    assignment_posterior = torch.softmax(joint_scores.detach(), dim=1)  # [P, A]
+    slot_marginals = candidate_slot_losses.new_zeros(peak_count, candidate_count, slot_count)
+    expanded_assign = assignment_tensor.unsqueeze(0).expand(peak_count, -1, -1)  # [P, A, C]
+    for candidate_index in range(candidate_count):
+        slot_marginals[:, candidate_index, :].scatter_add_(
+            1, expanded_assign[:, :, candidate_index], assignment_posterior
+        )
+    return log_prior_normalizer - log_joint_normalizer, slot_marginals
+
+
+_RELATION_POSITION_CACHE: dict[tuple[int, int], tuple[np.ndarray, np.ndarray]] = {}
+
+
+def _relation_pair_positions(
+    left_count: int, right_count: int, relation_limit: int
+) -> tuple[np.ndarray, np.ndarray]:
+    key = (left_count, right_count, relation_limit)
+    cached = _RELATION_POSITION_CACHE.get(key)
+    if cached is not None:
+        return cached
+    total = left_count * right_count
+    if total <= relation_limit:
+        positions = np.arange(total, dtype=np.int64)
+    else:
+        count = relation_limit
+        positions = np.asarray(
+            [round(i * (total - 1) / max(count - 1, 1)) for i in range(count)],
+            dtype=np.int64,
+        )
+    result = (positions // right_count, positions % right_count)
+    if len(_RELATION_POSITION_CACHE) < 16384:
+        _RELATION_POSITION_CACHE[key] = result
+    return result
 
 
 def _slot_pair_relation_logits(
@@ -2070,7 +2144,10 @@ def fragment_relation_loss(
         # One host transfer per batch avoids a GPU synchronization for every
         # candidate and slot in the non-differentiable assignment step.
         mapping_scores_cpu = prediction["mapping_scores"].float().cpu().numpy()
-        activity_cpu = prediction["local_active"].detach().float().cpu().numpy()
+        activity_cpu = np.log(
+            np.clip(prediction["local_active"].detach().float().cpu().numpy(), 1e-8, 1.0)
+        )
+        raw_conf_tensor = prediction.get("raw_confidence", prediction["confidence"])
 
         # Validate once per batch. Checking every candidate mapping below forces a
         # CUDA-to-host synchronization for each Python boolean conversion.
@@ -2314,47 +2391,49 @@ def fragment_relation_loss(
                     + mass_weight * mass_loss
                     + boundary_weight * boundary_loss
                 )
-                mapping_terms.extend(mapping_losses.mean(-1).unbind(0))
+                mapping_terms.append(mapping_losses.mean(-1))
 
+                slot_buckets: dict[int, tuple[list[int], list[torch.Tensor], list[list[float]], list[list[int]]]] = {}
                 for k, candidate_groups, start, end in peak_loss_records:
                     if start == end:
                         continue
                     supervised_peak_count += 1
                     records = all_mapping_records[start:end]
                     losses = all_map_losses[start:end]
-                    log_choice = prediction["choice"][b, k].float()
                     if slot_matching_enabled:
-                        candidate_ids = list(dict.fromkeys(record[1] for record in records))
+                        # Records for each candidate are contiguous in all_mapping_records[start:end].
+                        candidate_ids = []
                         candidate_losses = []
                         candidate_qualities = []
-                        for candidate_id in candidate_ids:
-                            rows = [
-                                index for index, record in enumerate(records)
-                                if record[1] == candidate_id
-                            ]
-                            mapping_losses_for_candidate = losses[rows]
-                            mapping_log_prior = -math.log(max(len(rows), 1))
-                            candidate_losses.append(-torch.logsumexp(
-                                mapping_losses_for_candidate.new_tensor(mapping_log_prior)
-                                - mapping_losses_for_candidate,
-                                dim=0,
-                            ))
-                            candidate_qualities.append(records[rows[0]][4])
-                        candidate_slot_losses = torch.stack(candidate_losses)
-                        graph_loss, slot_posterior = _injective_candidate_slot_marginal(
-                            candidate_slot_losses, log_choice.exp()
-                        )
-                        graph_terms.append(graph_loss)
-                        candidate_slot_posteriors[k] = {
-                            int(candidate_id): slot_posterior[index]
-                            for index, candidate_id in enumerate(candidate_ids)
-                        }
-                        slot_mass = slot_posterior.sum(0)
-                        confidence_target = (
-                            slot_posterior * x.new_tensor(candidate_qualities)[:, None]
-                        ).sum(0) / slot_mass.clamp_min(1e-8)
-                        confidence_target = confidence_target.clamp(0, 1)
+                        idx = 0
+                        rec_len = len(records)
+                        while idx < rec_len:
+                            cid = records[idx][1]
+                            jdx = idx + 1
+                            while jdx < rec_len and records[jdx][1] == cid:
+                                jdx += 1
+                            candidate_ids.append(cid)
+                            candidate_qualities.append(records[idx][4])
+                            span = jdx - idx
+                            if span == 1:
+                                candidate_losses.append(losses[idx])
+                            else:
+                                candidate_losses.append(
+                                    math.log(span) - torch.logsumexp(-losses[idx:jdx], dim=0)
+                                )
+                            idx = jdx
+                        cand_count = len(candidate_ids)
+                        bucket = slot_buckets.get(cand_count)
+                        if bucket is None:
+                            bucket = ([], [], [], [])
+                            slot_buckets[cand_count] = bucket
+                        bucket[0].append(k)
+                        bucket[1].append(torch.stack(candidate_losses, dim=0))
+                        bucket[2].append(candidate_qualities)
+                        if candidate_conditioned_relation_enabled:
+                            bucket[3].append(candidate_ids)
                     else:
+                        log_choice = prediction["choice"][b, k].float()
                         map_priors = [
                             math.log(quality) - math.log(max(selected_count, 1))
                             for _, _, _, _, quality, selected_count in records
@@ -2369,11 +2448,11 @@ def fragment_relation_loss(
                             (posterior * x.new_tensor(map_qualities)[:, None]).sum(0)
                             / slot_mass.clamp_min(1e-8)
                         ).clamp(0, 1)
-                    slot_conf = prediction.get("raw_confidence", prediction["confidence"])[b, k].float().clamp(1e-6, 1 - 1e-6)
-                    confidence_terms.append(F.binary_cross_entropy(
-                        slot_conf,
-                        confidence_target,
-                    ))
+                        slot_conf = raw_conf_tensor[b, k].float().clamp(1e-6, 1 - 1e-6)
+                        confidence_terms.append(F.binary_cross_entropy(
+                            slot_conf,
+                            confidence_target,
+                        ))
                     relation_choices = []
                     for candidate_index, mappings in enumerate(candidate_groups):
                         meta = metadata[k][candidate_index] if k < len(metadata) and candidate_index < len(metadata[k]) else {}
@@ -2392,12 +2471,47 @@ def fragment_relation_loss(
                         if not selected:
                             continue
                         quality = _candidate_quality(meta, mappings, candidate_quality_cfg) / len(selected)
-                        relation_choices.extend(
-                            (candidate_index, set(mappings[mapping_index]), ion_formula, quality)
-                            for mapping_index in selected
-                        )
+                        if vectorize_relation_targets and not candidate_conditioned_relation_enabled:
+                            relation_choices.extend(
+                                (candidate_index, mappings[mapping_index], ion_formula, quality)
+                                for mapping_index in selected
+                            )
+                        else:
+                            relation_choices.extend(
+                                (candidate_index, set(mappings[mapping_index]), ion_formula, quality)
+                                for mapping_index in selected
+                            )
                     if relation_choices:
                         supervised.append((k, relation_choices))
+
+                if slot_buckets:
+                    choice_b = prediction["choice"][b]
+                    raw_conf_b = raw_conf_tensor[b]
+                    for cand_count, (b_ks, b_losses, b_quals, b_cids) in slot_buckets.items():
+                        batched_losses = torch.stack(b_losses, dim=0)  # [P, C, S]
+                        batched_log_choice = choice_b[b_ks].float()  # [P, S]
+                        b_graph_losses, b_slot_post = _injective_candidate_slot_marginal_batch(
+                            batched_losses, batched_log_choice
+                        )
+                        graph_terms.append(b_graph_losses)
+                        if candidate_conditioned_relation_enabled:
+                            for p_idx, k_val in enumerate(b_ks):
+                                candidate_slot_posteriors[k_val] = {
+                                    int(cid): b_slot_post[p_idx, c_idx]
+                                    for c_idx, cid in enumerate(b_cids[p_idx])
+                                }
+                        qual_t = batched_losses.new_tensor(b_quals)  # [P, C]
+                        slot_mass = b_slot_post.sum(1)  # [P, S]
+                        conf_target = (
+                            (b_slot_post * qual_t.unsqueeze(-1)).sum(1)
+                            / slot_mass.clamp_min(1e-8)
+                        ).clamp(0, 1)
+                        slot_conf = raw_conf_b[b_ks].float().clamp(1e-6, 1 - 1e-6)
+                        confidence_terms.append(
+                            F.binary_cross_entropy(
+                                slot_conf, conf_target, reduction="none"
+                            ).mean(-1)
+                        )
 
             if peak_presence_weight > 0:
                 peak_mask = prediction["peak_mask"][b].bool()
@@ -2524,7 +2638,129 @@ def fragment_relation_loss(
                         relation_consistency_weight_terms.append(
                             relation_pair_loss.detach().new_ones(())
                         )
-            else:
+            elif vectorize_relation_targets and train_relations and len(supervised) >= 2:
+                # Vectorized NumPy relation target computation: one BLAS GEMM for
+                # all pairwise atom-set intersections + tiny unique-formula lookup
+                # + reduceat aggregation (exact match to the Python set loop).
+                sup_peaks = [k for k, _ in supervised]
+                sup_counts = [len(choices) for _, choices in supervised]
+                total_choices = sum(sup_counts)
+                choice_indicator = np.zeros((total_choices, n), dtype=np.float32)
+                choice_weights = np.empty(total_choices, dtype=np.float32)
+                choice_fids = np.full(total_choices, -1, dtype=np.int32)
+                formula_to_id: dict[tuple[int, ...], int] = {}
+                unique_formulas: list[tuple[int, ...]] = []
+                offsets = []
+                cursor = 0
+                for _, choices in supervised:
+                    offsets.append(cursor)
+                    for _, atom_list, ion_formula, weight in choices:
+                        if atom_list:
+                            choice_indicator[cursor, atom_list] = 1.0
+                        choice_weights[cursor] = weight
+                        if same_precursor_state and ion_formula is not None:
+                            fid = formula_to_id.get(ion_formula)
+                            if fid is None:
+                                fid = len(unique_formulas)
+                                formula_to_id[ion_formula] = fid
+                                unique_formulas.append(ion_formula)
+                            choice_fids[cursor] = fid
+                        cursor += 1
+                choice_sizes = choice_indicator.sum(axis=1)
+                inter_mat = choice_indicator @ choice_indicator.T  # [C, C]
+
+                num_unique = len(unique_formulas)
+                if num_unique > 0:
+                    nl_lr_mat = np.zeros((num_unique, num_unique), dtype=np.float32)
+                    nl_rl_mat = np.zeros((num_unique, num_unique), dtype=np.float32)
+                    for ui, uf in enumerate(unique_formulas):
+                        for vi, vf in enumerate(unique_formulas):
+                            diff = tuple(a_i - z_i for a_i, z_i in zip(uf, vf))
+                            if diff in NEUTRAL_LOSS_SET:
+                                nl_lr_mat[ui, vi] = 1.0
+                            rev = tuple(-v for v in diff)
+                            if rev in NEUTRAL_LOSS_SET:
+                                nl_rl_mat[ui, vi] = 1.0
+                else:
+                    nl_lr_mat = np.zeros((1, 1), dtype=np.float32)
+                    nl_rl_mat = np.zeros((1, 1), dtype=np.float32)
+
+                left_idx_chunks = []
+                right_idx_chunks = []
+                pair_starts = []
+                peak_pair_k = []
+                peak_pair_l = []
+                obs_cursor = 0
+                num_sup = len(supervised)
+                for left_pos in range(num_sup):
+                    l_cnt = sup_counts[left_pos]
+                    if l_cnt == 0:
+                        continue
+                    l_off = offsets[left_pos]
+                    k_val = sup_peaks[left_pos]
+                    for right_pos in range(left_pos + 1, num_sup):
+                        r_cnt = sup_counts[right_pos]
+                        if r_cnt == 0:
+                            continue
+                        l_rel, r_rel = _relation_pair_positions(l_cnt, r_cnt, relation_limit)
+                        left_idx_chunks.append(l_off + l_rel)
+                        right_idx_chunks.append(offsets[right_pos] + r_rel)
+                        pair_starts.append(obs_cursor)
+                        peak_pair_k.append(k_val)
+                        peak_pair_l.append(sup_peaks[right_pos])
+                        obs_cursor += len(l_rel)
+
+                if pair_starts:
+                    all_l = np.concatenate(left_idx_chunks)
+                    all_r = np.concatenate(right_idx_chunks)
+                    iv = inter_mat[all_l, all_r]
+                    sz_l = choice_sizes[all_l]
+                    sz_r = choice_sizes[all_r]
+                    uv = np.maximum(sz_l + sz_r - iv, 1.0)
+                    f_l = choice_fids[all_l]
+                    f_r = choice_fids[all_r]
+                    known_obs = (f_l >= 0) & (f_r >= 0)
+                    safe_fl = np.maximum(f_l, 0)
+                    safe_fr = np.maximum(f_r, 0)
+                    nl_lr = np.where(known_obs, nl_lr_mat[safe_fl, safe_fr], 0.0)
+                    nl_rl = np.where(known_obs, nl_rl_mat[safe_fl, safe_fr], 0.0)
+
+                    obs_w = np.maximum(choice_weights[all_l] * choice_weights[all_r], 1e-12)
+                    obs_5 = np.stack(
+                        (
+                            iv / uv,
+                            (iv == sz_r).astype(np.float32),
+                            (iv == sz_l).astype(np.float32),
+                            nl_lr,
+                            nl_rl,
+                        ),
+                        axis=1,
+                    )
+                    starts_arr = np.asarray(pair_starts, dtype=np.int64)
+                    weight_sums = np.add.reduceat(obs_w, starts_arr)
+                    weighted_sums = np.add.reduceat(obs_5 * obs_w[:, None], starts_arr, axis=0)
+                    target_values = np.clip(
+                        weighted_sums / np.maximum(weight_sums[:, None], 1e-12),
+                        0.0,
+                        1.0,
+                    ).astype(np.float32)
+                    known_counts = np.add.reduceat(known_obs.astype(np.int32), starts_arr)
+
+                    rel_dev = prediction["relations"].device
+                    target_tensor = torch.as_tensor(target_values, dtype=torch.float32, device=rel_dev)
+                    k_tensor = torch.as_tensor(peak_pair_k, dtype=torch.long, device=rel_dev)
+                    l_tensor = torch.as_tensor(peak_pair_l, dtype=torch.long, device=rel_dev)
+                    known_tensor = torch.as_tensor(known_counts > 0, dtype=torch.bool, device=rel_dev)
+                    relation_mask = torch.ones((len(pair_starts), 5), dtype=torch.bool, device=rel_dev)
+                    relation_mask[:, 3:] = known_tensor[:, None]
+                    predicted = prediction["relations"][b, k_tensor, l_tensor].float().clamp(1e-6, 1 - 1e-6)
+                    relation_bce = F.binary_cross_entropy(predicted, target_tensor, reduction="none")
+                    per_pair_loss = (
+                        (relation_bce * relation_mask).sum(-1)
+                        / relation_mask.sum(-1).clamp_min(1)
+                    )
+                    relation_terms.append(per_pair_loss)
+            elif not vectorize_relation_targets:
                 for left_pos, (k, left_choices) in enumerate(supervised if train_relations else []):
                     for l, right_choices in supervised[left_pos + 1:]:
                         observations = []
@@ -2849,9 +3085,18 @@ def fragment_relation_loss(
                         - torch.logsumexp(positive_scores, 0)
                     )
 
-    graph_loss = torch.stack(graph_terms).mean() if graph_terms else zero
-    mapping_loss = torch.stack(mapping_terms).mean() if mapping_terms else zero
-    confidence_loss = torch.stack(confidence_terms).mean() if confidence_terms else zero
+    graph_loss = (
+        torch.cat([term.reshape(-1) for term in graph_terms]).mean()
+        if graph_terms else zero
+    )
+    mapping_loss = (
+        torch.cat([term.reshape(-1) for term in mapping_terms]).mean()
+        if mapping_terms else zero
+    )
+    confidence_loss = (
+        torch.cat([term.reshape(-1) for term in confidence_terms]).mean()
+        if confidence_terms else zero
+    )
     peak_presence_loss = (
         torch.stack(peak_presence_terms).mean() if peak_presence_terms else zero
     )
