@@ -424,17 +424,34 @@ def compute_losses(
         )
     local_fragment_loss = out.get("fragment_local_loss", loss_diffusion * 0)
     projection_loss = out.get("fragment_projection_loss", loss_diffusion * 0)
+    base_nll = -(clean_edges * torch.log(out.get("base_probs", out["guided_probs"]).float() + EPS)).sum(-1)
+    base_loss = (base_nll * node_pair_mask).sum() / node_pair_mask.sum().clamp(min=1)
+    base_loss_weight = float(cfg.model.get("backbone_adapter_base_loss_weight", 0.0))
+    if base_loss_weight < 0:
+        raise ValueError("model.backbone_adapter_base_loss_weight 必须为非负数")
+    use_adapter_base_loss = (
+        base_loss_weight > 0
+        and bool(cfg.model.get("fragment_backbone_adapter_enabled", False))
+        and "base_probs" in out
+    )
+    base_loss_aux = (
+        base_loss_weight * ((base_nll * weighted_mask).sum() / weighted_mask.sum().clamp(min=1))
+        if use_adapter_base_loss
+        else loss_diffusion * 0.0
+    )
     if training_stage == "corrector_train":
         # The spectrum encoder, backbone, and fragment branch are frozen by
         # --training-stage; L_diff + focus + no_harm updates the correction module only.
         total = (
             loss_diffusion
+            + base_loss_aux
             + focus_weight * focus_loss
             + no_harm_weight * no_harm_loss
         )
     elif training_stage == "projection_corrector":
         total = (
             loss_diffusion
+            + base_loss_aux
             + projection_loss
             + focus_weight * focus_loss
             + no_harm_weight * no_harm_loss
@@ -442,6 +459,7 @@ def compute_losses(
     elif training_stage == "joint_finetune":
         total = (
             loss_diffusion
+            + base_loss_aux
             + float(cfg.model.get("cascade_fragment_weight", 0.1))
             * local_fragment_loss
             + projection_loss
@@ -450,8 +468,6 @@ def compute_losses(
         )
     else:
         total = loss_diffusion + loss_relation + focus_weight * focus_loss
-    base_nll = -(clean_edges * torch.log(out.get("base_probs", out["guided_probs"]).float() + EPS)).sum(-1)
-    base_loss = (base_nll * node_pair_mask).sum() / node_pair_mask.sum().clamp(min=1)
     fragment = out.get("fragment_graph", {})
     fragment_confidence = loss_diffusion.new_zeros(())
     fragment_bond_probability = loss_diffusion.new_zeros(())
