@@ -40,7 +40,7 @@ CUDA_VISIBLE_DEVICES=0 python -m src.train \
   --run-dir "$S2_OUT" \
   --seed 42 \
   --epochs 12 \
-  --batch-size 24 \
+  --batch-size 40 \
   --loader-workers 8 \
   --diagnostic-batches 0 \
   --set \
@@ -77,7 +77,7 @@ CUDA_VISIBLE_DEVICES=0 python -m src.train \
   --run-dir "$ADAPT_OUT" \
   --seed 42 \
   --epochs "$ADAPT_TARGET_EP" \
-  --batch-size 16 \
+  --batch-size 48 \
   --loader-workers 8 \
   --diagnostic-batches 0 \
   --set \
@@ -131,7 +131,7 @@ CUDA_VISIBLE_DEVICES=0 python -m src.train \
   --run-dir "$CORR_OUT" \
   --seed 42 \
   --epochs "$CORR_TARGET_EP" \
-  --batch-size 16 \
+  --batch-size 32 \
   --loader-workers 8 \
   --diagnostic-batches 0 \
   --set \

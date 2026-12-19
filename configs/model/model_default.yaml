@@ -68,7 +68,7 @@ candidate_weights: composite  # uniform | mass | composite
 fragment_evidence_tier_prior_decay: 0.5  # exp(-decay * ordinal priority); weak hypotheses receive less supervision
 mass_sigma_ppm: 10.0
 confidence_loss_weight: 0.2
-fragment_peak_presence_loss_weight: 0.3  # calibrate whether any slot on a peak contains fragment evidence (sparse-compatible)
+fragment_peak_presence_loss_weight: 0.5  # calibrate whether any slot on a peak contains fragment evidence (2-layer dedicated head)
 fragment_separate_peak_presence_head_enabled: true  # decouple peak presence (signal vs 70% noise) from slot quality confidence
 fragment_sparse_pretraining: true  # fragment_pretrain only: skip local heads without usable mapped supervision
 fragment_stage2_projected_edge_supervision_enabled: true  # supervise parent-edge projections during Stage 2

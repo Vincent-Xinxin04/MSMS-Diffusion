@@ -590,7 +590,7 @@ class FEGDiffModel(nn.Module):
         compact_batch = int(sample_index.numel())
         full_context = {
             "relations", "sparse_relations", "relation_logits", "relational_peaks",
-            "full_confidence",
+            "full_confidence", "full_peak_presence",
         }
         sample_context = {
             "node_evidence", "edge_evidence", "edge_support",

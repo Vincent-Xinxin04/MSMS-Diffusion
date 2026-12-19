@@ -181,7 +181,13 @@ class FragmentRelationEncoder(nn.Module):
         self.choice_head = nn.Linear(hidden_dim, 1)
         self.confidence_head = nn.Linear(hidden_dim, 1)
         self.peak_presence_head = (
-            nn.Linear(hidden_dim, 1) if self.separate_peak_presence_head else None
+            nn.Sequential(
+                nn.Linear(hidden_dim, hidden_dim // 2),
+                nn.GELU(),
+                nn.Linear(hidden_dim // 2, 1),
+            )
+            if self.separate_peak_presence_head
+            else None
         )
         self.local_position = nn.Parameter(
             torch.randn(self.local_nodes, hidden_dim) / math.sqrt(hidden_dim)
