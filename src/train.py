@@ -37,6 +37,7 @@ from src.datasets.fegdif_dataset import (
 from src.diffusion.diffusion_utils import apply_noise
 from src.diffusion.noise_schedule import build_edge_transition
 from src.models.diffusion_model import ABLATION_MODES, CASCADE_MODES, FEGDiffModel
+from src.models.layers import set_lora_only_trainable
 from src.utils import (
     capture_rng_state,
     training_run_name,
@@ -98,6 +99,23 @@ def _load_initial_model_state(model, state, ignore_prefixes: tuple[str, ...] = (
         allowed.update(
             name for name in target
             if name.startswith("fragment_relation_encoder.dustbin_head.")
+        )
+    if bool(model.cfg.get("fragment_parent_formula_conditioning_enabled", False)):
+        allowed.update(
+            name for name in target
+            if name.startswith("fragment_relation_encoder.parent_formula_proj.")
+        )
+    if int(model.cfg.get("encoder_lora_rank", 0)) > 0:
+        allowed.update(
+            name for name in target
+            if name.startswith("global_spectrum_encoder.")
+            and (name.endswith(".lora_A") or name.endswith(".lora_B"))
+        )
+    if int(model.cfg.get("denoiser_lora_rank", 0)) > 0:
+        allowed.update(
+            name for name in target
+            if name.startswith("backbone.")
+            and (name.endswith(".lora_A") or name.endswith(".lora_B"))
         )
     if unexpected or not missing.issubset(allowed):
         raise ValueError(
@@ -447,6 +465,19 @@ def compute_losses(
             + base_loss_aux
             + focus_weight * focus_loss
             + no_harm_weight * no_harm_loss
+        )
+    elif training_stage == "backbone_adapt":
+        # Link 3 decoupled stage: train Encoder LoRA + Time-Gated Adapter + Denoiser LoRA
+        # directly on L_base (+ optional fragment auxiliary alignment for Encoder LoRA)
+        # with the backend edge corrector frozen/bypassed to eliminate tug-of-war.
+        base_diff_loss = (
+            (base_nll * weighted_mask).sum() / weighted_mask.sum().clamp(min=1)
+        ) + out.get("parameter_anchor", loss_diffusion * 0)
+        aux_frag_w = float(cfg.model.get("backbone_adapt_fragment_weight", 0.05))
+        total = base_diff_loss + (
+            aux_frag_w * local_fragment_loss
+            if aux_frag_w > 0 and use_fragment_supervision
+            else loss_diffusion * 0.0
         )
     elif training_stage == "projection_corrector":
         total = (
@@ -1329,7 +1360,7 @@ def main():
     parser.add_argument(
         "--training-stage",
         choices=(
-            "legacy", "fragment_pretrain", "corrector_train",
+            "legacy", "fragment_pretrain", "backbone_adapt", "corrector_train",
             "projection_corrector", "joint_finetune",
         ),
         default=None,
@@ -1460,11 +1491,29 @@ def main():
             cfg.model.freeze_fragment_relation_encoder = False
             cfg.model.freeze_edge_corrector = True
             cfg.model.freeze_fragment_peak_time_gate = True
+        elif training_stage == "backbone_adapt":
+            cfg.model.freeze_fragment_relation_encoder = True
+            cfg.model.freeze_edge_corrector = True
+            cfg.model.freeze_fragment_peak_time_gate = True
+            cfg.model.guidance = "none"
         elif training_stage == "corrector_train":
             cfg.model.freeze_fragment_relation_encoder = True
             cfg.model.freeze_edge_corrector = False
             cfg.model.freeze_fragment_peak_time_gate = True
-        elif training_stage == "projection_corrector":
+        elif training_stage == "backbone_adapt":
+        # Link 3 decoupled stage: train Encoder LoRA + Time-Gated Adapter + Denoiser LoRA
+        # directly on L_base (+ optional fragment auxiliary alignment for Encoder LoRA)
+        # with the backend edge corrector frozen/bypassed to eliminate tug-of-war.
+        base_diff_loss = (
+            (base_nll * weighted_mask).sum() / weighted_mask.sum().clamp(min=1)
+        ) + out.get("parameter_anchor", loss_diffusion * 0)
+        aux_frag_w = float(cfg.model.get("backbone_adapt_fragment_weight", 0.05))
+        total = base_diff_loss + (
+            aux_frag_w * local_fragment_loss
+            if aux_frag_w > 0 and use_fragment_supervision
+            else loss_diffusion * 0.0
+        )
+    elif training_stage == "projection_corrector":
             # Only the dynamic parent-mapping projections, peak gate, and
             # correction head learn; local fragment structure stays fixed.
             cfg.model.freeze_fragment_relation_encoder = False
@@ -1756,15 +1805,29 @@ def main():
         warm_state = dict(warm_start_payload["model"])
         _load_initial_model_state(model, warm_state)
     if bool(cfg.model.get("freeze_spectrum_encoder", False)):
-        model.global_spectrum_encoder.requires_grad_(False)
+        if (
+            model.encoder_lora_rank > 0
+            and training_stage in (
+                "fragment_pretrain", "backbone_adapt",
+                "projection_corrector", "joint_finetune",
+            )
+        ):
+            set_lora_only_trainable(model.global_spectrum_encoder)
+        else:
+            model.global_spectrum_encoder.requires_grad_(False)
     if bool(cfg.model.get("freeze_fragment_relation_encoder", False)):
         model.fragment_relation_encoder.requires_grad_(False)
     if bool(cfg.model.get("freeze_edge_corrector", False)):
         model.edge_corrector.requires_grad_(False)
         if model.edge_corrector_relational is not None:
             model.edge_corrector_relational.requires_grad_(False)
-        if model.fragment_backbone_adapter is not None:
+        if (
+            model.fragment_backbone_adapter is not None
+            and training_stage != "backbone_adapt"
+        ):
             model.fragment_backbone_adapter.requires_grad_(False)
+    if training_stage == "corrector_train" and model.fragment_backbone_adapter is not None:
+        model.fragment_backbone_adapter.requires_grad_(False)
     if (model.fragment_peak_time_gate is not None
             and bool(cfg.model.get("freeze_fragment_peak_time_gate", False))):
         model.fragment_peak_time_gate.requires_grad_(False)
@@ -1777,7 +1840,15 @@ def main():
             model.fragment_backbone_adapter.requires_grad_(False)
     if cascade:
         if bool(cfg.model.get("freeze_base_diffusion", True)):
-            model.backbone.requires_grad_(False)
+            if (
+                model.denoiser_lora_rank > 0
+                and training_stage in (
+                    "backbone_adapt", "projection_corrector", "joint_finetune",
+                )
+            ):
+                set_lora_only_trainable(model.backbone)
+            else:
+                model.backbone.requires_grad_(False)
         if str(cfg.model.ablation) == "cascade_masked":
             model.fragment_relation_encoder.requires_grad_(False)
     if training_stage == "projection_corrector":

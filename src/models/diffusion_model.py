@@ -10,6 +10,7 @@ import torch.nn.functional as F
 from src.models.fragment_relation_encoder import FragmentRelationEncoder, fragment_relation_loss
 from src.models.graph_transformer import GraphTransformer
 from src.models.global_spectrum_encoder import GlobalSpectrumEncoder
+from src.models.layers import apply_lora_to_linear_layers, set_lora_only_trainable
 
 
 ABLATION_MODES = (
@@ -25,13 +26,26 @@ CASCADE_MODES = frozenset({
 
 
 class FragmentBackboneAdapter(nn.Module):
-    """ControlNet-style zero-initialized dual adapter injecting peak fragment
-    evidence e_k into the frozen Graph Transformer denoiser's global (g_S)
-    and per-peak (h_k) condition streams from t=T down to t=1.
+    """ControlNet-style zero-initialized time-gated dual adapter injecting peak
+    fragment evidence e_k into the Graph Transformer denoiser's global (g_S)
+    and per-peak (h_k) condition streams.
+
+    When `min_t_cutoff > 0`, a smooth monotonic time gate alpha(t) = sigmoid((t - min_t_cutoff) / gate_width)
+    keeps scaffold guidance active at high/mid noise (t = T -> min_t_cutoff) while
+    attenuating smoothly to ~0 at low-noise refinement steps (e.g. t = 20) so
+    fine-grained Base36 calibration is never perturbed out-of-distribution.
     """
 
-    def __init__(self, hidden_dim: int):
+    def __init__(
+        self,
+        hidden_dim: int,
+        min_t_cutoff: float = 0.0,
+        gate_width: float = 0.02,
+    ):
         super().__init__()
+        self.min_t_cutoff = float(min_t_cutoff)
+        self.gate_width = max(float(gate_width), 1e-4)
+
         self.global_in = nn.Linear(hidden_dim, hidden_dim)
         self.global_norm = nn.LayerNorm(hidden_dim)
         self.global_out = nn.Linear(hidden_dim, hidden_dim)
@@ -44,6 +58,11 @@ class FragmentBackboneAdapter(nn.Module):
         nn.init.zeros_(self.peak_out.weight)
         nn.init.zeros_(self.peak_out.bias)
 
+    def time_gate(self, t: torch.Tensor | None, dtype: torch.dtype) -> torch.Tensor | float:
+        if t is None or self.min_t_cutoff <= 0.0:
+            return 1.0
+        return torch.sigmoid((t.float() - self.min_t_cutoff) / self.gate_width).to(dtype=dtype)
+
     def forward(
         self,
         global_cond: torch.Tensor,
@@ -51,6 +70,7 @@ class FragmentBackboneAdapter(nn.Module):
         fragment_evidence: torch.Tensor,
         peak_confidence: torch.Tensor,
         peak_mask: torch.Tensor,
+        t: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         mask_f = peak_mask.to(fragment_evidence.dtype)
         # Confidence-weighted global fragment summary g_frag (permutation-invariant)
@@ -63,6 +83,11 @@ class FragmentBackboneAdapter(nn.Module):
         masked_ek = fragment_evidence * mask_f.unsqueeze(-1)
         peak_delta = self.peak_out(F.gelu(self.peak_norm(self.peak_in(masked_ek))))
         peak_delta = peak_delta * mask_f.unsqueeze(-1)
+
+        alpha_t = self.time_gate(t, global_delta.dtype)
+        if isinstance(alpha_t, torch.Tensor):
+            global_delta = global_delta * alpha_t.view(-1, 1)
+            peak_delta = peak_delta * alpha_t.view(-1, 1, 1)
 
         return (
             global_cond + global_delta.to(global_cond.dtype),
@@ -299,6 +324,12 @@ class FEGDiffModel(nn.Module):
             signed_evidence_enabled=bool(
                 self.cfg.get("signed_fragment_evidence_enabled", False)
             ),
+            parent_formula_conditioning=bool(
+                self.cfg.get("fragment_parent_formula_conditioning_enabled", False)
+            ),
+            mapping_element_compatibility_scale=float(
+                self.cfg.get("mapping_element_compatibility_scale", 1.0)
+            ),
             confidence_temperature=float(self.cfg.get("confidence_temperature", 1.0)),
             atom_types=self.atom_types,
         )
@@ -326,10 +357,41 @@ class FEGDiffModel(nn.Module):
             self.cfg.get("fragment_backbone_adapter_enabled", False)
         )
         self.fragment_backbone_adapter = (
-            FragmentBackboneAdapter(hidden_dim=hidden)
+            FragmentBackboneAdapter(
+                hidden_dim=hidden,
+                min_t_cutoff=float(self.cfg.get("backbone_adapter_min_t", 0.0)),
+                gate_width=float(self.cfg.get("backbone_adapter_gate_width", 0.02)),
+            )
             if self.fragment_backbone_adapter_enabled
             else None
         )
+        self.encoder_lora_rank = int(self.cfg.get("encoder_lora_rank", 0))
+        self.encoder_lora_alpha = float(
+            self.cfg.get("encoder_lora_alpha", max(2 * self.encoder_lora_rank, 1))
+        )
+        if self.encoder_lora_rank > 0:
+            apply_lora_to_linear_layers(
+                self.global_spectrum_encoder,
+                rank=self.encoder_lora_rank,
+                alpha=self.encoder_lora_alpha,
+                target_suffixes=(
+                    "qkv", "out", "mlp.net.0", "mlp.net.2",
+                ),
+            )
+        self.denoiser_lora_rank = int(self.cfg.get("denoiser_lora_rank", 0))
+        self.denoiser_lora_alpha = float(
+            self.cfg.get("denoiser_lora_alpha", max(2 * self.denoiser_lora_rank, 1))
+        )
+        if self.denoiser_lora_rank > 0:
+            apply_lora_to_linear_layers(
+                self.backbone,
+                rank=self.denoiser_lora_rank,
+                alpha=self.denoiser_lora_alpha,
+                target_suffixes=(
+                    "qkv", "out", "edge_mlp.net.0", "edge_mlp.net.2",
+                    "film.scale", "film.shift",
+                ),
+            )
         self.correction_trust_gate = None
         if self.correction_trust_gate_enabled:
             # Per-edge trust uses mapping, local-bond, candidate-margin, and
@@ -913,6 +975,15 @@ class FEGDiffModel(nn.Module):
                 raise ValueError("correction_time_gate_width 必须是有限正数")
             time_gate = torch.exp(-0.5 * ((t.float() - center) / width).square())
             strength = strength * time_gate
+        if bool(self.cfg.get("correction_low_noise_window_enabled", False)):
+            cutoff = float(self.cfg.get("correction_cutoff_t", 0.30))
+            width = float(self.cfg.get("correction_cutoff_width", 0.04))
+            if not math.isfinite(cutoff) or not 0.0 <= cutoff <= 1.0:
+                raise ValueError("correction_cutoff_t 必须在 [0, 1] 内")
+            if not math.isfinite(width) or width <= 0.0:
+                raise ValueError("correction_cutoff_width 必须是有限正数")
+            low_noise_gate = torch.sigmoid((cutoff - t.float()) / width)
+            strength = strength * low_noise_gate
         if global_only:
             strength = torch.zeros_like(strength)
         fusion = str(self.cfg.get("correction_fusion", "logit"))
@@ -1157,6 +1228,7 @@ class FEGDiffModel(nn.Module):
                 local["evidence"],
                 local["confidence"],
                 encoded["peak_mask"],
+                t=t,
             )
         parent_nodes, _, base_logits = self.backbone(
             X, E, node_mask, t,
@@ -1421,7 +1493,7 @@ class FEGDiffModel(nn.Module):
                 relation_losses = fragment_relation_loss(
                     self.fragment_relation_encoder, out["fragment_graph"], supervision, self.cfg,
                     compute_local=training_stage != "projection_corrector",
-                    compute_projection=True,
+                    compute_projection=training_stage != "backbone_adapt",
                 )
                 relation_loss = relation_losses["total"]
                 out["fragment_local_loss"] = relation_losses["local_total"]
@@ -1487,4 +1559,12 @@ class FEGDiffModel(nn.Module):
             saved = saved_config.get(key)
             if saved is not None and int(saved) != int(expected):
                 raise ValueError(f"检查点 {key}={saved} 与当前编码器 {key}={expected} 不一致")
-        self.global_spectrum_encoder.load_state_dict(state, strict=True)
+        if self.encoder_lora_rank > 0:
+            missing, unexpected = self.global_spectrum_encoder.load_state_dict(state, strict=False)
+            bad_missing = [k for k in missing if not (k.endswith(".lora_A") or k.endswith(".lora_B"))]
+            if bad_missing or unexpected:
+                raise ValueError(
+                    f"全局谱图编码器权重不匹配: missing={bad_missing}, unexpected={unexpected}"
+                )
+        else:
+            self.global_spectrum_encoder.load_state_dict(state, strict=True)

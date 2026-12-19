@@ -98,6 +98,8 @@ class FragmentRelationEncoder(nn.Module):
         learnable_dustbin: bool = False,
         message_passes: int = 1,
         signed_evidence_enabled: bool = False,
+        parent_formula_conditioning: bool = False,
+        mapping_element_compatibility_scale: float = 1.0,
     ):
         super().__init__()
         if confidence_temperature <= 0 or not math.isfinite(confidence_temperature):
@@ -134,6 +136,10 @@ class FragmentRelationEncoder(nn.Module):
         self.learnable_dustbin = bool(learnable_dustbin)
         self.message_passes = max(1, int(message_passes))
         self.signed_evidence_enabled = bool(signed_evidence_enabled)
+        self.parent_formula_conditioning = bool(parent_formula_conditioning)
+        if not math.isfinite(mapping_element_compatibility_scale) or mapping_element_compatibility_scale < 0:
+            raise ValueError("mapping_element_compatibility_scale 必须为非负有限数")
+        self.mapping_element_compatibility_scale = float(mapping_element_compatibility_scale)
         self.temperature = float(confidence_temperature)
         self.atom_types = tuple(atom_types or FORMULA_ATOM_TYPES)
         if self.atom_types != FORMULA_ATOM_TYPES:
@@ -154,6 +160,12 @@ class FragmentRelationEncoder(nn.Module):
         self.relation_norm = nn.LayerNorm(hidden_dim)
         self.slot_query = nn.Linear(hidden_dim, hidden_dim)
         self.slot_seed = nn.Parameter(torch.randn(self.slots, hidden_dim) / math.sqrt(hidden_dim))
+        if self.parent_formula_conditioning:
+            self.parent_formula_proj = nn.Linear(len(FORMULA_ELEMENTS), hidden_dim)
+            nn.init.zeros_(self.parent_formula_proj.weight)
+            nn.init.zeros_(self.parent_formula_proj.bias)
+        else:
+            self.parent_formula_proj = None
         self.choice_head = nn.Linear(hidden_dim, 1)
         self.confidence_head = nn.Linear(hidden_dim, 1)
         self.local_position = nn.Parameter(
@@ -379,9 +391,13 @@ class FragmentRelationEncoder(nn.Module):
                 # Compute lightweight full-spectrum peak confidence before sparse
                 # compaction so unannotated noise peaks still receive peak-presence
                 # negative supervision without decoding 32x32 local bond tensors.
-                full_slot = F.gelu(
-                    self.slot_query(full_relational_peaks).unsqueeze(2) + self.slot_seed
-                )
+                full_slot_in = self.slot_query(full_relational_peaks).unsqueeze(2) + self.slot_seed
+                if self.parent_formula_proj is not None and parent_formula_counts is not None:
+                    full_fctx = self.parent_formula_proj(
+                        torch.log1p(parent_formula_counts.float().clamp_min(0))
+                    ).to(full_slot_in.dtype)
+                    full_slot_in = full_slot_in + full_fctx[:, None, None, :]
+                full_slot = F.gelu(full_slot_in)
                 full_confidence = (
                     self.confidence_head(full_slot).squeeze(-1) / self.temperature
                 ).sigmoid()
@@ -405,7 +421,13 @@ class FragmentRelationEncoder(nn.Module):
                     )
                 batch, count = len(pairs), 1
 
-        slot = F.gelu(self.slot_query(relational_peaks).unsqueeze(2) + self.slot_seed)
+        slot_in = self.slot_query(relational_peaks).unsqueeze(2) + self.slot_seed
+        if self.parent_formula_proj is not None and parent_formula_counts is not None:
+            formula_ctx = self.parent_formula_proj(
+                torch.log1p(parent_formula_counts.float().clamp_min(0))
+            ).to(slot_in.dtype)
+            slot_in = slot_in + formula_ctx[:, None, None, :]
+        slot = F.gelu(slot_in)
         choice_logits = self.choice_head(slot).squeeze(-1)
         choice = choice_logits.log_softmax(-1)
         confidence_logits = self.confidence_head(slot).squeeze(-1)
@@ -416,7 +438,31 @@ class FragmentRelationEncoder(nn.Module):
             slot.unsqueeze(-2).expand(-1, -1, -1, self.local_nodes, -1),
             local_position.expand(batch, count, self.slots, -1, -1),
         ], -1))
+        heavy_limit = None
+        absent_atom_mask = None
+        if self.parent_formula_conditioning and parent_formula_counts is not None:
+            heavy_cols = len(FORMULA_ELEMENTS) - 1
+            heavy_limit = parent_formula_counts[:, :heavy_cols].float().clamp_min(0)
+            if heavy_cols <= self.atom_dim:
+                absent_heavy = heavy_limit <= 0
+                if heavy_cols < self.atom_dim:
+                    pad = torch.zeros(
+                        (batch, self.atom_dim - heavy_cols),
+                        dtype=torch.bool,
+                        device=peaks.device,
+                    )
+                    absent_atom_mask = torch.cat([absent_heavy, pad], dim=-1)
+                else:
+                    absent_atom_mask = absent_heavy
+                # Keep at least one element unmasked in degenerate empty-formula inputs
+                all_masked = absent_atom_mask.all(dim=-1, keepdim=True)
+                absent_atom_mask = absent_atom_mask & (~all_masked)
+
         local_atom_logits = self.local_atom_head(local_nodes)
+        if absent_atom_mask is not None:
+            local_atom_logits = local_atom_logits.masked_fill(
+                absent_atom_mask[:, None, None, None, :], -1e4
+            )
         local_atom_probs = local_atom_logits.softmax(-1)
         local_active = self.local_active_head(local_nodes).squeeze(-1).sigmoid()
         local_boundary = self.local_boundary_head(local_nodes).squeeze(-1).sigmoid()
@@ -451,6 +497,10 @@ class FragmentRelationEncoder(nn.Module):
                 + message / local_adj.sum(-1, keepdim=True).clamp_min(1.0)
             )
             local_atom_logits = self.local_atom_head(local_nodes)
+            if absent_atom_mask is not None:
+                local_atom_logits = local_atom_logits.masked_fill(
+                    absent_atom_mask[:, None, None, None, :], -1e4
+                )
             local_atom_probs = local_atom_logits.softmax(-1)
             local_active = (
                 self.local_active_head(local_nodes).squeeze(-1).sigmoid()
@@ -496,6 +546,9 @@ class FragmentRelationEncoder(nn.Module):
             "bkjl,bkjle->bkje", local_active,
             local_atom_probs[..., :len(FORMULA_ELEMENTS) - 1],
         )
+        if heavy_limit is not None:
+            bound = heavy_limit[:, None, None, :].to(local_counts.dtype)
+            local_counts = bound * torch.tanh(local_counts / bound.clamp_min(1.0))
         hydrogen = F.softplus(self.hydrogen_head(slot).squeeze(-1))
         hydrogen_index = len(FORMULA_ELEMENTS) - 1
         if parent_formula_counts is not None and parent_formula_counts.shape[-1] > hydrogen_index:
@@ -583,7 +636,7 @@ class FragmentRelationEncoder(nn.Module):
         atom_compatibility = torch.einsum(
             "bkjla,bna->bkjln", fragment["local_atom_probs"], parent_atom_types
         ).clamp_min(1e-8)
-        scores = scores + atom_compatibility.log()
+        scores = scores + self.mapping_element_compatibility_scale * atom_compatibility.log()
         scores = scores.masked_fill(~node_mask[:, None, None, None, :], -1e4)
         partial_assignment = None
         partial_assignment_logits = None

@@ -55,6 +55,8 @@ fragment_mapping_assignment: partial_sinkhorn  # per-slot capacity-constrained p
 fragment_mapping_sinkhorn_iterations: 8
 fragment_mapping_unmatched_bias: 0.0
 fragment_learnable_dustbin_enabled: true  # Per-local-node learnable dustbin logit for partial_sinkhorn
+fragment_parent_formula_conditioning_enabled: true  # Link 1: parent-formula context + smooth 0 <= f_kj <= F_parent upper bound + absent-element mask
+mapping_element_compatibility_scale: 2.0  # Link 2: stronger same-element attraction / cross-element penalty in Sinkhorn mapping
 fragment_message_passes: 2  # reuse the local message layer; no new parameters
 projection_peak_chunk: 16
 fragment_local_bond_chunk: 32  # A800 80G 加速分块（配合 fragment_sparse_pretraining=true）
@@ -72,7 +74,7 @@ fragment_stage2_projected_edge_supervision_enabled: true  # supervise parent-edg
 fragment_peak_presence_positive_weight: 0.5  # balance annotated and unannotated peaks
 fragment_formula_loss_weight: 0.25
 fragment_local_bond_loss_weight: 1.0
-fragment_candidate_slot_matching_enabled: false  # Stage B: assign distinct annotated candidate graphs to distinct latent slots
+fragment_candidate_slot_matching_enabled: true  # Link 1: Hungarian slot matching across annotated candidate graphs to prevent single-slot collapse
 fragment_local_active_loss_weight: 0.5  # Stage B: direct balanced supervision for active local atoms
 fragment_candidate_conditioned_relation_loss_enabled: false  # Stage C: train peak relations on matched candidate-slot pairs
 fragment_candidate_relation_peak_pair_limit: 64
@@ -106,13 +108,23 @@ explicit_positive_fragment_guidance_min_peak_support: 0.5
 correction_time_gate_enabled: false  # Optional Gaussian time window for fragment corrections
 correction_time_gate_center: 0.2  # Normalized diffusion time t/T
 correction_time_gate_width: 0.05
+correction_low_noise_window_enabled: true  # Link 4: smooth low-noise window g_corr(t) = sigmoid((t_cut - t) / width), muting high-noise t > 200
+correction_cutoff_t: 0.30  # Normalized cutoff t_cut (0.30 = step 150 / 500)
+correction_cutoff_width: 0.04  # Smooth transition width (0.04 = 20 steps)
 correction_trust_gate_enabled: true  # Learned per-edge trust for time-varying fragment evidence
 correction_trust_gate_peak_count_feature_enabled: true  # Expose distinct supporting-peak count to the existing trust gate
 correction_trust_gate_train_only: false  # Fail unless only the trust gate remains trainable
 edge_corrector_relational_enabled: true  # Edge-node-edge + low-rank triangle relational corrector block
 edge_corrector_tri_rank: 32
-fragment_backbone_adapter_enabled: true  # ControlNet-style zero-init adapter injecting e_k into frozen Graph Transformer
+fragment_backbone_adapter_enabled: true  # Link 3: ControlNet-style zero-init time-gated adapter injecting alpha(t)*e_k into Graph Transformer
+backbone_adapter_min_t: 0.12  # Smooth high/mid-noise gate cutoff (0.12 = step 60/500); mutes adapter at t=20 (alpha~0.018) to protect Base36 refinement
+backbone_adapter_gate_width: 0.02
 backbone_adapter_base_loss_weight: 1.0  # Direct L_base supervision on FragmentBackboneAdapter to prevent Adapter-Corrector co-adaptation tug-of-war
+backbone_adapt_fragment_weight: 0.05  # Multi-task fragment auxiliary weight during decoupled backbone_adapt stage
+encoder_lora_rank: 8  # Link 3: lightweight LoRA on GlobalSpectrumEncoder so g_S, H absorb fragment supervision
+encoder_lora_alpha: 16.0
+denoiser_lora_rank: 8  # Link 3: lightweight LoRA on GraphTransformer so denoiser learns to fuse (g_S, H, alpha(t)*e_k)
+denoiser_lora_alpha: 16.0
 freeze_fragment_relation_encoder: false
 freeze_edge_corrector: false
 freeze_base_diffusion: true  # cascade stages keep Base36 fixed until optional joint finetuning
