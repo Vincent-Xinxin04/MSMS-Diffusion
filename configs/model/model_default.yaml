@@ -78,7 +78,7 @@ fragment_local_bond_loss_weight: 2.0  # raised to break local_bond_presence coin
 fragment_candidate_slot_matching_enabled: true  # Link 1: Hungarian slot matching across annotated candidate graphs to prevent single-slot collapse
 fragment_local_active_loss_weight: 1.0  # raised to prevent active-slot inflation (18.6 -> true count)
 fragment_local_active_count_loss_weight: 0.2  # SmoothL1 constraint on total active local atom count
-fragment_candidate_conditioned_relation_loss_enabled: true  # bind peak relations to matched candidate slots
+fragment_candidate_conditioned_relation_loss_enabled: false  # keep false: unvectorized Python loop causes 25x slowdown (30s/batch vs 1.2s/batch); use vectorized relation loss with weight 0.4 instead
 fragment_candidate_relation_peak_pair_limit: 64
 fragment_candidate_relation_mappings_per_pair: 1
 fragment_positive_bond_weight: 0.25  # realistic sparse-bond balance (15-20% true bonds vs 0.5 56% dense hallucination)
