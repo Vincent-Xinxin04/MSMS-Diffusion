@@ -1105,12 +1105,12 @@ def main():
         help="末步重采样要求候选为单连通分子；默认读取通用采样配置",
     )
     parser.add_argument(
-        "--formula-guided-edge-repair", action="store_true",
-        help="末步重采样后，对合法但氢数不匹配的图尝试少量高不确定度键级修正；默认关闭",
+        "--formula-guided-edge-repair", action=argparse.BooleanOptionalAction, default=True,
+        help="末步重采样后，对合法但氢数不匹配的图尝试少量高不确定度键级修正；默认开启（可用 --no-formula-guided-edge-repair 关闭）",
     )
     parser.add_argument(
-        "--kekulize-guided-repair", action="store_true",
-        help="末步重采样后，对 KekulizeException/AtomValenceException 失败图使用末步后验概率做受控单键/芳香重投影修复；默认关闭",
+        "--kekulize-guided-repair", action=argparse.BooleanOptionalAction, default=True,
+        help="末步重采样后，对 KekulizeException/AtomValenceException 失败图使用末步后验概率做受控单键/芳香重投影修复；默认开启（可用 --no-kekulize-guided-repair 关闭）",
     )
     parser.add_argument(
         "--rank-by-frequency", action="store_true",
