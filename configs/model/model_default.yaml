@@ -139,7 +139,3 @@ fragment_support_gate_enabled: true  # continuous support gate; unlike a hard th
 
 confidence_temperature: 1.0
 joint_fragment_mapping_enabled: false  # Use one injective parent mapping per fragment hypothesis when projecting edges
-physics_valence_loss_weight: 0.0  # Disabled after the Base36_v2 val64 ablation; retain for explicit experiments.
-physics_hydrogen_loss_weight: 0.0
-physics_aromatic_loss_weight: 0.0
-physics_loss_max_t_norm: 0.4  # Normalized diffusion time cutoff (0.4 = step 200 / 500) for physics conservation losses

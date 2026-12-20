@@ -30,11 +30,6 @@ model:
   correction_low_noise_window_enabled: false
   encoder_lora_rank: 0
   denoiser_lora_rank: 0
-  # Optional low-noise physics losses, disabled after the val64 ablation.
-  physics_valence_loss_weight: 0.0
-  physics_hydrogen_loss_weight: 0.0
-  physics_aromatic_loss_weight: 0.0
-  physics_loss_max_t_norm: 0.4  # t <= 200 / 500
 
 train:
   training_stage: legacy
