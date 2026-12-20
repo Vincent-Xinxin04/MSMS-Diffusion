@@ -1,12 +1,11 @@
 # 训练配置
 name: train_default
-# Default model state matches the preserved Base36 epoch36 joint phase
-# (currently 17/49/66 on the 885-spectrum test set). For the complete
-# multi-phase 24 -> 30 -> 32 -> 36 chain, use src.reproduce_base36; it
-# explicitly overrides these values at each stage.
-batch_size: 32  # A800 80G accelerated default
+# Default model state matches the Base36_v2 epoch36 joint phase (physics-informed base).
+# For the complete 4-phase 24 -> 30 -> 32 -> 36 base diffusion chain, use
+# src.train_base_diffusion; it explicitly sets per-phase LR, encoder freeze, and peak attention.
+batch_size: 32  # Global batch size 32 (e.g. 2x A800 per-GPU bs=16)
 num_epochs: 36
-skip_validation: true  # Reproduced joint36 phase; earlier phases override this in src.reproduce_base36.
+skip_validation: true  # Final joint36 phase; earlier phases enable validation in src.train_base_diffusion.
 lr: 2e-5
 encoder_lr: 2e-6
 base_diffusion_lr: 2e-6  # used only when joint_finetune explicitly unfreezes the Base36 backbone

@@ -462,11 +462,18 @@ def main() -> None:
         )
         overrides = [
             "model.ablation=global_only",
+            "model.fragment_backbone_adapter_enabled=false",
+            "model.encoder_lora_rank=0",
+            "model.denoiser_lora_rank=0",
             f"model.freeze_spectrum_encoder={str(phase['freeze_encoder']).lower()}",
             f"model.spectrum_peak_cross_attention={str(phase['peak_attention']).lower()}",
             "model.base_valence_projection=true",
             "model.base_valence_projection_weight=0.1",
             "model.base_valence_projection_iterations=3",
+            "model.physics_valence_loss_weight=0.2",
+            "model.physics_hydrogen_loss_weight=0.2",
+            "model.physics_aromatic_loss_weight=0.2",
+            "model.physics_loss_max_t_norm=0.4",
             "dataset.kekulize_aromatic_bonds=false",
             f"train.lr={phase['denoiser_lr']}",
             f"train.encoder_lr={'null' if phase['encoder_lr'] is None else phase['encoder_lr']}",
