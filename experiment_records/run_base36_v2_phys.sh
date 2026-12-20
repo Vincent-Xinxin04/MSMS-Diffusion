@@ -14,14 +14,23 @@ export PATH="/hpc2hdd/home/fye374/.conda/envs/dexinliu_MSDiffusion/bin:$PATH"
 
 mkdir -p "$OUT_DIR" "$VAL64_OUT"
 
-echo "START_BASE36_V2_PHYS $(date -Is) commit=$(git rev-parse --short HEAD)"
+NPROC="${NPROC:-2}"
+echo "START_BASE36_V2_PHYS $(date -Is) nproc=$NPROC commit=$(git rev-parse --short HEAD)"
 
-CUDA_VISIBLE_DEVICES=0 python -m src.train \
+if [[ "$NPROC" -gt 1 ]]; then
+  TRAIN_CMD=(torchrun --standalone --nproc_per_node="$NPROC" -m src.train)
+  PER_GPU_BS=16
+else
+  TRAIN_CMD=(python -m src.train)
+  PER_GPU_BS=32
+fi
+
+"${TRAIN_CMD[@]}" \
   --config configs/config.yaml \
   --outdir "$OUT_DIR" \
   --seed 42 \
   --epochs 36 \
-  --batch-size 32 \
+  --batch-size "$PER_GPU_BS" \
   --set \
     "dataset.train_data=$DATA_DIR/train.json" \
     "dataset.val_data=$DATA_DIR/val.json" \
