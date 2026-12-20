@@ -26,7 +26,7 @@ else
 fi
 
 "${TRAIN_CMD[@]}" \
-  --config configs/config.yaml \
+  --config checkpoints/decoders/base36/run_config.yaml \
   --outdir "$OUT_DIR" \
   --seed 42 \
   --epochs 36 \
@@ -37,20 +37,10 @@ fi
     dataset.train_annotations=null \
     dataset.val_annotations=null \
     dataset.test_annotations=null \
-    dataset.num_bond_types=5 \
-    dataset.kekulize_aromatic_bonds=false \
     model.ablation=global_only \
-    model.global_spectrum_encoder_checkpoint=checkpoints/encoders/pretrained_rebuild_batch512/best.pt \
     model.freeze_spectrum_encoder=false \
     model.freeze_base_diffusion=false \
-    model.freeze_unused_baseline=true \
     model.base_valence_projection=true \
-    model.base_valence_projection_weight=0.1 \
-    model.base_valence_projection_iterations=3 \
-    model.fragment_backbone_adapter_enabled=false \
-    model.encoder_lora_rank=0 \
-    model.denoiser_lora_rank=0 \
-    model.guidance=none \
     model.physics_valence_loss_weight=0.2 \
     model.physics_hydrogen_loss_weight=0.2 \
     model.physics_aromatic_loss_weight=0.2 \
