@@ -139,3 +139,7 @@ fragment_support_gate_enabled: true  # continuous support gate; unlike a hard th
 
 confidence_temperature: 1.0
 joint_fragment_mapping_enabled: false  # Use one injective parent mapping per fragment hypothesis when projecting edges
+physics_valence_loss_weight: 0.0  # Differentiable soft atom-valence excess penalty (low-noise gated)
+physics_hydrogen_loss_weight: 0.0  # Differentiable total bond-order / hydrogen conservation loss (low-noise gated)
+physics_aromatic_loss_weight: 0.0  # Differentiable aromatic-degree consistency loss penalizing dangling aromatic bonds
+physics_loss_max_t_norm: 0.4  # Normalized diffusion time cutoff (0.4 = step 200 / 500) for physics conservation losses

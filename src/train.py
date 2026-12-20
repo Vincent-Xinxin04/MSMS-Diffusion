@@ -23,6 +23,7 @@ from pathlib import Path
 
 import torch
 import torch.distributed as dist
+import torch.nn.functional as F
 from torch.nn.parallel import DistributedDataParallel
 from omegaconf import OmegaConf
 from torch.utils.data import DataLoader
@@ -319,6 +320,77 @@ def correction_no_harm_loss(
     return loss, protected_pairs.sum().detach().to(loss.dtype)
 
 
+_STANDARD_MAX_VALENCE_MAP = {
+    "H": 1.0, "D": 1.0, "B": 3.0, "C": 4.0, "N": 3.0, "O": 2.0,
+    "F": 1.0, "Si": 4.0, "P": 5.0, "S": 6.0, "Cl": 1.0,
+    "Br": 1.0, "I": 1.0, "Se": 6.0, "As": 5.0,
+}
+
+
+def differentiable_physics_losses(
+    probs: torch.Tensor,
+    clean_edges: torch.Tensor,
+    atom_one_hot: torch.Tensor,
+    node_mask: torch.Tensor,
+    node_pair_mask: torch.Tensor,
+    atom_types: list[str],
+    t_normalized: torch.Tensor | None,
+    max_t_norm: float = 0.4,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Differentiable low-noise physics conservation losses on edge probabilities.
+
+    1) L_val:  soft atom-valence excess penalty ReLU(E[bo_i] - allowed_val_i)^2
+    2) L_H:    global total bond-order (hydrogen/unsaturation) conservation (E[B] - B_true)^2 / N
+    3) L_arom: aromatic-degree consistency d_i^arom * ReLU(2 - d_i^arom) penalizing dangling aromatic bonds
+
+    All three losses are strictly 0 at the exact ground-truth clean graph (zero conflict
+    with Edge CE) and gated by w_t = clamp(1 - t_norm / max_t_norm, 0, 1) so high-noise
+    scaffold exploration is untouched.
+    """
+    probs_f = probs.float()
+    clean_f = clean_edges.float()
+    bsz, _, _, num_classes = probs_f.shape
+    bond_orders = probs_f.new_tensor((0.0, 1.0, 2.0, 3.0, 1.5)[:num_classes])
+    sym_mask = (node_pair_mask | node_pair_mask.transpose(1, 2)).float()
+
+    pred_bo_mat = (probs_f * bond_orders).sum(dim=-1) * sym_mask
+    true_bo_mat = (clean_f * bond_orders).sum(dim=-1) * sym_mask
+
+    if t_normalized is not None and max_t_norm > 0.0:
+        w_t = (1.0 - t_normalized.float() / float(max_t_norm)).clamp(0.0, 1.0)
+    else:
+        w_t = probs_f.new_ones((bsz,))
+    denom = float(max(bsz, 1))
+    n_atoms = node_mask.float().sum(dim=-1).clamp_min(1.0)
+
+    # 1. Per-atom soft max-valence excess (clamped up to true_atom_bo so valid charged/hypervalent GT has 0 loss)
+    std_max_val = probs_f.new_tensor(
+        [_STANDARD_MAX_VALENCE_MAP.get(str(sym), 4.0) for sym in atom_types]
+    )
+    atom_max_val = (atom_one_hot.float() * std_max_val.view(1, 1, -1)).sum(dim=-1)
+    true_atom_bo = true_bo_mat.sum(dim=-1)
+    allowed_val = torch.maximum(atom_max_val, true_atom_bo)
+    pred_atom_bo = pred_bo_mat.sum(dim=-1)
+    val_excess = F.relu(pred_atom_bo - allowed_val).pow(2) * node_mask.float()
+    loss_val = ((val_excess.sum(dim=-1) / n_atoms) * w_t).sum() / denom
+
+    # 2. Global total bond-order (H-count / unsaturation) conservation
+    upper_mask = node_pair_mask.float()
+    pred_total_bo = (pred_bo_mat * upper_mask).sum(dim=(1, 2))
+    true_total_bo = (true_bo_mat * upper_mask).sum(dim=(1, 2))
+    loss_h = (((pred_total_bo - true_total_bo).pow(2) / n_atoms) * w_t).sum() / denom
+
+    # 3. Aromatic degree consistency (for 5-class aromatic bond representation)
+    if num_classes >= 5:
+        pred_arom_deg = (probs_f[..., 4] * sym_mask).sum(dim=-1)
+        arom_pen = pred_arom_deg * F.relu(2.0 - pred_arom_deg) * node_mask.float()
+        loss_arom = ((arom_pen.sum(dim=-1) / n_atoms) * w_t).sum() / denom
+    else:
+        loss_arom = probs_f.new_zeros(())
+
+    return loss_val, loss_h, loss_arom
+
+
 def compute_losses(
     out: dict, batch: dict, cfg, training: bool = False,
     t_normalized: torch.Tensor | None = None,
@@ -464,6 +536,38 @@ def compute_losses(
         if use_adapter_base_loss
         else loss_diffusion * 0.0
     )
+    phys_val_w = float(cfg.model.get("physics_valence_loss_weight", 0.0))
+    phys_h_w = float(cfg.model.get("physics_hydrogen_loss_weight", 0.0))
+    phys_arom_w = float(cfg.model.get("physics_aromatic_loss_weight", 0.0))
+    phys_max_t = float(cfg.model.get("physics_loss_max_t_norm", 0.4))
+    if phys_val_w < 0 or phys_h_w < 0 or phys_arom_w < 0:
+        raise ValueError("model.physics_*_loss_weight 必须为非负数")
+    loss_phys_val = loss_diffusion * 0.0
+    loss_phys_h = loss_diffusion * 0.0
+    loss_phys_arom = loss_diffusion * 0.0
+    loss_phys_total = loss_diffusion * 0.0
+    if phys_val_w > 0 or phys_h_w > 0 or phys_arom_w > 0:
+        phys_probs = (
+            out.get("base_probs", out["guided_probs"])
+            if training_stage == "backbone_adapt"
+            else out["guided_probs"]
+        )
+        loss_phys_val, loss_phys_h, loss_phys_arom = differentiable_physics_losses(
+            phys_probs,
+            clean_edges,
+            batch["X"],
+            batch["node_mask"],
+            node_pair_mask,
+            list(cfg.dataset.atom_types),
+            t_normalized,
+            max_t_norm=phys_max_t,
+        )
+        loss_phys_total = (
+            phys_val_w * loss_phys_val
+            + phys_h_w * loss_phys_h
+            + phys_arom_w * loss_phys_arom
+        )
+
     if training_stage == "corrector_train":
         # The spectrum encoder, backbone, and fragment branch are frozen by
         # --training-stage; L_diff + focus + no_harm updates the correction module only.
@@ -472,6 +576,7 @@ def compute_losses(
             + base_loss_aux
             + focus_weight * focus_loss
             + no_harm_weight * no_harm_loss
+            + loss_phys_total
         )
     elif training_stage == "backbone_adapt":
         # Link 3 decoupled stage: train Encoder LoRA + Time-Gated Adapter + Denoiser LoRA
@@ -485,7 +590,7 @@ def compute_losses(
             aux_frag_w * local_fragment_loss
             if aux_frag_w > 0 and use_fragment_supervision
             else loss_diffusion * 0.0
-        )
+        ) + loss_phys_total
     elif training_stage == "projection_corrector":
         proj_s3_weight = float(cfg.model.get("projection_stage3_loss_weight", 1.0))
         if proj_s3_weight < 0:
@@ -496,6 +601,7 @@ def compute_losses(
             + proj_s3_weight * projection_loss
             + focus_weight * focus_loss
             + no_harm_weight * no_harm_loss
+            + loss_phys_total
         )
     elif training_stage == "joint_finetune":
         proj_s3_weight = float(cfg.model.get("projection_stage3_loss_weight", 1.0))
@@ -509,9 +615,10 @@ def compute_losses(
             + proj_s3_weight * projection_loss
             + focus_weight * focus_loss
             + no_harm_weight * no_harm_loss
+            + loss_phys_total
         )
     else:
-        total = loss_diffusion + loss_relation + focus_weight * focus_loss
+        total = loss_diffusion + loss_relation + focus_weight * focus_loss + loss_phys_total
     fragment = out.get("fragment_graph", {})
     fragment_confidence = loss_diffusion.new_zeros(())
     fragment_bond_probability = loss_diffusion.new_zeros(())
@@ -594,6 +701,10 @@ def compute_losses(
         "correction_focus_pairs": focus_pairs.detach(),
         "L_correction_no_harm": no_harm_loss.detach(),
         "correction_no_harm_pairs": no_harm_pairs.detach(),
+        "L_phys_val": loss_phys_val.detach(),
+        "L_phys_H": loss_phys_h.detach(),
+        "L_phys_arom": loss_phys_arom.detach(),
+        "L_phys_total": loss_phys_total.detach(),
         "L_mapping": out.get("fragment_mapping_loss", loss_diffusion * 0).detach(),
         "L_fragment_peak_presence": out.get(
             "fragment_peak_presence_loss", loss_diffusion * 0
@@ -1163,6 +1274,7 @@ def run_epoch(
             "L_relation_consistency_weight",
             "L_correction_focus", "correction_focus_pairs",
             "L_correction_no_harm", "correction_no_harm_pairs",
+            "L_phys_val", "L_phys_H", "L_phys_arom", "L_phys_total",
             "L_fragment_peak_presence",
             "L_fragment_mass",
             "L_projection_presence", "L_projection_type", "L_projection_ranking",
