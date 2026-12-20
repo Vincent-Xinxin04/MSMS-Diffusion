@@ -77,10 +77,10 @@ def load_config(
         else:
             raise TypeError(f"不支持的 defaults 条目类型: {type(entry)}")
 
-    # 合并根配置中的非 defaults 键
+    # 合并根配置中的非 defaults 键（深度合并，保留子配置默认值）
     for key, value in cfg.items():
         if key != "defaults":
-            merged[key] = value
+            merged = OmegaConf.merge(merged, {key: value})
 
     if overrides:
         merged = OmegaConf.merge(merged, OmegaConf.from_dotlist(overrides))

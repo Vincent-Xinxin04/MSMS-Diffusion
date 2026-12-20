@@ -9,7 +9,7 @@ from pathlib import Path
 import joblib
 import numpy as np
 
-from src.fit_candidate_ranker import z_by_spectrum
+from src.reranker.fit_candidate_ranker import z_by_spectrum
 
 
 def main() -> None:

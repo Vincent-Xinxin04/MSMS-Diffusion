@@ -14,7 +14,7 @@ from src.diffusion.diffusion_utils import apply_noise
 from src.diffusion.noise_schedule import build_edge_transition
 from src.models.diffusion_model import FEGDiffModel
 from src.oracle_fragment import build_oracle_fragment
-from src.audit_fragment_evidence_quality import _iter_sample_window
+from src.audit.audit_fragment_evidence_quality import _iter_sample_window
 from src.utils import experiment_signature, load_checkpoint, load_config
 
 
