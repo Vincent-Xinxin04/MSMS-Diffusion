@@ -297,7 +297,7 @@ def main() -> None:
         ),
         "optimizer_boundary_behavior": (
             "initialize-from-checkpoint resets AdamW state and preserves global_step, "
-            "matching the historical training entry point"
+            "and uses that accumulated step for the historical Base36 warmup behavior"
         ),
         "training_config": str(config),
         "training_config_sha256": _sha256(config),

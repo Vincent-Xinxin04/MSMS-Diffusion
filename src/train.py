@@ -2050,6 +2050,10 @@ def main():
     if warm_start_payload is not None:
         start_epoch = int(warm_start_payload.get("epoch", 0))
         global_step = int(warm_start_payload.get("global_step", 0))
+        # Historical Base36 phase transitions reset AdamW, but keep using the
+        # accumulated optimizer step for warmup. Later phases therefore start
+        # at their configured LR once the initial Base24 warmup has completed.
+        lr_step = global_step
     if args.resume:
         resume_state = resume_payload
         if resume_encoding_changed:
