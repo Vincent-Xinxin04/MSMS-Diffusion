@@ -139,6 +139,10 @@ def _cli() -> argparse.Namespace:
     parser.add_argument("--config", type=Path, default=ROOT / "configs" / "config.yaml")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--loader-workers", type=int, default=2)
+    parser.add_argument(
+        "--set", nargs="*", default=[],
+        help="额外配置覆盖（如 model.physics_valence_loss_weight=0.2），透传给各阶段 src.train",
+    )
     args = parser.parse_args()
     if args.seed != 42:
         parser.error("历史 Base36 复现固定使用 seed 42")
@@ -272,6 +276,7 @@ def main() -> None:
         "recipe": "base24_attention_to30_frozen_to32_joint_to36_v2",
         "code_commit": code_commit,
         "seed": 42,
+        "extra_overrides": list(args.set),
         "gpus": sorted(set(base_gpus) | set(continuation_gpus)),
         "gpu_profiles": {
             "base24": {
@@ -471,6 +476,7 @@ def main() -> None:
             "train.amp=true",
             "train.amp_dtype=bfloat16",
             f"train.save_interval={phase['save_interval']}",
+            *args.set,
         ]
         command += ["--set", *overrides]
         run(command, env)
