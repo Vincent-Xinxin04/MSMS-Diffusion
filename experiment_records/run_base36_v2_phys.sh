@@ -28,6 +28,8 @@ fi
 "${TRAIN_CMD[@]}" \
   --config checkpoints/decoders/base36/run_config.yaml \
   --outdir "$OUT_DIR" \
+  --train-references "$ANN_DIR/train_references.json.gz" \
+  --val-references "$ANN_DIR/validation_references.json.gz" \
   --seed 42 \
   --epochs 36 \
   --batch-size "$PER_GPU_BS" \
