@@ -29,10 +29,10 @@ model:
   denoiser_lora_rank: 8
   denoiser_lora_alpha: 16.0
   fragment_local_bond_chunk: 8
-  # Differentiable physics conservation losses (low-noise gated)
-  physics_valence_loss_weight: 0.2
-  physics_hydrogen_loss_weight: 0.2
-  physics_aromatic_loss_weight: 0.2
+  # Optional low-noise physics losses, disabled after the Base36_v2 ablation.
+  physics_valence_loss_weight: 0.0
+  physics_hydrogen_loss_weight: 0.0
+  physics_aromatic_loss_weight: 0.0
   physics_loss_max_t_norm: 0.4
 
 train:

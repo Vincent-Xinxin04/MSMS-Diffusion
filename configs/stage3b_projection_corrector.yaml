@@ -38,10 +38,10 @@ model:
   edge_corrector_relational_enabled: true
   edge_corrector_tri_rank: 32
   projection_stage3_loss_weight: 0.1
-  # Differentiable physics conservation losses (low-noise gated)
-  physics_valence_loss_weight: 0.2
-  physics_hydrogen_loss_weight: 0.2
-  physics_aromatic_loss_weight: 0.2
+  # Optional low-noise physics losses, disabled after the Base36_v2 ablation.
+  physics_valence_loss_weight: 0.0
+  physics_hydrogen_loss_weight: 0.0
+  physics_aromatic_loss_weight: 0.0
   physics_loss_max_t_norm: 0.4
 
 train:

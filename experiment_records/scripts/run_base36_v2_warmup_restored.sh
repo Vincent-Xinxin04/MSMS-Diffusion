@@ -26,7 +26,11 @@ python -m src.train_base_diffusion \
   --output-dir "$OUT_DIR" \
   --config "$ROOT/configs/stage1_base_v2.yaml" \
   --seed 42 \
-  --loader-workers 4
+  --loader-workers 4 \
+  --set \
+    model.physics_valence_loss_weight=0.2 \
+    model.physics_hydrogen_loss_weight=0.2 \
+    model.physics_aromatic_loss_weight=0.2
 
 echo "BASE36_V2_WARMUP_RESTORED_TRAIN_DONE $(date -Is)"
 

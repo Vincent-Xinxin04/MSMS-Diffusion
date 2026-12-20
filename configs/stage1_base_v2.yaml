@@ -1,4 +1,4 @@
-# Stage 1 (Module 1): Physics-Informed Graph Diffusion Base (Base36_v2)
+# Stage 1 (Module 1): Graph Diffusion Base (Base36_v2)
 # Entry point: python -m src.train_base_diffusion --gpus 0 1 --output-dir checkpoints/decoders/base36_v2 ...
 # Complete 4-phase schedule:
 #   Phase 1 base24         (Ep  0 -> 24): lr=1e-3, freeze_encoder=true,  peak_attention=false
@@ -30,10 +30,10 @@ model:
   correction_low_noise_window_enabled: false
   encoder_lora_rank: 0
   denoiser_lora_rank: 0
-  # Physics-informed low-noise conservation losses (zero at exact GT)
-  physics_valence_loss_weight: 0.2
-  physics_hydrogen_loss_weight: 0.2
-  physics_aromatic_loss_weight: 0.2
+  # Optional low-noise physics losses, disabled after the val64 ablation.
+  physics_valence_loss_weight: 0.0
+  physics_hydrogen_loss_weight: 0.0
+  physics_aromatic_loss_weight: 0.0
   physics_loss_max_t_norm: 0.4  # t <= 200 / 500
 
 train:
