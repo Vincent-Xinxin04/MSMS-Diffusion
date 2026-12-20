@@ -25,6 +25,9 @@ model:
   base_valence_projection_weight: 0.1
   base_valence_projection_iterations: 3
   fragment_backbone_adapter_enabled: false
+  correction_trust_gate_enabled: false
+  correction_trust_gate_peak_count_feature_enabled: false
+  correction_low_noise_window_enabled: false
   encoder_lora_rank: 0
   denoiser_lora_rank: 0
   # Physics-informed low-noise conservation losses (zero at exact GT)

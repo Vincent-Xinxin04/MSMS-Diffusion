@@ -463,6 +463,9 @@ def main() -> None:
         overrides = [
             "model.ablation=global_only",
             "model.fragment_backbone_adapter_enabled=false",
+            "model.correction_trust_gate_enabled=false",
+            "model.correction_trust_gate_peak_count_feature_enabled=false",
+            "model.correction_low_noise_window_enabled=false",
             "model.encoder_lora_rank=0",
             "model.denoiser_lora_rank=0",
             f"model.freeze_spectrum_encoder={str(phase['freeze_encoder']).lower()}",
