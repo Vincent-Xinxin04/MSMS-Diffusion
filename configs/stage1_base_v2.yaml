@@ -7,7 +7,11 @@
 #   Phase 4 joint36        (Ep 32 -> 36): lr=2e-5, encoder_lr=2e-6, freeze_encoder=false, peak_attention=true
 
 defaults:
-  - /config
+  - dataset: fegdif
+  - general: general_default
+  - model: model_default
+  - train: train_default
+  - sampling/sampling_default
 
 model:
   ablation: global_only

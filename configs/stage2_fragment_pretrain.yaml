@@ -3,7 +3,11 @@
 # Trains peak-level local fragment graph generator + parent-formula/mass bounds + Dustbin mapping (12 epochs).
 
 defaults:
-  - /config
+  - dataset: fegdif
+  - general: general_default
+  - model: model_default
+  - train: train_default
+  - sampling/sampling_default
 
 model:
   ablation: cascade_supervised

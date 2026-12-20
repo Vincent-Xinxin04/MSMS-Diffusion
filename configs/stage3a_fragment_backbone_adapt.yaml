@@ -4,7 +4,11 @@
 # Trains Top-12 Time-Gated Adapter + Encoder/Denoiser LoRA on L_base + differentiable physics losses.
 
 defaults:
-  - /config
+  - dataset: fegdif
+  - general: general_default
+  - model: model_default
+  - train: train_default
+  - sampling/sampling_default
 
 model:
   ablation: cascade_supervised

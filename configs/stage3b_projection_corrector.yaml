@@ -4,7 +4,11 @@
 # Trains relational edge corrector + trust gate exclusively inside low-noise window t <= 200.
 
 defaults:
-  - /config
+  - dataset: fegdif
+  - general: general_default
+  - model: model_default
+  - train: train_default
+  - sampling/sampling_default
 
 model:
   ablation: cascade_supervised
