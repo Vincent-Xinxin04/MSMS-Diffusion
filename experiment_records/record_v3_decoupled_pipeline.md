@@ -53,19 +53,20 @@
 
 > **Important protocol note**: All rows below use the exact same `BF16 + --rank-by-frequency + seed=43 + bias=0.0` protocol. (The earlier `2026-12-17` Base36 `8/64` was an FP32 run without `--bf16` or `--rank-by-frequency`; under matched BF16, Base36 gets `Pool27 = 5/64`, `Pool14 = 7/64`, `Oracle Morgan@100 = 0.3847`.)
 
-| Model | Repair Flags | Top-1 / 5 / 10 (IK27) | Pool-100 (IK27) | **Pool-100 (IK14)** | MRR@10 | **Oracle Morgan@100** | Validity / FM |
+| Model | Repair Flags | Top-1 / 5 / 10 (IK14) | Pool-100 (IK27) | **Pool-100 (IK14)** | MRR@10 (IK14) | **Oracle Morgan@100** | Validity / FM |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Base36 (matched BF16)** | OFF | `1 / 1 / 5` | `5 / 64` | `7 / 64` | `0.02359` | `0.3847` | `61.69% / 32.55%` |
-| **`v3` Stage 3A (pure backbone)** | OFF | **`1 / 3 / 5`** | **`6 / 64`** | **`9 / 64`** | `0.02645` | `0.3932` | `62.47% / 33.52%` |
-| **`v3` Stage 3B (full pipeline)** | OFF | **`1 / 3 / 5`** | **`6 / 64`** | **`8 / 64`** | **`0.02671`** | **`0.3939`** | **`62.98% / 34.25%`** |
-| **Base36 (matched BF16)** | **ON (default)** | `1 / 1 / 4` | `5 / 64` | `8 / 64` | `0.02165` | `0.4119` | **`91.25% / 65.25%`** |
-| **`v3` Stage 3B (full pipeline)** | **ON (default)** | *running (~09:23)* | — | — | — | — | — |
+| **Base36 (matched BF16)** | OFF | `3 / 3 / 7` | `5 / 64` | `7 / 64` (`10.94%`) | — | `0.3847` | `61.69% / 32.55%` |
+| **`v3` Stage 3A (pure backbone)** | OFF | `3 / 5 / 8` | `6 / 64` | `9 / 64` (`14.06%`) | — | `0.3932` | `62.47% / 33.52%` |
+| **`v3` Stage 3B (full pipeline)** | OFF | `3 / 5 / 7` | `6 / 64` | `8 / 64` (`12.50%`) | — | `0.3939` | `62.98% / 34.25%` |
+| **Base36 (matched BF16)** | **ON (default)** | `2 / 3 / 6` | `5 / 64` | `8 / 64` (`12.50%`) | `~0.044` | `0.4119` | `91.25% / 65.25%` |
+| **`v3` Stage 3B (full pipeline)** | **ON (default)** | **`3 / 3 / 7`** | **`7 / 64`** | **`10 / 64` (`15.62%`)** | **`0.05692`** | **`0.4303`** | **`93.31% / 69.12%`** |
 
-#### Per-Molecule Hit Diff (`v3` Stage 3B vs Base36, matched BF16, repair OFF)
-- **`IK27`**: `Both = [#15, #22, #32, #36, #46]` | **`Base36_only = []` (zero regressions!)** | **`v3_only = [#05 C8H9Cl2N]`** (Base36 Morgan `0.58` → `v3` `1.00`).
-- **`IK14`**: `Both = [#08, #15, #22, #31, #32, #36, #46]` | **`Base36_only = []` (zero regressions!)** | **`v3_3B_only = [#05]`**, **`v3_3A_only = [#05, #63 C10H12O2]`**.
-- **Shared-hit rank improvements**: `#22` `7→4/6`, `#32` `6→5`, `#36` `10→7`, `#46` `10→5` (Top-5 tripled `1 → 3`).
-- **Oracle Morgan@100 head-to-head (`|Δ| > 0.01`)**: **`v3` Wins = `26`, Losses = `17`, Ties = `21`**.
+#### Per-Molecule Hit Diff (`v3` Stage 3B vs Base36, matched BF16, **DEFAULT REPAIR ON**)
+- **`IK27`**: `Both = [#15, #22, #32, #36, #46]` | **`Base36_only = []` (ZERO regressions!)** | **`v3_only = [#05 C8H9Cl2N (H=11), #59 C12H14BrNO4S (H=19!)]`** (`+40%` exact IK27 hits!).
+- **`IK14`**: `Both = [#08, #09, #15, #22, #31, #32, #36, #46]` | **`Base36_only = []` (ZERO regressions!)** | **`v3_only = [#05, #59]`** (`8/64 → 10/64`, `+25%`!).
+- **Every shared hit ranked equal or higher in `v3`**: `#09` `20→11`, `#22` `7→6`, `#31` `2→1`, `#32` `7→6`, `#36` `10→7`, `#46` `16→6`!
+- **Oracle Morgan@100 head-to-head (`|Δ| > 0.01`)**: **`v3` Wins = `29`, Losses = `17`, Ties = `18`** (`0.4119 → 0.4303`, `+0.0184`!).
+- **Formula Consistency**: **`100.0%` (`1.0`)**, `KekulizeException` cut `-86%` (`2,131 → 299`).
 
 ---
 
