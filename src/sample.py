@@ -489,24 +489,27 @@ def sample_molecules(
                        generator=common_random_generator).to(X.device),
         )
 
+    all_steps = torch.arange(T, 0, -1, device=X.device, dtype=torch.long)
+    all_t_norm = all_steps.float() / T
+    all_alpha_bar = schedule.get_alpha_bar_int(all_steps)
+    all_alpha_bar_prev = schedule.get_alpha_bar_int(all_steps - 1)
+    all_beta = schedule.get_beta_int(all_steps)
+
     timesteps = tqdm(
         range(T, 0, -1), desc=progress_desc, unit="step", position=1,
         leave=False, dynamic_ncols=True, disable=not show_progress,
     )
-    for t_int in timesteps:
-        t = torch.full((bs,), t_int / T, device=X.device)
+    for step_pos, t_int in enumerate(timesteps):
+        t = all_t_norm[step_pos].expand(bs)
         out = model.denoise(
             X, E, node_mask, t, encoded, fragment_override=fragment_override
         )
         p_clean = out["guided_probs"]
 
-        idx = torch.full((bs,), t_int, device=X.device, dtype=torch.long)
-        idx_prev = torch.full((bs,), t_int - 1, device=X.device, dtype=torch.long)
-
-        alpha_bar_t = schedule.get_alpha_bar_int(idx)
-        beta_t = schedule.get_beta_int(idx)
+        alpha_bar_t = all_alpha_bar[step_pos].expand(bs)
+        beta_t = all_beta[step_pos].expand(bs)
         Qt = transition.get_Qt(beta_t)
-        Qsb = transition.get_Qt_bar(schedule.get_alpha_bar_int(idx_prev))
+        Qsb = transition.get_Qt_bar(all_alpha_bar_prev[step_pos].expand(bs))
         Qtb = transition.get_Qt_bar(alpha_bar_t)
 
         p_prev = reverse_posterior_given_clean(p_clean, E, Qt, Qsb, Qtb)
@@ -1532,13 +1535,13 @@ def main():
                 mid_temp_min_t=args.mid_temp_min_t,
                 mid_temp_max_t=args.mid_temp_max_t,
             )
-            final_attempt_uniforms = None
+            final_attempt_uniforms_cpu = None
             if common_rng is not None:
-                final_attempt_uniforms = torch.rand(
+                final_attempt_uniforms_cpu = torch.rand(
                     (budget, args.final_step_attempts, x.shape[1], x.shape[1]),
                     device=common_rng.device,
                     generator=common_rng,
-                ).to(device)
+                )
             final = model.denoise(
                 x, edges, nm, torch.zeros(x.shape[0], device=device), encoded,
                 fragment_override=oracle_fragment,
@@ -1546,6 +1549,12 @@ def main():
             final_probs = _apply_bond_presence_logit_bias(
                 final["guided_probs"].float(), args.bond_presence_logit_bias
             )
+            # Move final tensors to CPU once before per-candidate RDKit decode &
+            # posterior-guided repair to eliminate ~25,000 tiny CUDA syncs/spectrum.
+            x_cpu = x.detach().cpu()
+            edges_cpu = edges.detach().cpu()
+            final_probs_cpu = final_probs.detach().cpu()
+            nm_cpu = nm.detach().cpu()
             candidates = []
             selected_edges = []
             for index, n in enumerate(batch["n_per_sample"]):
@@ -1557,28 +1566,28 @@ def main():
 
                 with rdBase.BlockLogs():
                     initial_mol, initial_diagnostic = graph_to_mol_with_diagnostics(
-                        x[index, :n], edges[index, :n, :n], atom_types,
+                        x_cpu[index, :n], edges_cpu[index, :n, :n], atom_types,
                         target_formula=formulas[index],
                     )
                 mol, decode_diagnostic = initial_mol, initial_diagnostic
-                chosen_edge = edges[index]
+                chosen_edge = edges_cpu[index]
                 attempts_used = 1
                 repair_edits_tested = 0
                 if not acceptable(mol):
                     for attempt in range(1, args.final_step_attempts):
-                        if final_attempt_uniforms is None:
+                        if final_attempt_uniforms_cpu is None:
                             alternative = sample_edges_from_distribution(
-                                final_probs[index:index + 1], nm[index:index + 1]
+                                final_probs_cpu[index:index + 1], nm_cpu[index:index + 1]
                             )[0]
                         else:
                             alternative = _sample_edges_with_uniforms(
-                                final_probs[index:index + 1],
-                                nm[index:index + 1],
-                                final_attempt_uniforms[index:index + 1, attempt],
+                                final_probs_cpu[index:index + 1],
+                                nm_cpu[index:index + 1],
+                                final_attempt_uniforms_cpu[index:index + 1, attempt],
                             )[0]
                         with rdBase.BlockLogs():
                             other_mol, other_diagnostic = graph_to_mol_with_diagnostics(
-                                x[index, :n], alternative[:n, :n], atom_types,
+                                x_cpu[index, :n], alternative[:n, :n], atom_types,
                                 target_formula=formulas[index],
                             )
                         attempts_used = attempt + 1
@@ -1590,8 +1599,8 @@ def main():
                 if args.kekulize_guided_repair and mol is None:
                     repaired, repaired_diagnostic, repaired_edges, kek_edits_tested = (
                         _repair_invalid_graph_for_formula(
-                            x[index, :n], chosen_edge[:n, :n],
-                            final_probs[index, :n, :n], atom_types, formulas[index],
+                            x_cpu[index, :n], chosen_edge[:n, :n],
+                            final_probs_cpu[index, :n, :n], atom_types, formulas[index],
                             args.require_connected,
                             decode_diagnostic=decode_diagnostic,
                         )
@@ -1605,8 +1614,8 @@ def main():
                 if args.formula_guided_edge_repair and mol is not None and not acceptable(mol):
                     repaired, repaired_diagnostic, repaired_edges, formula_edits_tested = (
                         _repair_single_bond_for_formula(
-                            x[index, :n], chosen_edge[:n, :n],
-                            final_probs[index, :n, :n], atom_types, formulas[index],
+                            x_cpu[index, :n], chosen_edge[:n, :n],
+                            final_probs_cpu[index, :n, :n], atom_types, formulas[index],
                             args.require_connected,
                         )
                     )
@@ -1658,7 +1667,7 @@ def main():
                     "final_step_attempts_used": attempts_used,
                     "formula_guided_edge_edits_tested": repair_edits_tested,
                     "graph": {
-                        "atoms": [atom_types[int(value)] for value in x[index, :n].argmax(-1).tolist()],
+                        "atoms": [atom_types[int(value)] for value in x_cpu[index, :n].argmax(-1).tolist()],
                         "bonds": [
                             [i, j, int(bond)]
                             for i, row in enumerate(chosen_edge[:n, :n].argmax(-1).tolist())
@@ -1669,7 +1678,7 @@ def main():
 
             off = ~torch.eye(x.shape[1], device=device, dtype=torch.bool)
             pairs = nm[:, :, None] & nm[:, None, :] & off
-            chosen = torch.stack(selected_edges)
+            chosen = torch.stack(selected_edges).to(device)
             fit = (chosen.float() * (final_probs + 1e-8).log()).sum(-1)
             fit = (fit * pairs).sum((1, 2)) / pairs.sum((1, 2)).clamp_min(1)
             raw_fit_values = fit.float().cpu()
