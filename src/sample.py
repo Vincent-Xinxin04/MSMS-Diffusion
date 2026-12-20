@@ -1089,8 +1089,8 @@ def main():
         help="使用 PyTorch inference_mode 替代 no_grad；候选预算和采样逻辑不变",
     )
     parser.add_argument(
-        "--bf16", action="store_true",
-        help="在 CUDA 上启用 bfloat16 autocast 加速推理（与训练精度一致，后验概率仍保持 FP32）",
+        "--bf16", action=argparse.BooleanOptionalAction, default=True,
+        help="在 CUDA 上启用 bfloat16 autocast 加速推理（与训练精度一致，后验概率仍保持 FP32）；默认开启（可用 --no-bf16 关闭）",
     )
     parser.add_argument(
         "--final-step-attempts", type=int, default=None,
@@ -1113,8 +1113,8 @@ def main():
         help="末步重采样后，对 KekulizeException/AtomValenceException 失败图使用末步后验概率做受控单键/芳香重投影修复；默认开启（可用 --no-kekulize-guided-repair 关闭）",
     )
     parser.add_argument(
-        "--rank-by-frequency", action="store_true",
-        help="按 100 条独立采样链中同一分子(InChIKey)的出现频次优先排序（同频次按拟合分数排序）；默认关闭",
+        "--rank-by-frequency", action=argparse.BooleanOptionalAction, default=True,
+        help="按 100 条独立采样链中同一分子(InChIKey-14)的出现频次优先排序（同频次按拟合分数排序）；默认开启（可用 --no-rank-by-frequency 关闭）",
     )
     parser.add_argument(
         "--mid-temp", type=float, default=1.0,

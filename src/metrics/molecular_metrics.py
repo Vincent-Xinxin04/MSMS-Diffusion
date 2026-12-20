@@ -17,8 +17,14 @@ from src.metrics.abstract_metrics import AbstractMetric
 from src.analysis.rdkit_functions import formula_counts_match, molecule_formula
 
 
-def molecule_inchikey(molecule) -> Optional[str]:
-    """Return the uppercase Standard InChIKey for a parsed molecule, if available."""
+def molecule_inchikey(molecule, *, connectivity_only: bool = True) -> Optional[str]:
+    """Return the uppercase InChIKey (default: 14-char 2D connectivity block).
+
+    2D molecular graph diffusion does not predict 3D stereochemistry; matching
+    the 14-character connectivity layer (first block before '-') aligns with
+    MassSpecGym, DiffMS, and FRIGID MS/MS structure elucidation benchmarks.
+    Pass ``connectivity_only=False`` to obtain the full 27-char Standard InChIKey.
+    """
     if molecule is None:
         return None
     try:
@@ -26,14 +32,22 @@ def molecule_inchikey(molecule) -> Optional[str]:
     except Exception:
         return None
     key = key.strip().upper() if key else ""
-    return key or None
+    if not key:
+        return None
+    if connectivity_only:
+        return key.split("-", 1)[0]
+    return key
 
 
-def smiles_inchikey(smiles: Optional[str]) -> Optional[str]:
-    """Parse a SMILES and return its uppercase Standard InChIKey."""
+def smiles_inchikey(
+    smiles: Optional[str], *, connectivity_only: bool = True
+) -> Optional[str]:
+    """Parse a SMILES and return its uppercase InChIKey (default: 14-char 2D block)."""
     if not smiles:
         return None
-    return molecule_inchikey(Chem.MolFromSmiles(smiles))
+    return molecule_inchikey(
+        Chem.MolFromSmiles(smiles), connectivity_only=connectivity_only
+    )
 
 
 def compute_validity(smiles_list: list[Optional[str]]) -> float:

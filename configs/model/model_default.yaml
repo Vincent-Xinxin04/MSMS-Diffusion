@@ -59,7 +59,7 @@ fragment_parent_formula_conditioning_enabled: true  # Link 1: parent-formula con
 mapping_element_compatibility_scale: 2.0  # Link 2: stronger same-element attraction / cross-element penalty in Sinkhorn mapping
 fragment_message_passes: 2  # reuse the local message layer; no new parameters
 projection_peak_chunk: 16
-fragment_local_bond_chunk: 32  # A800 80G 加速分块（配合 fragment_sparse_pretraining=true）
+fragment_local_bond_chunk: 8  # Safe across Stage 2/3A/3B on A800 80G without OOM
 fragment_local_bond_checkpoint: false  # A800 80G + sparse_pretraining 下无需激活重计算
 fragment_local_bond_final_activation_checkpoint: false  # 关闭冗余激活重计算以提速
 fragment_local_bond_factorized: true  # 分解共享节点投影，并只解码无向原子对；不改变参数形状
@@ -127,7 +127,7 @@ backbone_adapter_min_t: 0.12  # Smooth high/mid-noise gate cutoff (0.12 = step 6
 backbone_adapter_gate_width: 0.02
 backbone_adapter_topk_peaks: 12  # High-confidence sparse peak filter blocking ~70% low-confidence noise peaks
 backbone_adapter_base_loss_weight: 1.0  # Direct L_base supervision on FragmentBackboneAdapter to prevent Adapter-Corrector co-adaptation tug-of-war
-backbone_adapt_fragment_weight: 0.05  # Multi-task fragment auxiliary weight during decoupled backbone_adapt stage
+backbone_adapt_fragment_weight: 0.0  # Keep 0.0 to run frozen fragment encoder under torch.no_grad() (saves 40GB VRAM & 3.5x faster)
 encoder_lora_rank: 8  # Link 3: lightweight LoRA on GlobalSpectrumEncoder so g_S, H absorb fragment supervision
 encoder_lora_alpha: 16.0
 denoiser_lora_rank: 8  # Link 3: lightweight LoRA on GraphTransformer so denoiser learns to fuse (g_S, H, alpha(t)*e_k)
