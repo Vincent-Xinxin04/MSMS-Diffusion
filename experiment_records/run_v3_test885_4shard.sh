@@ -79,7 +79,8 @@ for shard in range(4):
     total_specs += n_s
     total_inf_sec += float(m.get("Inference Time", 0.0)) * n_s
     for row in d.get("results", []):
-        by_index[int(row["input_index"])].append(row)
+        global_idx = int(row["input_index"]) * 4 + shard
+        by_index[global_idx].append(row)
 
 avg_sec = total_inf_sec / max(total_specs, 1)
 pred_path = out_dir / "v3_test885_top100.jsonl"
