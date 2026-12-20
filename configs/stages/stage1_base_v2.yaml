@@ -1,0 +1,40 @@
+# Stage 1 (Module 1): Physics-Informed Graph Diffusion Base (Base36_v2)
+# Entry point: python -m src.train_base_diffusion --gpus 0 1 --output-dir checkpoints/decoders/base36_v2 ...
+# Complete 4-phase schedule:
+#   Phase 1 base24         (Ep  0 -> 24): lr=1e-3, freeze_encoder=true,  peak_attention=false
+#   Phase 2 attention_to30 (Ep 24 -> 30): lr=2e-4, freeze_encoder=true,  peak_attention=true
+#   Phase 3 frozen32       (Ep 30 -> 32): lr=2e-4, freeze_encoder=true,  peak_attention=true
+#   Phase 4 joint36        (Ep 32 -> 36): lr=2e-5, encoder_lr=2e-6, freeze_encoder=false, peak_attention=true
+
+defaults:
+  - /config
+
+model:
+  ablation: global_only
+  global_spectrum_encoder_checkpoint: checkpoints/encoders/pretrained_rebuild_batch512/best.pt
+  backbone: hybrid
+  hidden_dim: 256
+  num_layers: 6
+  num_heads: 8
+  stable_film: true
+  base_valence_projection: true
+  base_valence_projection_weight: 0.1
+  base_valence_projection_iterations: 3
+  fragment_backbone_adapter_enabled: false
+  encoder_lora_rank: 0
+  denoiser_lora_rank: 0
+  # Physics-informed low-noise conservation losses (zero at exact GT)
+  physics_valence_loss_weight: 0.2
+  physics_hydrogen_loss_weight: 0.2
+  physics_aromatic_loss_weight: 0.2
+  physics_loss_max_t_norm: 0.4  # t <= 200 / 500
+
+train:
+  training_stage: legacy
+  batch_size: 32  # global batch size (2 GPUs -> per-GPU 16)
+  num_epochs: 36
+  warmup_steps: 1000
+  weight_decay: 0.0001
+  grad_clip: 1.0
+  amp: true
+  amp_dtype: bfloat16
