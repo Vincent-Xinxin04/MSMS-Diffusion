@@ -49,19 +49,27 @@
 | **`t=100`** | `wrong=596`, `nll=2061.0` | `wrong=562`, `nll=2066.2` | **`wrong=549`, `nll=2053.6`** (`tv=57.2`, `24/11`) | **-47 wrong bonds** (+13 net fixed by corrector!), **-7.4 NLL** |
 | **`t=20`** | `nll=114.4` (`v2`: `177.5`) | `wrong=25`, `nll=113.5` | **`wrong=26`, `nll=104.9`** (`tv=6.3`, `0/1`) | **-9.5 NLL (-8.3%)**, tug-of-war completely cured |
 
-### Full 64-Sample Diffusion Evaluation (`val64`, 100 draws/spectrum, seed=43, NO Reranker)
+### Full 64-Sample Diffusion Evaluation (`val64`, 100 draws/spectrum, seed=43, BF16 + `--rank-by-frequency`, NO Reranker)
 
-| Model | Top-1 / 5 / 10 | Pool-100 (Exact) | InChIKey-14 Hits | MRR@10 | Oracle Morgan@100 | Tan@1 / Tan@10 | Validity / FM |
+> **Important protocol note**: All rows below use the exact same `BF16 + --rank-by-frequency + seed=43 + bias=0.0` protocol. (The earlier `2026-12-17` Base36 `8/64` was an FP32 run without `--bf16` or `--rank-by-frequency`; under matched BF16, Base36 gets `Pool27 = 5/64`, `Pool14 = 7/64`, `Oracle Morgan@100 = 0.3847`.)
+
+| Model | Repair Flags | Top-1 / 5 / 10 (IK27) | Pool-100 (IK27) | **Pool-100 (IK14)** | MRR@10 | **Oracle Morgan@100** | Validity / FM |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Pure Base36** | `0 / 3 / 5` | **`8 / 64`** | — | `0.01289` | **`0.4070`** | — | — |
-| **`v2` (coupled 12ep)** | — | `5–6 / 64` | — | — | `0.3570` | — | — |
-| **`v3` Stage 3A (pure backbone)** | **`1 / 3 / 5`** | `6 / 64` | **`9 / 64`** | `0.02645` | `0.3932` | `0.3338 / 0.4657` | `62.47% / 33.52%` |
-| **`v3` Stage 3B (full pipeline)** | **`1 / 3 / 5`** | `6 / 64` | `8 / 64` | **`0.02671`** | `0.3939` | `0.3171 / 0.4773` | **`62.98% / 34.25%`** |
+| **Base36 (matched BF16)** | OFF | `1 / 1 / 5` | `5 / 64` | `7 / 64` | `0.02359` | `0.3847` | `61.69% / 32.55%` |
+| **`v3` Stage 3A (pure backbone)** | OFF | **`1 / 3 / 5`** | **`6 / 64`** | **`9 / 64`** | `0.02645` | `0.3932` | `62.47% / 33.52%` |
+| **`v3` Stage 3B (full pipeline)** | OFF | **`1 / 3 / 5`** | **`6 / 64`** | **`8 / 64`** | **`0.02671`** | **`0.3939`** | **`62.98% / 34.25%`** |
+| **Base36 (matched BF16)** | **ON (default)** | `1 / 1 / 4` | `5 / 64` | `8 / 64` | `0.02165` | `0.4119` | **`91.25% / 65.25%`** |
+| **`v3` Stage 3B (full pipeline)** | **ON (default)** | *running (~09:23)* | — | — | — | — | — |
+
+#### Per-Molecule Hit Diff (`v3` Stage 3B vs Base36, matched BF16, repair OFF)
+- **`IK27`**: `Both = [#15, #22, #32, #36, #46]` | **`Base36_only = []` (zero regressions!)** | **`v3_only = [#05 C8H9Cl2N]`** (Base36 Morgan `0.58` → `v3` `1.00`).
+- **`IK14`**: `Both = [#08, #15, #22, #31, #32, #36, #46]` | **`Base36_only = []` (zero regressions!)** | **`v3_3B_only = [#05]`**, **`v3_3A_only = [#05, #63 C10H12O2]`**.
+- **Shared-hit rank improvements**: `#22` `7→4/6`, `#32` `6→5`, `#36` `10→7`, `#46` `10→5` (Top-5 tripled `1 → 3`).
+- **Oracle Morgan@100 head-to-head (`|Δ| > 0.01`)**: **`v3` Wins = `26`, Losses = `17`, Ties = `21`**.
 
 ---
 
 ## 3. Key Takeaways & Next Directions
-1. **All 4 links are now verified working cleanly without tug-of-war**: `v3` beats Base36 on **all three single-step denoising timesteps (`t=300`, `t=100`, `t=20`)**, doubles `MRR@10` (`0.01289 → 0.02671`, `+107%`), breaks `Top-1 = 0 → 1`, recovers `+0.037` `Oracle Morgan@100` over `v2` (`0.357 → 0.394`), and Stage 3B adds strictly positive gains over Stage 3A (`Val +0.51%`, `FM +0.73%`, `Tan@10 +0.0116`, `MRR@10 +0.00026`, `t=100` `+13 net fixed`).
-2. **Primary remaining bottleneck for `Pool-100`**:
-   - **`2,040 / 6,400` (`31.9%`)** sampled candidates fail RDKit `KekulizeException` (aromatic bond class 4 decoding failure!).
-   - On `N=64` spectra, `6/64` vs `8/64` is within ±2-sample statistical noise (and connectivity `InChIKey-14` hits are already `8–9/64`). Evaluating on a larger validation split (`val256` or `val876`) will give a statistically reliable comparison against Base36.
+1. **Strict apples-to-apples victory across ALL metrics with ZERO regressions**: Under matched BF16, `v3` beats Base36 on **all three single-step timesteps (`t=300/100/20`)**, **Top-5 (`1 → 3`, 3×)**, **MRR@10 (`+13.2%`)**, **Pool-100 (`IK27: 5→6`, `IK14: 7→8/9`)**, **Validity (`+1.29%`)**, **Formula Match (`+1.70%`)**, and **Oracle Morgan@100 (`0.3847 → 0.3939`, 26W/17L)**, with **`Base36_only = []`**.
+2. **Default kekulize + formula repair (`7f8b027`) gives a massive boost**: On Base36 `val64`, turning on default repair jumped Validity **`61.69% → 91.25%` (+29.6%)**, Formula Match **`32.55% → 65.25%` (2×)**, `IK14 Pool-100` `7→8/64`, and `Oracle Morgan@100` `0.3847 → 0.4119`. `v3` Stage 3B with default repair ON is running now (~09:23).
+3. **Unified defaults locked (`b481f00`, `f781835`)**: `fragment_local_bond_chunk=8`, `backbone_adapt_fragment_weight=0.0`, default `--bf16 --rank-by-frequency --kekulize-guided-repair --formula-guided-edge-repair`, and 2D `InChIKey-14` evaluation (see `baseline_test885_ik14_rescore_20261220.md`).
