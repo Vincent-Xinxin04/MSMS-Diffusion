@@ -33,7 +33,7 @@ fi
   --batch-size "$PER_GPU_BS" \
   --set \
     "dataset.train_data=$DATA_DIR/train.json" \
-    "dataset.val_data=$DATA_DIR/val.json" \
+    "dataset.val_data=$DATA_DIR/validation.json" \
     dataset.train_annotations=null \
     dataset.val_annotations=null \
     dataset.test_annotations=null \
@@ -75,8 +75,8 @@ echo "=== RUNNING ZERO-REPAIR VAL64 EVALUATION ON $CKPT ==="
 CUDA_VISIBLE_DEVICES=0 python -m src.sample \
   --config "$OUT_DIR/run_config.yaml" \
   --checkpoint "$CKPT" \
-  --samples "$DATA_DIR/val_inputs.jsonl.gz" \
-  --reference-file "$ANN_DIR/val_references.json.gz" \
+  --samples "$DATA_DIR/validation_inputs.jsonl.gz" \
+  --reference-file "$ANN_DIR/validation_references.json.gz" \
   --output "$VAL64_OUT/base36_v2_val64_raw.json" \
   --max-samples 64 \
   --device cuda \
