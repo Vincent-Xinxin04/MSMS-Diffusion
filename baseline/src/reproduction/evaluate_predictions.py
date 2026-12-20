@@ -146,7 +146,7 @@ def evaluate_sample(
         MCES,
         solver,
     ) = chemistry
-    target_key = str(truth.get("target_inchikey") or "")
+    target_key = str(truth.get("target_inchikey") or "").strip().upper().split("-", 1)[0]
     target_smiles = truth.get("target_smiles")
     target_mol = as_valid_mol(target_smiles, Chem)
     if not target_key or target_mol is None:
@@ -176,7 +176,7 @@ def evaluate_sample(
             candidates.append(None)
             continue
         try:
-            candidate_key = Chem.MolToInchiKey(mol).upper()
+            candidate_key = Chem.MolToInchiKey(mol).upper().split("-", 1)[0]
             if not candidate_key or candidate_key in seen_keys:
                 candidates.append(None)
                 continue
