@@ -23,6 +23,8 @@ DEFAULT_WEIGHTS = {
     "fragment_bond_logp": 0.0,
     "frequency": 0.0,
     "fit_stability": 0.0,
+    "neg_attempts": 0.0,
+    "neg_edits": 0.0,
 }
 
 
@@ -51,32 +53,77 @@ def _percentiles(values: list[float | None]) -> np.ndarray:
     return result
 
 
-def score_group(candidates: list[dict[str, Any]], weights: dict[str, float]) -> list[float]:
-    """Score one spectrum's candidate rows using only inference-time fields."""
+def score_group(
+    candidates: list[dict[str, Any]],
+    weights: dict[str, float],
+    sampled_candidates: list[dict[str, Any]] | None = None,
+) -> list[float]:
+    """Score one spectrum's candidate rows using only inference-time fields.
+
+    ``candidates`` should be the rich per-spectrum ``ranked_candidates`` rows from
+    ``.progress.jsonl`` (which retain fragment/fit/frequency fields omitted from
+    the compact ``results`` table). ``sampled_candidates`` provides repeated-draw
+    statistics for ``fit_stability`` and fallback frequency counts.
+    """
     smiles = [str(c.get("smiles") or "") for c in candidates]
-    counts = Counter(s for s in smiles if s)
-    raw_fit = [_finite(c.get("raw_fit_score")) for c in candidates]
+    sampled = sampled_candidates or []
+
+    # True draw frequency: prefer explicit candidate_frequency saved by sample.py,
+    # then count across repeated draws in sampled_candidates, and only fall back
+    # to counting candidates when neither source is available.
+    sampled_counts = Counter(
+        str(c.get("accepted_smiles") or c.get("smiles") or "")
+        for c in sampled
+        if (c.get("accepted_smiles") or c.get("smiles"))
+    )
+    fallback_counts = Counter(s for s in smiles if s)
+    freq_values: list[float | None] = []
+    for c, s in zip(candidates, smiles):
+        if not s:
+            freq_values.append(None)
+            continue
+        explicit_freq = _finite(c.get("candidate_frequency"))
+        if explicit_freq is not None:
+            freq_values.append(explicit_freq)
+        elif sampled_counts:
+            freq_values.append(float(sampled_counts.get(s, 0)))
+        else:
+            freq_values.append(float(fallback_counts.get(s, 0)))
+
+    # Fit stability (mean - std of raw_fit_score across repeated draws of the same SMILES)
+    fit_groups: dict[str, list[float]] = {}
+    source_draws = sampled if sampled else candidates
+    for c in source_draws:
+        s = str(c.get("accepted_smiles") or c.get("smiles") or "")
+        v = _finite(c.get("raw_fit_score"))
+        if s and v is not None:
+            fit_groups.setdefault(s, []).append(v)
+    stability: list[float | None] = []
+    for s in smiles:
+        vals = fit_groups.get(s)
+        if s and vals:
+            stability.append(float(np.mean(vals) - np.std(vals)))
+        else:
+            stability.append(None)
+
     base = [_finite(c.get("ranking_score")) for c in candidates]
-    # The candidate outputs may omit raw_fit_score in older runs. In that case
-    # a constant stability feature contributes no ordering information.
-    mean_by_smiles: dict[str, float] = {}
-    std_by_smiles: dict[str, float] = {}
-    for s in counts:
-        group = [v for c, v in zip(candidates, raw_fit) if c.get("smiles") == s and v is not None]
-        if group:
-            mean_by_smiles[s] = float(np.mean(group))
-            std_by_smiles[s] = float(np.std(group))
-    stability = [
-        (mean_by_smiles[s] - std_by_smiles[s]) if s in mean_by_smiles else None
-        for s in smiles
+    neg_attempts = [
+        (-v if (v := _finite(c.get("final_step_attempts_used"))) is not None else None)
+        for c in candidates
+    ]
+    neg_edits = [
+        (-v if (v := _finite(c.get("formula_guided_edge_edits_tested"))) is not None else None)
+        for c in candidates
     ]
     features = {
         "base": _percentiles(base),
         "fragment_mean": _percentiles([_finite(c.get("fragment_support_mean")) for c in candidates]),
         "fragment_coverage": _percentiles([_finite(c.get("fragment_support_coverage")) for c in candidates]),
         "fragment_bond_logp": _percentiles([_finite(c.get("fragment_bond_type_logp")) for c in candidates]),
-        "frequency": _percentiles([float(counts.get(s, 0)) if s else None for s in smiles]),
+        "frequency": _percentiles(freq_values),
         "fit_stability": _percentiles(stability),
+        "neg_attempts": _percentiles(neg_attempts),
+        "neg_edits": _percentiles(neg_edits),
     }
     return [
         float(sum(weights.get(name, 0.0) * values[i] for name, values in features.items()))
@@ -118,7 +165,14 @@ def main() -> None:
             raise ValueError(f"candidate budget mismatch at input {input_index}")
         if [row.get("smiles") for row in group] != [row.get("smiles") for row in ranked]:
             raise ValueError(f"candidate order mismatch at input {input_index}")
-        scores = score_group(group, weights)
+        # Merge compact results row with rich ranked_candidates row so fragment,
+        # frequency, and fit fields are always populated.
+        merged_candidates = [{**g_row, **r_row} for g_row, r_row in zip(group, ranked)]
+        scores = score_group(
+            merged_candidates,
+            weights,
+            sampled_candidates=record.get("sampled_candidates"),
+        )
         # Keep invalid/empty rows at the tail so a high numeric fallback score
         # can never displace a chemically accepted candidate.
         order = sorted(range(budget), key=lambda j: (not bool(group[j].get("smiles")), -scores[j], j))
