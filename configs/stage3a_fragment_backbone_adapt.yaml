@@ -31,10 +31,10 @@ model:
   backbone_adapter_base_loss_weight: 1.0
   backbone_adapt_fragment_weight: 0.0  # runs frozen fragment encoder under no_grad
   backbone_adapt_unfreeze_top_layers: 2
-  encoder_lora_rank: 16
-  encoder_lora_alpha: 32.0
-  denoiser_lora_rank: 16
-  denoiser_lora_alpha: 32.0
+  encoder_lora_rank: 8
+  encoder_lora_alpha: 16.0
+  denoiser_lora_rank: 8
+  denoiser_lora_alpha: 16.0
   fragment_local_bond_chunk: 8
 
 train:

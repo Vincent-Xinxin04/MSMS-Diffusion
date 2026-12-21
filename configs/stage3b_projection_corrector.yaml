@@ -26,10 +26,10 @@ model:
   backbone_adapter_min_t: 0.12
   backbone_adapter_gate_width: 0.02
   backbone_adapter_topk_peaks: 12
-  encoder_lora_rank: 16
-  encoder_lora_alpha: 32.0
-  denoiser_lora_rank: 16
-  denoiser_lora_alpha: 32.0
+  encoder_lora_rank: 8
+  encoder_lora_alpha: 16.0
+  denoiser_lora_rank: 8
+  denoiser_lora_alpha: 16.0
   fragment_local_bond_chunk: 8
   # Module 3 upgrades: Top-12 noise-peak filtering + unfreeze mapping alignment + liberated corrector
   projection_topk_peaks: 12
