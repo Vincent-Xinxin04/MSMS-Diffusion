@@ -2,13 +2,26 @@
 
 给定串联质谱峰列表及目标分子式，模型推断满足元素组成约束的分子连接图。目标分子式确定图的原子类别与数量；离散扩散过程仅生成原子对的化学键类别。方法先在完整 train split 上预训练并独立保存谱图编码器，再用固定三分之一 train 子集训练基础图去噪器，最后冻结基础图去噪器，训练碎片证据预测器与级联键修正器。推理时，在每个反向扩散步将局部碎片证据投影到当前母体图，对键类别分布进行修正。
 
-## 当前默认配置与目录约定
+## 当前项目状态、默认配置与目录约定
 
-`configs/config.yaml` 组合数据、模型、训练和采样设置。当前默认模型对应已重建的 Base36 最终联合阶段，当前项目基线为 885 张 test 上 **17/49/66**；历史结果 **21/52/67** 保留作比较，不代表当前权重。默认阶段参数为 seed 42、`global_only`、门控逐峰注意力开启、谱图编码器解冻、decoder/encoder 学习率 `2e-5`/`2e-6`、BF16、双卡每卡 batch 16（有效 batch 32），并跳过验证以匹配 epoch36 阶段。若显式提供验证文件，训练入口会运行验证，除非传入 `--skip-validation`。这不是完整的从头训练命令；复现整条 Base36 链必须使用 `src.reproduce_base36`，它会逐阶段设置 Base24→attention→frozen32→joint36 参数。推理默认每张谱图生成 100 个候选、末步最多尝试 32 次并要求单连通分子；分子式修复关闭、额外成键偏置为 0。
+### 1. 四模块整体架构与当前版本
+项目采用**无外部指纹预测器（无 MIST）**的纯内生四模块解耦框架，在 `NIST20_third_subset`（`28,842` train / `876` val / `885` test）上基于统一 2D **`InChIKey-14`** 口径评测：
+1. **Module 1（Base Diffusion）**：离散图扩散基础主干（当前锁定 `Base36_v1`：`checkpoints/decoders/base36/checkpoint_epoch36.pt`；基础全流程训练入口已重命名为 `src.train_base_diffusion`）。
+2. **Module 2（Hierarchical Structural Conditioning，Stage 2 + Stage 3A）**：
+   - `Stage 2`（`configs/stage2_fragment_pretrain.yaml`）：冻结 Base，训练 `FragmentRelationEncoder`（峰对关系 + 4 槽局部碎片图 + 峰存在概率）。
+   - `Stage 3A`（`configs/stage3a_fragment_backbone_adapt.yaml`，当前 **`v4`** 正在双卡 A800 训练）：在全局流 $g_S$ 加入零初始化 **8 维 `GlobalTopologyHead`**（环数、芳香键/原子、多环标记、杂芳原子、多重键、平均度），在逐峰流 $h_k$ 加入 **6 维物理峰摘要** + Top-12 时间门控 Adapter，并以全速 LoRA（`lr=2e-4`）+ 顶层 2 层 `GraphTransformer` 微调（`2e-5`）将骨架与碎片条件注入去噪器。
+3. **Module 3（Top-K Purified Projection & Low-Noise Edge Corrector，Stage 3B）**：`configs/stage3b_projection_corrector.yaml`，在 `map_to_parent` 中仅保留 `Top-12` 高置信度峰过滤噪声峰，解冻对齐头（`local_query / parent_key / dustbin_head`），并在低噪窗口 $t \le 250$ 训练关系边修正器与可信度门控。
+4. **Module 4（Spectrum–Graph Reranker）**：`src/reranker/apply_static_reranker.py`，基于候选频次、模型自拟合分、拟合稳定性、碎片支持度、补抽次数与修边次数做轻量重排。
 
-原始数据、处理后数据、共享编码器和 decoder 实验产物分别放在 data/Raw data/、data/Processed data/、checkpoints/encoders/ 和用户指定的实验目录。Base36 默认数据包是 `data/Processed data/NIST20_third_subset/`；`raw_data/` 保存基础训练输入，`annotation_data/` 保存碎片注释与评测参考。当前 Base36 使用的共享预训练编码器默认位于 `checkpoints/encoders/pretrained_rebuild_batch512/best.pt`，可用命令行覆盖；Base36 launcher 要求显式指定输出目录，并在该目录中按阶段保存权重。完整训练过程和实测结果见[实验记录](experiment_records/experiment_history.md)。
+### 2. 仓库目录结构与默认配置
+- `src/`：核心训练与采样入口（`train.py`、`train_base_diffusion.py`、`sample.py`、`pretrain_nist20_encoder.py`），子目录 `src/models/`（模型定义）、`src/audit/`（各类诊断审计脚本）、`src/reranker/`（候选重排器）。
+- `configs/`：`config.yaml`（默认聚合配置）以及分阶段独立配置单 `stage2_fragment_pretrain.yaml`、`stage3a_fragment_backbone_adapt.yaml`、`stage3b_projection_corrector.yaml`、`stage4_joint_finetune.yaml`。
+- `data/`：`Raw data/` 与 `Processed data/NIST20_third_subset/`（`raw_data/` 存基础输入，`annotation_data/` 存碎片注释与评测参考）。
+- `checkpoints/`：`encoders/pretrained_rebuild_batch512/best.pt`（共享预训练编码器）、`decoders/base36/`（锁定 `Base36_v1`）、`decoders/fragments/`（各阶段碎片/级联权重）。
+- `experiment_records/`：正式实验记录（如 [record_v3_test885_ik14.md](experiment_records/record_v3_test885_ik14.md)、[experiment_history.md](experiment_records/experiment_history.md)）、运行脚本 `scripts/` 与历史归档 `archive/`。
+- `test/`：全项目单元测试套件。
 
-主流程包括谱图编码器预训练、图生成训练、扩散采样和统一评测。数据与方法的详细定义见下方各节；逐阶段训练及服务器运行说明单独保存在实验记录中。
+推理默认每张谱图生成 100 个候选、末步最多尝试 32 次、要求单连通、额外成键偏置为 0，并默认开启芳香键与单键分子式引导修复（评测同时记录修边前后对照指标）。主流程包括谱图编码器预训练、图生成训练、扩散采样和统一评测；数据与方法的数学定义见下方各节。
 ## 1. 任务输入、输出与符号
 
 **推理输入**：一张 MS/MS 谱图 $S=\{(m_k,I_k)\}_{k=1}^{K}$ 与已知目标分子式 $F$。$m_k$ 是第 $k$ 个峰的质荷比，$I_k$ 是归一化强度，$K\leq64$。分子式给出元素清单；输入不包含真实分子图、碎片注释或原子映射。
@@ -315,16 +328,17 @@ $$
 
 ## 6. 分阶段训练目标
 
-### 全项目四阶段训练流程总览
+### 全项目分阶段解耦训练流程总览
 
-项目整体训练按以下**四个阶段**依次推进（与 `src/train.py` 的 `--training-stage` 完全对应）：
+项目整体训练按以下**四模块解耦流程**依次推进（与 `src/train.py` 的 `--training-stage` 及 `configs/stage*.yaml` 一一对应）：
 
-| 阶段 | 训练内容与入口 | 冻结模块 | 可训练模块 | 核心目标 |
+| 阶段 / 模块 | 训练内容与配置入口 | 冻结模块 | 可训练模块 | 核心目标 |
 |---|---|---|---|---|
-| **第一阶段** | **谱图编码器与 Base36 基础扩散**<br>（`src.pretrain_nist20_encoder` → `src.reproduce_base36`） | 编码器预训练后，Base36 初期冻结编码器、末段 `joint36` 联合微调 | `GlobalSpectrumEncoder` → `Base36` 图扩散去噪器 | 学习全谱/逐峰表征与基础分子图扩散生成（当前锁定 `checkpoint_epoch36.pt`） |
-| **第二阶段** | **碎片分支预训练**<br>（`--training-stage fragment_pretrain`） | 谱图编码器、Base36、修正器、`peak_time_gate` | `FragmentRelationEncoder`（峰间关系 + 四槽局部碎片图 + 映射） | 专注优化局部碎片结构、元素组成、活性原子、映射及（可选）端到端投影边监督 |
-| **第三阶段** | **投影与修正器训练**<br>（`--training-stage projection_corrector`） | 谱图编码器、Base36、局部碎片图主体 | 动态母体映射投影层、`peak_time_gate`、`edge_corrector`（及 `correction_trust_gate`） | 联合校准局部到母体的边投影与残差修正器（`L_diff + L_projection + focus/no_harm`） |
-| **第四阶段** | **联合微调**<br>（`--training-stage joint_finetune`） | 默认仍冻结谱图编码器与 Base36（可通过 `--joint-unfreeze-*` 显式解冻） | `FragmentRelationEncoder` + 动态投影 + `peak_time_gate` + `edge_corrector` | 全碎片级联端到端联合微调与最终收敛 |
+| **Module 1（Stage 1）** | **谱图编码器与 Base36 基础扩散**<br>（`src.pretrain_nist20_encoder` → `src.train_base_diffusion`） | 编码器预训练后，Base36 初期冻结编码器、末段 `joint36` 联合微调 | `GlobalSpectrumEncoder` → `Base36` 图扩散去噪器 | 学习全谱/逐峰表征与基础分子图扩散生成（锁定 `Base36_v1`：`checkpoint_epoch36.pt`） |
+| **Module 2A（Stage 2）** | **碎片分支预训练**<br>（`configs/stage2_fragment_pretrain.yaml`，`fragment_pretrain`） | Base36、修正器、`peak_time_gate` | `FragmentRelationEncoder` + `Encoder LoRA` | 专注优化峰间关系、4 槽局部碎片图、元素组成、峰存在概率与映射 |
+| **Module 2B（Stage 3A）** | **层次化结构条件注入（拓扑 + 峰摘要 Adapter）**<br>（`configs/stage3a_fragment_backbone_adapt.yaml`，`backbone_adapt`） | `FragmentRelationEncoder`（`no_grad`）、修正器 | `GlobalTopologyHead`（8 维 `g_S` 残差）、`FragmentBackboneAdapter`（6 维峰摘要 + Top-12）、全速 LoRA（`2e-4`）+ 顶层 2 层 `GraphTransformer`（`2e-5`） | `L_base + 0.2 * L_global_topology`，强化高/中噪声步的骨架与环系拓扑生成 |
+| **Module 3（Stage 3B）** | **Top-K 纯化投影与低噪边修正器**<br>（`configs/stage3b_projection_corrector.yaml`，`corrector_train`） | Base、编码器、`GlobalTopologyHead`、Adapter、局部碎片解码主体 | 投影对齐头（`local_query / parent_key / dustbin_head`）、关系边修正器、`correction_trust_gate` | 在 Top-12 高置信度峰投影与低噪窗 $t \le 250$ 内精准修边（`L_diff + focus + 0.02 * no_harm`） |
+| **Module 4（后处理）** | **轻量候选重排器**<br>（`src/reranker/apply_static_reranker.py`） | 全模型冻结 | 验证集调优静态特征权重 | 融合候选频次、自拟合分、稳定性、碎片支持度与修边代价提升 Top-1/5/10 |
 
 ### 历史最佳 Base36 复现入口
 
@@ -332,7 +346,7 @@ $$
 
 ```bash
 python -m src.pretrain_nist20_encoder --gpus 0 1 --batch-size 64 --effective-batch-size 512 --output-dir "$PRETRAINED_ENCODER_DIR"
-python -m src.reproduce_base36 --gpus 0 1 --encoder-checkpoint "$PRETRAINED_ENCODER_DIR/best.pt" --train-data "$NIST20_THIRD_TRAIN_JSON" --val-data "$NIST20_THIRD_VALIDATION_JSON" --output-dir "$BASE36_EXPERIMENT_DIR"
+python -m src.train_base_diffusion --gpus 0 1 --encoder-checkpoint "$PRETRAINED_ENCODER_DIR/best.pt" --train-data "$NIST20_THIRD_TRAIN_JSON" --val-data "$NIST20_THIRD_VALIDATION_JSON" --output-dir "$BASE36_EXPERIMENT_DIR"
 ```
 
 `src.train_global_spectrum_encoder` 是底层训练引擎；正常预训练使用 `src.pretrain_nist20_encoder` 包装器，以便固定全量输入、有效 batch、早停和来源 manifest。通用 `src.experiment_nist20` 只消费共享预训练编码器，不会在某个 decoder 实验目录里悄悄另训一份。
@@ -551,8 +565,18 @@ $$
 因此模型倾向于提出局部 $\mathrm{C{-}C{=}O}$ 连接：槽位 1–2 偏向单键，2–3 偏向双键，1–3 偏向无键。它仍是概率假设，并未指定这三个槽位分别对应母体图中的哪个原子；对应关系由第 5.2 节的 $P_{ksui}^{(t)}$ 在每个扩散步推断。
 
 
-## 实验记录
+## 实验记录与统一评测
 
-跨方法主表比较使用 `baseline/src/reproduction/evaluate_predictions.py` 这一统一评测器和同一有序参考列表，所有测试谱图均计入分母，空候选不剔除；各方法可使用不同生成预算，但须在表中报告预算并统一评测最终输出的前 10 名。Top-k 命中按完整 InChIKey 判定；Tanimoto 与 Morgan Tanimoto 取前 k 个候选中的最高相似度。统一表中的 FGSim 是第一候选与参考结构的二值官能团指纹相似度，不能与采样日志中的前十候选最大计数指纹相似度混用。项目内 `src.sample` 的 MCES 使用另一求解器及超时规则，不能与统一表的 MCES 混列；显式跳过 MCES 时统一表报告未计算，不填成零，也不据此比较 MCES 优劣。统一比较入口支持 `--split validation --max-samples 200 --models` 单独给本方法的验证筛选按主表口径评分，正式测试仍用完整 test split。
+由于 2D 图扩散不建模立体手性，全项目主表统一采用 **2D 连接层 `InChIKey-14`** 作为 Top-k 精确匹配主口径（同时记录完整 27 位 `InChIKey-27` 供对照）。所有 885 张测试谱图均计入分母，空候选不剔除；跨方法主表比较使用 `baseline/src/reproduction/evaluate_predictions.py` 统一评测最终输出的前 10 名。
 
-训练阶段、逐轮结果、评测协议、基线复现与服务器运行细节见[实验记录](experiment_records/experiment_history.md)。
+当前已锁定 `test885` 主表结果（`InChIKey-14`，详表见 [record_v3_test885_ik14.md](experiment_records/record_v3_test885_ik14.md)）：
+
+| 模型 | 预算 / 外部依赖 | Top-1 | Top-5 | Top-10 | Pool-100 | Oracle-Morgan |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: |
+| `DiffMS` | 100 候选（无 MIST） | `10 (1.13%)` | `28 (3.16%)` | `37 (4.18%)` | `79 (8.93%)` | `0.2106` |
+| `Base36_v1`（0-repair） | 100 候选（无 MIST） | `20 (2.26%)` | `55 (6.21%)` | `73 (8.25%)` | `94 (10.62%)` | `0.3559` |
+| `Base36_v1`（对称修边 ON） | 100 候选（无 MIST） | `20 (2.26%)` | `50 (5.65%)` | `68 (7.68%)` | `97 (10.96%)` | `0.3774` |
+| `Ours_v3`（Stage 3B，无 Reranker） | 100 候选（无 MIST） | `19 (2.15%)` | `50 (5.65%)` | `69 (7.80%)` | `101 (11.41%)` | `0.3839` |
+| `FRIGID` *(参考上限)* | 230M PubChem + MIST-4M + ICEBERG | `100 (11.30%)` | `126 (14.24%)` | `139 (15.71%)` | `144 (16.27%)` | `0.2819` |
+
+完整训练阶段、逐轮结果、评测协议、基线复现与服务器运行细节见[实验记录](experiment_records/experiment_history.md)。
