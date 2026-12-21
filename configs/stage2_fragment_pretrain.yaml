@@ -18,7 +18,7 @@ model:
   fragment_backbone_adapter_enabled: false
   encoder_lora_rank: 0
   denoiser_lora_rank: 0
-  fragment_local_bond_chunk: 8
+  fragment_local_bond_chunk: 16
   fragment_sparse_pretraining: true
   fragment_stage2_projected_edge_supervision_enabled: true
   fragment_separate_peak_presence_head_enabled: true
@@ -48,7 +48,7 @@ model:
 
 train:
   training_stage: fragment_pretrain
-  batch_size: 16  # per-GPU (stress-test 32 on 80GB A800 before raising default)
+  batch_size: 16  # per-GPU (2 GPUs -> global 32; verified 28.2GB/80GB @ N=60, 44.6 samples/s saturation)
   num_epochs: 20
   lr: 1.0e-4
   lr_schedule: cosine

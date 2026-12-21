@@ -35,11 +35,11 @@ model:
   encoder_lora_alpha: 16.0
   denoiser_lora_rank: 8
   denoiser_lora_alpha: 16.0
-  fragment_local_bond_chunk: 8
+  fragment_local_bond_chunk: 16
 
 train:
   training_stage: backbone_adapt
-  batch_size: 24  # per-GPU (stress-test 32 on 80GB A800 before raising default)
+  batch_size: 32  # per-GPU (2 GPUs -> global 64; verified 30.2GB/80GB @ N=60, +53% speedup: 16.8 -> 25.7 samples/s)
   num_epochs: 10
   lr: 2.0e-4
   base_diffusion_lr: 2.0e-5

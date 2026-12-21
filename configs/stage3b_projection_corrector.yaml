@@ -31,7 +31,7 @@ model:
   encoder_lora_alpha: 16.0
   denoiser_lora_rank: 8
   denoiser_lora_alpha: 16.0
-  fragment_local_bond_chunk: 8
+  fragment_local_bond_chunk: 16
   # Module 3 v5 upgrades: physical Top-12 slicing + S^(1) structure-aware projection + 5-dim chem-state + 25% defect CE
   projection_topk_peaks: 12
   structure_aware_projection_enabled: true
@@ -53,7 +53,7 @@ model:
 
 train:
   training_stage: corrector_train
-  batch_size: 16  # per-GPU (stress-test 24 on 80GB A800 before raising default)
+  batch_size: 24  # per-GPU (2 GPUs -> global 48; verified 22.2GB/80GB @ N=60, 25.0 samples/s)
   num_epochs: 10
   lr: 2.0e-4
   lr_schedule: cosine
