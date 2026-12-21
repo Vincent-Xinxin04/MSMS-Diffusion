@@ -37,17 +37,27 @@ def _finite(value: Any) -> float | None:
 
 
 def _percentiles(values: list[float | None]) -> np.ndarray:
-    """Within-spectrum percentile scores, preserving ties and missingness."""
+    """Within-spectrum midrank percentile scores, giving tied values identical ranks."""
     valid = [(i, v) for i, v in enumerate(values) if v is not None]
     result = np.full(len(values), 0.5, dtype=np.float64)
     if not valid:
         return result
     array = np.asarray([v for _, v in valid], dtype=np.float64)
-    order = np.argsort(array, kind="stable")
-    ranks = np.empty(len(array), dtype=np.float64)
-    ranks[order] = np.arange(len(array), dtype=np.float64)
-    if len(array) > 1:
-        ranks /= len(array) - 1
+    n = len(array)
+    if n == 1:
+        result[valid[0][0]] = 0.5
+        return result
+    order = np.argsort(array, kind="mergesort")
+    sorted_vals = array[order]
+    ranks = np.empty(n, dtype=np.float64)
+    start = 0
+    while start < n:
+        end = start + 1
+        while end < n and sorted_vals[end] == sorted_vals[start]:
+            end += 1
+        avg_rank = 0.5 * (start + end - 1) / (n - 1)
+        ranks[order[start:end]] = avg_rank
+        start = end
     for (index, _), rank in zip(valid, ranks):
         result[index] = rank
     return result
