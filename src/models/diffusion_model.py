@@ -25,10 +25,41 @@ CASCADE_MODES = frozenset({
 })
 
 
+class GlobalTopologyHead(nn.Module):
+    """Predicts an 8-dim explicit molecular topology summary from global spectrum
+    embedding g_S and injects it back via a zero-initialized residual projection.
+
+    At step 0, ``g_S + topo_inject(z_topo) == g_S`` bit-exactly, preserving
+    compatibility with frozen Base36 weights while giving g_S explicit ring,
+    aromaticity, heterocycle, unsaturation, and branching awareness.
+    """
+
+    TOPOLOGY_DIM = 8
+
+    def __init__(self, hidden_dim: int, topo_dim: int = TOPOLOGY_DIM):
+        super().__init__()
+        self.topo_dim = int(topo_dim)
+        mid = max(hidden_dim // 2, 64)
+        self.predictor = nn.Sequential(
+            nn.Linear(hidden_dim, mid),
+            nn.GELU(),
+            nn.LayerNorm(mid),
+            nn.Linear(mid, self.topo_dim),
+        )
+        self.topo_inject = nn.Linear(self.topo_dim, hidden_dim)
+        nn.init.zeros_(self.topo_inject.weight)
+        nn.init.zeros_(self.topo_inject.bias)
+
+    def forward(self, global_cond: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        z_topo = self.predictor(global_cond)
+        delta = self.topo_inject(z_topo)
+        return global_cond + delta.to(global_cond.dtype), z_topo
+
+
 class FragmentBackboneAdapter(nn.Module):
     """ControlNet-style zero-initialized time-gated dual adapter injecting peak
-    fragment evidence e_k into the Graph Transformer denoiser's global (g_S)
-    and per-peak (h_k) condition streams.
+    fragment evidence e_k (and optional 6-dim physical peak summary) into the
+    Graph Transformer denoiser's global (g_S) and per-peak (h_k) condition streams.
 
     When `min_t_cutoff > 0`, a smooth monotonic time gate alpha(t) = sigmoid((t - min_t_cutoff) / gate_width)
     keeps scaffold guidance active at high/mid noise (t = T -> min_t_cutoff) while
@@ -36,17 +67,21 @@ class FragmentBackboneAdapter(nn.Module):
     fine-grained Base36 calibration is never perturbed out-of-distribution.
     """
 
+    PEAK_SUMMARY_DIM = 6
+
     def __init__(
         self,
         hidden_dim: int,
         min_t_cutoff: float = 0.0,
         gate_width: float = 0.02,
         topk_peaks: int = 0,
+        peak_summary_enabled: bool = False,
     ):
         super().__init__()
         self.min_t_cutoff = float(min_t_cutoff)
         self.gate_width = max(float(gate_width), 1e-4)
         self.topk_peaks = max(0, int(topk_peaks))
+        self.peak_summary_enabled = bool(peak_summary_enabled)
 
         self.global_in = nn.Linear(hidden_dim, hidden_dim)
         self.global_norm = nn.LayerNorm(hidden_dim)
@@ -59,6 +94,50 @@ class FragmentBackboneAdapter(nn.Module):
         self.peak_out = nn.Linear(hidden_dim, hidden_dim)
         nn.init.zeros_(self.peak_out.weight)
         nn.init.zeros_(self.peak_out.bias)
+
+        self.peak_summary_proj = (
+            nn.Linear(self.PEAK_SUMMARY_DIM, hidden_dim)
+            if self.peak_summary_enabled
+            else None
+        )
+        if self.peak_summary_proj is not None:
+            nn.init.zeros_(self.peak_summary_proj.weight)
+            nn.init.zeros_(self.peak_summary_proj.bias)
+
+    @staticmethod
+    def build_peak_summary(local: dict[str, torch.Tensor]) -> torch.Tensor:
+        """Build 6-dim physical summary per peak directly from Stage 2 outputs:
+        [peak_presence_prob, active_frac, single_density, multi_density, arom_density, slot_conf].
+        """
+        conf = local["confidence"].float()  # (B, K, J)
+        slot_conf = conf.max(dim=-1).values  # (B, K)
+        p_pres = local.get("peak_presence_prob")
+        if p_pres is None:
+            p_pres = slot_conf
+        else:
+            p_pres = p_pres.float()
+        choice = local["choice"].float().exp()  # (B, K, J)
+        choice = choice / choice.sum(dim=-1, keepdim=True).clamp_min(1e-6)
+
+        local_active = local.get("local_active")
+        if local_active is not None:
+            active_frac = (local_active.float().mean(dim=-1) * choice).sum(dim=-1)
+        else:
+            active_frac = torch.zeros_like(slot_conf)
+
+        local_edge_prob = local.get("local_edge_prob")
+        if local_edge_prob is not None and local_edge_prob.shape[-1] >= 5:
+            # local_edge_prob: (B, K, J, L, L, 5)
+            ep = local_edge_prob.float()
+            single_d = (ep[..., 1].mean(dim=(-2, -1)) * choice).sum(dim=-1)
+            multi_d = ((ep[..., 2] + ep[..., 3]).mean(dim=(-2, -1)) * choice).sum(dim=-1)
+            arom_d = (ep[..., 4].mean(dim=(-2, -1)) * choice).sum(dim=-1)
+        else:
+            single_d = multi_d = arom_d = torch.zeros_like(slot_conf)
+
+        return torch.stack(
+            [p_pres, active_frac, single_d, multi_d, arom_d, slot_conf], dim=-1
+        )
 
     def time_gate(self, t: torch.Tensor | None, dtype: torch.dtype) -> torch.Tensor | float:
         if t is None or self.min_t_cutoff <= 0.0:
@@ -73,13 +152,20 @@ class FragmentBackboneAdapter(nn.Module):
         peak_confidence: torch.Tensor,
         peak_mask: torch.Tensor,
         t: torch.Tensor | None = None,
+        peak_presence_prob: torch.Tensor | None = None,
+        peak_summary: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         mask_f = peak_mask.to(fragment_evidence.dtype)
         conf_w = peak_confidence.to(fragment_evidence.dtype).mean(dim=-1) * mask_f
+        rank_score = (
+            peak_presence_prob.to(fragment_evidence.dtype) * mask_f
+            if peak_presence_prob is not None
+            else conf_w
+        )
         # High-confidence sparse peak filter: block the ~70% low-confidence noise
         # peaks from flooding the denoiser with noisy fragment embeddings.
-        if 0 < self.topk_peaks < conf_w.shape[1]:
-            top_idx = conf_w.topk(self.topk_peaks, dim=1).indices
+        if 0 < self.topk_peaks < rank_score.shape[1]:
+            top_idx = rank_score.masked_fill(~peak_mask, -1e4).topk(self.topk_peaks, dim=1).indices
             keep = torch.zeros_like(mask_f)
             keep.scatter_(1, top_idx, 1.0)
             active_mask = mask_f * keep
@@ -95,6 +181,10 @@ class FragmentBackboneAdapter(nn.Module):
         # Per-peak fragment residual for spectrum-peak cross-attention (filtered to top-K peaks)
         masked_ek = fragment_evidence * active_mask.unsqueeze(-1)
         peak_delta = self.peak_out(F.gelu(self.peak_norm(self.peak_in(masked_ek))))
+        if self.peak_summary_proj is not None and peak_summary is not None:
+            peak_delta = peak_delta + self.peak_summary_proj(
+                peak_summary.to(peak_delta.dtype)
+            )
         peak_delta = peak_delta * active_mask.unsqueeze(-1)
 
         alpha_t = self.time_gate(t, global_delta.dtype)
@@ -371,6 +461,14 @@ class FEGDiffModel(nn.Module):
             if self.edge_corrector_relational_enabled
             else None
         )
+        self.global_topology_head_enabled = bool(
+            self.cfg.get("global_topology_head_enabled", False)
+        )
+        self.global_topology_head = (
+            GlobalTopologyHead(hidden_dim=hidden)
+            if self.global_topology_head_enabled
+            else None
+        )
         self.fragment_backbone_adapter_enabled = bool(
             self.cfg.get("fragment_backbone_adapter_enabled", False)
         )
@@ -380,6 +478,9 @@ class FEGDiffModel(nn.Module):
                 min_t_cutoff=float(self.cfg.get("backbone_adapter_min_t", 0.0)),
                 gate_width=float(self.cfg.get("backbone_adapter_gate_width", 0.02)),
                 topk_peaks=int(self.cfg.get("backbone_adapter_topk_peaks", 0)),
+                peak_summary_enabled=bool(
+                    self.cfg.get("backbone_adapter_peak_summary_enabled", False)
+                ),
             )
             if self.fragment_backbone_adapter_enabled
             else None
@@ -1248,6 +1349,9 @@ class FEGDiffModel(nn.Module):
         local = encoded["fragment_local"]
         global_cond = encoded["g_S"]
         spectrum_peaks = encoded["h_k"]
+        global_topology_pred = None
+        if self.global_topology_head is not None and fragment_override is None:
+            global_cond, global_topology_pred = self.global_topology_head(global_cond)
         if (
             self.fragment_backbone_adapter is not None
             and fragment_override is None
@@ -1255,6 +1359,11 @@ class FEGDiffModel(nn.Module):
             and "evidence" in local
             and "confidence" in local
         ):
+            peak_summary = (
+                FragmentBackboneAdapter.build_peak_summary(local)
+                if self.fragment_backbone_adapter.peak_summary_enabled
+                else None
+            )
             global_cond, spectrum_peaks = self.fragment_backbone_adapter(
                 global_cond,
                 spectrum_peaks,
@@ -1262,6 +1371,8 @@ class FEGDiffModel(nn.Module):
                 local["confidence"],
                 encoded["peak_mask"],
                 t=t,
+                peak_presence_prob=local.get("peak_presence_prob"),
+                peak_summary=peak_summary,
             )
         parent_nodes, _, base_logits = self.backbone(
             X, E, node_mask, t,
@@ -1315,6 +1426,21 @@ class FEGDiffModel(nn.Module):
                 peak_evidence_weight = peak_evidence_weight * encoded[
                     "peak_mask"
                 ].to(peak_evidence_weight.dtype)
+            proj_topk = int(self.cfg.get("projection_topk_peaks", 0))
+            if proj_topk > 0 and proj_topk < encoded["peak_mask"].shape[1]:
+                p_pres = local.get("peak_presence_prob")
+                if p_pres is None:
+                    p_pres = local["confidence"].max(dim=-1).values
+                score = p_pres.float().masked_fill(~encoded["peak_mask"], -1e4)
+                top_idx = score.topk(proj_topk, dim=1).indices
+                topk_mask = torch.zeros_like(score)
+                topk_mask.scatter_(1, top_idx, 1.0)
+                topk_mask = topk_mask * encoded["peak_mask"].float()
+                peak_evidence_weight = (
+                    topk_mask
+                    if peak_evidence_weight is None
+                    else peak_evidence_weight * topk_mask.to(peak_evidence_weight.dtype)
+                )
             fragment = self.fragment_relation_encoder.map_to_parent(
                 local, parent_nodes, X, node_mask,
                 project_edges=str(self.cfg.get("guidance", "structured")) != "none",
@@ -1393,6 +1519,7 @@ class FEGDiffModel(nn.Module):
             "guided_logits": corrected_logits,
             "guided_probs": guided_probs,
             "edge_correction": correction,
+            "global_topology_pred": global_topology_pred,
             "explicit_positive_fragment_correction": explicit_positive_correction,
             "correction_trust_scale": trust_scale,
             "fragment_graph": fragment,

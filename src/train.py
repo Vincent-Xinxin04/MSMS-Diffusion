@@ -96,6 +96,10 @@ def _load_initial_model_state(model, state, ignore_prefixes: tuple[str, ...] = (
         allowed.update(
             name for name in target if name.startswith("fragment_backbone_adapter.")
         )
+    if bool(model.cfg.get("global_topology_head_enabled", False)):
+        allowed.update(
+            name for name in target if name.startswith("global_topology_head.")
+        )
     if bool(model.cfg.get("fragment_learnable_dustbin_enabled", False)):
         allowed.update(
             name for name in target
@@ -320,6 +324,59 @@ def correction_no_harm_loss(
     return loss, protected_pairs.sum().detach().to(loss.dtype)
 
 
+def global_topology_targets(
+    atom_one_hot: torch.Tensor,
+    clean_edges: torch.Tensor,
+    node_mask: torch.Tensor,
+    node_pair_mask: torch.Tensor,
+    atom_types: list[str],
+) -> torch.Tensor:
+    """Compute exact 8-dim normalized molecular topology targets directly on GPU
+    from (X, A, node_mask) with zero RDKit CPU overhead:
+      0: cyclomatic_rings / 4.0  (exact NumRings for connected molecules)
+      1: aromatic_bonds / 12.0
+      2: aromatic_atom_fraction
+      3: multi_ring_flag (rings >= 2)
+      4: poly_ring_flag  (rings >= 3)
+      5: hetero_aromatic_atom_fraction (non-C atoms in aromatic bonds)
+      6: double_and_triple_bonds / 6.0
+      7: mean_heavy_degree / 3.0
+    """
+    edge_cls = clean_edges.argmax(dim=-1)  # (B, N, N)
+    upper = node_pair_mask
+    sym = upper | upper.transpose(1, 2)
+    n_atoms = node_mask.float().sum(dim=-1).clamp_min(1.0)
+    is_bond = (edge_cls != 0) & upper
+    n_bonds = is_bond.float().sum(dim=(1, 2))
+    rings = (n_bonds - n_atoms + 1.0).clamp_min(0.0)
+
+    is_arom_upper = (edge_cls == 4) & upper
+    n_arom_bonds = is_arom_upper.float().sum(dim=(1, 2))
+    atom_has_arom = ((edge_cls == 4) & sym).any(dim=-1) & node_mask
+    arom_atom_frac = atom_has_arom.float().sum(dim=-1) / n_atoms
+
+    carbon_idx = atom_types.index("C") if "C" in atom_types else 0
+    is_non_c = (atom_one_hot.argmax(dim=-1) != carbon_idx) & node_mask
+    hetero_arom_frac = (atom_has_arom & is_non_c).float().sum(dim=-1) / n_atoms
+
+    n_multi_bonds = (((edge_cls == 2) | (edge_cls == 3)) & upper).float().sum(dim=(1, 2))
+    mean_deg = (2.0 * n_bonds / n_atoms) / 3.0
+
+    return torch.stack(
+        [
+            rings / 4.0,
+            n_arom_bonds / 12.0,
+            arom_atom_frac,
+            (rings >= 2.0).float(),
+            (rings >= 3.0).float(),
+            hetero_arom_frac,
+            n_multi_bonds / 6.0,
+            mean_deg,
+        ],
+        dim=-1,
+    )
+
+
 def compute_losses(
     out: dict, batch: dict, cfg, training: bool = False,
     t_normalized: torch.Tensor | None = None,
@@ -465,6 +522,23 @@ def compute_losses(
         if use_adapter_base_loss
         else loss_diffusion * 0.0
     )
+    topo_weight = float(cfg.model.get("global_topology_loss_weight", 0.0))
+    if topo_weight < 0:
+        raise ValueError("model.global_topology_loss_weight 必须为非负数")
+    loss_global_topology = loss_diffusion * 0.0
+    if (
+        topo_weight > 0
+        and out.get("global_topology_pred") is not None
+        and training_stage in ("backbone_adapt", "joint_finetune")
+    ):
+        topo_targets = global_topology_targets(
+            batch["X"], clean_edges, batch["node_mask"], node_pair_mask,
+            list(cfg.dataset.atom_types),
+        ).to(out["global_topology_pred"].dtype)
+        loss_global_topology = F.smooth_l1_loss(
+            out["global_topology_pred"].float(), topo_targets.float()
+        )
+
     if training_stage == "corrector_train":
         # The spectrum encoder, backbone, and fragment branch are frozen by
         # --training-stage; L_diff + focus + no_harm updates the correction module only.
@@ -476,13 +550,13 @@ def compute_losses(
         )
     elif training_stage == "backbone_adapt":
         # Link 3 decoupled stage: train Encoder LoRA + Time-Gated Adapter + Denoiser LoRA
-        # directly on L_base (+ optional fragment auxiliary alignment for Encoder LoRA)
+        # directly on L_base (+ optional fragment auxiliary alignment + global topology head)
         # with the backend edge corrector frozen/bypassed to eliminate tug-of-war.
         base_diff_loss = (
             (base_nll * weighted_mask).sum() / weighted_mask.sum().clamp(min=1)
         ) + out.get("parameter_anchor", loss_diffusion * 0)
         aux_frag_w = float(cfg.model.get("backbone_adapt_fragment_weight", 0.05))
-        total = base_diff_loss + (
+        total = base_diff_loss + topo_weight * loss_global_topology + (
             aux_frag_w * local_fragment_loss
             if aux_frag_w > 0 and use_fragment_supervision
             else loss_diffusion * 0.0
@@ -595,6 +669,7 @@ def compute_losses(
         "correction_focus_pairs": focus_pairs.detach(),
         "L_correction_no_harm": no_harm_loss.detach(),
         "correction_no_harm_pairs": no_harm_pairs.detach(),
+        "L_global_topology": loss_global_topology.detach(),
         "L_mapping": out.get("fragment_mapping_loss", loss_diffusion * 0).detach(),
         "L_fragment_peak_presence": out.get(
             "fragment_peak_presence_loss", loss_diffusion * 0
@@ -1164,6 +1239,7 @@ def run_epoch(
             "L_relation_consistency_weight",
             "L_correction_focus", "correction_focus_pairs",
             "L_correction_no_harm", "correction_no_harm_pairs",
+            "L_global_topology",
             "L_fragment_peak_presence",
             "L_fragment_mass",
             "L_projection_presence", "L_projection_type", "L_projection_ranking",
@@ -1795,6 +1871,7 @@ def main():
                 "fragment_relation_encoder.", "edge_corrector.",
                 "edge_corrector_relational.", "fragment_backbone_adapter.",
                 "fragment_peak_time_gate.", "correction_trust_gate.",
+                "global_topology_head.",
             ),
         )
         torch.nn.init.zeros_(model.edge_corrector[-1].weight)
@@ -1834,8 +1911,16 @@ def main():
             and training_stage != "backbone_adapt"
         ):
             model.fragment_backbone_adapter.requires_grad_(False)
-    if training_stage == "corrector_train" and model.fragment_backbone_adapter is not None:
-        model.fragment_backbone_adapter.requires_grad_(False)
+    if training_stage == "corrector_train":
+        if model.fragment_backbone_adapter is not None:
+            model.fragment_backbone_adapter.requires_grad_(False)
+        if model.global_topology_head is not None:
+            model.global_topology_head.requires_grad_(False)
+        if bool(cfg.model.get("corrector_unfreeze_mapping_heads", False)):
+            model.fragment_relation_encoder.local_query.requires_grad_(True)
+            model.fragment_relation_encoder.parent_key.requires_grad_(True)
+            if getattr(model.fragment_relation_encoder, "dustbin_head", None) is not None:
+                model.fragment_relation_encoder.dustbin_head.requires_grad_(True)
     if (model.fragment_peak_time_gate is not None
             and bool(cfg.model.get("freeze_fragment_peak_time_gate", False))):
         model.fragment_peak_time_gate.requires_grad_(False)
@@ -1846,6 +1931,8 @@ def main():
             model.edge_corrector_relational.requires_grad_(False)
         if model.fragment_backbone_adapter is not None:
             model.fragment_backbone_adapter.requires_grad_(False)
+        if model.global_topology_head is not None:
+            model.global_topology_head.requires_grad_(False)
     if cascade:
         if bool(cfg.model.get("freeze_base_diffusion", True)):
             if (
@@ -1857,6 +1944,12 @@ def main():
                 set_lora_only_trainable(model.backbone)
             else:
                 model.backbone.requires_grad_(False)
+        unfreeze_top = int(cfg.model.get("backbone_adapt_unfreeze_top_layers", 0))
+        if training_stage == "backbone_adapt" and unfreeze_top > 0 and hasattr(model.backbone, "layers"):
+            for layer in list(model.backbone.layers)[-unfreeze_top:]:
+                layer.requires_grad_(True)
+            if hasattr(model.backbone, "mlp_out_E"):
+                model.backbone.mlp_out_E.requires_grad_(True)
         if str(cfg.model.ablation) == "cascade_masked":
             model.fragment_relation_encoder.requires_grad_(False)
     if training_stage == "projection_corrector":
@@ -1885,15 +1978,30 @@ def main():
     encoder_lr = cfg.train.get("encoder_lr")
     base_lr = float(cfg.train.lr)
     if cascade:
-        encoder_ids = {id(p) for p in model.global_spectrum_encoder.parameters()}
-        backbone_ids = {id(p) for p in model.backbone.parameters()}
+        # Keep LoRA parameters in the main adapter/module param group (full base_lr)
+        # instead of throttling them to base_diffusion_lr/encoder_lr (2e-6)!
+        lora_ids = {
+            id(p) for n, p in model.named_parameters()
+            if n.endswith(".lora_A") or n.endswith(".lora_B")
+        }
+        encoder_base_ids = {
+            id(p) for p in model.global_spectrum_encoder.parameters()
+            if id(p) not in lora_ids
+        }
+        backbone_base_ids = {
+            id(p) for p in model.backbone.parameters()
+            if id(p) not in lora_ids
+        }
         trainable = [p for p in model.parameters() if p.requires_grad]
         base_params = [
             p for p in trainable
-            if id(p) not in encoder_ids and id(p) not in backbone_ids
+            if id(p) not in encoder_base_ids and id(p) not in backbone_base_ids
         ]
         optimizer_params = [{"params": base_params}]
-        backbone_params = [p for p in model.backbone.parameters() if p.requires_grad]
+        backbone_params = [
+            p for p in model.backbone.parameters()
+            if p.requires_grad and id(p) in backbone_base_ids
+        ]
         if backbone_params:
             backbone_lr = float(cfg.train.get("base_diffusion_lr", 2e-6))
             if not 0 < backbone_lr <= base_lr:
@@ -1904,7 +2012,8 @@ def main():
                 "lr_scale": backbone_lr / base_lr,
             })
         encoder_params = [
-            p for p in model.global_spectrum_encoder.parameters() if p.requires_grad
+            p for p in model.global_spectrum_encoder.parameters()
+            if p.requires_grad and id(p) in encoder_base_ids
         ]
         if encoder_params:
             if encoder_lr is None:
@@ -2022,12 +2131,19 @@ def main():
             )
         ),
     }
+    ddp_find_unused = bool(
+        cascade
+        and training_stage in (
+            "backbone_adapt", "corrector_train",
+            "projection_corrector", "joint_finetune",
+        )
+    )
     train_model = (
         DistributedDataParallel(
             model,
             device_ids=[device.index] if device.type == "cuda" else None,
             output_device=device.index if device.type == "cuda" else None,
-            find_unused_parameters=False,
+            find_unused_parameters=ddp_find_unused,
         )
         if distributed else model
     )

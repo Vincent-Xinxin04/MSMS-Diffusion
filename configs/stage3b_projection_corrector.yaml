@@ -1,7 +1,8 @@
-# Stage 3B (Module 3): Local-to-Parent Dustbin Projection & Low-Noise Edge Corrector
-# Entry point: torchrun --nproc_per_node=2 -m src.train --config configs/config.yaml --training-stage corrector_train ...
-# Freezes Base, Spectrum Encoder, Fragment Encoder, and Adapter.
-# Trains relational edge corrector + trust gate exclusively inside low-noise window t <= 200.
+# Stage 3B (Module 3): Top-K Purified Dustbin Projection & Low-Noise Edge Corrector
+# Entry point: torchrun --nproc_per_node=2 -m src.train --config configs/stage3b_projection_corrector.yaml ...
+# Freezes Base, Spectrum Encoder, GlobalTopologyHead, Adapter, and local fragment graph heads.
+# Unfreezes map_to_parent alignment heads (local_query, parent_key, dustbin_head) + relational edge corrector
+# + trust gate inside t <= 250 with Top-12 high-confidence peak filtering during projection.
 
 defaults:
   - dataset: fegdif
@@ -18,23 +19,28 @@ model:
   freeze_edge_corrector: false
   guidance: structured
   base_valence_projection: true
+  global_topology_head_enabled: true
+  global_topology_loss_weight: 0.0
   fragment_backbone_adapter_enabled: true
+  backbone_adapter_peak_summary_enabled: true
   backbone_adapter_min_t: 0.12
   backbone_adapter_gate_width: 0.02
   backbone_adapter_topk_peaks: 12
-  encoder_lora_rank: 8
-  encoder_lora_alpha: 16.0
-  denoiser_lora_rank: 8
-  denoiser_lora_alpha: 16.0
+  encoder_lora_rank: 16
+  encoder_lora_alpha: 32.0
+  denoiser_lora_rank: 16
+  denoiser_lora_alpha: 32.0
   fragment_local_bond_chunk: 8
-  # Low-noise corrector window & protection
-  corrector_train_max_t: 200
+  # Module 3 upgrades: Top-12 noise-peak filtering + unfreeze mapping alignment + liberated corrector
+  projection_topk_peaks: 12
+  corrector_unfreeze_mapping_heads: true
+  corrector_train_max_t: 250
   correction_low_noise_window_enabled: true
-  correction_cutoff_t: 0.30
-  correction_cutoff_width: 0.04
+  correction_cutoff_t: 0.35
+  correction_cutoff_width: 0.05
   correction_trust_gate_enabled: true
   correction_trust_gate_peak_count_feature_enabled: true
-  correction_no_harm_weight: 0.2
+  correction_no_harm_weight: 0.02
   edge_corrector_relational_enabled: true
   edge_corrector_tri_rank: 32
   projection_stage3_loss_weight: 0.1
@@ -42,8 +48,8 @@ model:
 train:
   training_stage: corrector_train
   batch_size: 16  # per-GPU (2 GPUs -> global 32)
-  num_epochs: 6
-  lr: 5.0e-5
+  num_epochs: 8
+  lr: 2.0e-4
   warmup_steps: 200
   weight_decay: 0.0001
   grad_clip: 1.0

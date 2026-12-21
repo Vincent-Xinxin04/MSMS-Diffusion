@@ -139,3 +139,9 @@ fragment_support_gate_enabled: true  # continuous support gate; unlike a hard th
 
 confidence_temperature: 1.0
 joint_fragment_mapping_enabled: false  # Use one injective parent mapping per fragment hypothesis when projecting edges
+global_topology_head_enabled: false  # Optional 8-dim explicit topology head on g_S (zero-init residual)
+global_topology_loss_weight: 0.0  # SmoothL1 supervision weight for global_topology_head
+backbone_adapter_peak_summary_enabled: false  # Optional 6-dim physical peak summary injected into h_k (zero-init residual)
+backbone_adapt_unfreeze_top_layers: 0  # Optional number of top GraphTransformer layers to unfreeze in backbone_adapt
+projection_topk_peaks: 0  # 0=all peaks; >0 keeps top-K highest peak_presence_prob peaks during map_to_parent projection
+corrector_unfreeze_mapping_heads: false  # Optional: unfreeze local_query/parent_key/dustbin_head during corrector_train
