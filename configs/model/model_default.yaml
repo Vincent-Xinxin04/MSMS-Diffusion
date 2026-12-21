@@ -143,5 +143,13 @@ global_topology_head_enabled: false  # Optional 8-dim explicit topology head on 
 global_topology_loss_weight: 0.0  # SmoothL1 supervision weight for global_topology_head
 backbone_adapter_peak_summary_enabled: false  # Optional 6-dim physical peak summary injected into h_k (zero-init residual)
 backbone_adapt_unfreeze_top_layers: 0  # Optional number of top GraphTransformer layers to unfreeze in backbone_adapt
-projection_topk_peaks: 0  # 0=all peaks; >0 keeps top-K highest peak_presence_prob peaks during map_to_parent projection
-corrector_unfreeze_mapping_heads: false  # Optional: unfreeze local_query/parent_key/dustbin_head during corrector_train
+projection_topk_peaks: 0  # 0=all peaks; >0 physically slices top-K highest peak_presence_prob peaks before map_to_parent
+corrector_unfreeze_mapping_heads: false  # Optional: unfreeze local_query/parent_key/dustbin_head/structure_align_beta during corrector_train
+# v5 pure-neural fragment-projection-corrector upgrades (safe opt-in defaults)
+fragment_local_bond_order_weights: null  # Optional 4- or 5-element class weights for L_bond (e.g. [1.0, 1.5, 1.5, 2.5] for single/double/triple/aromatic)
+fragment_peak_relation_presence_residual_enabled: false  # Zero-init residual from Peak Relation Head R_mn into peak_presence_logits
+structure_aware_projection_enabled: false  # 2-step structure-aware subgraph alignment S^(1) using base_probs parent adjacency
+structure_align_beta_init: 0.0  # Initial learnable beta for S^(1) (0.0 preserves exact S^(0) at step 0)
+corrector_chem_state_enabled: false  # 5-dim symmetric differentiable chemical-state conditioning in RelationalEdgeCorrectorBlock
+corrector_defect_aug_prob: 0.0  # Vectorized GPU targeted structural-defect pure-CE augmentation probability in corrector_train
+corrector_aromatic_focus_weight: 1.0  # Extra CE weight on ground-truth aromatic bonds in corrector_train

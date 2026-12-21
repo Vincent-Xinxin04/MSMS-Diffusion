@@ -1,10 +1,9 @@
-# Stage 3A (Module 2B): Topology- & Peak-Summary-Enhanced Fragment Backbone Adaptation
+# Stage 3A (Module 2B, v5): Pure e_k Fragment Backbone Adaptation
 # Entry point: torchrun --nproc_per_node=2 -m src.train --config configs/stage3a_fragment_backbone_adapt.yaml ...
 # Freezes FragmentRelationEncoder (under no_grad via backbone_adapt_fragment_weight=0.0) & Corrector.
 # Trains:
-#   - GlobalTopologyHead (8-dim ring/aromatic/heterocycle/unsaturation summary -> zero-init residual into g_S)
-#   - FragmentBackboneAdapter (Top-12 high-confidence peaks + 6-dim physical peak summary -> zero-init residual into h_k)
-#   - Encoder/Denoiser LoRA (rank=16, full base_lr=2e-4) + top-2 GraphTransformer layers (base_diffusion_lr=2e-5)
+#   - FragmentBackboneAdapter (pure e_k injection on Top-12 peaks -> zero-init residual into g_S, h_k; NO GlobalTopologyHead, NO PeakSummary)
+#   - Encoder/Denoiser LoRA (rank=8, full base_lr=2e-4) + top-2 GraphTransformer layers (base_diffusion_lr=2e-5)
 
 defaults:
   - dataset: fegdif
@@ -21,10 +20,11 @@ model:
   freeze_edge_corrector: true
   guidance: none  # bypasses corrector while preserving base_valence_projection
   base_valence_projection: true
-  global_topology_head_enabled: true
-  global_topology_loss_weight: 0.2
+  fragment_peak_relation_presence_residual_enabled: true
+  global_topology_head_enabled: false
+  global_topology_loss_weight: 0.0
   fragment_backbone_adapter_enabled: true
-  backbone_adapter_peak_summary_enabled: true
+  backbone_adapter_peak_summary_enabled: false
   backbone_adapter_min_t: 0.12
   backbone_adapter_gate_width: 0.02
   backbone_adapter_topk_peaks: 12
@@ -39,10 +39,13 @@ model:
 
 train:
   training_stage: backbone_adapt
-  batch_size: 24  # per-GPU (2 GPUs -> global 48)
+  batch_size: 24  # per-GPU (stress-test 32 on 80GB A800 before raising default)
   num_epochs: 10
   lr: 2.0e-4
   base_diffusion_lr: 2.0e-5
+  lr_schedule: cosine
+  min_lr_ratio: 0.05
+  ema_decay: 0.999
   warmup_steps: 200
   weight_decay: 0.0001
   grad_clip: 1.0

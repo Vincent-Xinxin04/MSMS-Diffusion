@@ -1,8 +1,8 @@
-# Stage 3B (Module 3): Top-K Purified Dustbin Projection & Low-Noise Edge Corrector
+# Stage 3B (Module 3, v5): 2-Step Structure-Aware Projection S^(1) & Chem-State Defect-Aware Edge Corrector
 # Entry point: torchrun --nproc_per_node=2 -m src.train --config configs/stage3b_projection_corrector.yaml ...
-# Freezes Base, Spectrum Encoder, GlobalTopologyHead, Adapter, and local fragment graph heads.
-# Unfreezes map_to_parent alignment heads (local_query, parent_key, dustbin_head) + relational edge corrector
-# + trust gate inside t <= 250 with Top-12 high-confidence peak filtering during projection.
+# Freezes Base, Spectrum Encoder, Adapter, and local fragment graph heads.
+# Unfreezes map_to_parent alignment heads (local_query, parent_key, dustbin_head, structure_align_beta)
+# + 5-dim chem-state relational edge corrector + trust gate with 25% GPU defect pure-CE aug & 2.5x aromatic focus.
 
 defaults:
   - dataset: fegdif
@@ -19,10 +19,11 @@ model:
   freeze_edge_corrector: false
   guidance: structured
   base_valence_projection: true
-  global_topology_head_enabled: true
+  fragment_peak_relation_presence_residual_enabled: true
+  global_topology_head_enabled: false
   global_topology_loss_weight: 0.0
   fragment_backbone_adapter_enabled: true
-  backbone_adapter_peak_summary_enabled: true
+  backbone_adapter_peak_summary_enabled: false
   backbone_adapter_min_t: 0.12
   backbone_adapter_gate_width: 0.02
   backbone_adapter_topk_peaks: 12
@@ -31,9 +32,14 @@ model:
   denoiser_lora_rank: 8
   denoiser_lora_alpha: 16.0
   fragment_local_bond_chunk: 8
-  # Module 3 upgrades: Top-12 noise-peak filtering + unfreeze mapping alignment + liberated corrector
+  # Module 3 v5 upgrades: physical Top-12 slicing + S^(1) structure-aware projection + 5-dim chem-state + 25% defect CE
   projection_topk_peaks: 12
+  structure_aware_projection_enabled: true
+  structure_align_beta_init: 0.5
   corrector_unfreeze_mapping_heads: true
+  corrector_chem_state_enabled: true
+  corrector_defect_aug_prob: 0.25
+  corrector_aromatic_focus_weight: 2.5
   corrector_train_max_t: 250
   correction_low_noise_window_enabled: true
   correction_cutoff_t: 0.35
@@ -47,9 +53,12 @@ model:
 
 train:
   training_stage: corrector_train
-  batch_size: 16  # per-GPU (2 GPUs -> global 32)
-  num_epochs: 8
+  batch_size: 16  # per-GPU (stress-test 24 on 80GB A800 before raising default)
+  num_epochs: 10
   lr: 2.0e-4
+  lr_schedule: cosine
+  min_lr_ratio: 0.05
+  ema_decay: 0.999
   warmup_steps: 200
   weight_decay: 0.0001
   grad_clip: 1.0

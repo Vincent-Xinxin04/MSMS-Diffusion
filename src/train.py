@@ -15,6 +15,7 @@ import cProfile
 import datetime
 import glob
 import json
+import math
 import os
 import pstats
 import time
@@ -72,6 +73,17 @@ def _load_initial_model_state(model, state, ignore_prefixes: tuple[str, ...] = (
             expanded_weight = source_weight.new_zeros(target_weight.shape)
             expanded_weight[:, :source_weight.shape[1]] = source_weight
             state[weight_name] = expanded_weight
+    if bool(model.cfg.get("corrector_chem_state_enabled", False)):
+        weight_name = "edge_corrector_relational.edge_fuse.0.weight"
+        source_weight = state.get(weight_name)
+        target_weight = target.get(weight_name)
+        if (source_weight is not None and target_weight is not None
+                and source_weight.ndim == target_weight.ndim == 2
+                and source_weight.shape[0] == target_weight.shape[0]
+                and source_weight.shape[1] + 5 == target_weight.shape[1]):
+            expanded_weight = source_weight.new_zeros(target_weight.shape)
+            expanded_weight[:, :source_weight.shape[1]] = source_weight
+            state[weight_name] = expanded_weight
     missing = set(target) - set(state)
     unexpected = set(state) - set(target)
     allowed = {
@@ -114,6 +126,16 @@ def _load_initial_model_state(model, state, ignore_prefixes: tuple[str, ...] = (
         allowed.update(
             name for name in target
             if name.startswith("fragment_relation_encoder.peak_presence_head.")
+        )
+    if bool(model.cfg.get("fragment_peak_relation_presence_residual_enabled", False)):
+        allowed.update(
+            name for name in target
+            if name.startswith("fragment_relation_encoder.peak_relation_presence_proj.")
+        )
+    if bool(model.cfg.get("structure_aware_projection_enabled", False)):
+        allowed.update(
+            name for name in target
+            if name == "fragment_relation_encoder.structure_align_beta"
         )
     if int(model.cfg.get("encoder_lora_rank", 0)) > 0:
         allowed.update(
@@ -457,6 +479,14 @@ def compute_losses(
     else:
         positive_weight_by_graph = edge_nll.new_full((edge_nll.shape[0], 1, 1), positive_weight)
     edge_weights = 1.0 + (positive_weight_by_graph - 1.0) * (clean_edges[..., 0] < 0.5).float()
+    arom_focus_weight = float(cfg.model.get("corrector_aromatic_focus_weight", 1.0))
+    if (
+        training_stage == "corrector_train"
+        and arom_focus_weight > 1.0
+        and clean_edges.shape[-1] >= 5
+    ):
+        is_arom = (clean_edges[..., 4] > 0.5).float()
+        edge_weights = edge_weights * (1.0 + (arom_focus_weight - 1.0) * is_arom)
     weighted_mask = edge_weights * node_pair_mask
     loss_diffusion = (edge_nll * weighted_mask).sum() / weighted_mask.sum().clamp(min=1)
     loss_diffusion = loss_diffusion + out.get("parameter_anchor", loss_diffusion * 0)
@@ -541,10 +571,18 @@ def compute_losses(
 
     if training_stage == "corrector_train":
         # The spectrum encoder, backbone, and fragment branch are frozen by
-        # --training-stage; L_diff + focus + no_harm updates the correction module only.
+        # --training-stage; L_diff + focus + no_harm (+ optional projection loss
+        # when mapping heads are unfrozen) updates the correction module.
+        proj_s3_weight = float(cfg.model.get("projection_stage3_loss_weight", 0.0))
+        proj_term = (
+            proj_s3_weight * projection_loss
+            if (proj_s3_weight > 0 and bool(cfg.model.get("corrector_unfreeze_mapping_heads", False)))
+            else loss_diffusion * 0.0
+        )
         total = (
             loss_diffusion
             + base_loss_aux
+            + proj_term
             + focus_weight * focus_loss
             + no_harm_weight * no_harm_loss
         )
@@ -838,11 +876,155 @@ def _sync_joined_optimizer_state(optimizer, device: torch.device, local_steps: i
         offset += size
 
 
-def learning_rate_for_step(base_lr: float, step: int, warmup_steps: int) -> float:
-    """Linear warmup in optimizer updates, followed by a constant learning rate."""
-    if warmup_steps <= 0:
-        return base_lr
-    return base_lr * min(1.0, max(1, step) / warmup_steps)
+def learning_rate_for_step(
+    base_lr: float,
+    step: int,
+    warmup_steps: int,
+    total_steps: int = 0,
+    schedule: str = "constant",
+    min_lr_ratio: float = 0.05,
+) -> float:
+    """Linear warmup in optimizer updates, followed by constant or cosine decay."""
+    if warmup_steps > 0 and step <= warmup_steps:
+        return base_lr * min(1.0, max(1, step) / warmup_steps)
+    if schedule == "cosine" and total_steps > warmup_steps:
+        progress = min(1.0, max(0.0, (step - warmup_steps) / max(1, total_steps - warmup_steps)))
+        cosine = 0.5 * (1.0 + math.cos(math.pi * progress))
+        return base_lr * (min_lr_ratio + (1.0 - min_lr_ratio) * cosine)
+    return base_lr
+
+
+class ModelEMA:
+    """Lightweight EMA tracking only trainable parameters (zero frozen-backbone overhead)."""
+
+    def __init__(self, model: torch.nn.Module, decay: float = 0.999):
+        self.decay = float(decay)
+        self.shadow: dict[str, torch.Tensor] = {
+            name: param.detach().clone().float()
+            for name, param in model.named_parameters()
+            if param.requires_grad
+        }
+
+    @torch.no_grad()
+    def update(self, model: torch.nn.Module) -> None:
+        raw_model = model.module if isinstance(model, DistributedDataParallel) else model
+        d = self.decay
+        for name, param in raw_model.named_parameters():
+            shadow = self.shadow.get(name)
+            if shadow is not None:
+                shadow.mul_(d).add_(param.detach().float(), alpha=1.0 - d)
+
+    @contextmanager
+    def apply_to(self, model: torch.nn.Module):
+        raw_model = model.module if isinstance(model, DistributedDataParallel) else model
+        backup: dict[str, torch.Tensor] = {}
+        with torch.no_grad():
+            for name, param in raw_model.named_parameters():
+                shadow = self.shadow.get(name)
+                if shadow is not None:
+                    backup[name] = param.detach().clone()
+                    param.copy_(shadow.to(dtype=param.dtype, device=param.device))
+        try:
+            yield
+        finally:
+            with torch.no_grad():
+                for name, param in raw_model.named_parameters():
+                    orig = backup.get(name)
+                    if orig is not None:
+                        param.copy_(orig)
+
+
+def apply_targeted_structural_defects(
+    clean_edges: torch.Tensor,
+    noisy_edges: torch.Tensor,
+    t_int: torch.Tensor,
+    node_mask: torch.Tensor,
+    prob: float,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """100% vectorized GPU structural-defect augmentation for corrector_train.
+
+    On a `prob` fraction of molecules, replaces E_t with a low-noise clean graph
+    perturbed by one of three realistic decoding defects so the corrector learns
+    exact repair via pure supervised CE to clean E_0:
+      - 50%: Broken aromatic ring (1-2 aromatic bonds -> none/single/double)
+      - 25%: Stray non-ring aromatic bond (1-2 non-arom edges at arom_deg==0 -> arom)
+      - 25%: +-1 bond-order formula error (single <-> double)
+    """
+    bs, n, _, de = clean_edges.shape
+    if prob <= 0.0 or de < 5 or n < 2:
+        return noisy_edges, t_int
+    device = clean_edges.device
+    defect_mask = torch.rand(bs, device=device) < float(prob)
+    if not defect_mask.any():
+        return noisy_edges, t_int
+
+    upper = torch.triu(torch.ones(n, n, device=device, dtype=torch.bool), diagonal=1).unsqueeze(0)
+    valid_upper = (node_mask[:, :, None] & node_mask[:, None, :]) & upper
+    gt_cls = clean_edges.argmax(dim=-1)  # (B, N, N)
+    corrupted = gt_cls.clone()
+
+    r = torch.rand(bs, device=device)
+    m_break_arom = defect_mask & (r < 0.50)
+    m_stray_arom = defect_mask & (r >= 0.50) & (r < 0.75)
+    m_order_shift = defect_mask & (r >= 0.75)
+
+    applied = torch.zeros(bs, device=device, dtype=torch.bool)
+
+    # Type A: Break 1-2 aromatic bonds -> {0=none, 1=single, 2=double}
+    elig_a = valid_upper & (gt_cls == 4) & m_break_arom[:, None, None]
+    if elig_a.any():
+        scores_a = torch.rand(bs, n, n, device=device).masked_fill(~elig_a, -1.0)
+        k_a = min(2, n * n)
+        vals_a, idx_a = scores_a.reshape(bs, -1).topk(k_a, dim=-1)
+        # Randomly keep 1 or 2 edges per molecule
+        keep_second = (torch.rand(bs, 1, device=device) < 0.5)
+        slot_ok = torch.ones((bs, k_a), device=device, dtype=torch.bool)
+        if k_a > 1:
+            slot_ok[:, 1:2] = keep_second
+        hit_a = (vals_a > 0) & slot_ok
+        new_cls_a = torch.randint(0, 3, (bs, k_a), device=device)  # 0, 1, or 2
+        flat_corr = corrupted.reshape(bs, -1)
+        cur_vals = flat_corr.gather(1, idx_a)
+        flat_corr.scatter_(1, idx_a, torch.where(hit_a, new_cls_a, cur_vals))
+        applied |= hit_a.any(dim=-1)
+
+    # Type B: Stray non-ring aromatic bond at endpoints with 0 aromatic neighbors
+    arom_deg = ((gt_cls == 4) & (node_mask[:, :, None] & node_mask[:, None, :])).sum(dim=-1)
+    zero_arom_ends = (arom_deg[:, :, None] == 0) & (arom_deg[:, None, :] == 0)
+    elig_b = valid_upper & (gt_cls != 4) & (gt_cls > 0) & zero_arom_ends & m_stray_arom[:, None, None]
+    if elig_b.any():
+        scores_b = torch.rand(bs, n, n, device=device).masked_fill(~elig_b, -1.0)
+        k_b = min(2, n * n)
+        vals_b, idx_b = scores_b.reshape(bs, -1).topk(k_b, dim=-1)
+        hit_b = vals_b > 0
+        flat_corr = corrupted.reshape(bs, -1)
+        cur_vals = flat_corr.gather(1, idx_b)
+        flat_corr.scatter_(1, idx_b, torch.where(hit_b, torch.full_like(cur_vals, 4), cur_vals))
+        applied |= hit_b.any(dim=-1)
+
+    # Type C: +-1 bond-order defect (single <-> double)
+    elig_c = valid_upper & ((gt_cls == 1) | (gt_cls == 2)) & m_order_shift[:, None, None]
+    if elig_c.any():
+        scores_c = torch.rand(bs, n, n, device=device).masked_fill(~elig_c, -1.0)
+        vals_c, idx_c = scores_c.reshape(bs, -1).topk(1, dim=-1)
+        hit_c = vals_c > 0
+        flat_corr = corrupted.reshape(bs, -1)
+        cur_vals = flat_corr.gather(1, idx_c)
+        flipped = torch.where(cur_vals == 1, torch.full_like(cur_vals, 2), torch.full_like(cur_vals, 1))
+        flat_corr.scatter_(1, idx_c, torch.where(hit_c, flipped, cur_vals))
+        applied |= hit_c.any(dim=-1)
+
+    if not applied.any():
+        return noisy_edges, t_int
+
+    # Symmetrize corrupted upper triangle -> full graph one-hot
+    upper_vals = torch.triu(corrupted, diagonal=1)
+    sym_cls = upper_vals + upper_vals.transpose(1, 2)
+    defect_onehot = F.one_hot(sym_cls, num_classes=de).to(dtype=noisy_edges.dtype)
+    out_edges = torch.where(applied[:, None, None, None], defect_onehot, noisy_edges)
+    low_t = torch.randint(1, 21, (bs,), device=device)
+    out_t = torch.where(applied, low_t, t_int)
+    return out_edges, out_t
 
 
 def run_epoch(
@@ -865,6 +1047,10 @@ def run_epoch(
     precision_state: dict | None = None,
     global_step_start: int = 0,
     warmup_steps: int = 0,
+    total_lr_steps: int = 0,
+    lr_schedule: str = "constant",
+    min_lr_ratio: float = 0.05,
+    ema: ModelEMA | None = None,
     profile_steps: int = 0,
     profile_summary_path: str | None = None,
     python_profile_steps: int = 0,
@@ -973,6 +1159,13 @@ def run_epoch(
             t = t_int.float() / T  # 归一化时间，供模型 PE/λ 使用
             alpha_bar_t = schedule.get_alpha_bar_int(t_int)
             E_t = apply_noise(batch["A"], alpha_bar_t, transition, batch["node_mask"])
+            if training and stage_name == "corrector_train":
+                defect_prob = float(cfg.model.get("corrector_defect_aug_prob", 0.0))
+                if defect_prob > 0.0:
+                    E_t, t_int = apply_targeted_structural_defects(
+                        batch["A"], E_t, t_int, batch["node_mask"], defect_prob
+                    )
+                    t = t_int.float() / T
 
         def forward_loss(use_amp: bool):
             autocast = (
@@ -1047,16 +1240,21 @@ def run_epoch(
                             clip_scale = (max_grad_norm / (grad_norm + 1e-6)).clamp(max=1.0)
                             for _, grad in named_grads:
                                 grad.mul_(clip_scale.to(dtype=grad.dtype))
-                            if warmup_steps:
+                            if warmup_steps or lr_schedule == "cosine":
                                 lr = learning_rate_for_step(
                                     float(cfg.train.lr), global_step_start + batch_count + 1,
                                     warmup_steps,
+                                    total_steps=total_lr_steps,
+                                    schedule=lr_schedule,
+                                    min_lr_ratio=min_lr_ratio,
                                 )
                                 for group in optimizer.param_groups:
                                     group["lr"] = lr * float(group.get("lr_scale", 1.0))
                     if checks_passed:
                         with profile_region("optimizer_step"):
                             optimizer.step()
+                            if ema is not None:
+                                ema.update(model)
                         break
                     if attempt == 0 and use_amp:
                         fp32_retries += 1
@@ -1921,6 +2119,8 @@ def main():
             model.fragment_relation_encoder.parent_key.requires_grad_(True)
             if getattr(model.fragment_relation_encoder, "dustbin_head", None) is not None:
                 model.fragment_relation_encoder.dustbin_head.requires_grad_(True)
+            if getattr(model.fragment_relation_encoder, "structure_align_beta", None) is not None:
+                model.fragment_relation_encoder.structure_align_beta.requires_grad_(True)
     if (model.fragment_peak_time_gate is not None
             and bool(cfg.model.get("freeze_fragment_peak_time_gate", False))):
         model.fragment_peak_time_gate.requires_grad_(False)
@@ -2131,13 +2331,19 @@ def main():
             )
         ),
     }
-    ddp_find_unused = bool(
-        cascade
-        and training_stage in (
-            "backbone_adapt", "corrector_train",
-            "projection_corrector", "joint_finetune",
+    ddp_override = cfg.train.get("ddp_find_unused_parameters", None)
+    if ddp_override is not None:
+        ddp_find_unused = bool(ddp_override)
+    else:
+        ddp_find_unused = bool(
+            cascade
+            and training_stage in (
+                "backbone_adapt", "corrector_train",
+                "projection_corrector", "joint_finetune",
+            )
         )
-    )
+    ema_decay = float(cfg.train.get("ema_decay", 0.0))
+    model_ema = ModelEMA(model, decay=ema_decay) if ema_decay > 0.0 else None
     train_model = (
         DistributedDataParallel(
             model,
@@ -2301,8 +2507,19 @@ def main():
         warmup_steps = 0
     elif args.resume:
         warmup_steps = int(resume_state["lr_policy"]["warmup_steps"])
+    lr_schedule = str(cfg.train.get("lr_schedule", "constant")).lower()
+    min_lr_ratio = float(cfg.train.get("min_lr_ratio", 0.05))
+    total_lr_steps = int(planned_batches * remaining_epochs) if planned_batches else 0
+    if warm_start_payload is not None and lr_schedule == "cosine":
+        # Cosine decay on a new stage should span this stage's steps [0, total_lr_steps].
+        lr_step = 0
     if is_main:
-        _log_line(log_path, f"学习率: base={float(cfg.train.lr):g}, warmup_updates={warmup_steps}")
+        _log_line(
+            log_path,
+            f"学习率: base={float(cfg.train.lr):g}, schedule={lr_schedule}, "
+            f"warmup_updates={warmup_steps}, total_updates={total_lr_steps}, "
+            f"ema_decay={ema_decay}",
+        )
     for epoch in range(start_epoch, num_epochs):
         if train_sampler is not None:
             train_sampler.set_epoch(epoch)
@@ -2350,6 +2567,10 @@ def main():
             precision_state=precision_state,
             global_step_start=lr_step,
             warmup_steps=warmup_steps,
+            total_lr_steps=total_lr_steps,
+            lr_schedule=lr_schedule,
+            min_lr_ratio=min_lr_ratio,
+            ema=model_ema,
             profile_steps=args.profile_steps,
             profile_summary_path=(
                 os.path.join(run_dir, f"train_profile_rank{rank}.json")
@@ -2366,14 +2587,16 @@ def main():
         resume_batch_in_epoch = 0
         val_losses = {}
         if val_loader is not None:
-            val_losses = run_epoch(
-                model, val_loader, schedule, transition, None, device, cfg,
-                training=False, rank=rank, distributed=distributed,
-                description=f"Validation {epoch + 1}/{num_epochs}",
-                progress_total=val_progress_total,
-                max_batches=args.max_val_batches,
-                precision_state=precision_state,
-            )
+            val_ctx = model_ema.apply_to(model) if model_ema is not None else nullcontext()
+            with val_ctx:
+                val_losses = run_epoch(
+                    model, val_loader, schedule, transition, None, device, cfg,
+                    training=False, rank=rank, distributed=distributed,
+                    description=f"Validation {epoch + 1}/{num_epochs}",
+                    progress_total=val_progress_total,
+                    max_batches=args.max_val_batches,
+                    precision_state=precision_state,
+                )
         local_rng_state = capture_rng_state(device)
         if distributed:
             rng_state_by_rank = [None for _ in range(world_size)]
@@ -2421,6 +2644,10 @@ def main():
                     "rng_checkpoint_scope": "after_epoch_validation",
                 }
                 _atomic_save(best_state, os.path.join(run_dir, "best.pt"))
+                if model_ema is not None:
+                    with model_ema.apply_to(model):
+                        ema_best_state = {**best_state, "model": model.state_dict()}
+                    _atomic_save(ema_best_state, os.path.join(run_dir, "ema_best.pt"))
             latest_state = {
                 "model": model.state_dict(),
                 "optimizer": optimizer.state_dict(),
@@ -2441,6 +2668,10 @@ def main():
             }
             _atomic_save(latest_state, os.path.join(run_dir, "latest.pt"))
             _atomic_save(latest_state, os.path.join(run_dir, "last_epoch.pt"))
+            if model_ema is not None:
+                with model_ema.apply_to(model):
+                    ema_latest_state = {**latest_state, "model": model.state_dict()}
+                _atomic_save(ema_latest_state, os.path.join(run_dir, "ema_last.pt"))
             if (epoch + 1) % int(cfg.train.save_interval) == 0 or epoch == num_epochs - 1:
                 ckpt = os.path.join(run_dir, f"checkpoint_epoch{epoch + 1}.pt")
                 _atomic_save(latest_state, ckpt)

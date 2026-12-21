@@ -121,6 +121,9 @@ class FragmentRelationEncoder(nn.Module):
         parent_formula_conditioning: bool = False,
         mapping_element_compatibility_scale: float = 1.0,
         separate_peak_presence_head: bool = False,
+        peak_relation_presence_residual: bool = False,
+        structure_aware_projection_enabled: bool = False,
+        structure_align_beta_init: float = 0.0,
     ):
         super().__init__()
         if confidence_temperature <= 0 or not math.isfinite(confidence_temperature):
@@ -162,6 +165,9 @@ class FragmentRelationEncoder(nn.Module):
             raise ValueError("mapping_element_compatibility_scale 必须为非负有限数")
         self.mapping_element_compatibility_scale = float(mapping_element_compatibility_scale)
         self.separate_peak_presence_head = bool(separate_peak_presence_head)
+        self.peak_relation_presence_residual = bool(peak_relation_presence_residual)
+        self.structure_aware_projection_enabled = bool(structure_aware_projection_enabled)
+        self.structure_align_beta_init = float(structure_align_beta_init)
         self.temperature = float(confidence_temperature)
         self.atom_types = tuple(atom_types or FORMULA_ATOM_TYPES)
         if self.atom_types != FORMULA_ATOM_TYPES:
@@ -197,6 +203,19 @@ class FragmentRelationEncoder(nn.Module):
                 nn.Linear(hidden_dim // 2, 1),
             )
             if self.separate_peak_presence_head
+            else None
+        )
+        self.peak_relation_presence_proj = (
+            nn.Linear(len(self.relation_names), 1)
+            if (self.peak_presence_head is not None and self.peak_relation_presence_residual)
+            else None
+        )
+        if self.peak_relation_presence_proj is not None:
+            nn.init.zeros_(self.peak_relation_presence_proj.weight)
+            nn.init.zeros_(self.peak_relation_presence_proj.bias)
+        self.structure_align_beta = (
+            nn.Parameter(torch.tensor(self.structure_align_beta_init, dtype=torch.float32))
+            if self.structure_aware_projection_enabled
             else None
         )
         self.local_position = nn.Parameter(
@@ -410,11 +429,20 @@ class FragmentRelationEncoder(nn.Module):
         full_relation_logits = relation_logits
         full_relational_peaks = relational_peaks
         full_peak_mask = peak_mask
-        full_peak_presence = (
-            self.peak_presence_head(full_relational_peaks).squeeze(-1).sigmoid()
-            if self.peak_presence_head is not None
-            else None
-        )
+        if self.peak_presence_head is not None:
+            peak_presence_logits = self.peak_presence_head(full_relational_peaks).squeeze(-1)
+            if self.peak_relation_presence_proj is not None:
+                rel_denom = full_peak_mask.float().sum(dim=1, keepdim=True).clamp_min(1.0).unsqueeze(-1)
+                rel_strength = (full_sparse_relations.float().sum(dim=2) / rel_denom).to(
+                    peak_presence_logits.dtype
+                )
+                peak_presence_logits = (
+                    peak_presence_logits
+                    + self.peak_relation_presence_proj(rel_strength).squeeze(-1)
+                )
+            full_peak_presence = peak_presence_logits.sigmoid()
+        else:
+            full_peak_presence = None
         full_confidence = None
         if local_peak_indices is not None:
             pairs = [
@@ -663,6 +691,44 @@ class FragmentRelationEncoder(nn.Module):
             result["_sparse_peak_index"] = sparse_peak_index
         return result
 
+    @staticmethod
+    def slice_peaks(
+        fragment: dict[str, torch.Tensor],
+        top_indices: torch.Tensor,
+    ) -> dict[str, torch.Tensor]:
+        """Physically slice per-peak tensors to top-K peaks before map_to_parent.
+
+        Mathematically equivalent to zero-masking non-top-K peaks in
+        peak_evidence_weight, while reducing projection compute/VRAM by K/K_top.
+        """
+        batch, k_top = top_indices.shape
+        orig_peaks = fragment["local_nodes"].shape[1]
+        per_peak_keys = (
+            "slot_embedding", "choice", "confidence", "raw_confidence",
+            "full_confidence", "confidence_logits", "full_peak_presence",
+            "peak_presence_prob", "local_nodes", "local_atom_logits",
+            "local_atom_probs", "local_active", "local_boundary",
+            "local_bond", "local_bond_logits", "local_edge_index",
+            "local_edge_prob", "local_edge_scores",
+            "fragment_formula_counts", "evidence", "slot_descriptor",
+            "relational_peaks", "peak_mask",
+        )
+        sliced = dict(fragment)
+        for key in per_peak_keys:
+            val = fragment.get(key)
+            if (
+                isinstance(val, torch.Tensor)
+                and val.ndim >= 2
+                and val.shape[0] == batch
+                and val.shape[1] == orig_peaks
+            ):
+                view_shape = (batch, k_top) + (1,) * (val.ndim - 2)
+                expand_shape = (batch, k_top) + val.shape[2:]
+                sliced[key] = torch.gather(
+                    val, 1, top_indices.view(view_shape).expand(expand_shape)
+                )
+        return sliced
+
     def map_to_parent(
         self,
         fragment: dict[str, torch.Tensor],
@@ -673,6 +739,7 @@ class FragmentRelationEncoder(nn.Module):
         peak_evidence_weight: torch.Tensor | None = None,
         compute_reliability: bool = False,
         joint_fragment_mapping: bool = False,
+        parent_edge_probs: torch.Tensor | None = None,
     ) -> dict[str, torch.Tensor]:
         """Map local evidence to the parent, optionally gating peaks per timestep."""
         batch, peaks, slots, local_count, _ = fragment["local_nodes"].shape
@@ -686,6 +753,36 @@ class FragmentRelationEncoder(nn.Module):
         ).clamp_min(1e-8)
         scores = scores + self.mapping_element_compatibility_scale * atom_compatibility.log()
         scores = scores.masked_fill(~node_mask[:, None, None, None, :], -1e4)
+        if (
+            self.structure_align_beta is not None
+            and parent_edge_probs is not None
+            and "local_bond" in fragment
+        ):
+            # 2-step structure-aware subgraph alignment S^(1):
+            # reward mapping local atom u -> parent atom i when u's bonded local
+            # neighbors v also map to i's bonded parent neighbors j under E_base^(t).
+            off_parent = ~torch.eye(n, device=parent_nodes.device, dtype=torch.bool).unsqueeze(0)
+            parent_adj = (
+                parent_edge_probs.detach()[..., 1:].sum(-1).float()
+                * (node_mask[:, :, None] & node_mask[:, None, :] & off_parent).float()
+            )
+            p0 = (scores.float() / self.mapping_temperature).softmax(-1)
+            p0 = p0 * node_mask[:, None, None, None, :].float()
+            off_local = ~torch.eye(local_count, device=parent_nodes.device, dtype=torch.bool)
+            local_act_f = fragment["local_active"].float()
+            local_adj = (
+                (1.0 - fragment["local_bond"][..., 0].float())
+                * local_act_f.unsqueeze(-1)
+                * local_act_f.unsqueeze(-2)
+                * off_local
+            )
+            deg = local_adj.sum(dim=-1, keepdim=True).clamp_min(1.0)
+            msg = torch.matmul(
+                local_adj,
+                torch.matmul(p0, parent_adj.unsqueeze(1).unsqueeze(1)),
+            ) / deg
+            scores = scores + self.structure_align_beta.to(scores.dtype) * msg.to(scores.dtype)
+            scores = scores.masked_fill(~node_mask[:, None, None, None, :], -1e4)
         partial_assignment = None
         partial_assignment_logits = None
         partial_dustbin_probability = None
@@ -1529,6 +1626,7 @@ def _batched_candidate_local_losses(
     compute_active_loss: bool = True,
     supervise_unmatched_mappings: bool = False,
     supervise_matched_assignment_rows: bool = False,
+    bond_order_weights: list[float] | tuple[float, ...] | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     """Compute separate bond-presence and conditional bond-order objectives."""
     count = len(candidates)
@@ -1651,7 +1749,14 @@ def _batched_candidate_local_losses(
         positive_order_logits.reshape(-1, positive_order_logits.shape[-1]),
         order_targets.reshape(-1), reduction="none",
     ).reshape_as(labels)
-    order_losses = (order_ce * positive).sum(-1) / positive_count.clamp_min(1)
+    if bond_order_weights is not None:
+        order_w_table = order_ce.new_tensor(bond_order_weights)
+        if order_w_table.numel() == positive_order_logits.shape[-1] + 1:
+            order_w_table = order_w_table[1:]
+        order_w = order_w_table[order_targets] * positive.float()
+        order_losses = (order_ce * order_w).sum(-1) / order_w.sum(-1).clamp_min(1.0)
+    else:
+        order_losses = (order_ce * positive).sum(-1) / positive_count.clamp_min(1)
     bond_losses = 0.5 * (presence_losses + order_losses)
 
     row_logits = mapping_logits[map_ids, slot_ids, local_rows]
@@ -2107,6 +2212,11 @@ def fragment_relation_loss(
         cfg.get("fragment_peak_presence_positive_weight", 0.5)
     )
     positive_bond_weight = float(cfg.get("fragment_positive_bond_weight", 0.5))
+    raw_bond_order_weights = cfg.get("fragment_local_bond_order_weights", None)
+    bond_order_weights = (
+        [float(w) for w in raw_bond_order_weights]
+        if raw_bond_order_weights is not None else None
+    )
     if not 0 < positive_bond_weight < 1:
         raise ValueError("fragment_positive_bond_weight 必须在 0 与 1 之间")
     if peak_presence_weight < 0:
@@ -2262,6 +2372,7 @@ def fragment_relation_loss(
                     compute_active_loss=local_active_weight > 0,
                     supervise_unmatched_mappings=mapping_unmatched_supervision,
                     supervise_matched_assignment_rows=mapping_matched_assignment_supervision,
+                    bond_order_weights=bond_order_weights,
                 )
 
                 record_count = len(all_mapping_records)

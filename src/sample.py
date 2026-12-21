@@ -442,6 +442,8 @@ def repeat_encoded_condition(encoded: dict, repeats: int) -> dict:
         raise ValueError("repeats 必须至少为 1")
 
     def expand(value):
+        if value is None:
+            return None
         if isinstance(value, torch.Tensor):
             if value.ndim == 0 or value.shape[0] != 1:
                 raise ValueError("condition 编码张量必须有单样本 batch 维")
@@ -473,6 +475,8 @@ def sample_molecules(
     mid_temp: float = 1.0,
     mid_temp_min_t: float = 0.3,
     mid_temp_max_t: float = 0.8,
+    final_low_temp_steps: int = 0,
+    final_low_temp_min: float = 1.0,
 ) -> torch.Tensor:
     """反向采样；固定谱图/碎片表征在整条链中只编码一次。"""
     bs, n, _ = X.shape
@@ -516,6 +520,10 @@ def sample_molecules(
         t_norm = t_int / T
         if mid_temp != 1.0 and mid_temp_min_t <= t_norm <= mid_temp_max_t:
             p_prev = _apply_sampling_temperature(p_prev, mid_temp)
+        if final_low_temp_steps > 0 and final_low_temp_min < 1.0 and t_int <= final_low_temp_steps:
+            frac = float(final_low_temp_steps + 1 - t_int) / float(final_low_temp_steps)
+            low_temp = 1.0 - frac * (1.0 - float(final_low_temp_min))
+            p_prev = _apply_sampling_temperature(p_prev, low_temp)
         if t_int == 1 and bond_presence_logit_bias != 0.0:
             p_prev = _apply_bond_presence_logit_bias(
                 p_prev, bond_presence_logit_bias
@@ -1132,6 +1140,14 @@ def main():
         help="应用 --mid-temp 的最大归一化时间步（默认 0.8）",
     )
     parser.add_argument(
+        "--final-low-temp-steps", type=int, default=0,
+        help="最后 N 步反向扩散线性低温退火步数（例如 10 表示 t<=10 从 1.0 线性降温至 --final-low-temp-min；默认 0 关闭）",
+    )
+    parser.add_argument(
+        "--final-low-temp-min", type=float, default=1.0,
+        help="最后 N 步低温退火在 t=1 处的目标温度（例如 0.35；默认 1.0 关闭）",
+    )
+    parser.add_argument(
         "--max-samples", type=int, default=None,
         help="最多读取多少条输入谱图，便于在固定测试 split 上做小规模评估",
     )
@@ -1299,6 +1315,8 @@ def main():
         "mid_temp": float(args.mid_temp),
         "mid_temp_min_t": float(args.mid_temp_min_t),
         "mid_temp_max_t": float(args.mid_temp_max_t),
+        "final_low_temp_steps": int(args.final_low_temp_steps),
+        "final_low_temp_min": float(args.final_low_temp_min),
         "max_samples": args.max_samples,
         "spectrum_condition_control": args.spectrum_condition_control,
         "condition_encoding_mode": (
@@ -1534,6 +1552,8 @@ def main():
                 mid_temp=args.mid_temp,
                 mid_temp_min_t=args.mid_temp_min_t,
                 mid_temp_max_t=args.mid_temp_max_t,
+                final_low_temp_steps=args.final_low_temp_steps,
+                final_low_temp_min=args.final_low_temp_min,
             )
             final_attempt_uniforms_cpu = None
             if common_rng is not None:
@@ -1982,6 +2002,8 @@ def main():
         "mid_temp": float(args.mid_temp),
         "mid_temp_min_t": float(args.mid_temp_min_t),
         "mid_temp_max_t": float(args.mid_temp_max_t),
+        "final_low_temp_steps": int(args.final_low_temp_steps),
+        "final_low_temp_min": float(args.final_low_temp_min),
             "bond_presence_logit_bias": float(args.bond_presence_logit_bias),
             "common_random_numbers": bool(args.common_random_numbers),
             "condition_encoding_mode": condition_encoding_mode,

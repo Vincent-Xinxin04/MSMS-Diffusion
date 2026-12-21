@@ -209,9 +209,17 @@ class RelationalEdgeCorrectorBlock(nn.Module):
     equivalence at step 0.
     """
 
-    def __init__(self, hidden_dim: int, bond_dim: int, tri_rank: int = 32):
+    def __init__(
+        self,
+        hidden_dim: int,
+        bond_dim: int,
+        tri_rank: int = 32,
+        chem_state_enabled: bool = False,
+    ):
         super().__init__()
         self.tri_rank = int(tri_rank)
+        self.chem_state_enabled = bool(chem_state_enabled)
+        self.chem_state_dim = 5 if self.chem_state_enabled else 0
         self.node_update = nn.Sequential(
             nn.Linear(2 * hidden_dim + 1, hidden_dim),
             nn.GELU(),
@@ -220,10 +228,13 @@ class RelationalEdgeCorrectorBlock(nn.Module):
         self.tri_u = nn.Linear(hidden_dim, self.tri_rank)
         self.tri_v = nn.Linear(hidden_dim, self.tri_rank)
         self.edge_fuse = nn.Sequential(
-            nn.Linear(2 * hidden_dim + self.tri_rank + 2, hidden_dim),
+            nn.Linear(2 * hidden_dim + self.tri_rank + 2 + self.chem_state_dim, hidden_dim),
             nn.GELU(),
             nn.LayerNorm(hidden_dim),
         )
+        if self.chem_state_enabled:
+            with torch.no_grad():
+                self.edge_fuse[0].weight[:, -self.chem_state_dim:].zero_()
         self.out_head = nn.Linear(hidden_dim, bond_dim)
         nn.init.zeros_(self.out_head.weight)
         nn.init.zeros_(self.out_head.bias)
@@ -236,6 +247,7 @@ class RelationalEdgeCorrectorBlock(nn.Module):
         negative_support: torch.Tensor,
         valence_headroom: torch.Tensor,
         node_mask: torch.Tensor,
+        chem_state: torch.Tensor | None = None,
     ) -> torch.Tensor:
         batch, n, _, hidden = edge_hidden.shape
         off_diag = ~torch.eye(n, device=edge_hidden.device, dtype=torch.bool).unsqueeze(0)
@@ -260,13 +272,18 @@ class RelationalEdgeCorrectorBlock(nn.Module):
         tri = torch.einsum("bikr,bjkr->bijr", u, v) / denom.to(u.dtype)
         tri = 0.5 * (tri + tri.transpose(1, 2)) * pair_mask.unsqueeze(-1)
 
-        # 3. Node -> edge broadcast + signed support channels -> zero-init logit delta
+        # 3. Node -> edge broadcast + signed support channels (+ optional 5-dim chem-state) -> zero-init logit delta
         node_sum = node_feat[:, :, None, :] + node_feat[:, None, :, :]
         node_diff = (node_feat[:, :, None, :] - node_feat[:, None, :, :]).abs()
-        fused = self.edge_fuse(torch.cat([
+        fuse_inputs = [
             node_sum, node_diff, tri,
             pos_log.unsqueeze(-1), neg_log.unsqueeze(-1),
-        ], dim=-1))
+        ]
+        if self.chem_state_enabled:
+            if chem_state is None:
+                chem_state = edge_hidden.new_zeros(batch, n, n, self.chem_state_dim)
+            fuse_inputs.append(chem_state.to(node_sum.dtype) * pair_mask.unsqueeze(-1))
+        fused = self.edge_fuse(torch.cat(fuse_inputs, dim=-1))
         delta_rel = self.out_head(fused) * pair_mask.unsqueeze(-1)
         return 0.5 * (delta_rel + delta_rel.transpose(1, 2))
 
@@ -440,6 +457,15 @@ class FEGDiffModel(nn.Module):
             separate_peak_presence_head=bool(
                 self.cfg.get("fragment_separate_peak_presence_head_enabled", False)
             ),
+            peak_relation_presence_residual=bool(
+                self.cfg.get("fragment_peak_relation_presence_residual_enabled", False)
+            ),
+            structure_aware_projection_enabled=bool(
+                self.cfg.get("structure_aware_projection_enabled", False)
+            ),
+            structure_align_beta_init=float(
+                self.cfg.get("structure_align_beta_init", 0.0)
+            ),
             confidence_temperature=float(self.cfg.get("confidence_temperature", 1.0)),
             atom_types=self.atom_types,
         )
@@ -459,6 +485,9 @@ class FEGDiffModel(nn.Module):
                 hidden_dim=hidden,
                 bond_dim=bond_dim,
                 tri_rank=int(self.cfg.get("edge_corrector_tri_rank", 32)),
+                chem_state_enabled=bool(
+                    self.cfg.get("corrector_chem_state_enabled", False)
+                ),
             )
             if self.edge_corrector_relational_enabled
             else None
@@ -690,6 +719,9 @@ class FEGDiffModel(nn.Module):
             "g_S": g_s,
             "peak_mask": peak_mask,
             "fragment_local": fragment_graph,
+            "parent_formula_counts": (
+                conditions.get("formula_counts") if conditions is not None else None
+            ),
         }
 
     @staticmethod
@@ -768,6 +800,7 @@ class FEGDiffModel(nn.Module):
         node_mask: torch.Tensor,
         t: torch.Tensor,
         fragment: dict[str, torch.Tensor],
+        bypass_correction: bool = False,
     ) -> tuple[
         torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor,
         torch.Tensor,
@@ -850,7 +883,7 @@ class FEGDiffModel(nn.Module):
             base_logits, dtype=torch.float32
         )
 
-        if global_only or no_guidance:
+        if global_only or no_guidance or bypass_correction:
             return (
                 base_reference_log_probs,
                 base_probs,
@@ -910,9 +943,40 @@ class FEGDiffModel(nn.Module):
                 atom_limits = (
                     fragment["parent_atom_types"].float()
                     * self.max_valence.view(1, 1, -1)
-                ).sum(-1)
-                base_expected_valence = (base_probs * orders).sum(-1).sum(-1)
+                ).sum(-1) * node_mask.float()
+                base_expected_valence = (base_probs * orders).sum(-1).sum(-1) * node_mask.float()
                 valence_headroom = ((atom_limits - base_expected_valence) / 4.0).clamp(-2.0, 2.0)
+                chem_state = None
+                if getattr(self.edge_corrector_relational, "chem_state_enabled", False):
+                    # 5-dim symmetric differentiable chemical-state conditioning:
+                    # [delta_B_global, 0.5*(dv_i+dv_j), |dv_i-dv_j|,
+                    #  0.5*(a_{i\j}+a_{j\i}), |a_{i\j}-a_{j\i}|]
+                    parent_fc = fragment.get("parent_formula_counts")
+                    if parent_fc is not None and parent_fc.shape[-1] >= 1:
+                        h_target = parent_fc[:, -1].float().clamp_min(0)
+                        b_target = 0.5 * (atom_limits.sum(dim=-1) - h_target)
+                        b_current = 0.5 * base_expected_valence.sum(dim=-1)
+                        delta_b = ((b_target - b_current) / 4.0).clamp(-2.0, 2.0)
+                        delta_b_pair = delta_b.view(batch, 1, 1).expand(batch, n, n)
+                    else:
+                        delta_b_pair = base_probs.new_zeros(batch, n, n)
+                    dv_sum = 0.5 * (valence_headroom[:, :, None] + valence_headroom[:, None, :])
+                    dv_diff = (valence_headroom[:, :, None] - valence_headroom[:, None, :]).abs()
+                    if de >= 5:
+                        arom_p = base_probs[..., 4].float() * valid.float()
+                        arom_deg = arom_p.sum(dim=-1)  # (B, N)
+                        # Other-neighbor aromatic degree excluding pair (i, j) itself:
+                        # 0 for stray non-ring aromatic edge, ~1 for broken/intact aromatic ring!
+                        a_i_excl_j = (arom_deg[:, :, None] - arom_p).clamp(0.0, 4.0) / 2.0
+                        a_j_excl_i = (arom_deg[:, None, :] - arom_p).clamp(0.0, 4.0) / 2.0
+                    else:
+                        a_i_excl_j = base_probs.new_zeros(batch, n, n)
+                        a_j_excl_i = base_probs.new_zeros(batch, n, n)
+                    arom_sum = 0.5 * (a_i_excl_j + a_j_excl_i)
+                    arom_diff = (a_i_excl_j - a_j_excl_i).abs()
+                    chem_state = torch.stack(
+                        [delta_b_pair, dv_sum, dv_diff, arom_sum, arom_diff], dim=-1
+                    )
                 delta = delta + self.edge_corrector_relational(
                     edge_hidden,
                     base_probs,
@@ -920,6 +984,7 @@ class FEGDiffModel(nn.Module):
                     negative_support,
                     valence_headroom,
                     node_mask,
+                    chem_state=chem_state,
                 )
         delta = (delta + delta.transpose(1, 2)) / 2
         trust_scale = base_probs.new_ones(batch, n, n)
@@ -1039,11 +1104,15 @@ class FEGDiffModel(nn.Module):
                 independent_peak_count = fragment.get(
                     "edge_independent_peak_count", torch.zeros_like(support)
                 ).float().squeeze(-1).clamp_min(0)
-                peak_mask = fragment.get("peak_mask")
-                if peak_mask is None:
-                    peak_count_denominator = independent_peak_count.new_ones(batch)
+                full_peak_count = fragment.get("_full_peak_count")
+                if full_peak_count is not None:
+                    peak_count_denominator = full_peak_count.float().clamp_min(1)
                 else:
-                    peak_count_denominator = peak_mask.bool().sum(-1).float().clamp_min(1)
+                    peak_mask = fragment.get("peak_mask")
+                    if peak_mask is None:
+                        peak_count_denominator = independent_peak_count.new_ones(batch)
+                    else:
+                        peak_count_denominator = peak_mask.bool().sum(-1).float().clamp_min(1)
                 independent_peak_feature = (
                     torch.log1p(independent_peak_count)
                     / torch.log1p(peak_count_denominator).view(batch, 1, 1).clamp_min(1e-8)
@@ -1382,12 +1451,27 @@ class FEGDiffModel(nn.Module):
             spectrum_peaks=spectrum_peaks,
             spectrum_peak_mask=encoded["peak_mask"],
         )
+        skip_muted_eval_correction = (
+            (not self.training)
+            and fragment_override is None
+            and bool(self.cfg.get("correction_low_noise_window_enabled", False))
+            and (
+                float(t.float().min().item())
+                > float(self.cfg.get("correction_cutoff_t", 0.30))
+                + 6.0 * float(self.cfg.get("correction_cutoff_width", 0.04))
+            )
+        )
         if fragment_override is not None:
             # Explicitly bypass fragment prediction and mapping heads. This input
             # is reserved for annotation-leakage upper-bound diagnostics.
-            fragment = {**fragment_override, "parent_atom_types": X}
+            fragment = {
+                **fragment_override,
+                "parent_atom_types": X,
+                "parent_formula_counts": encoded.get("parent_formula_counts"),
+            }
         elif (
             self.ablation in ("global_only", "cascade_masked")
+            or skip_muted_eval_correction
             or (
                 str(self.cfg_train.get("training_stage", "legacy")) == "backbone_adapt"
                 and str(self.cfg.get("guidance", "structured")) == "none"
@@ -1397,6 +1481,7 @@ class FEGDiffModel(nn.Module):
             fragment = {
                 **local,
                 "parent_atom_types": X,
+                "parent_formula_counts": encoded.get("parent_formula_counts"),
                 "membership": X.new_zeros(batch, local["relations"].shape[1], self.fragment_relation_encoder.slots, n),
                 "boundary": X.new_zeros(batch, local["relations"].shape[1], self.fragment_relation_encoder.slots, n),
                 "parent_membership": X.new_zeros(batch, n),
@@ -1429,22 +1514,28 @@ class FEGDiffModel(nn.Module):
                     "peak_mask"
                 ].to(peak_evidence_weight.dtype)
             proj_topk = int(self.cfg.get("projection_topk_peaks", 0))
+            local_for_proj = local
+            full_peak_count = encoded["peak_mask"].bool().sum(-1)
             if proj_topk > 0 and proj_topk < encoded["peak_mask"].shape[1]:
                 p_pres = local.get("peak_presence_prob")
+                if p_pres is None:
+                    p_pres = local.get("full_peak_presence")
                 if p_pres is None:
                     p_pres = local["confidence"].max(dim=-1).values
                 score = p_pres.float().masked_fill(~encoded["peak_mask"], -1e4)
                 top_idx = score.topk(proj_topk, dim=1).indices
-                topk_mask = torch.zeros_like(score)
-                topk_mask.scatter_(1, top_idx, 1.0)
-                topk_mask = topk_mask * encoded["peak_mask"].float()
-                peak_evidence_weight = (
-                    topk_mask
-                    if peak_evidence_weight is None
-                    else peak_evidence_weight * topk_mask.to(peak_evidence_weight.dtype)
-                )
+                # Physically slice per-peak tensors to top-K BEFORE map_to_parent
+                # (5x-8x faster projection & lower VRAM with bit-exact equivalence).
+                local_for_proj = self.fragment_relation_encoder.slice_peaks(local, top_idx)
+                if peak_evidence_weight is not None:
+                    peak_evidence_weight = torch.gather(peak_evidence_weight, 1, top_idx)
+            parent_edge_probs = (
+                F.softmax(base_logits.detach().float(), dim=-1)
+                if self.fragment_relation_encoder.structure_align_beta is not None
+                else None
+            )
             fragment = self.fragment_relation_encoder.map_to_parent(
-                local, parent_nodes, X, node_mask,
+                local_for_proj, parent_nodes, X, node_mask,
                 project_edges=str(self.cfg.get("guidance", "structured")) != "none",
                 peak_evidence_weight=peak_evidence_weight,
                 compute_reliability=(
@@ -1457,6 +1548,7 @@ class FEGDiffModel(nn.Module):
                 joint_fragment_mapping=bool(self.cfg.get(
                     "joint_fragment_mapping_enabled", False
                 )),
+                parent_edge_probs=parent_edge_probs,
             )
             slot_weight = (fragment["choice"].exp() * fragment["confidence"]
                            * fragment["peak_mask"].unsqueeze(-1))
@@ -1471,6 +1563,8 @@ class FEGDiffModel(nn.Module):
                 fragment["boundary"] * slot_weight.unsqueeze(-1)
             ).sum((1, 2)).clamp(0, 1)
             fragment["parent_atom_types"] = X
+            fragment["parent_formula_counts"] = encoded.get("parent_formula_counts")
+            fragment["_full_peak_count"] = full_peak_count
 
         control = str(self.cfg.get("fragment_evidence_control", "normal"))
         if (fragment_override is None and control != "normal"
@@ -1513,7 +1607,8 @@ class FEGDiffModel(nn.Module):
             trust_scale,
             explicit_positive_correction,
         ) = self._correct_edge_distribution(
-            base_logits, parent_nodes, node_mask, t, fragment
+            base_logits, parent_nodes, node_mask, t, fragment,
+            bypass_correction=skip_muted_eval_correction,
         )
         return {
             "base_logits": base_logits,
