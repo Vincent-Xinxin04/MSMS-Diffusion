@@ -127,11 +127,13 @@ class FragmentBackboneAdapter(nn.Module):
 
         local_edge_prob = local.get("local_edge_prob")
         if local_edge_prob is not None and local_edge_prob.shape[-1] >= 5:
-            # local_edge_prob: (B, K, J, L, L, 5)
+            # local_edge_prob is (B, K, J, E_local, 5) from top-k local edges,
+            # or (B, K, J, L, L, 5) when dense. Reduce all spatial/edge dims after J.
             ep = local_edge_prob.float()
-            single_d = (ep[..., 1].mean(dim=(-2, -1)) * choice).sum(dim=-1)
-            multi_d = ((ep[..., 2] + ep[..., 3]).mean(dim=(-2, -1)) * choice).sum(dim=-1)
-            arom_d = (ep[..., 4].mean(dim=(-2, -1)) * choice).sum(dim=-1)
+            reduce_dims = tuple(range(3, ep.ndim - 1))
+            single_d = (ep[..., 1].mean(dim=reduce_dims) * choice).sum(dim=-1)
+            multi_d = ((ep[..., 2] + ep[..., 3]).mean(dim=reduce_dims) * choice).sum(dim=-1)
+            arom_d = (ep[..., 4].mean(dim=reduce_dims) * choice).sum(dim=-1)
         else:
             single_d = multi_d = arom_d = torch.zeros_like(slot_conf)
 
