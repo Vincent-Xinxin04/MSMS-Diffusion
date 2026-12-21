@@ -59,6 +59,7 @@ train:
   lr_schedule: cosine
   min_lr_ratio: 0.05
   ema_decay: 0.999
+  ddp_find_unused_parameters: false
   warmup_steps: 200
   weight_decay: 0.0001
   grad_clip: 1.0
