@@ -635,7 +635,7 @@ def compute_losses(
     mapping_unmatched_fraction = loss_diffusion.new_zeros(())
     mapping_unassigned_fraction = loss_diffusion.new_zeros(())
     if "local_edge_prob" in fragment:
-        valid_peaks = batch["peak_mask"].float()
+        valid_peaks = fragment.get("peak_mask", batch["peak_mask"]).float()
         confidence = fragment["confidence"].detach().float()
         fragment_confidence = ((confidence * valid_peaks.unsqueeze(-1)).sum()
                                / (valid_peaks.sum() * confidence.shape[-1]).clamp_min(1))
