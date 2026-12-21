@@ -1063,6 +1063,8 @@ def _chain_reference_metrics(edge_classes: np.ndarray,
 
 
 def main():
+    if "OMP_NUM_THREADS" not in os.environ:
+        torch.set_num_threads(min(4, os.cpu_count() or 1))
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", type=str, default="configs/config.yaml")
     parser.add_argument("--checkpoint", type=str, required=True)

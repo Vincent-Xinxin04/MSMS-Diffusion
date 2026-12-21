@@ -1761,7 +1761,7 @@ def main():
         cascade and (args.resume or args.initialize_from_checkpoint)
     ):
         parser.error("级联新训练必须提供 --initialize-from-base；该参数仅用于级联模式")
-    training_stage = args.training_stage or (
+    training_stage = args.training_stage or cfg.train.get("training_stage") or (
         "fragment_pretrain" if cascade else "legacy"
     )
     if ((args.joint_unfreeze_spectrum_encoder or args.joint_unfreeze_base_diffusion)
