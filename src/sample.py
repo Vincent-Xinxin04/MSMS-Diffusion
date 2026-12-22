@@ -477,6 +477,8 @@ def sample_molecules(
     mid_temp_max_t: float = 0.8,
     final_low_temp_steps: int = 0,
     final_low_temp_min: float = 1.0,
+    cfg_scale: float = 1.0,
+    cfg_min_t: float = 0.30,
 ) -> torch.Tensor:
     """反向采样；固定谱图/碎片表征在整条链中只编码一次。"""
     bs, n, _ = X.shape
@@ -505,10 +507,19 @@ def sample_molecules(
     )
     for step_pos, t_int in enumerate(timesteps):
         t = all_t_norm[step_pos].expand(bs)
+        t_norm = t_int / T
         out = model.denoise(
             X, E, node_mask, t, encoded, fragment_override=fragment_override
         )
         p_clean = out["guided_probs"]
+        if cfg_scale != 1.0 and t_norm >= cfg_min_t and fragment_override is None:
+            out_uncond = model.denoise(
+                X, E, node_mask, t, encoded, fragment_override=None, unconditional=True
+            )
+            cond_lp = p_clean.float().clamp_min(1e-12).log()
+            uncond_lp = out_uncond["base_probs"].float().clamp_min(1e-12).log()
+            cfg_logits = uncond_lp + float(cfg_scale) * (cond_lp - uncond_lp)
+            p_clean = torch.softmax(cfg_logits, dim=-1).to(p_clean.dtype)
 
         alpha_bar_t = all_alpha_bar[step_pos].expand(bs)
         beta_t = all_beta[step_pos].expand(bs)
@@ -517,7 +528,6 @@ def sample_molecules(
         Qtb = transition.get_Qt_bar(alpha_bar_t)
 
         p_prev = reverse_posterior_given_clean(p_clean, E, Qt, Qsb, Qtb)
-        t_norm = t_int / T
         if mid_temp != 1.0 and mid_temp_min_t <= t_norm <= mid_temp_max_t:
             p_prev = _apply_sampling_temperature(p_prev, mid_temp)
         if final_low_temp_steps > 0 and final_low_temp_min < 1.0 and t_int <= final_low_temp_steps:
@@ -1158,6 +1168,14 @@ def main():
         help="异常边局部掩码重去噪的起始归一化时间步 t_ref（默认 0.08，打破 t=0 自锁）",
     )
     parser.add_argument(
+        "--cfg-scale", type=float, default=1.0,
+        help="Classifier-Free Guidance 引导强度 w（默认 1.0 关闭；配合 CFG 训练权重可设为 1.5–2.5）",
+    )
+    parser.add_argument(
+        "--cfg-min-t", type=float, default=0.30,
+        help="CFG 生效的最低归一化时间步（默认 0.30，即仅在骨架定型期 t>=150 启用）",
+    )
+    parser.add_argument(
         "--max-samples", type=int, default=None,
         help="最多读取多少条输入谱图，便于在固定测试 split 上做小规模评估",
     )
@@ -1565,6 +1583,8 @@ def main():
                 mid_temp_max_t=args.mid_temp_max_t,
                 final_low_temp_steps=args.final_low_temp_steps,
                 final_low_temp_min=args.final_low_temp_min,
+                cfg_scale=args.cfg_scale,
+                cfg_min_t=args.cfg_min_t,
             )
             final_attempt_uniforms_cpu = None
             if common_rng is not None:

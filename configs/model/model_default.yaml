@@ -154,3 +154,11 @@ corrector_chem_state_enabled: false  # 5-dim symmetric differentiable chemical-s
 corrector_defect_aug_prob: 0.0  # Vectorized GPU targeted structural-defect pure-CE augmentation probability in corrector_train
 corrector_self_refine_prob: 0.0  # In-distribution t=0 neural self-refinement training probability (real t=1 base samples -> clean E0)
 corrector_aromatic_focus_weight: 1.0  # Extra CE weight on ground-truth aromatic bonds in corrector_train
+# v7 pure-neural Stage 2B & Stage 3 upgrades (safe opt-in defaults)
+global_topology_dim: 8  # 8 (legacy) or 20 (v7 ring-scaffold & functional-group topology prior)
+global_topology_after_adapter: false  # If true, run GlobalTopologyHead after FragmentBackboneAdapter so it consumes fragment evidence
+cfg_condition_drop_prob: 0.0  # Per-sample spectrum+fragment condition dropout probability for CFG training
+ring_topology_reg_weight: 0.0  # Differentiable anti-3-ring + aromatic dangling-endpoint regularizer weight in backbone_adapt
+projection_min_confidence: 0.0  # Soft confidence threshold gate on peak_presence_prob before map_to_parent projection
+corrector_chem_state_dim: 5  # 5 (v5/v6) or 7 (v7: + 3-ring indicator + dangling-arom pair)
+corrector_neural_repair_prob: 0.0  # 3-in-1 neural repair training probability (Masked-Ring / Bond-Order / 3-Ring Removal)

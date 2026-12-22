@@ -215,11 +215,12 @@ class RelationalEdgeCorrectorBlock(nn.Module):
         bond_dim: int,
         tri_rank: int = 32,
         chem_state_enabled: bool = False,
+        chem_state_dim: int = 5,
     ):
         super().__init__()
         self.tri_rank = int(tri_rank)
         self.chem_state_enabled = bool(chem_state_enabled)
-        self.chem_state_dim = 5 if self.chem_state_enabled else 0
+        self.chem_state_dim = int(chem_state_dim) if self.chem_state_enabled else 0
         self.node_update = nn.Sequential(
             nn.Linear(2 * hidden_dim + 1, hidden_dim),
             nn.GELU(),
@@ -488,6 +489,7 @@ class FEGDiffModel(nn.Module):
                 chem_state_enabled=bool(
                     self.cfg.get("corrector_chem_state_enabled", False)
                 ),
+                chem_state_dim=int(self.cfg.get("corrector_chem_state_dim", 5)),
             )
             if self.edge_corrector_relational_enabled
             else None
@@ -495,10 +497,14 @@ class FEGDiffModel(nn.Module):
         self.global_topology_head_enabled = bool(
             self.cfg.get("global_topology_head_enabled", False)
         )
+        topo_dim = int(self.cfg.get("global_topology_dim", GlobalTopologyHead.TOPOLOGY_DIM))
         self.global_topology_head = (
-            GlobalTopologyHead(hidden_dim=hidden)
+            GlobalTopologyHead(hidden_dim=hidden, topo_dim=topo_dim)
             if self.global_topology_head_enabled
             else None
+        )
+        self.global_topology_after_adapter = bool(
+            self.cfg.get("global_topology_after_adapter", topo_dim > GlobalTopologyHead.TOPOLOGY_DIM)
         )
         self.fragment_backbone_adapter_enabled = bool(
             self.cfg.get("fragment_backbone_adapter_enabled", False)
@@ -974,9 +980,21 @@ class FEGDiffModel(nn.Module):
                         a_j_excl_i = base_probs.new_zeros(batch, n, n)
                     arom_sum = 0.5 * (a_i_excl_j + a_j_excl_i)
                     arom_diff = (a_i_excl_j - a_j_excl_i).abs()
-                    chem_state = torch.stack(
-                        [delta_b_pair, dv_sum, dv_diff, arom_sum, arom_diff], dim=-1
-                    )
+                    cs_list = [delta_b_pair, dv_sum, dv_diff, arom_sum, arom_diff]
+                    cs_dim = int(getattr(self.edge_corrector_relational, "chem_state_dim", 5))
+                    if cs_dim >= 7:
+                        # Dim 5: soft 3-membered weird-ring indicator (A^2)_{ij} * A_{ij}
+                        a_bond = base_probs[..., 1:].float().sum(dim=-1) * valid.float()
+                        tri_edge = (torch.bmm(a_bond, a_bond) * a_bond).clamp(0.0, 2.0) / 2.0
+                        # Dim 6: explicit dangling aromatic-ring endpoint pair indicator
+                        # (1.0 when BOTH i and j have arom_deg ~ 1, i.e. missing 6th ring bond!)
+                        if de >= 5:
+                            dangling_i = ((arom_deg > 0.4) & (arom_deg < 1.5)).float() * node_mask.float()
+                            dangling_pair = 0.5 * (dangling_i[:, :, None] + dangling_i[:, None, :])
+                        else:
+                            dangling_pair = base_probs.new_zeros(batch, n, n)
+                        cs_list.extend([tri_edge, dangling_pair])
+                    chem_state = torch.stack(cs_list, dim=-1)
                 delta = delta + self.edge_corrector_relational(
                     edge_hidden,
                     base_probs,
@@ -1415,41 +1433,67 @@ class FEGDiffModel(nn.Module):
         t: torch.Tensor,
         encoded: dict[str, torch.Tensor],
         fragment_override: dict[str, torch.Tensor] | None = None,
+        unconditional: bool = False,
     ) -> dict[str, torch.Tensor]:
         """Project fragment evidence and correct edges; optional validation oracle override."""
         local = encoded["fragment_local"]
         global_cond = encoded["g_S"]
         spectrum_peaks = encoded["h_k"]
+        peak_mask_eff = encoded["peak_mask"]
         global_topology_pred = None
-        if self.global_topology_head is not None and fragment_override is None:
-            global_cond, global_topology_pred = self.global_topology_head(global_cond)
-        if (
-            self.fragment_backbone_adapter is not None
-            and fragment_override is None
-            and self.ablation not in ("global_only", "cascade_masked")
-            and "evidence" in local
-            and "confidence" in local
-        ):
-            peak_summary = (
-                FragmentBackboneAdapter.build_peak_summary(local)
-                if self.fragment_backbone_adapter.peak_summary_enabled
-                else None
-            )
-            global_cond, spectrum_peaks = self.fragment_backbone_adapter(
-                global_cond,
-                spectrum_peaks,
-                local["evidence"],
-                local["confidence"],
-                encoded["peak_mask"],
-                t=t,
-                peak_presence_prob=local.get("peak_presence_prob"),
-                peak_summary=peak_summary,
-            )
+        cfg_drop_mask = None
+        if unconditional:
+            global_cond = torch.zeros_like(global_cond)
+            spectrum_peaks = torch.zeros_like(spectrum_peaks)
+            peak_mask_eff = torch.zeros_like(peak_mask_eff)
+        else:
+            if (
+                not self.global_topology_after_adapter
+                and self.global_topology_head is not None
+                and fragment_override is None
+            ):
+                global_cond, global_topology_pred = self.global_topology_head(global_cond)
+            if (
+                self.fragment_backbone_adapter is not None
+                and fragment_override is None
+                and self.ablation not in ("global_only", "cascade_masked")
+                and "evidence" in local
+                and "confidence" in local
+            ):
+                peak_summary = (
+                    FragmentBackboneAdapter.build_peak_summary(local)
+                    if self.fragment_backbone_adapter.peak_summary_enabled
+                    else None
+                )
+                global_cond, spectrum_peaks = self.fragment_backbone_adapter(
+                    global_cond,
+                    spectrum_peaks,
+                    local["evidence"],
+                    local["confidence"],
+                    peak_mask_eff,
+                    t=t,
+                    peak_presence_prob=local.get("peak_presence_prob"),
+                    peak_summary=peak_summary,
+                )
+            if (
+                self.global_topology_after_adapter
+                and self.global_topology_head is not None
+                and fragment_override is None
+            ):
+                global_cond, global_topology_pred = self.global_topology_head(global_cond)
+            cfg_drop_prob = float(self.cfg.get("cfg_condition_drop_prob", 0.0))
+            if self.training and cfg_drop_prob > 0.0 and fragment_override is None:
+                cfg_drop_mask = torch.rand(X.shape[0], device=X.device) < cfg_drop_prob
+                if cfg_drop_mask.any():
+                    keep = (~cfg_drop_mask).to(global_cond.dtype)
+                    global_cond = global_cond * keep[:, None]
+                    spectrum_peaks = spectrum_peaks * keep[:, None, None]
+                    peak_mask_eff = peak_mask_eff & (~cfg_drop_mask)[:, None]
         parent_nodes, _, base_logits = self.backbone(
             X, E, node_mask, t,
             global_cond=global_cond,
             spectrum_peaks=spectrum_peaks,
-            spectrum_peak_mask=encoded["peak_mask"],
+            spectrum_peak_mask=peak_mask_eff,
         )
         skip_muted_eval_correction = (
             (not self.training)
@@ -1472,6 +1516,7 @@ class FEGDiffModel(nn.Module):
         elif (
             self.ablation in ("global_only", "cascade_masked")
             or skip_muted_eval_correction
+            or unconditional
             or (
                 str(self.cfg_train.get("training_stage", "legacy")) == "backbone_adapt"
                 and str(self.cfg.get("guidance", "structured")) == "none"
@@ -1529,6 +1574,16 @@ class FEGDiffModel(nn.Module):
                 local_for_proj = self.fragment_relation_encoder.slice_peaks(local, top_idx)
                 if peak_evidence_weight is not None:
                     peak_evidence_weight = torch.gather(peak_evidence_weight, 1, top_idx)
+            min_proj_conf = float(self.cfg.get("projection_min_confidence", 0.0))
+            if min_proj_conf > 0.0:
+                p_conf_proj = local_for_proj.get("peak_presence_prob")
+                if p_conf_proj is None:
+                    p_conf_proj = local_for_proj["confidence"].max(dim=-1).values
+                conf_gate = torch.sigmoid((p_conf_proj.float() - min_proj_conf) / 0.08)
+                if peak_evidence_weight is None:
+                    peak_evidence_weight = conf_gate * local_for_proj["peak_mask"].to(conf_gate.dtype)
+                else:
+                    peak_evidence_weight = peak_evidence_weight * conf_gate.to(peak_evidence_weight.dtype)
             parent_edge_probs = (
                 F.softmax(base_logits.detach().float(), dim=-1)
                 if self.fragment_relation_encoder.structure_align_beta is not None
@@ -1608,7 +1663,7 @@ class FEGDiffModel(nn.Module):
             explicit_positive_correction,
         ) = self._correct_edge_distribution(
             base_logits, parent_nodes, node_mask, t, fragment,
-            bypass_correction=skip_muted_eval_correction,
+            bypass_correction=(skip_muted_eval_correction or unconditional),
         )
         return {
             "base_logits": base_logits,
@@ -1617,6 +1672,7 @@ class FEGDiffModel(nn.Module):
             "guided_probs": guided_probs,
             "edge_correction": correction,
             "global_topology_pred": global_topology_pred,
+            "cfg_drop_mask": cfg_drop_mask,
             "explicit_positive_fragment_correction": explicit_positive_correction,
             "correction_trust_scale": trust_scale,
             "fragment_graph": fragment,

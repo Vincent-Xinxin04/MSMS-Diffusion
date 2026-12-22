@@ -1,10 +1,11 @@
-# Stage 2B (Module 2 - Part B, v6): Topology- & Peak-Summary-Enhanced Fragment Backbone Adaptation (Row 2)
+# Stage 2B (Module 2 - Part B, v7): 20-dim Fragment-Driven Ring-Scaffold Topo Head + CFG + Anti-Weird-Ring Reg (Row 2)
 # Entry point: torchrun --nproc_per_node=2 -m src.train --config configs/stage2b_fragment_backbone_adapt.yaml ...
 # Freezes FragmentRelationEncoder (under no_grad via backbone_adapt_fragment_weight=0.0) & Corrector.
 # Trains:
-#   - GlobalTopologyHead (8-dim ring/aromatic/heterocycle/unsaturation summary, w=0.5 -> zero-init residual into g_S)
+#   - 20-dim GlobalTopologyHead (AFTER FragmentBackboneAdapter -> consumes g_S + PeakSummary + Top-12 e_k, w=0.5)
 #   - FragmentBackboneAdapter (Top-12 e_k + 6-dim physical peak summary -> zero-init residual into g_S, h_k)
-#   - Encoder/Denoiser LoRA (rank=8, full base_lr=2e-4) + top-2 GraphTransformer layers (base_diffusion_lr=2e-5)
+#   - CFG condition dropout (15%) + differentiable anti-weird-ring & aromatic-closure reg (w=0.05)
+#   - Encoder/Denoiser LoRA (rank=16, full base_lr=2e-4) + top-4 GraphTransformer layers (base_diffusion_lr=2e-5)
 
 defaults:
   - dataset: fegdif
@@ -23,7 +24,11 @@ model:
   base_valence_projection: true
   fragment_peak_relation_presence_residual_enabled: true
   global_topology_head_enabled: true
+  global_topology_dim: 20
+  global_topology_after_adapter: true
   global_topology_loss_weight: 0.5
+  cfg_condition_drop_prob: 0.15
+  ring_topology_reg_weight: 0.05
   fragment_backbone_adapter_enabled: true
   backbone_adapter_peak_summary_enabled: true
   backbone_adapter_min_t: 0.12
@@ -31,24 +36,24 @@ model:
   backbone_adapter_topk_peaks: 12
   backbone_adapter_base_loss_weight: 1.0
   backbone_adapt_fragment_weight: 0.0  # runs frozen fragment encoder under no_grad
-  backbone_adapt_unfreeze_top_layers: 2
-  encoder_lora_rank: 8
-  encoder_lora_alpha: 16.0
-  denoiser_lora_rank: 8
-  denoiser_lora_alpha: 16.0
+  backbone_adapt_unfreeze_top_layers: 4
+  encoder_lora_rank: 16
+  encoder_lora_alpha: 32.0
+  denoiser_lora_rank: 16
+  denoiser_lora_alpha: 32.0
   fragment_local_bond_chunk: 16
 
 train:
   training_stage: backbone_adapt
-  batch_size: 32  # per-GPU (2 GPUs -> global 64; verified 30.2GB/80GB @ N=60, +53% speedup: 16.8 -> 25.7 samples/s)
-  num_epochs: 10
-  lr: 2.0e-4
-  base_diffusion_lr: 2.0e-5
+  batch_size: 48  # per-GPU (2 GPUs -> global 96; A800-80GB fast throughput with TF32+BF16)
+  num_epochs: 12
+  lr: 2.5e-4
+  base_diffusion_lr: 2.5e-5
   lr_schedule: cosine
   min_lr_ratio: 0.05
   ema_decay: 0.999
   ddp_find_unused_parameters: false
-  warmup_steps: 200
+  warmup_steps: 150
   weight_decay: 0.0001
   grad_clip: 1.0
   save_interval: 2
