@@ -1,8 +1,9 @@
-# Stage 3A (Module 2B, v5): Pure e_k Fragment Backbone Adaptation
-# Entry point: torchrun --nproc_per_node=2 -m src.train --config configs/stage3a_fragment_backbone_adapt.yaml ...
+# Stage 2B (Module 2 - Part B, v6): Topology- & Peak-Summary-Enhanced Fragment Backbone Adaptation (Row 2)
+# Entry point: torchrun --nproc_per_node=2 -m src.train --config configs/stage2b_fragment_backbone_adapt.yaml ...
 # Freezes FragmentRelationEncoder (under no_grad via backbone_adapt_fragment_weight=0.0) & Corrector.
 # Trains:
-#   - FragmentBackboneAdapter (pure e_k injection on Top-12 peaks -> zero-init residual into g_S, h_k; NO GlobalTopologyHead, NO PeakSummary)
+#   - GlobalTopologyHead (8-dim ring/aromatic/heterocycle/unsaturation summary, w=0.5 -> zero-init residual into g_S)
+#   - FragmentBackboneAdapter (Top-12 e_k + 6-dim physical peak summary -> zero-init residual into g_S, h_k)
 #   - Encoder/Denoiser LoRA (rank=8, full base_lr=2e-4) + top-2 GraphTransformer layers (base_diffusion_lr=2e-5)
 
 defaults:
@@ -21,10 +22,10 @@ model:
   guidance: none  # bypasses corrector while preserving base_valence_projection
   base_valence_projection: true
   fragment_peak_relation_presence_residual_enabled: true
-  global_topology_head_enabled: false
-  global_topology_loss_weight: 0.0
+  global_topology_head_enabled: true
+  global_topology_loss_weight: 0.5
   fragment_backbone_adapter_enabled: true
-  backbone_adapter_peak_summary_enabled: false
+  backbone_adapter_peak_summary_enabled: true
   backbone_adapter_min_t: 0.12
   backbone_adapter_gate_width: 0.02
   backbone_adapter_topk_peaks: 12

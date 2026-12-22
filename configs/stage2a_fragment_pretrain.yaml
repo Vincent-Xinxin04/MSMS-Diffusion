@@ -1,5 +1,5 @@
-# Stage 2 (Module 2A, v5): Decoupled Fragment Relation Encoder Pretraining
-# Entry point: torchrun --nproc_per_node=2 -m src.train --config configs/stage2_fragment_pretrain.yaml ...
+# Stage 2A (Module 2 - Part A): Decoupled Fragment Relation Encoder Pretraining
+# Entry point: torchrun --nproc_per_node=2 -m src.train --config configs/stage2a_fragment_pretrain.yaml ...
 # Trains peak-level local fragment graph generator + Peak Relation presence residual + aromatic-focused L_bond + Dustbin mapping (20 epochs, Cosine LR + EMA).
 
 defaults:

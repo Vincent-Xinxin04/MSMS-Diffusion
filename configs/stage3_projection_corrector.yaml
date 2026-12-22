@@ -1,8 +1,8 @@
-# Stage 3B (Module 3, v5): 2-Step Structure-Aware Projection S^(1) & Chem-State Defect-Aware Edge Corrector
-# Entry point: torchrun --nproc_per_node=2 -m src.train --config configs/stage3b_projection_corrector.yaml ...
-# Freezes Base, Spectrum Encoder, Adapter, and local fragment graph heads.
-# Unfreezes map_to_parent alignment heads (local_query, parent_key, dustbin_head, structure_align_beta)
-# + 5-dim chem-state relational edge corrector + trust gate with 25% GPU defect pure-CE aug & 2.5x aromatic focus.
+# Stage 3 (Module 3, v6): 2-Step Structure-Aware Projection S^(1) & Chem-State Neural Self-Refining Corrector (Row 3)
+# Entry point: torchrun --nproc_per_node=2 -m src.train --config configs/stage3_projection_corrector.yaml ...
+# Freezes Base, Spectrum Encoder, GlobalTopologyHead, Adapter, and local fragment graph heads.
+# Unfreezes map_to_parent alignment heads (local_query, parent_key, dustbin_head, structure_align_beta) with L_projection (0.1)
+# + 5-dim chem-state relational edge corrector + trust gate (t<=250) + 10% in-distribution t=0 neural self-refinement.
 
 defaults:
   - dataset: fegdif
@@ -20,10 +20,10 @@ model:
   guidance: structured
   base_valence_projection: true
   fragment_peak_relation_presence_residual_enabled: true
-  global_topology_head_enabled: false
+  global_topology_head_enabled: true
   global_topology_loss_weight: 0.0
   fragment_backbone_adapter_enabled: true
-  backbone_adapter_peak_summary_enabled: false
+  backbone_adapter_peak_summary_enabled: true
   backbone_adapter_min_t: 0.12
   backbone_adapter_gate_width: 0.02
   backbone_adapter_topk_peaks: 12
@@ -32,17 +32,18 @@ model:
   denoiser_lora_rank: 8
   denoiser_lora_alpha: 16.0
   fragment_local_bond_chunk: 16
-  # Module 3 v5 upgrades: physical Top-12 slicing + S^(1) structure-aware projection + 5-dim chem-state + 25% defect CE
+  # Module 3 v6 upgrades: physical Top-12 slicing + S^(1) with L_projection + 5-dim chem-state + 10% in-dist t=0 self-refine
   projection_topk_peaks: 12
   structure_aware_projection_enabled: true
   structure_align_beta_init: 0.5
   corrector_unfreeze_mapping_heads: true
   corrector_chem_state_enabled: true
-  corrector_defect_aug_prob: 0.25
-  corrector_aromatic_focus_weight: 2.5
-  corrector_train_max_t: 250
+  corrector_defect_aug_prob: 0.0
+  corrector_self_refine_prob: 0.10
+  corrector_aromatic_focus_weight: 1.0
+  corrector_train_max_t: 300
   correction_low_noise_window_enabled: true
-  correction_cutoff_t: 0.35
+  correction_cutoff_t: 0.50
   correction_cutoff_width: 0.05
   correction_trust_gate_enabled: true
   correction_trust_gate_peak_count_feature_enabled: true

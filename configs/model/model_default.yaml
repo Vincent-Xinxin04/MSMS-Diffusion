@@ -152,4 +152,5 @@ structure_aware_projection_enabled: false  # 2-step structure-aware subgraph ali
 structure_align_beta_init: 0.0  # Initial learnable beta for S^(1) (0.0 preserves exact S^(0) at step 0)
 corrector_chem_state_enabled: false  # 5-dim symmetric differentiable chemical-state conditioning in RelationalEdgeCorrectorBlock
 corrector_defect_aug_prob: 0.0  # Vectorized GPU targeted structural-defect pure-CE augmentation probability in corrector_train
+corrector_self_refine_prob: 0.0  # In-distribution t=0 neural self-refinement training probability (real t=1 base samples -> clean E0)
 corrector_aromatic_focus_weight: 1.0  # Extra CE weight on ground-truth aromatic bonds in corrector_train

@@ -1150,6 +1150,10 @@ def main():
         help="最后 N 步低温退火在 t=1 处的目标温度（例如 0.35；默认 1.0 关闭）",
     )
     parser.add_argument(
+        "--neural-self-refine-steps", type=int, default=0,
+        help="采样完成后对不合法/分子式不匹配候选在 t=0 复用同一神经修正器做确定性 argmax 自精修步数（0 关闭，推荐 2；零启发式修边）",
+    )
+    parser.add_argument(
         "--max-samples", type=int, default=None,
         help="最多读取多少条输入谱图，便于在固定测试 split 上做小规模评估",
     )
@@ -1319,6 +1323,7 @@ def main():
         "mid_temp_max_t": float(args.mid_temp_max_t),
         "final_low_temp_steps": int(args.final_low_temp_steps),
         "final_low_temp_min": float(args.final_low_temp_min),
+        "neural_self_refine_steps": int(args.neural_self_refine_steps),
         "max_samples": args.max_samples,
         "spectrum_condition_control": args.spectrum_condition_control,
         "condition_encoding_mode": (
@@ -1571,6 +1576,30 @@ def main():
             final_probs = _apply_bond_presence_logit_bias(
                 final["guided_probs"].float(), args.bond_presence_logit_bias
             )
+            neural_refined_edges_cpu = []
+            if args.neural_self_refine_steps > 0:
+                cur_probs = final_probs
+                n_mat = x.shape[1]
+                de_mat = final_probs.shape[-1]
+                pm_refine = (nm[:, :, None] & nm[:, None, :]) & ~torch.eye(
+                    n_mat, device=device, dtype=torch.bool
+                ).unsqueeze(0)
+                t_zero = torch.zeros(x.shape[0], device=device)
+                for _ref_step in range(int(args.neural_self_refine_steps)):
+                    sym_p = 0.5 * (cur_probs + cur_probs.transpose(1, 2))
+                    arg_cls = sym_p.argmax(dim=-1)
+                    arg_cls = torch.where(pm_refine, arg_cls, torch.zeros_like(arg_cls))
+                    arg_up = torch.triu(arg_cls, diagonal=1)
+                    arg_sym = arg_up + arg_up.transpose(1, 2)
+                    ref_e = torch.nn.functional.one_hot(arg_sym, num_classes=de_mat).to(dtype=edges.dtype)
+                    neural_refined_edges_cpu.append(ref_e.detach().cpu())
+                    if _ref_step + 1 < int(args.neural_self_refine_steps):
+                        ref_out = model.denoise(
+                            x, ref_e, nm, t_zero, encoded, fragment_override=oracle_fragment
+                        )
+                        cur_probs = _apply_bond_presence_logit_bias(
+                            ref_out["guided_probs"].float(), args.bond_presence_logit_bias
+                        )
             # Move final tensors to CPU once before per-candidate RDKit decode &
             # posterior-guided repair to eliminate ~25,000 tiny CUDA syncs/spectrum.
             x_cpu = x.detach().cpu()
@@ -1595,6 +1624,19 @@ def main():
                 chosen_edge = edges_cpu[index]
                 attempts_used = 1
                 repair_edits_tested = 0
+                if not acceptable(mol) and neural_refined_edges_cpu:
+                    for ref_edges_batch in neural_refined_edges_cpu:
+                        ref_candidate = ref_edges_batch[index]
+                        with rdBase.BlockLogs():
+                            ref_mol, ref_diag = graph_to_mol_with_diagnostics(
+                                x_cpu[index, :n], ref_candidate[:n, :n], atom_types,
+                                target_formula=formulas[index],
+                            )
+                        if acceptable(ref_mol):
+                            mol, decode_diagnostic, chosen_edge = ref_mol, ref_diag, ref_candidate
+                            break
+                        if mol is None and ref_mol is not None:
+                            mol, decode_diagnostic, chosen_edge = ref_mol, ref_diag, ref_candidate
                 if not acceptable(mol):
                     for attempt in range(1, args.final_step_attempts):
                         if final_attempt_uniforms_cpu is None:
@@ -2006,6 +2048,7 @@ def main():
         "mid_temp_max_t": float(args.mid_temp_max_t),
         "final_low_temp_steps": int(args.final_low_temp_steps),
         "final_low_temp_min": float(args.final_low_temp_min),
+        "neural_self_refine_steps": int(args.neural_self_refine_steps),
             "bond_presence_logit_bias": float(args.bond_presence_logit_bias),
             "common_random_numbers": bool(args.common_random_numbers),
             "condition_encoding_mode": condition_encoding_mode,

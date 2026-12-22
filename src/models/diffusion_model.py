@@ -1754,14 +1754,19 @@ class FEGDiffModel(nn.Module):
             training_stage == "backbone_adapt"
             and float(self.cfg.get("backbone_adapt_fragment_weight", 0.05)) <= 0.0
         )
+        compute_corrector_proj_loss = (
+            training_stage == "corrector_train"
+            and bool(self.cfg.get("corrector_unfreeze_mapping_heads", False))
+            and float(self.cfg.get("projection_stage3_loss_weight", 0.0)) > 0.0
+        )
         if (supervision is not None
                 and self.ablation == "cascade_supervised"
-                and training_stage != "corrector_train"
+                and (training_stage != "corrector_train" or compute_corrector_proj_loss)
                 and not skip_backbone_adapt_frag_loss):
             with torch.autocast(device_type=X.device.type, enabled=False):
                 relation_losses = fragment_relation_loss(
                     self.fragment_relation_encoder, out["fragment_graph"], supervision, self.cfg,
-                    compute_local=training_stage != "projection_corrector",
+                    compute_local=training_stage not in ("projection_corrector", "corrector_train"),
                     compute_projection=training_stage != "backbone_adapt",
                     vectorize_relation_targets=True,
                 )

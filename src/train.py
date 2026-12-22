@@ -1166,6 +1166,47 @@ def run_epoch(
                         batch["A"], E_t, t_int, batch["node_mask"], defect_prob
                     )
                     t = t_int.float() / T
+                self_refine_prob = float(cfg.model.get("corrector_self_refine_prob", 0.0))
+                if self_refine_prob > 0.0:
+                    refine_mask = torch.rand(bs, device=device) < self_refine_prob
+                    if refine_mask.any():
+                        raw_m = model.module if isinstance(model, DistributedDataParallel) else model
+                        sub_idx = refine_mask.nonzero(as_tuple=True)[0]
+                        sub_bs = int(sub_idx.numel())
+                        sub_x = batch["X"].index_select(0, sub_idx)
+                        sub_a = batch["A"].index_select(0, sub_idx)
+                        sub_s = batch["S"].index_select(0, sub_idx)
+                        sub_pm = batch["peak_mask"].index_select(0, sub_idx)
+                        sub_nm = batch["node_mask"].index_select(0, sub_idx)
+                        sub_cond = {
+                            k: v.index_select(0, sub_idx) if torch.is_tensor(v) else v
+                            for k, v in batch.get("conditions", {}).items()
+                        }
+                        use_amp_sub = amp_enabled and not precision_state["force_fp32"]
+                        sub_autocast = (
+                            torch.autocast(device_type="cuda", dtype=amp_dtype)
+                            if use_amp_sub else nullcontext()
+                        )
+                        with torch.no_grad(), sub_autocast:
+                            t1_int = torch.ones(sub_bs, dtype=torch.long, device=device)
+                            e_t1 = apply_noise(sub_a, schedule.get_alpha_bar_int(t1_int), transition, sub_nm)
+                            enc_sub = raw_m.encode_condition(sub_x, sub_s, sub_pm, sub_nm, sub_cond)
+                            out_sub = raw_m.denoise(sub_x, e_t1, sub_nm, t1_int.float() / T, enc_sub)
+                            p_base = out_sub["base_probs"].float().clamp_min(1e-12)
+                            p_base = p_base / p_base.sum(dim=-1, keepdim=True)
+                            n_sub = sub_x.shape[1]
+                            de_sub = p_base.shape[-1]
+                            u_rand = torch.rand(sub_bs, n_sub, n_sub, device=device)
+                            s_cls = (u_rand.unsqueeze(-1) > p_base.cumsum(dim=-1)).sum(dim=-1).clamp_max(de_sub - 1)
+                            pm_2d = (sub_nm[:, :, None] & sub_nm[:, None, :]) & ~torch.eye(n_sub, device=device, dtype=torch.bool).unsqueeze(0)
+                            s_cls = torch.where(pm_2d, s_cls, torch.zeros_like(s_cls))
+                            s_up = torch.triu(s_cls, diagonal=1)
+                            s_sym = s_up + s_up.transpose(1, 2)
+                            e_hat_0 = F.one_hot(s_sym, num_classes=de_sub).to(dtype=E_t.dtype)
+                        E_t = E_t.clone()
+                        t = t.clone()
+                        E_t[sub_idx] = e_hat_0
+                        t[sub_idx] = 0.0
 
         def forward_loss(use_amp: bool):
             autocast = (

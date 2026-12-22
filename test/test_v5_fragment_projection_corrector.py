@@ -229,8 +229,50 @@ def test_chem_state_and_defect_augmentation_and_ema_cosine():
                 assert torch.allclose(p.float(), ema.shadow[name], atol=1e-5)
 
 
+def test_v6_corrector_train_computes_projection_loss_and_beta_grad():
+    """Verify Stage 3 corrector_train computes L_projection and updates structure_align_beta."""
+    torch.manual_seed(99)
+    cfg = _tiny_cfg(
+        corrector_unfreeze_mapping_heads=True,
+        projection_stage3_loss_weight=0.1,
+        structure_aware_projection_enabled=True,
+        structure_align_beta_init=0.5,
+        global_topology_head_enabled=True,
+        backbone_adapter_peak_summary_enabled=True,
+    )
+    marginals = torch.tensor([0.7, 0.15, 0.05, 0.02, 0.08])
+    model = FEGDiffModel(cfg, marginals, torch.device("cpu"))
+    B, N, K = 2, 6, 8
+    X = torch.nn.functional.one_hot(torch.zeros(B, N, dtype=torch.long), num_classes=22).float()
+    A_cls = torch.zeros(B, N, N, dtype=torch.long)
+    for u in range(5):
+        A_cls[:, u, u + 1] = 4
+        A_cls[:, u + 1, u] = 4
+    A_cls[:, 0, 5] = 4
+    A_cls[:, 5, 0] = 4
+    A = torch.nn.functional.one_hot(A_cls, num_classes=5).float()
+    nm = torch.ones(B, N, dtype=torch.bool)
+    S = torch.rand(B, K, 2)
+    pm = torch.ones(B, K, dtype=torch.bool)
+    fc = torch.zeros(B, 23); fc[:, 0] = 6.0; fc[:, -1] = 6.0
+    t = torch.full((B,), 0.1)
+    supervision = {
+        "X": X, "A": A, "S": S, "node_mask": nm, "peak_mask": pm,
+        "num_atoms": [N] * B,
+        "candidate_mappings": [[[[0, 1, 2, 3]] if k < 2 else [] for k in range(K)] for _ in range(B)],
+        "fragment_candidates": [[[{"candidate_role": "fragment"}] if k < 2 else [] for k in range(K)] for _ in range(B)],
+    }
+    out = model(X, A, S, pm, nm, t, conditions={"formula_counts": fc}, supervision=supervision)
+    proj_loss = out.get("fragment_projection_loss")
+    assert proj_loss is not None and proj_loss.item() > 0.0, "Stage 3 corrector_train must compute non-zero L_projection"
+    (out["guided_probs"].pow(2).mean() + 0.1 * proj_loss).backward()
+    beta_grad = model.fragment_relation_encoder.structure_align_beta.grad
+    assert beta_grad is not None and torch.isfinite(beta_grad) and beta_grad.abs().item() > 0.0
+
+
 if __name__ == "__main__":
     test_physical_topk_slicing_matches_zero_masking_bit_exact()
     test_structure_aware_projection_zero_init_and_grad()
     test_chem_state_and_defect_augmentation_and_ema_cosine()
-    print("ALL v5 UNIT TESTS PASSED!")
+    test_v6_corrector_train_computes_projection_loss_and_beta_grad()
+    print("ALL v5/v6 UNIT TESTS PASSED!")
