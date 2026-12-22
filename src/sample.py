@@ -1151,7 +1151,11 @@ def main():
     )
     parser.add_argument(
         "--neural-self-refine-steps", type=int, default=0,
-        help="采样完成后对不合法/分子式不匹配候选在 t=0 复用同一神经修正器做确定性 argmax 自精修步数（0 关闭，推荐 2；零启发式修边）",
+        help="采样完成后对不合法/分子式不匹配候选复用同一神经去噪器+修正器做异常边局部掩码重去噪步数（0 关闭，推荐 2–3；零启发式修边）",
+    )
+    parser.add_argument(
+        "--neural-self-refine-t", type=float, default=0.08,
+        help="异常边局部掩码重去噪的起始归一化时间步 t_ref（默认 0.08，打破 t=0 自锁）",
     )
     parser.add_argument(
         "--max-samples", type=int, default=None,
@@ -1578,28 +1582,63 @@ def main():
             )
             neural_refined_edges_cpu = []
             if args.neural_self_refine_steps > 0:
+                cur_e = edges
                 cur_probs = final_probs
                 n_mat = x.shape[1]
                 de_mat = final_probs.shape[-1]
                 pm_refine = (nm[:, :, None] & nm[:, None, :]) & ~torch.eye(
                     n_mat, device=device, dtype=torch.bool
                 ).unsqueeze(0)
-                t_zero = torch.zeros(x.shape[0], device=device)
+                orders_ref = model.bond_order.to(device=device, dtype=torch.float32).view(1, 1, 1, de_mat)
+                atom_limits_ref = (
+                    x.float() * model.max_valence.to(device=device, dtype=torch.float32).view(1, 1, -1)
+                ).sum(dim=-1)
+                base_t_ref = max(0.01, min(0.25, float(args.neural_self_refine_t)))
                 for _ref_step in range(int(args.neural_self_refine_steps)):
-                    sym_p = 0.5 * (cur_probs + cur_probs.transpose(1, 2))
-                    arg_cls = sym_p.argmax(dim=-1)
-                    arg_cls = torch.where(pm_refine, arg_cls, torch.zeros_like(arg_cls))
-                    arg_up = torch.triu(arg_cls, diagonal=1)
-                    arg_sym = arg_up + arg_up.transpose(1, 2)
-                    ref_e = torch.nn.functional.one_hot(arg_sym, num_classes=de_mat).to(dtype=edges.dtype)
-                    neural_refined_edges_cpu.append(ref_e.detach().cpu())
-                    if _ref_step + 1 < int(args.neural_self_refine_steps):
-                        ref_out = model.denoise(
-                            x, ref_e, nm, t_zero, encoded, fragment_override=oracle_fragment
-                        )
-                        cur_probs = _apply_bond_presence_logit_bias(
-                            ref_out["guided_probs"].float(), args.bond_presence_logit_bias
-                        )
+                    cur_cls = cur_e.argmax(dim=-1)
+                    cur_val = (cur_e.float() * orders_ref).sum(dim=-1).sum(dim=-1)
+                    val_bad = (cur_val > atom_limits_ref + 1e-2) & nm
+                    if de_mat > 4:
+                        arom_deg = cur_e[..., 4].float().sum(dim=-1)
+                        arom_bad = ((arom_deg > 0.5) & (arom_deg < 1.5)) | (arom_deg > 3.5)
+                        arom_bad = arom_bad & nm
+                    else:
+                        arom_bad = torch.zeros_like(val_bad)
+                    bad_atom = val_bad | arom_bad
+                    has_bond = cur_e[..., 1:].sum(dim=-1) > 0.5
+                    # Mask missing ring-closing pairs between two bad atoms + existing bonds incident to bad atoms
+                    bad_pair_direct = bad_atom[:, :, None] & bad_atom[:, None, :]
+                    bad_existing = (bad_atom[:, :, None] | bad_atom[:, None, :]) & has_bond
+                    mask_edge = (bad_pair_direct | bad_existing) & pm_refine
+                    # Fallback for graphs without local valence/dangling-arom flags (e.g. odd aromatic ring / H mismatch):
+                    # mask uncertain existing bonds (confidence < 0.85) so the denoiser+corrector can re-predict them.
+                    no_local_bad = ~mask_edge.any(dim=(1, 2))
+                    if no_local_bad.any():
+                        sym_cur_p = 0.5 * (cur_probs + cur_probs.transpose(1, 2))
+                        cur_conf = sym_cur_p.max(dim=-1).values
+                        uncertain_bonds = has_bond & (cur_conf < 0.85) & pm_refine
+                        mask_edge = torch.where(no_local_bad[:, None, None], uncertain_bonds, mask_edge)
+                    mask_edge = mask_edge | mask_edge.transpose(1, 2)
+                    # Corrupt ONLY masked edges to no-bond (class 0) and re-denoise at t_ref > 0 to break t=0 self-locking
+                    corrupted_cls = torch.where(mask_edge, torch.zeros_like(cur_cls), cur_cls)
+                    corrupted_e = torch.nn.functional.one_hot(corrupted_cls, num_classes=de_mat).to(dtype=edges.dtype)
+                    t_ref_val = min(0.25, base_t_ref * (1.0 + 0.5 * _ref_step))
+                    t_ref_tensor = torch.full((x.shape[0],), t_ref_val, device=device, dtype=torch.float32)
+                    ref_out = model.denoise(
+                        x, corrupted_e, nm, t_ref_tensor, encoded, fragment_override=oracle_fragment
+                    )
+                    ref_probs = _apply_bond_presence_logit_bias(
+                        ref_out["guided_probs"].float(), args.bond_presence_logit_bias
+                    )
+                    sym_p = 0.5 * (ref_probs + ref_probs.transpose(1, 2))
+                    pred_cls = sym_p.argmax(dim=-1)
+                    pred_cls = torch.where(pm_refine, pred_cls, torch.zeros_like(pred_cls))
+                    new_cls = torch.where(mask_edge, pred_cls, cur_cls)
+                    new_up = torch.triu(new_cls, diagonal=1)
+                    new_sym = new_up + new_up.transpose(1, 2)
+                    cur_e = torch.nn.functional.one_hot(new_sym, num_classes=de_mat).to(dtype=edges.dtype)
+                    cur_probs = ref_probs
+                    neural_refined_edges_cpu.append(cur_e.detach().cpu())
             # Move final tensors to CPU once before per-candidate RDKit decode &
             # posterior-guided repair to eliminate ~25,000 tiny CUDA syncs/spectrum.
             x_cpu = x.detach().cpu()
