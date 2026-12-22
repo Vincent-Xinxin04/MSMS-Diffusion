@@ -1187,11 +1187,12 @@ def run_epoch(
                             torch.autocast(device_type="cuda", dtype=amp_dtype)
                             if use_amp_sub else nullcontext()
                         )
-                        with torch.no_grad(), sub_autocast:
+                        with torch.no_grad():
                             t1_int = torch.ones(sub_bs, dtype=torch.long, device=device)
                             e_t1 = apply_noise(sub_a, schedule.get_alpha_bar_int(t1_int), transition, sub_nm)
-                            enc_sub = raw_m.encode_condition(sub_x, sub_s, sub_pm, sub_nm, sub_cond)
-                            out_sub = raw_m.denoise(sub_x, e_t1, sub_nm, t1_int.float() / T, enc_sub)
+                            with sub_autocast:
+                                enc_sub = raw_m.encode_condition(sub_x, sub_s, sub_pm, sub_nm, sub_cond)
+                                out_sub = raw_m.denoise(sub_x, e_t1, sub_nm, t1_int.float() / T, enc_sub)
                             p_base = out_sub["base_probs"].float().clamp_min(1e-12)
                             p_base = p_base / p_base.sum(dim=-1, keepdim=True)
                             n_sub = sub_x.shape[1]
