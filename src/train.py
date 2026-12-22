@@ -154,6 +154,22 @@ def _load_initial_model_state(model, state, ignore_prefixes: tuple[str, ...] = (
             "初始化权重差异超出已启用的可选模块: "
             f"missing={sorted(missing)}, unexpected={sorted(unexpected)}"
         )
+    # Zero-pad newly added chem_state input columns in RelationalEdgeCorrectorBlock
+    # when warm-starting Stage 3 from a Stage 2B checkpoint (e.g. 546 -> 551/553).
+    fuse_key = "edge_corrector_relational.edge_fuse.0.weight"
+    if fuse_key in state and fuse_key in target:
+        src_w = state[fuse_key]
+        dst_w = target[fuse_key]
+        if (
+            src_w.ndim == 2
+            and dst_w.ndim == 2
+            and src_w.shape[0] == dst_w.shape[0]
+            and src_w.shape[1] < dst_w.shape[1]
+        ):
+            padded = torch.zeros_like(dst_w, dtype=src_w.dtype)
+            padded[:, : src_w.shape[1]] = src_w
+            state = dict(state)
+            state[fuse_key] = padded
     # Shape mismatches still raise. Every existing backbone/encoder tensor is
     # required in cascade mode; no partially initialized base can slip through.
     model.load_state_dict(state, strict=False)
