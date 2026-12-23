@@ -1066,7 +1066,11 @@ def _sync_joined_optimizer_state(optimizer, device: torch.device, local_steps: i
         size = parameter.numel()
         state["exp_avg"].copy_(flat_avg[offset:offset + size].view_as(parameter))
         state["exp_avg_sq"].copy_(flat_avg_sq[offset:offset + size].view_as(parameter))
-        state["step"] = torch.tensor(float(step_tensor.item()), dtype=torch.float32)
+        state["step"] = torch.tensor(
+            float(step_tensor.item()),
+            dtype=torch.float32,
+            device=(device if optimizer.defaults.get("fused", False) else None),
+        )
         offset += size
 
 
@@ -2498,7 +2502,7 @@ def main():
         "weight_decay": float(cfg.train.get("weight_decay", 1e-4)),
     }
     if device.type == "cuda":
-        adamw_kwargs["fused"] = True
+        adamw_kwargs["foreach"] = True
     optimizer = torch.optim.AdamW(optimizer_params, **adamw_kwargs)
     start_epoch = resume_batch_in_epoch = global_step = lr_step = 0
     resume_state = {}
