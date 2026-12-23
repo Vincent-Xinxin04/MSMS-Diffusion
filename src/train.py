@@ -170,6 +170,15 @@ def _load_initial_model_state(model, state, ignore_prefixes: tuple[str, ...] = (
             padded[:, : src_w.shape[1]] = src_w
             state = dict(state)
             state[fuse_key] = padded
+    # Drop zero-initialized frozen LoRA tensors from an earlier stage when upgrading lora_rank (e.g. 8 -> 16)
+    lora_drop = [
+        k for k in list(state.keys())
+        if (k.endswith(".lora_A") or k.endswith(".lora_B"))
+        and k in target
+        and state[k].shape != target[k].shape
+    ]
+    if lora_drop:
+        state = {k: v for k, v in state.items() if k not in lora_drop}
     # Shape mismatches still raise. Every existing backbone/encoder tensor is
     # required in cascade mode; no partially initialized base can slip through.
     model.load_state_dict(state, strict=False)
