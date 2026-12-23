@@ -13,6 +13,8 @@ dataset:
 
 model:
   ablation: global_only
+  guidance: none
+  correction_trust_gate_enabled: false
   freeze_spectrum_encoder: true
   freeze_base_diffusion: false
   spectrum_peak_cross_attention: true
