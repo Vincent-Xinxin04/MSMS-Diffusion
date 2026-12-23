@@ -1,11 +1,11 @@
 # v8 Stage 1C (Row 1 - Phase C, ep 40->55): Joint Encoder-Denoiser Fine-Tuning (Kekulized 4-class + ExtraFeatures)
 # Warm-starts from Stage 1B; unfreezes GlobalSpectrumEncoder with differential LR (1e-4 / 2e-5).
 defaults:
-  - /dataset: fegdif
-  - /general: general_default
-  - /model: model_default
-  - /train: train_default
-  - /sampling/sampling_default
+  - dataset: fegdif
+  - general: general_default
+  - model: model_default
+  - train: train_default
+  - sampling/sampling_default
 
 dataset:
   num_bond_types: 4

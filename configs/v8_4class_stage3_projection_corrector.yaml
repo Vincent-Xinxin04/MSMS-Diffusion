@@ -1,10 +1,10 @@
 # v8 Stage 3 (Module 3): 4-Class High-Conf Proj M (cutoff=0.35) + 7-d ChemState + 30% 3-in-1 Neural Repair (Row 3)
 defaults:
-  - /dataset: fegdif
-  - /general: general_default
-  - /model: model_default
-  - /train: train_default
-  - /sampling/sampling_default
+  - dataset: fegdif
+  - general: general_default
+  - model: model_default
+  - train: train_default
+  - sampling/sampling_default
 
 dataset:
   num_bond_types: 4

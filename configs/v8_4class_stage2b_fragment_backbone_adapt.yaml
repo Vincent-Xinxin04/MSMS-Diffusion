@@ -1,10 +1,10 @@
 # v8 Stage 2B (Module 2 - Part B): 4-Class + ExtraFeatures + 20-d Ring-Scaffold Topo + L_ring_reg (Row 2)
 defaults:
-  - /dataset: fegdif
-  - /general: general_default
-  - /model: model_default
-  - /train: train_default
-  - /sampling/sampling_default
+  - dataset: fegdif
+  - general: general_default
+  - model: model_default
+  - train: train_default
+  - sampling/sampling_default
 
 dataset:
   num_bond_types: 4

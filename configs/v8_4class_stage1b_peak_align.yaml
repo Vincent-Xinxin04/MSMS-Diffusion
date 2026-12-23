@@ -1,11 +1,11 @@
 # v8 Stage 1B (Row 1 - Phase B, ep 24->40): Peak-Atom Alignment (Kekulized 4-class + ExtraFeatures)
 # Warm-starts from Stage 1A; enables spectrum_peak_cross_attention while keeping Encoder frozen.
 defaults:
-  - /dataset: fegdif
-  - /general: general_default
-  - /model: model_default
-  - /train: train_default
-  - /sampling/sampling_default
+  - dataset: fegdif
+  - general: general_default
+  - model: model_default
+  - train: train_default
+  - sampling/sampling_default
 
 dataset:
   num_bond_types: 4
