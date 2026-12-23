@@ -525,8 +525,9 @@ def apply_three_in_one_neural_repair_corruption(
         t_ref = 0.04 + 0.12 * float(torch.rand(1, device=device).item())
 
         if u_task < 0.50:
-            # Task 1: Masked-Ring Infilling (mask 1-2 aromatic bonds -> no-bond)
-            cand = ((cls_b == 4) & valid_upper[b_idx]).nonzero(as_tuple=False)
+            # Task 1: Masked-Ring Infilling (mask 1-2 aromatic bonds in 5-class, or double bonds in 4-class -> no-bond)
+            target_cls = 4 if de >= 5 else 2
+            cand = ((cls_b == target_cls) & valid_upper[b_idx]).nonzero(as_tuple=False)
             if cand.numel() == 0:
                 cand = ((cls_b != 0) & valid_upper[b_idx]).nonzero(as_tuple=False)
             if cand.numel() > 0:
@@ -1934,6 +1935,10 @@ def main():
         "--resume-restart-epoch", action="store_true",
         help="从检查点恢复权重与优化器，但从当前轮开头重新遍历数据",
     )
+    parser.add_argument(
+        "--compile", action="store_true",
+        help="使用 torch.compile(dynamic=True) 加速训练（保持原 model/EMA 检查点键名纯净）",
+    )
     args = parser.parse_args()
     if torch.cuda.is_available():
         torch.backends.cuda.matmul.allow_tf32 = True
@@ -2587,6 +2592,8 @@ def main():
         )
         if distributed else model
     )
+    if args.compile and hasattr(torch, "compile"):
+        train_model = torch.compile(train_model, dynamic=True)
 
     base_outdir = str(cfg.general.outdir)
     if args.run_dir:

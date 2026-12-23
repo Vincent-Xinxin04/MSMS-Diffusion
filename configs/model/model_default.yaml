@@ -162,3 +162,5 @@ ring_topology_reg_weight: 0.0  # Differentiable anti-3-ring + aromatic dangling-
 projection_min_confidence: 0.0  # Soft confidence threshold gate on peak_presence_prob before map_to_parent projection
 corrector_chem_state_dim: 5  # 5 (v5/v6) or 7 (v7: + 3-ring indicator + dangling-arom pair)
 corrector_neural_repair_prob: 0.0  # 3-in-1 neural repair training probability (Masked-Ring / Bond-Order / 3-Ring Removal)
+# v8 Kekulized 4-class + DiGress/DiffMS-style ExtraFeatures (safe opt-in default)
+extra_graph_features_enabled: false  # Pure-GPU A^2..A^5 edge cycle-closure + node degree/valence/ring features in GraphTransformer

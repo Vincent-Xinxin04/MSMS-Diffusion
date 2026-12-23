@@ -407,6 +407,9 @@ class FEGDiffModel(nn.Module):
             spectrum_peak_cross_attention=bool(
                 self.cfg.get("spectrum_peak_cross_attention", False)
             ),
+            extra_graph_features_enabled=bool(
+                self.cfg.get("extra_graph_features_enabled", False)
+            ),
         )
         for parameter in self.backbone.mlp_out_X.parameters():
             parameter.requires_grad_(False)

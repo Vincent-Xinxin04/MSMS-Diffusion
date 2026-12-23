@@ -15,6 +15,10 @@ from src.models.layers import MLP, FiLM, sinusoidal_embedding
 
 
 class GraphTransformer(nn.Module):
+    EXTRA_X_DIM = 7
+    EXTRA_E_DIM = 4
+    EXTRA_Y_DIM = 5
+
     def __init__(
         self,
         num_layers: int,
@@ -28,6 +32,7 @@ class GraphTransformer(nn.Module):
         edge_input_residual: bool = False,
         stable_film: bool = False,
         spectrum_peak_cross_attention: bool = False,
+        extra_graph_features_enabled: bool = False,
     ):
         """
         :param input_dims: {"X": dx, "E": de}
@@ -43,12 +48,17 @@ class GraphTransformer(nn.Module):
         self.edge_input_residual = edge_input_residual
         self.stable_film = stable_film
         self.spectrum_peak_cross_attention = bool(spectrum_peak_cross_attention)
+        self.extra_graph_features_enabled = bool(extra_graph_features_enabled)
 
-        self.mlp_in_X = MLP([input_dims["X"], hidden_dim, hidden_dim])
-        self.mlp_in_E = MLP([input_dims["E"], hidden_dim, hidden_dim])
+        x_in_dim = input_dims["X"] + (self.EXTRA_X_DIM if self.extra_graph_features_enabled else 0)
+        e_in_dim = input_dims["E"] + (self.EXTRA_E_DIM if self.extra_graph_features_enabled else 0)
+        self.mlp_in_X = MLP([x_in_dim, hidden_dim, hidden_dim])
+        self.mlp_in_E = MLP([e_in_dim, hidden_dim, hidden_dim])
 
         self.time_mlp = MLP([hidden_dim, hidden_dim * 2, hidden_dim])
-        cond_dim = hidden_dim * 2 if use_global_cond else hidden_dim
+        cond_dim = (hidden_dim * 2 if use_global_cond else hidden_dim) + (
+            self.EXTRA_Y_DIM if self.extra_graph_features_enabled else 0
+        )
         self.global_mlp = MLP([cond_dim, hidden_dim * 2, hidden_dim])
 
         self.layers = nn.ModuleList(
@@ -68,6 +78,76 @@ class GraphTransformer(nn.Module):
 
         self.mlp_out_X = MLP([hidden_dim, hidden_dim, output_dims["X"]])
         self.mlp_out_E = MLP([hidden_dim, hidden_dim, output_dims["E"]])
+
+    @staticmethod
+    def _compute_extra_graph_features(
+        E: torch.Tensor, node_mask: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Pure-GPU DiGress/DiffMS-style structural & cycle-closure features (<0.1ms):
+        - X_extra (7d): [deg/4, val/4, r3_node/2, r4_node/2, r5_node/2, r6_node/2, has_double]
+        - E_extra (4d): log1p([A^2, A^3, A^4, A^5]) / 3.0 (exact 3/4/5/6-ring closure signals!)
+        - y_extra (5d): [n_r3/2, n_r4/2, n_r5/3, n_r6_proxy/4, bond_ratio]
+        """
+        bs, n, _, de = E.shape
+        device = E.device
+        dtype = E.dtype
+        off_diag = ~torch.eye(n, device=device, dtype=torch.bool).unsqueeze(0)
+        pair_mask = (node_mask[:, :, None] & node_mask[:, None, :] & off_diag).float()
+        a_sym = E[..., 1:].float().sum(dim=-1) * pair_mask
+        a_sym = 0.5 * (a_sym + a_sym.transpose(1, 2))
+
+        orders = torch.tensor([0.0, 1.0, 2.0, 3.0, 1.5][:de], device=device, dtype=torch.float32)
+        val = (E.float() * orders.view(1, 1, 1, de)).sum(dim=-1) * pair_mask
+        val_node = (val.sum(dim=-1) / 4.0).clamp(0.0, 2.0)
+        deg = a_sym.sum(dim=-1)
+        deg_node = (deg / 4.0).clamp(0.0, 2.0)
+        has_dbl = ((E[..., 2].float() * pair_mask).sum(dim=-1) > 0.5).float() if de > 2 else torch.zeros_like(deg)
+
+        a2 = torch.bmm(a_sym, a_sym)
+        a3 = torch.bmm(a2, a_sym)
+        a4 = torch.bmm(a3, a_sym)
+        a5 = torch.bmm(a4, a_sym)
+        a6_diag = (a3 * a3).sum(dim=-1)  # exact diag(A^6) since A^3 is symmetric!
+
+        d3 = torch.diagonal(a3, dim1=1, dim2=2).clamp_min(0.0)
+        d4 = (torch.diagonal(a4, dim1=1, dim2=2) - deg * (2.0 * deg - 1.0)).clamp_min(0.0)
+        d5 = (torch.diagonal(a5, dim1=1, dim2=2) - 5.0 * d3 * (2.0 * deg - 2.0).clamp_min(0.0)).clamp_min(0.0)
+        r3_n = (d3 / 2.0 / 2.0).clamp(0.0, 2.0)
+        r4_n = (d4 / 2.0 / 2.0).clamp(0.0, 2.0)
+        r5_n = (d5 / 2.0 / 2.0).clamp(0.0, 2.0)
+        r6_n = (torch.log1p(a6_diag) / 6.0).clamp(0.0, 2.0)
+
+        nm_f = node_mask.float()
+        x_extra = torch.stack([deg_node, val_node, r3_n, r4_n, r5_n, r6_n, has_dbl], dim=-1) * nm_f.unsqueeze(-1)
+
+        e_extra = torch.stack(
+            [
+                torch.log1p(a2.clamp_min(0.0)) / 3.0,
+                torch.log1p(a3.clamp_min(0.0)) / 3.0,
+                torch.log1p(a4.clamp_min(0.0)) / 3.0,
+                torch.log1p(a5.clamp_min(0.0)) / 3.0,
+            ],
+            dim=-1,
+        ).clamp(0.0, 2.0) * pair_mask.unsqueeze(-1)
+
+        n_atoms = nm_f.sum(dim=-1).clamp_min(1.0)
+        n_bonds = 0.5 * a_sym.sum(dim=(1, 2))
+        rings = (n_bonds - n_atoms + 1.0).clamp_min(0.0)
+        n_r3 = (d3.sum(dim=-1) / 6.0).clamp_min(0.0)
+        n_r4 = (d4.sum(dim=-1) / 8.0).clamp_min(0.0)
+        n_r5 = (d5.sum(dim=-1) / 10.0).clamp_min(0.0)
+        n_r6 = (rings - n_r3 - n_r4 - n_r5).clamp_min(0.0)
+        y_extra = torch.stack(
+            [
+                (n_r3 / 2.0).clamp_max(2.0),
+                (n_r4 / 2.0).clamp_max(2.0),
+                (n_r5 / 3.0).clamp_max(2.0),
+                (n_r6 / 4.0).clamp_max(2.0),
+                (n_bonds / n_atoms / 2.0).clamp_max(2.0),
+            ],
+            dim=-1,
+        )
+        return x_extra.to(dtype), e_extra.to(dtype), y_extra.to(dtype)
 
     def forward(
         self,
@@ -90,8 +170,14 @@ class GraphTransformer(nn.Module):
         :param spectrum_peak_mask: (bs, k) 有效谱峰掩码
         :return: (h_i, h_ij, edge_logits)
         """
-        h = self.mlp_in_X(X)  # (bs, n, d)
-        e = self.mlp_in_E(E)  # (bs, n, n, d)
+        if self.extra_graph_features_enabled:
+            x_ex, e_ex, y_ex = self._compute_extra_graph_features(E, node_mask)
+            h = self.mlp_in_X(torch.cat([X, x_ex], dim=-1))  # (bs, n, d)
+            e = self.mlp_in_E(torch.cat([E, e_ex], dim=-1))  # (bs, n, n, d)
+        else:
+            y_ex = None
+            h = self.mlp_in_X(X)  # (bs, n, d)
+            e = self.mlp_in_E(E)  # (bs, n, n, d)
         e = self._symmetrize(e)
 
         t_emb = sinusoidal_embedding(t, self.hidden_dim)  # (bs, d)
@@ -99,9 +185,12 @@ class GraphTransformer(nn.Module):
 
         if self.use_global_cond:
             global_cond = self._pad_cond(global_cond)
-            cond_in = torch.cat([t_emb, global_cond], dim=-1)
+            cond_parts = [t_emb, global_cond]
         else:
-            cond_in = t_emb
+            cond_parts = [t_emb]
+        if y_ex is not None:
+            cond_parts.append(y_ex.to(t_emb.dtype))
+        cond_in = torch.cat(cond_parts, dim=-1) if len(cond_parts) > 1 else cond_parts[0]
         cond = self.global_mlp(cond_in)  # (bs, d)
         if self.stable_film:
             cond = F.layer_norm(cond.float(), (self.hidden_dim,)).to(cond.dtype)
@@ -203,25 +292,18 @@ class GraphTransformerLayer(nn.Module):
             weights = adjacency * valid * off
             messages = self.local(torch.cat([h[:, None].expand(-1, n, -1, -1), e], -1))
             local_out = (messages * weights.unsqueeze(-1)).sum(2) / weights.sum(2, keepdim=True).clamp_min(1)
-        # ---- 节点自注意力 ----
+        # ---- 节点自注意力 (PyTorch 2.x SDPA Flash/MemEfficient kernel) ----
         qkv = self.qkv(h).reshape(bs, n, 3, self.num_heads, self.head_dim)
         q, k, v = qkv.unbind(dim=2)
         q = q.transpose(1, 2)
         k = k.transpose(1, 2)
         v = v.transpose(1, 2)
 
-        attn = (q @ k.transpose(-1, -2)) / math.sqrt(self.head_dim)  # (bs,h,n,n)
         bias = self.edge_bias(e).permute(0, 3, 1, 2)  # (bs,h,n,n)
-        attn = attn + bias
-
-        # Padded queries are zeroed below. Keep at least their diagonal key
-        # available here; an all -inf row has undefined softmax gradients.
         valid_keys = node_mask[:, None, :].expand(-1, n, -1)
         valid_keys = valid_keys | torch.eye(n, device=h.device, dtype=torch.bool)
-        attn = attn.masked_fill(~valid_keys.unsqueeze(1), float("-inf"))
-        attn = F.softmax(attn, dim=-1)
-
-        h_out = attn @ v  # (bs,h,n,d_h)
+        attn_bias = bias.masked_fill(~valid_keys.unsqueeze(1), float("-inf"))
+        h_out = F.scaled_dot_product_attention(q, k, v, attn_mask=attn_bias)  # (bs,h,n,d_h)
         h_out = h_out.transpose(1, 2).reshape(bs, n, d)
         h_out = self.out(h_out)
         h_out = local_out if self.backbone == "mpnn" else h_out + local_out

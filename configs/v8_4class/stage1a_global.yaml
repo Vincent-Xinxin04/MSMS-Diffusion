@@ -1,0 +1,37 @@
+# v8 Stage 1A (Row 1 - Phase A, ep 0->24): Global Structure Diffusion (Kekulized 4-class + ExtraFeatures)
+# Reuses pretrained GlobalSpectrumEncoder (frozen); trains GraphTransformer Denoiser with g_S only.
+defaults:
+  - /dataset: fegdif
+  - /general: general_default
+  - /model: model_default
+  - /train: train_default
+  - /sampling/sampling_default
+
+dataset:
+  num_bond_types: 4
+  kekulize_aromatic_bonds: true
+
+model:
+  ablation: global_only
+  freeze_spectrum_encoder: true
+  freeze_base_diffusion: false
+  spectrum_peak_cross_attention: false
+  extra_graph_features_enabled: true
+  stable_film: true
+  base_valence_projection: true
+
+train:
+  training_stage: legacy
+  batch_size: 64
+  num_epochs: 24
+  lr: 8.0e-4
+  lr_schedule: cosine
+  min_lr_ratio: 0.05
+  ema_decay: 0.999
+  ddp_find_unused_parameters: false
+  warmup_steps: 300
+  weight_decay: 0.0001
+  grad_clip: 1.0
+  save_interval: 6
+  amp: true
+  amp_dtype: bfloat16
