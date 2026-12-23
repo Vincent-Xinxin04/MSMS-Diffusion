@@ -1511,22 +1511,56 @@ class FEGDiffModel(nn.Module):
                 and "evidence" in local
                 and "confidence" in local
             ):
-                peak_summary = (
-                    FragmentBackboneAdapter.build_peak_summary(local)
-                    if self.fragment_backbone_adapter.peak_summary_enabled
-                    else None
-                )
-                global_cond, spectrum_peaks = self.fragment_backbone_adapter(
-                    global_cond,
-                    spectrum_peaks,
-                    local["evidence"],
-                    local["confidence"],
-                    local["peak_mask"] if "_early_peak_indices" in local else peak_mask_eff,
-                    t=t,
-                    peak_presence_prob=local.get("peak_presence_prob"),
-                    peak_summary=peak_summary,
-                    peak_indices=local.get("_early_peak_indices"),
-                )
+                adapter_cache = encoded.get("_eval_adapter_cache") if not self.training else None
+                if adapter_cache is not None and adapter_cache[0].shape[0] == global_cond.shape[0]:
+                    g_delta_base, p_delta_base = adapter_cache
+                    alpha_t = self.fragment_backbone_adapter.time_gate(t, g_delta_base.dtype)
+                    if isinstance(alpha_t, torch.Tensor):
+                        g_delta = g_delta_base * alpha_t.view(-1, 1)
+                        p_delta = p_delta_base * alpha_t.view(-1, 1, 1)
+                    else:
+                        g_delta, p_delta = g_delta_base, p_delta_base
+                    global_cond = global_cond + g_delta.to(global_cond.dtype)
+                    spectrum_peaks = spectrum_peaks + p_delta.to(spectrum_peaks.dtype)
+                else:
+                    peak_summary = (
+                        FragmentBackboneAdapter.build_peak_summary(local)
+                        if self.fragment_backbone_adapter.peak_summary_enabled
+                        else None
+                    )
+                    if not self.training:
+                        g_adapted_1, s_adapted_1 = self.fragment_backbone_adapter(
+                            global_cond,
+                            spectrum_peaks,
+                            local["evidence"],
+                            local["confidence"],
+                            local["peak_mask"] if "_early_peak_indices" in local else peak_mask_eff,
+                            t=None,
+                            peak_presence_prob=local.get("peak_presence_prob"),
+                            peak_summary=peak_summary,
+                            peak_indices=local.get("_early_peak_indices"),
+                        )
+                        g_delta_base = g_adapted_1 - global_cond
+                        p_delta_base = s_adapted_1 - spectrum_peaks
+                        encoded["_eval_adapter_cache"] = (g_delta_base, p_delta_base)
+                        alpha_t = self.fragment_backbone_adapter.time_gate(t, g_delta_base.dtype)
+                        if isinstance(alpha_t, torch.Tensor):
+                            global_cond = global_cond + (g_delta_base * alpha_t.view(-1, 1)).to(global_cond.dtype)
+                            spectrum_peaks = spectrum_peaks + (p_delta_base * alpha_t.view(-1, 1, 1)).to(spectrum_peaks.dtype)
+                        else:
+                            global_cond, spectrum_peaks = g_adapted_1, s_adapted_1
+                    else:
+                        global_cond, spectrum_peaks = self.fragment_backbone_adapter(
+                            global_cond,
+                            spectrum_peaks,
+                            local["evidence"],
+                            local["confidence"],
+                            local["peak_mask"] if "_early_peak_indices" in local else peak_mask_eff,
+                            t=t,
+                            peak_presence_prob=local.get("peak_presence_prob"),
+                            peak_summary=peak_summary,
+                            peak_indices=local.get("_early_peak_indices"),
+                        )
             if (
                 self.global_topology_after_adapter
                 and self.global_topology_head is not None
@@ -1554,7 +1588,7 @@ class FEGDiffModel(nn.Module):
             and (
                 float(t.float().min().item())
                 > float(self.cfg.get("correction_cutoff_t", 0.30))
-                + 6.0 * float(self.cfg.get("correction_cutoff_width", 0.04))
+                + 3.5 * float(self.cfg.get("correction_cutoff_width", 0.04))
             )
         )
         if fragment_override is not None:
@@ -1592,59 +1626,111 @@ class FEGDiffModel(nn.Module):
                 "edge_independent_peak_count": base_logits.new_zeros(batch, n, n, 1),
             }
         else:
-            peak_evidence_weight = None
-            local_peak_mask = (
-                local["peak_mask"] if "_early_peak_indices" in local else encoded["peak_mask"]
-            )
-            if self.fragment_peak_time_gate is not None:
-                peak_confidence = (
-                    local["choice"].float().exp() * local["confidence"].float()
-                ).sum(-1, keepdim=True)
-                hk_for_gate = encoded["h_k"]
-                if "_early_peak_indices" in local:
-                    epi = local["_early_peak_indices"]
-                    hk_for_gate = torch.gather(
-                        hk_for_gate, 1, epi.unsqueeze(-1).expand(-1, -1, hk_for_gate.shape[-1])
-                    )
-                peak_features = torch.cat((
-                    hk_for_gate.float(),
-                    t.float().view(hk_for_gate.shape[0], 1, 1).expand(
-                        -1, local_peak_mask.shape[1], 1
-                    ),
-                    peak_confidence,
-                ), dim=-1)
-                peak_evidence_weight = 2.0 * torch.sigmoid(
-                    self.fragment_peak_time_gate(peak_features).squeeze(-1)
-                )
-                peak_evidence_weight = peak_evidence_weight * local_peak_mask.to(
-                    peak_evidence_weight.dtype
-                )
-            proj_topk = int(self.cfg.get("projection_topk_peaks", 0))
-            local_for_proj = local
             full_peak_count = encoded["peak_mask"].bool().sum(-1)
-            if proj_topk > 0 and proj_topk < local_peak_mask.shape[1]:
-                p_pres = local.get("peak_presence_prob")
-                if p_pres is None:
-                    p_pres = local.get("full_peak_presence")
-                if p_pres is None:
-                    p_pres = local["confidence"].max(dim=-1).values
-                score = p_pres.float().masked_fill(~local_peak_mask, -1e4)
-                top_idx = score.topk(proj_topk, dim=1).indices
-                # Physically slice per-peak tensors to top-K BEFORE map_to_parent
-                # (5x-8x faster projection & lower VRAM with bit-exact equivalence).
-                local_for_proj = self.fragment_relation_encoder.slice_peaks(local, top_idx)
-                if peak_evidence_weight is not None:
-                    peak_evidence_weight = torch.gather(peak_evidence_weight, 1, top_idx)
-            min_proj_conf = float(self.cfg.get("projection_min_confidence", 0.0))
-            if min_proj_conf > 0.0:
-                p_conf_proj = local_for_proj.get("peak_presence_prob")
-                if p_conf_proj is None:
-                    p_conf_proj = local_for_proj["confidence"].max(dim=-1).values
-                conf_gate = torch.sigmoid((p_conf_proj.float() - min_proj_conf) / 0.08)
-                if peak_evidence_weight is None:
-                    peak_evidence_weight = conf_gate * local_for_proj["peak_mask"].to(conf_gate.dtype)
-                else:
-                    peak_evidence_weight = peak_evidence_weight * conf_gate.to(peak_evidence_weight.dtype)
+            use_eval_proj_cache = (
+                (not self.training)
+                and self.fragment_peak_time_gate is None
+            )
+            eval_cache = encoded.get("_eval_proj_cache") if use_eval_proj_cache else None
+            if (
+                eval_cache is not None
+                and eval_cache[0]["local_nodes"].shape[0] == X.shape[0]
+            ):
+                local_for_proj, peak_evidence_weight = eval_cache
+            else:
+                peak_evidence_weight = None
+                local_peak_mask = (
+                    local["peak_mask"] if "_early_peak_indices" in local else encoded["peak_mask"]
+                )
+                if self.fragment_peak_time_gate is not None:
+                    peak_confidence = (
+                        local["choice"].float().exp() * local["confidence"].float()
+                    ).sum(-1, keepdim=True)
+                    hk_for_gate = encoded["h_k"]
+                    if "_early_peak_indices" in local:
+                        epi = local["_early_peak_indices"]
+                        hk_for_gate = torch.gather(
+                            hk_for_gate, 1, epi.unsqueeze(-1).expand(-1, -1, hk_for_gate.shape[-1])
+                        )
+                    peak_features = torch.cat((
+                        hk_for_gate.float(),
+                        t.float().view(hk_for_gate.shape[0], 1, 1).expand(
+                            -1, local_peak_mask.shape[1], 1
+                        ),
+                        peak_confidence,
+                    ), dim=-1)
+                    peak_evidence_weight = 2.0 * torch.sigmoid(
+                        self.fragment_peak_time_gate(peak_features).squeeze(-1)
+                    )
+                    peak_evidence_weight = peak_evidence_weight * local_peak_mask.to(
+                        peak_evidence_weight.dtype
+                    )
+                proj_topk = int(self.cfg.get("projection_topk_peaks", 0))
+                local_for_proj = local
+                if proj_topk > 0 and proj_topk < local_peak_mask.shape[1]:
+                    p_pres = local.get("peak_presence_prob")
+                    if p_pres is None:
+                        p_pres = local.get("full_peak_presence")
+                    if p_pres is None:
+                        p_pres = local["confidence"].max(dim=-1).values
+                    score = p_pres.float().masked_fill(~local_peak_mask, -1e4)
+                    top_idx = score.topk(proj_topk, dim=1).indices
+                    # Physically slice per-peak tensors to top-K BEFORE map_to_parent
+                    # (5x-8x faster projection & lower VRAM with bit-exact equivalence).
+                    local_for_proj = self.fragment_relation_encoder.slice_peaks(local, top_idx)
+                    if peak_evidence_weight is not None:
+                        peak_evidence_weight = torch.gather(peak_evidence_weight, 1, top_idx)
+                min_proj_conf = float(self.cfg.get("projection_min_confidence", 0.0))
+                if min_proj_conf > 0.0:
+                    p_conf_proj = local_for_proj.get("peak_presence_prob")
+                    if p_conf_proj is None:
+                        p_conf_proj = local_for_proj["confidence"].max(dim=-1).values
+                    conf_gate = torch.sigmoid((p_conf_proj.float() - min_proj_conf) / 0.08)
+                    if peak_evidence_weight is None:
+                        peak_evidence_weight = conf_gate * local_for_proj["peak_mask"].to(conf_gate.dtype)
+                    else:
+                        peak_evidence_weight = peak_evidence_weight * conf_gate.to(peak_evidence_weight.dtype)
+                if use_eval_proj_cache:
+                    # Pre-cache static per-molecule projection tensors once across all reverse steps.
+                    fre = self.fragment_relation_encoder
+                    cached_local = dict(local_for_proj)
+                    cached_local["_cached_local_query"] = fre.local_query(cached_local["local_nodes"])
+                    atom_compat = torch.einsum(
+                        "bkjla,bna->bkjln", cached_local["local_atom_probs"], X
+                    ).clamp_min(1e-8)
+                    cached_local["_cached_atom_compat_log"] = (
+                        fre.mapping_element_compatibility_scale * atom_compat.log()
+                    )
+                    if fre.structure_align_beta is not None and "local_bond" in cached_local:
+                        lc = cached_local["local_nodes"].shape[3]
+                        off_local = ~torch.eye(lc, device=X.device, dtype=torch.bool)
+                        la_f = cached_local["local_active"].float()
+                        l_adj = (
+                            (1.0 - cached_local["local_bond"][..., 0].float())
+                            * la_f.unsqueeze(-1)
+                            * la_f.unsqueeze(-2)
+                            * off_local
+                        )
+                        cached_local["_cached_local_adj_norm"] = (
+                            l_adj / l_adj.sum(dim=-1, keepdim=True).clamp_min(1.0)
+                        )
+                    if fre.mapping_assignment == "partial_sinkhorn":
+                        if fre.dustbin_head is not None:
+                            cached_local["_cached_dustbin"] = (
+                                fre.dustbin_head(cached_local["local_nodes"]).float()
+                                / fre.mapping_temperature
+                                + fre.mapping_unmatched_bias
+                            )
+                        else:
+                            b_, p_, s_, lc_, _ = cached_local["local_nodes"].shape
+                            cached_local["_cached_dustbin"] = torch.full(
+                                (b_, p_, s_, lc_, 1),
+                                fre.mapping_unmatched_bias,
+                                dtype=torch.float32,
+                                device=X.device,
+                            )
+                    local_for_proj = cached_local
+                    encoded["_eval_proj_cache"] = (local_for_proj, peak_evidence_weight)
             parent_edge_probs = (
                 F.softmax(base_logits.detach().float(), dim=-1)
                 if self.fragment_relation_encoder.structure_align_beta is not None

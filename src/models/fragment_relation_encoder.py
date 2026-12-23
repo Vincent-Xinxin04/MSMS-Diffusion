@@ -789,13 +789,18 @@ class FragmentRelationEncoder(nn.Module):
         batch, peaks, slots, local_count, _ = fragment["local_nodes"].shape
         n = parent_atom_types.shape[1]
         topk = min(self.mapping_topk, n)
-        local = self.local_query(fragment["local_nodes"])
+        local = fragment.get("_cached_local_query")
+        if local is None:
+            local = self.local_query(fragment["local_nodes"])
         parent = self.parent_key(parent_nodes)
         scores = torch.einsum("bkjlh,bnh->bkjln", local, parent) / self.mapping_norm
-        atom_compatibility = torch.einsum(
-            "bkjla,bna->bkjln", fragment["local_atom_probs"], parent_atom_types
-        ).clamp_min(1e-8)
-        scores = scores + self.mapping_element_compatibility_scale * atom_compatibility.log()
+        atom_compat_log = fragment.get("_cached_atom_compat_log")
+        if atom_compat_log is None:
+            atom_compatibility = torch.einsum(
+                "bkjla,bna->bkjln", fragment["local_atom_probs"], parent_atom_types
+            ).clamp_min(1e-8)
+            atom_compat_log = self.mapping_element_compatibility_scale * atom_compatibility.log()
+        scores = scores + atom_compat_log
         scores = scores.masked_fill(~node_mask[:, None, None, None, :], -1e4)
         if (
             self.structure_align_beta is not None
@@ -812,19 +817,22 @@ class FragmentRelationEncoder(nn.Module):
             )
             p0 = (scores.float() / self.mapping_temperature).softmax(-1)
             p0 = p0 * node_mask[:, None, None, None, :].float()
-            off_local = ~torch.eye(local_count, device=parent_nodes.device, dtype=torch.bool)
-            local_act_f = fragment["local_active"].float()
-            local_adj = (
-                (1.0 - fragment["local_bond"][..., 0].float())
-                * local_act_f.unsqueeze(-1)
-                * local_act_f.unsqueeze(-2)
-                * off_local
-            )
-            deg = local_adj.sum(dim=-1, keepdim=True).clamp_min(1.0)
+            local_adj_norm = fragment.get("_cached_local_adj_norm")
+            if local_adj_norm is None:
+                off_local = ~torch.eye(local_count, device=parent_nodes.device, dtype=torch.bool)
+                local_act_f = fragment["local_active"].float()
+                local_adj = (
+                    (1.0 - fragment["local_bond"][..., 0].float())
+                    * local_act_f.unsqueeze(-1)
+                    * local_act_f.unsqueeze(-2)
+                    * off_local
+                )
+                deg = local_adj.sum(dim=-1, keepdim=True).clamp_min(1.0)
+                local_adj_norm = local_adj / deg
             msg = torch.matmul(
-                local_adj,
+                local_adj_norm,
                 torch.matmul(p0, parent_adj.unsqueeze(1).unsqueeze(1)),
-            ) / deg
+            )
             scores = scores + self.structure_align_beta.to(scores.dtype) * msg.to(scores.dtype)
             scores = scores.masked_fill(~node_mask[:, None, None, None, :], -1e4)
         partial_assignment = None
@@ -848,16 +856,18 @@ class FragmentRelationEncoder(nn.Module):
             active = fragment["local_active"].float().clamp(0, 1)
             logits = scores.float() / self.mapping_temperature
             dual = logits.new_zeros(batch, peaks, slots, n)
-            if self.dustbin_head is not None:
-                dustbin = (
-                    self.dustbin_head(fragment["local_nodes"]).float()
-                    / self.mapping_temperature
-                    + self.mapping_unmatched_bias
-                )
-            else:
-                dustbin = logits.new_full(
-                    (*logits.shape[:-1], 1), self.mapping_unmatched_bias
-                )
+            dustbin = fragment.get("_cached_dustbin")
+            if dustbin is None:
+                if self.dustbin_head is not None:
+                    dustbin = (
+                        self.dustbin_head(fragment["local_nodes"]).float()
+                        / self.mapping_temperature
+                        + self.mapping_unmatched_bias
+                    )
+                else:
+                    dustbin = logits.new_full(
+                        (*logits.shape[:-1], 1), self.mapping_unmatched_bias
+                    )
             for _ in range(self.mapping_sinkhorn_iterations):
                 augmented = torch.cat(
                     [logits - dual.unsqueeze(-2), dustbin], dim=-1
