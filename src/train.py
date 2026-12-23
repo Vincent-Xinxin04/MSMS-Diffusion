@@ -1066,10 +1066,11 @@ def _sync_joined_optimizer_state(optimizer, device: torch.device, local_steps: i
         size = parameter.numel()
         state["exp_avg"].copy_(flat_avg[offset:offset + size].view_as(parameter))
         state["exp_avg_sq"].copy_(flat_avg_sq[offset:offset + size].view_as(parameter))
+        is_fused = any(bool(g.get("fused", False)) for g in optimizer.param_groups)
         state["step"] = torch.tensor(
             float(step_tensor.item()),
             dtype=torch.float32,
-            device=(device if optimizer.defaults.get("fused", False) else None),
+            device=(device if is_fused else None),
         )
         offset += size
 
@@ -2544,6 +2545,14 @@ def main():
                 model, args.resume,
                 None if args.resume_reset_optimizer else optimizer,
             )
+            if not args.resume_reset_optimizer:
+                for group in optimizer.param_groups:
+                    group["fused"] = False
+                    if device.type == "cuda":
+                        group["foreach"] = True
+                for st in optimizer.state.values():
+                    if isinstance(st, dict) and isinstance(st.get("step"), torch.Tensor):
+                        st["step"] = st["step"].cpu()
         if args.resume_reset_optimizer and rank == 0:
             print("续训将使用新初始化的优化器状态。", flush=True)
         if "batch_in_epoch" in resume_state:
