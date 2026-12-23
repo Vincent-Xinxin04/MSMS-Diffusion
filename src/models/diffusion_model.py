@@ -156,6 +156,7 @@ class FragmentBackboneAdapter(nn.Module):
         t: torch.Tensor | None = None,
         peak_presence_prob: torch.Tensor | None = None,
         peak_summary: torch.Tensor | None = None,
+        peak_indices: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         mask_f = peak_mask.to(fragment_evidence.dtype)
         conf_w = peak_confidence.to(fragment_evidence.dtype).mean(dim=-1) * mask_f
@@ -194,9 +195,19 @@ class FragmentBackboneAdapter(nn.Module):
             global_delta = global_delta * alpha_t.view(-1, 1)
             peak_delta = peak_delta * alpha_t.view(-1, 1, 1)
 
+        if peak_indices is not None:
+            spectrum_peaks_out = spectrum_peaks.clone()
+            spectrum_peaks_out.scatter_add_(
+                1,
+                peak_indices.unsqueeze(-1).expand(-1, -1, spectrum_peaks.shape[-1]),
+                peak_delta.to(spectrum_peaks.dtype),
+            )
+        else:
+            spectrum_peaks_out = spectrum_peaks + peak_delta.to(spectrum_peaks.dtype)
+
         return (
             global_cond + global_delta.to(global_cond.dtype),
-            spectrum_peaks + peak_delta.to(spectrum_peaks.dtype),
+            spectrum_peaks_out,
         )
 
 
@@ -704,17 +715,54 @@ class FEGDiffModel(nn.Module):
                             row.append(peak_index)
                     local_peak_indices.append(row)
             training_stage_now = str(self.cfg_train.get("training_stage", "legacy"))
-            frozen_backbone_adapt = (
-                training_stage_now == "backbone_adapt"
-                and float(self.cfg.get("backbone_adapt_fragment_weight", 0.05)) <= 0.0
+            frozen_frag_forward = (
+                (not self.training)
+                or (
+                    training_stage_now == "backbone_adapt"
+                    and float(self.cfg.get("backbone_adapt_fragment_weight", 0.05)) <= 0.0
+                )
+                or (
+                    training_stage_now == "corrector_train"
+                    and bool(self.cfg.get("freeze_fragment_relation_encoder", False))
+                )
             )
-            if frozen_backbone_adapt:
+            early_topk_conf = 0
+            early_topk_presence = 0
+            if frozen_frag_forward and local_peak_indices is None and supervision is None:
+                can_early_slice = True
+                if self.fragment_backbone_adapter is not None:
+                    if self.fragment_backbone_adapter.topk_peaks > 0:
+                        early_topk_conf = int(self.fragment_backbone_adapter.topk_peaks)
+                    else:
+                        can_early_slice = False
+                needs_proj = (
+                    self.ablation not in ("global_only", "cascade_masked")
+                    and not (
+                        training_stage_now == "backbone_adapt"
+                        and str(self.cfg.get("guidance", "structured")) == "none"
+                    )
+                )
+                if needs_proj:
+                    proj_topk = int(self.cfg.get("projection_topk_peaks", 0))
+                    if proj_topk > 0:
+                        early_topk_presence = proj_topk
+                    else:
+                        can_early_slice = False
+                if not can_early_slice:
+                    early_topk_conf = 0
+                    early_topk_presence = 0
+            if frozen_frag_forward and (
+                training_stage_now in ("backbone_adapt", "corrector_train")
+                or not self.training
+            ):
                 with torch.no_grad():
                     fragment_graph = self.fragment_relation_encoder(
                         h_k.detach(), X, node_mask, peak_mask=peak_mask,
                         parent_formula_counts=conditions.get("formula_counts"),
                         use_relations=True,
                         local_peak_indices=None,
+                        early_topk_conf=early_topk_conf,
+                        early_topk_presence=early_topk_presence,
                     )
             else:
                 fragment_graph = self.fragment_relation_encoder(
@@ -1473,10 +1521,11 @@ class FEGDiffModel(nn.Module):
                     spectrum_peaks,
                     local["evidence"],
                     local["confidence"],
-                    peak_mask_eff,
+                    local["peak_mask"] if "_early_peak_indices" in local else peak_mask_eff,
                     t=t,
                     peak_presence_prob=local.get("peak_presence_prob"),
                     peak_summary=peak_summary,
+                    peak_indices=local.get("_early_peak_indices"),
                 )
             if (
                 self.global_topology_after_adapter
@@ -1544,33 +1593,42 @@ class FEGDiffModel(nn.Module):
             }
         else:
             peak_evidence_weight = None
+            local_peak_mask = (
+                local["peak_mask"] if "_early_peak_indices" in local else encoded["peak_mask"]
+            )
             if self.fragment_peak_time_gate is not None:
                 peak_confidence = (
                     local["choice"].float().exp() * local["confidence"].float()
                 ).sum(-1, keepdim=True)
+                hk_for_gate = encoded["h_k"]
+                if "_early_peak_indices" in local:
+                    epi = local["_early_peak_indices"]
+                    hk_for_gate = torch.gather(
+                        hk_for_gate, 1, epi.unsqueeze(-1).expand(-1, -1, hk_for_gate.shape[-1])
+                    )
                 peak_features = torch.cat((
-                    encoded["h_k"].float(),
-                    t.float().view(encoded["h_k"].shape[0], 1, 1).expand(
-                        -1, local["relations"].shape[1], 1
+                    hk_for_gate.float(),
+                    t.float().view(hk_for_gate.shape[0], 1, 1).expand(
+                        -1, local_peak_mask.shape[1], 1
                     ),
                     peak_confidence,
                 ), dim=-1)
                 peak_evidence_weight = 2.0 * torch.sigmoid(
                     self.fragment_peak_time_gate(peak_features).squeeze(-1)
                 )
-                peak_evidence_weight = peak_evidence_weight * encoded[
-                    "peak_mask"
-                ].to(peak_evidence_weight.dtype)
+                peak_evidence_weight = peak_evidence_weight * local_peak_mask.to(
+                    peak_evidence_weight.dtype
+                )
             proj_topk = int(self.cfg.get("projection_topk_peaks", 0))
             local_for_proj = local
             full_peak_count = encoded["peak_mask"].bool().sum(-1)
-            if proj_topk > 0 and proj_topk < encoded["peak_mask"].shape[1]:
+            if proj_topk > 0 and proj_topk < local_peak_mask.shape[1]:
                 p_pres = local.get("peak_presence_prob")
                 if p_pres is None:
                     p_pres = local.get("full_peak_presence")
                 if p_pres is None:
                     p_pres = local["confidence"].max(dim=-1).values
-                score = p_pres.float().masked_fill(~encoded["peak_mask"], -1e4)
+                score = p_pres.float().masked_fill(~local_peak_mask, -1e4)
                 top_idx = score.topk(proj_topk, dim=1).indices
                 # Physically slice per-peak tensors to top-K BEFORE map_to_parent
                 # (5x-8x faster projection & lower VRAM with bit-exact equivalence).

@@ -1103,10 +1103,16 @@ class ModelEMA:
     def update(self, model: torch.nn.Module) -> None:
         raw_model = model.module if isinstance(model, DistributedDataParallel) else model
         d = self.decay
+        shadows: list[torch.Tensor] = []
+        params: list[torch.Tensor] = []
         for name, param in raw_model.named_parameters():
             shadow = self.shadow.get(name)
             if shadow is not None:
-                shadow.mul_(d).add_(param.detach().float(), alpha=1.0 - d)
+                shadows.append(shadow)
+                params.append(param.detach().float())
+        if shadows:
+            torch._foreach_mul_(shadows, d)
+            torch._foreach_add_(shadows, params, alpha=1.0 - d)
 
     @contextmanager
     def apply_to(self, model: torch.nn.Module):
@@ -2487,10 +2493,13 @@ def main():
         ]
     else:
         optimizer_params = (p for p in model.parameters() if p.requires_grad)
-    optimizer = torch.optim.AdamW(
-        optimizer_params, lr=float(cfg.train.lr),
-        weight_decay=float(cfg.train.get("weight_decay", 1e-4)),
-    )
+    adamw_kwargs = {
+        "lr": float(cfg.train.lr),
+        "weight_decay": float(cfg.train.get("weight_decay", 1e-4)),
+    }
+    if device.type == "cuda":
+        adamw_kwargs["fused"] = True
+    optimizer = torch.optim.AdamW(optimizer_params, **adamw_kwargs)
     start_epoch = resume_batch_in_epoch = global_step = lr_step = 0
     resume_state = {}
     if warm_start_payload is not None:
