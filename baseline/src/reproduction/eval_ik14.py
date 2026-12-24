@@ -60,7 +60,7 @@ def evaluate(pred_path: Path, gt_path: Path, out_path: Path | None = None, name:
             continue
         if "inference_seconds" in pr and pr["inference_seconds"] is not None:
             times.append(float(pr["inference_seconds"]))
-        cands = pr.get("predictions") or []
+        cands = pr.get("predictions") or pr.get("candidates") or []
         infos = [_smiles_to_info(s) for s in cands[:100]]
         ik14s = [x[0] if x else "" for x in infos]
 
