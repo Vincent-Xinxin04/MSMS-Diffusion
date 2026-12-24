@@ -468,14 +468,13 @@ def evaluate_available_predictions(root: Path, current_name: str, current_path: 
         ("DiffMS", (predictions / "diffms" / "diffms.jsonl",)),
         ("FRIGID", (predictions / "frigid" / "frigid.jsonl", predictions / "frigid.jsonl")),
         ("MADGEN", (predictions / "madgen" / "madgen.jsonl",)),
-        ("MBGen", (predictions / "mbgen" / "mbgen.jsonl",)),
         ("MSAnchor", (predictions / "msanchor" / "msanchor.jsonl",)),
     ):
         for path in paths:
             if label not in available:
                 add_if_valid(label, path)
 
-    for label, slug in (("MADGEN", "madgen"), ("MBGen", "mbgen")):
+    for label, slug in (("MADGEN", "madgen"),):
         model_dir = predictions / slug
         for path in sorted(model_dir.glob("seed_*.jsonl")):
             seed = path.stem.removeprefix("seed_")
