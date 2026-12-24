@@ -55,20 +55,31 @@ def load_config(
     cfg = OmegaConf.load(cfg_path)
     merged = OmegaConf.create()
 
+    def _resolve_default_path(*parts: str) -> str:
+        search_dir = os.path.abspath(config_dir)
+        while True:
+            candidate = os.path.join(search_dir, *parts)
+            if os.path.exists(candidate):
+                return candidate
+            parent = os.path.dirname(search_dir)
+            if parent == search_dir:
+                return os.path.join(config_dir, *parts)
+            search_dir = parent
+
     for entry in cfg.get("defaults", []):
         if isinstance(entry, DictConfig):
             group, name = next(iter(entry.items()))
-            sub_path = os.path.join(config_dir, group, f"{name}.yaml")
+            sub_path = _resolve_default_path(group, f"{name}.yaml")
             sub = OmegaConf.load(sub_path)
             merged = OmegaConf.merge(merged, {group: sub})
         elif isinstance(entry, str):
             if "/" in entry:
                 group, name = entry.split("/", 1)
-                sub_path = os.path.join(config_dir, group, f"{name}.yaml")
+                sub_path = _resolve_default_path(group, f"{name}.yaml")
                 sub = OmegaConf.load(sub_path)
                 merged = OmegaConf.merge(merged, {group: sub})
             else:
-                sub_path = os.path.join(config_dir, f"{entry}.yaml")
+                sub_path = _resolve_default_path(f"{entry}.yaml")
                 if os.path.exists(sub_path):
                     sub = OmegaConf.load(sub_path)
                     merged = OmegaConf.merge(merged, sub)
