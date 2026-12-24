@@ -270,7 +270,7 @@ def train_spec2mol(args) -> Path:
     train_ds = NIST20Spec2MolDataset(train_records, embeddings)
     val_ds = NIST20Spec2MolDataset(val_records, embeddings)
     print(f"[Spec2Mol] train_ds={len(train_ds)} val_ds={len(val_ds)}", flush=True)
-    train_loader = DataLoader(train_ds, batch_size=args.batch_size, shuffle=True, num_workers=4, pin_memory=True)
+    train_loader = DataLoader(train_ds, batch_size=args.batch_size, shuffle=True, drop_last=True, num_workers=4, pin_memory=True)
     val_loader = DataLoader(val_ds, batch_size=args.batch_size, shuffle=False, num_workers=4, pin_memory=True)
 
     n_bins = int(round((MAX_MASS - MIN_MASS) * (10 ** RESOLUTION))) + 1
