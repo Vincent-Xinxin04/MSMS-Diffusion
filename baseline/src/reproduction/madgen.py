@@ -1706,25 +1706,28 @@ def main(argv: list[str] | None = None) -> int:
         "assert torch.version.cuda == '11.8'; "
         "assert metadata.version('dgl') == '1.1.2+cu118'"
     )
-    runtime_ready = ensure_conda_runtime(
-        "madgen",
-        madgen_probe,
-        [
-            "env", "create", "-f", str(ROOT / "baselines" / "MADGEN" / "environment.yml"),
-            "--override-channels", "-c", "conda-forge", "-y",
-        ],
-        [
-            ["conda", "--override-channels", "-c", "conda-forge", "rdkit=2022.03.5", "pip"],
+    if os.environ.get("MADGEN_USE_CURRENT_ENV") == "1":
+        runtime_ready = True
+    else:
+        runtime_ready = ensure_conda_runtime(
+            "madgen",
+            madgen_probe,
             [
-                "python", "-m", "pip", "install", "--no-cache-dir", "-r",
-                str(ROOT / "baselines" / "MADGEN" / "requirements.txt"),
+                "env", "create", "-f", str(ROOT / "baselines" / "MADGEN" / "environment.yml"),
+                "--override-channels", "-c", "conda-forge", "-y",
             ],
-        ],
-        "--runtime-ready",
-        root=ROOT,
-        python_version=(3, 9),
-        use_micromamba=True,
-    )
+            [
+                ["conda", "--override-channels", "-c", "conda-forge", "rdkit=2022.03.5", "pip"],
+                [
+                    "python", "-m", "pip", "install", "--no-cache-dir", "-r",
+                    str(ROOT / "baselines" / "MADGEN" / "requirements.txt"),
+                ],
+            ],
+            "--runtime-ready",
+            root=ROOT,
+            python_version=(3, 9),
+            use_micromamba=True,
+        )
     if not runtime_ready:
         return 0
     prediction_lock = None
