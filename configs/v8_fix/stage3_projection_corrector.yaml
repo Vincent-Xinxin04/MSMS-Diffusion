@@ -37,9 +37,7 @@ model:
   encoder_lora_alpha: 16.0
   denoiser_lora_rank: 8
   denoiser_lora_alpha: 16.0
-  fragment_local_bond_chunk: 64
-  projection_peak_chunk: 64
-  fragment_local_bond_final_activation_checkpoint: false
+  fragment_local_bond_chunk: 32
   projection_topk_peaks: 12
   projection_min_confidence: 0.30
   structure_aware_projection_enabled: true
