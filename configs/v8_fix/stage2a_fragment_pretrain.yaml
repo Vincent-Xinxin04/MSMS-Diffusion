@@ -22,7 +22,9 @@ model:
   base_valence_projection: true
   fragment_peak_relation_presence_residual_enabled: true
   fragment_local_bond_order_weights: [1.0, 1.5, 2.0]
-  fragment_local_bond_chunk: 32
+  fragment_local_bond_chunk: 64
+  projection_peak_chunk: 64
+  fragment_local_bond_final_activation_checkpoint: false
   fragment_pretrain_max_t: 250
   encoder_lora_rank: 8
   encoder_lora_alpha: 16.0
