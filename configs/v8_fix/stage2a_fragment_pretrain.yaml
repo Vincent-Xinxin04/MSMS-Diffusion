@@ -1,0 +1,46 @@
+# v8_fix Stage 2A: Frozen v8_base (incl. Encoder r=8 LoRA) + Local Fragment & Peak Relation Pretraining
+defaults:
+  - dataset: fegdif
+  - general: general_default
+  - model: model_default
+  - train: train_default
+  - sampling/sampling_default
+
+dataset:
+  num_bond_types: 4
+  kekulize_aromatic_bonds: true
+
+model:
+  ablation: cascade_supervised
+  freeze_base_diffusion: true
+  freeze_spectrum_encoder: true
+  freeze_fragment_relation_encoder: false
+  freeze_edge_corrector: true
+  spectrum_peak_cross_attention: true
+  extra_graph_features_enabled: true
+  stable_film: true
+  base_valence_projection: true
+  fragment_peak_relation_presence_residual_enabled: true
+  fragment_local_bond_order_weights: [1.0, 1.5, 2.0]
+  fragment_local_bond_chunk: 32
+  fragment_pretrain_max_t: 250
+  encoder_lora_rank: 8
+  encoder_lora_alpha: 16.0
+  denoiser_lora_rank: 8
+  denoiser_lora_alpha: 16.0
+
+train:
+  training_stage: fragment_pretrain
+  batch_size: 32
+  num_epochs: 20
+  lr: 3.0e-4
+  lr_schedule: cosine
+  min_lr_ratio: 0.05
+  ema_decay: 0.999
+  ddp_find_unused_parameters: false
+  warmup_steps: 200
+  weight_decay: 0.0001
+  grad_clip: 1.0
+  save_interval: 4
+  amp: true
+  amp_dtype: bfloat16

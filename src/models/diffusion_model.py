@@ -126,14 +126,19 @@ class FragmentBackboneAdapter(nn.Module):
             active_frac = torch.zeros_like(slot_conf)
 
         local_edge_prob = local.get("local_edge_prob")
-        if local_edge_prob is not None and local_edge_prob.shape[-1] >= 5:
-            # local_edge_prob is (B, K, J, E_local, 5) from top-k local edges,
-            # or (B, K, J, L, L, 5) when dense. Reduce all spatial/edge dims after J.
+        if local_edge_prob is not None and local_edge_prob.shape[-1] >= 4:
+            # local_edge_prob is (B, K, J, E_local, de) from top-k local edges,
+            # or (B, K, J, L, L, de) when dense. Reduce all spatial/edge dims after J.
             ep = local_edge_prob.float()
             reduce_dims = tuple(range(3, ep.ndim - 1))
             single_d = (ep[..., 1].mean(dim=reduce_dims) * choice).sum(dim=-1)
-            multi_d = ((ep[..., 2] + ep[..., 3]).mean(dim=reduce_dims) * choice).sum(dim=-1)
-            arom_d = (ep[..., 4].mean(dim=reduce_dims) * choice).sum(dim=-1)
+            if ep.shape[-1] >= 5:
+                multi_d = ((ep[..., 2] + ep[..., 3]).mean(dim=reduce_dims) * choice).sum(dim=-1)
+                arom_d = (ep[..., 4].mean(dim=reduce_dims) * choice).sum(dim=-1)
+            else:
+                # 4-class Kekulized bonds: [none, single, double, triple]
+                multi_d = (ep[..., 2].mean(dim=reduce_dims) * choice).sum(dim=-1)
+                arom_d = (ep[..., 3].mean(dim=reduce_dims) * choice).sum(dim=-1)
         else:
             single_d = multi_d = arom_d = torch.zeros_like(slot_conf)
 
@@ -1027,8 +1032,11 @@ class FEGDiffModel(nn.Module):
                         a_i_excl_j = (arom_deg[:, :, None] - arom_p).clamp(0.0, 4.0) / 2.0
                         a_j_excl_i = (arom_deg[:, None, :] - arom_p).clamp(0.0, 4.0) / 2.0
                     else:
-                        a_i_excl_j = base_probs.new_zeros(batch, n, n)
-                        a_j_excl_i = base_probs.new_zeros(batch, n, n)
+                        # 4-class Kekulized bonds: neighbor double-bond degree excluding pair (i, j)
+                        dbl_p = base_probs[..., 2].float() * valid.float()
+                        dbl_deg = dbl_p.sum(dim=-1)
+                        a_i_excl_j = (dbl_deg[:, :, None] - dbl_p).clamp(0.0, 3.0) / 2.0
+                        a_j_excl_i = (dbl_deg[:, None, :] - dbl_p).clamp(0.0, 3.0) / 2.0
                     arom_sum = 0.5 * (a_i_excl_j + a_j_excl_i)
                     arom_diff = (a_i_excl_j - a_j_excl_i).abs()
                     cs_list = [delta_b_pair, dv_sum, dv_diff, arom_sum, arom_diff]
@@ -1036,14 +1044,17 @@ class FEGDiffModel(nn.Module):
                     if cs_dim >= 7:
                         # Dim 5: soft 3-membered weird-ring indicator (A^2)_{ij} * A_{ij}
                         a_bond = base_probs[..., 1:].float().sum(dim=-1) * valid.float()
-                        tri_edge = (torch.bmm(a_bond, a_bond) * a_bond).clamp(0.0, 2.0) / 2.0
-                        # Dim 6: explicit dangling aromatic-ring endpoint pair indicator
-                        # (1.0 when BOTH i and j have arom_deg ~ 1, i.e. missing 6th ring bond!)
+                        a2_bond = torch.bmm(a_bond, a_bond)
+                        tri_edge = (a2_bond * a_bond).clamp(0.0, 2.0) / 2.0
+                        # Dim 6: explicit dangling aromatic-ring endpoint pair (5-class),
+                        # or 6-membered ring-closure path signal log1p((A^5)_{ij})/3 (4-class).
                         if de >= 5:
                             dangling_i = ((arom_deg > 0.4) & (arom_deg < 1.5)).float() * node_mask.float()
                             dangling_pair = 0.5 * (dangling_i[:, :, None] + dangling_i[:, None, :])
                         else:
-                            dangling_pair = base_probs.new_zeros(batch, n, n)
+                            a4_bond = torch.bmm(a2_bond, a2_bond)
+                            a5_bond = torch.bmm(a4_bond, a_bond)
+                            dangling_pair = (torch.log1p(a5_bond.clamp_min(0.0)) / 3.0).clamp(0.0, 2.0)
                         cs_list.extend([tri_edge, dangling_pair])
                     chem_state = torch.stack(cs_list, dim=-1)
                 delta = delta + self.edge_corrector_relational(

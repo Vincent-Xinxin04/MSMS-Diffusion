@@ -390,9 +390,16 @@ def global_topology_targets(
     n_bonds = is_bond.float().sum(dim=(1, 2))
     rings = (n_bonds - n_atoms + 1.0).clamp_min(0.0)
 
-    is_arom_upper = (edge_cls == 4) & upper
-    n_arom_bonds = is_arom_upper.float().sum(dim=(1, 2))
-    atom_arom_deg = ((edge_cls == 4) & sym).float().sum(dim=-1) * node_mask.float()
+    de = int(clean_edges.shape[-1])
+    if de >= 5:
+        is_arom_upper = (edge_cls == 4) & upper
+        n_arom_bonds = is_arom_upper.float().sum(dim=(1, 2))
+        atom_arom_deg = ((edge_cls == 4) & sym).float().sum(dim=-1) * node_mask.float()
+    else:
+        # 4-class Kekulized bonds: conjugated double bonds serve as unsaturation/aromatic proxy
+        is_arom_upper = (edge_cls == 2) & upper
+        n_arom_bonds = is_arom_upper.float().sum(dim=(1, 2))
+        atom_arom_deg = ((edge_cls == 2) & sym).float().sum(dim=-1) * node_mask.float()
     atom_has_arom = (atom_arom_deg > 0.5) & node_mask
     arom_atom_frac = atom_has_arom.float().sum(dim=-1) / n_atoms
 
@@ -534,9 +541,11 @@ def apply_three_in_one_neural_repair_corruption(
         t_ref = 0.04 + 0.12 * float(torch.rand(1, device=device).item())
 
         if u_task < 0.50:
-            # Task 1: Masked-Ring Infilling (mask 1-2 aromatic bonds in 5-class, or double bonds in 4-class -> no-bond)
-            target_cls = 4 if de >= 5 else 2
-            cand = ((cls_b == target_cls) & valid_upper[b_idx]).nonzero(as_tuple=False)
+            # Task 1: Masked-Ring Infilling (5-class: aromatic bonds; 4-class: single or double bonds -> no-bond)
+            if de >= 5:
+                cand = ((cls_b == 4) & valid_upper[b_idx]).nonzero(as_tuple=False)
+            else:
+                cand = (((cls_b == 1) | (cls_b == 2)) & valid_upper[b_idx]).nonzero(as_tuple=False)
             if cand.numel() == 0:
                 cand = ((cls_b != 0) & valid_upper[b_idx]).nonzero(as_tuple=False)
             if cand.numel() > 0:
@@ -2350,7 +2359,6 @@ def main():
         if (
             model.encoder_lora_rank > 0
             and training_stage in (
-                "fragment_pretrain", "backbone_adapt",
                 "projection_corrector", "joint_finetune",
             )
         ):
@@ -2510,10 +2518,12 @@ def main():
     if warm_start_payload is not None:
         start_epoch = int(warm_start_payload.get("epoch", 0))
         global_step = int(warm_start_payload.get("global_step", 0))
-        # Historical Base36 phase transitions reset AdamW, but keep using the
-        # accumulated optimizer step for warmup. Later phases therefore start
-        # at their configured LR once the initial Base24 warmup has completed.
-        lr_step = global_step
+        # Reset local warmup step for cascade adaptation / corrector stages so newly
+        # initialized adapters, LoRA, or edge correctors warm up smoothly.
+        if training_stage in ("backbone_adapt", "corrector_train"):
+            lr_step = 0
+        else:
+            lr_step = global_step
     if args.resume:
         resume_state = resume_payload
         if resume_encoding_changed:
