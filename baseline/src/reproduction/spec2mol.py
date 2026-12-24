@@ -7,10 +7,12 @@ and official pre-trained MOSES SMILES decoder (`decoder/models/model.pt`).
 from __future__ import annotations
 
 import argparse
+import gzip
 import json
 import math
 import os
 import random
+import re
 import sys
 import time
 from pathlib import Path
@@ -52,17 +54,35 @@ def _load_official_decoder(device: torch.device):
     config = torch.load(models_dir / "config.nb", map_location="cpu", weights_only=False)
     vocab = torch.load(models_dir / "vocab.nb", map_location="cpu", weights_only=False)
     state = torch.load(models_dir / "model.pt", map_location="cpu", weights_only=False)
-    model_cls = ModelsStorage().get_model_class(getattr(config, "model", "trans"))
+    model_name = getattr(config, "model", "translation")
+    if model_name == "trans":
+        model_name = "translation"
+    model_cls = ModelsStorage().get_model_class(model_name)
     decoder = model_cls(vocab, config)
     decoder.load_state_dict(state)
     decoder = decoder.to(device).eval()
     return decoder, vocab
 
 
+def _parse_collision_energy(val) -> float | None:
+    if val is None:
+        return None
+    if isinstance(val, (int, float)):
+        return float(val)
+    s = str(val).strip()
+    if not s:
+        return None
+    m_ev = re.search(r"(\d+(?:\.\d+)?)\s*ev", s, flags=re.IGNORECASE)
+    if m_ev:
+        return float(m_ev.group(1))
+    m_num = re.search(r"(\d+(?:\.\d+)?)", s)
+    return float(m_num.group(1)) if m_num else None
+
+
 def spectrum_to_4ch_vector(
     peaks: list,
     ion_mode: str = "positive",
-    collision_energy: float | None = None,
+    collision_energy=None,
 ) -> np.ndarray:
     """Encode a single MS/MS spectrum into Spec2Mol's 4-channel binned tensor.
 
@@ -72,8 +92,10 @@ def spectrum_to_4ch_vector(
     n_bins = int(round((MAX_MASS - MIN_MASS) * scale)) + 1
     arr = np.zeros((4, n_bins), dtype=np.float32)
 
-    is_neg = str(ion_mode or "").strip().lower().startswith(("neg", "-"))
-    is_high = collision_energy is not None and float(collision_energy) > 60.0
+    mode_str = str(ion_mode or "").strip().lower()
+    is_neg = mode_str in ("n", "neg", "negative", "-") or mode_str.startswith(("neg", "-")) or mode_str.endswith("]-")
+    ce_val = _parse_collision_energy(collision_energy)
+    is_high = ce_val is not None and ce_val > 60.0
     ch = (2 if is_neg else 0) + (1 if is_high else 0)
 
     max_int = 0.0
@@ -96,12 +118,54 @@ def spectrum_to_4ch_vector(
     return arr
 
 
+def _load_smiles_map(split_path: Path) -> dict[str, str]:
+    ref_path = split_path.parent.parent / "annotation_data" / f"{split_path.stem}_references.json.gz"
+    if not ref_path.exists():
+        return {}
+    with gzip.open(ref_path, "rt", encoding="utf-8") as fh:
+        refs = json.load(fh)
+    structs = refs.get("structures", {})
+    return {ik: str(info.get("smiles", "")) for ik, info in structs.items() if isinstance(info, dict) and info.get("smiles")}
+
+
 def _read_split_records(path: Path) -> list[dict]:
     text = path.read_text(encoding="utf-8")
     if path.suffix == ".jsonl":
         return [json.loads(line) for line in text.splitlines() if line.strip()]
     data = json.loads(text)
-    return data if isinstance(data, list) else list(data.values())
+    if isinstance(data, list):
+        return data
+    smiles_map = _load_smiles_map(path)
+    records: list[dict] = []
+    for mol_key, mol in data.items():
+        if not isinstance(mol, dict):
+            continue
+        ik = str(mol.get("inchikey") or mol_key)
+        mol_smi = mol.get("smiles") or smiles_map.get(ik) or ""
+        spectra = mol.get("spectra")
+        if isinstance(spectra, list):
+            for sp in spectra:
+                if not isinstance(sp, dict):
+                    continue
+                records.append({
+                    "sample_id": str(sp.get("id") or sp.get("nistno") or mol_key),
+                    "inchikey": ik,
+                    "smiles": sp.get("smiles") or mol_smi,
+                    "formula": mol.get("formula"),
+                    "precursor_mz": sp.get("precursor_mz"),
+                    "precursor_type": sp.get("precursor_type"),
+                    "collision_energy": sp.get("collision_energy"),
+                    "ion_mode": sp.get("ion_mode"),
+                    "peaks": sp.get("peaks") or [],
+                })
+        else:
+            rec = dict(mol)
+            rec.setdefault("sample_id", str(mol_key))
+            rec.setdefault("inchikey", ik)
+            if not rec.get("smiles") and mol_smi:
+                rec["smiles"] = mol_smi
+            records.append(rec)
+    return records
 
 
 class NIST20Spec2MolDataset(Dataset):
@@ -128,24 +192,66 @@ def _encode_smiles_with_official_decoder(
 ) -> dict[str, np.ndarray]:
     unique_smiles = sorted(set(s for s in smiles_list if isinstance(s, str) and s.strip()))
     out: dict[str, np.ndarray] = {}
+    use_tanh = bool(getattr(decoder, "use_tanh", False))
     for start in range(0, len(unique_smiles), batch_size):
         batch = unique_smiles[start : start + batch_size]
-        valid_batch = []
+        valid_pairs = []
         for s in batch:
             m = Chem.MolFromSmiles(s)
-            if m is not None:
-                valid_batch.append(s)
-        if not valid_batch:
+            if m is None:
+                continue
+            try:
+                t = decoder.string2tensor(s, device=device)
+                if t.numel() >= 2:
+                    valid_pairs.append((s, t))
+            except Exception:
+                continue
+        if not valid_pairs:
             continue
-        try:
-            x = [decoder.string2tensor(s, device=device) for s in valid_batch]
-            mu, _ = decoder.forward_encoder(x)
-            mu_np = torch.tanh(mu).detach().cpu().numpy().astype(np.float32)
-            for s, vec in zip(valid_batch, mu_np):
-                out[s] = vec
-        except Exception:
-            continue
+        # pack_sequence in official TranslationModel requires descending length order
+        valid_pairs.sort(key=lambda pair: pair[1].numel(), reverse=True)
+        tensors = [pair[1] for pair in valid_pairs]
+        enc_out = decoder.forward_encoder(tensors)
+        mu = enc_out[0] if isinstance(enc_out, tuple) else enc_out
+        if not use_tanh:
+            mu = torch.tanh(mu)
+        mu_np = mu.detach().cpu().numpy().astype(np.float32)
+        for (s, _), vec in zip(valid_pairs, mu_np):
+            out[s] = vec
+    print(f"[Spec2Mol] Encoded {len(out)}/{len(unique_smiles)} unique SMILES via official decoder", flush=True)
     return out
+
+
+@torch.no_grad()
+def _sample_decoder_compat(decoder, z: torch.Tensor, max_len: int = 100, temp: float = 2.0) -> list[str]:
+    """PyTorch 2.x-safe batched sampling from official TranslationModel."""
+    z = z.to(decoder.device)
+    n_batch = z.size(0)
+    z_0 = z.unsqueeze(1)
+    h = decoder.decoder_lat(z)
+    h = h.unsqueeze(0).repeat(decoder.decoder_rnn.num_layers, 1, 1)
+    w = torch.full((n_batch,), decoder.bos, dtype=torch.long, device=decoder.device)
+    x = torch.full((n_batch, max_len), decoder.pad, dtype=torch.long, device=decoder.device)
+    x[:, 0] = decoder.bos
+    end_pads = torch.full((n_batch,), max_len, dtype=torch.long, device=decoder.device)
+    eos_mask = torch.zeros(n_batch, dtype=torch.bool, device=decoder.device)
+
+    for i in range(1, max_len):
+        x_emb = decoder.x_emb(w).unsqueeze(1)
+        x_input = torch.cat([x_emb, z_0], dim=-1)
+        o, h = decoder.decoder_rnn(x_input, h)
+        y = decoder.decoder_fc(o.squeeze(1))
+        probs = torch.softmax(y / max(temp, 1e-5), dim=-1)
+        w = torch.multinomial(probs, 1)[:, 0]
+        active = ~eos_mask
+        x[active, i] = w[active]
+        newly_eos = active & (w == decoder.eos)
+        end_pads[newly_eos] = i + 1
+        eos_mask = eos_mask | newly_eos
+        if bool(eos_mask.all()):
+            break
+
+    return [decoder.tensor2string(x[i, : end_pads[i]]) for i in range(n_batch)]
 
 
 def train_spec2mol(args) -> Path:
@@ -163,6 +269,7 @@ def train_spec2mol(args) -> Path:
 
     train_ds = NIST20Spec2MolDataset(train_records, embeddings)
     val_ds = NIST20Spec2MolDataset(val_records, embeddings)
+    print(f"[Spec2Mol] train_ds={len(train_ds)} val_ds={len(val_ds)}", flush=True)
     train_loader = DataLoader(train_ds, batch_size=args.batch_size, shuffle=True, num_workers=4, pin_memory=True)
     val_loader = DataLoader(val_ds, batch_size=args.batch_size, shuffle=False, num_workers=4, pin_memory=True)
 
@@ -222,7 +329,7 @@ def infer_spec2mol(args, ckpt_path: Path) -> None:
     records = _read_split_records(args.input)
     out_path = Path(args.output)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    n_draws = max(args.top_k * 2, 20)
+    n_draws = max(args.top_k * 5, 50)
 
     with out_path.open("w", encoding="utf-8") as fh:
         for idx, row in enumerate(records):
@@ -234,10 +341,11 @@ def infer_spec2mol(args, ckpt_path: Path) -> None:
                 collision_energy=row.get("collision_energy"),
             )
             z = encoder(torch.from_numpy(vec).unsqueeze(0).to(device))
+            z_rep = z.repeat(n_draws, 1)
+            raw_smiles = _sample_decoder_compat(decoder, z_rep, max_len=100, temp=args.decode_temp)
             seen = set()
             cands = []
-            for _ in range(n_draws):
-                smi = decoder.sample(1, z=z, temp=args.decode_temp)[0]
+            for smi in raw_smiles:
                 m = Chem.MolFromSmiles(smi)
                 if m is not None:
                     can = Chem.MolToSmiles(m, canonical=True)
@@ -248,10 +356,13 @@ def infer_spec2mol(args, ckpt_path: Path) -> None:
                             break
             rec = {
                 "sample_id": row.get("sample_id", idx),
+                "target_inchikey": row.get("inchikey", ""),
                 "predictions": cands[: args.top_k],
                 "inference_seconds": time.perf_counter() - t0,
             }
             fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            if (idx + 1) % 100 == 0 or (idx + 1) == len(records):
+                print(f"[Spec2Mol infer] {idx + 1}/{len(records)} done", flush=True)
 
 
 def main():

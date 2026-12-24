@@ -9,6 +9,7 @@ and beam search (num_beams=25) decoding.
 from __future__ import annotations
 
 import argparse
+import gzip
 import json
 import os
 import random
@@ -37,12 +38,54 @@ DEFAULT_OUTPUT = DATA_ROOT / "Results" / "NIST20_baselines" / "predictions" / "m
 DEFAULT_RUN_DIR = DATA_ROOT / "Results" / "NIST20_baselines" / "MS2Mol"
 
 
+def _load_smiles_map(split_path: Path) -> dict[str, str]:
+    ref_path = split_path.parent.parent / "annotation_data" / f"{split_path.stem}_references.json.gz"
+    if not ref_path.exists():
+        return {}
+    with gzip.open(ref_path, "rt", encoding="utf-8") as fh:
+        refs = json.load(fh)
+    structs = refs.get("structures", {})
+    return {ik: str(info.get("smiles", "")) for ik, info in structs.items() if isinstance(info, dict) and info.get("smiles")}
+
+
 def _read_records(path: Path) -> list[dict]:
     text = path.read_text(encoding="utf-8")
     if path.suffix == ".jsonl":
         return [json.loads(line) for line in text.splitlines() if line.strip()]
     data = json.loads(text)
-    return data if isinstance(data, list) else list(data.values())
+    if isinstance(data, list):
+        return data
+    smiles_map = _load_smiles_map(path)
+    records: list[dict] = []
+    for mol_key, mol in data.items():
+        if not isinstance(mol, dict):
+            continue
+        ik = str(mol.get("inchikey") or mol_key)
+        mol_smi = mol.get("smiles") or smiles_map.get(ik) or ""
+        spectra = mol.get("spectra")
+        if isinstance(spectra, list):
+            for sp in spectra:
+                if not isinstance(sp, dict):
+                    continue
+                records.append({
+                    "sample_id": str(sp.get("id") or sp.get("nistno") or mol_key),
+                    "inchikey": ik,
+                    "smiles": sp.get("smiles") or mol_smi,
+                    "formula": mol.get("formula"),
+                    "precursor_mz": sp.get("precursor_mz"),
+                    "precursor_type": sp.get("precursor_type"),
+                    "collision_energy": sp.get("collision_energy"),
+                    "ion_mode": sp.get("ion_mode"),
+                    "peaks": sp.get("peaks") or [],
+                })
+        else:
+            rec = dict(mol)
+            rec.setdefault("sample_id", str(mol_key))
+            rec.setdefault("inchikey", ik)
+            if not rec.get("smiles") and mol_smi:
+                rec["smiles"] = mol_smi
+            records.append(rec)
+    return records
 
 
 def _canonical_smiles(smi: str | None) -> str | None:
@@ -204,10 +247,13 @@ def infer_ms2mol(args, ckpt_path: Path) -> None:
                         break
             rec = {
                 "sample_id": row.get("sample_id", idx),
+                "target_inchikey": row.get("inchikey", ""),
                 "predictions": cands[: args.top_k],
                 "inference_seconds": time.perf_counter() - t0,
             }
             fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            if (idx + 1) % 100 == 0 or (idx + 1) == len(records):
+                print(f"[MS2Mol infer] {idx + 1}/{len(records)} done", flush=True)
 
 
 def main():
