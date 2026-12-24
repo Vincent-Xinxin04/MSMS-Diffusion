@@ -465,6 +465,8 @@ def evaluate_available_predictions(root: Path, current_name: str, current_path: 
         available[label] = path
 
     for label, paths in (
+        ("Spec2Mol", (predictions / "spec2mol" / "spec2mol.jsonl",)),
+        ("MS2Mol", (predictions / "ms2mol" / "ms2mol.jsonl",)),
         ("DiffMS", (predictions / "diffms" / "diffms.jsonl",)),
         ("FRIGID", (predictions / "frigid" / "frigid.jsonl", predictions / "frigid.jsonl")),
         ("MADGEN", (predictions / "madgen" / "madgen.jsonl",)),
