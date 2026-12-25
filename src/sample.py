@@ -1176,6 +1176,10 @@ def main():
         help="CFG 生效的最低归一化时间步（默认 0.30，即仅在骨架定型期 t>=150 启用）",
     )
     parser.add_argument(
+        "--adapter-scale-schedule", type=str, default=None,
+        help="多尺度残差碎片条件引导强度表（逗号分隔，例如 '0.0,0.5,1.0'），在总采样预算 K 内分层分配，默认 None (全部 1.0)",
+    )
+    parser.add_argument(
         "--max-samples", type=int, default=None,
         help="最多读取多少条输入谱图，便于在固定测试 split 上做小规模评估",
     )
@@ -1514,6 +1518,11 @@ def main():
                 pm, nm = batch["peak_mask"], batch["node_mask"]
                 cond = batch["conditions"]
                 encoded = repeat_encoded_condition(single_encoded, budget)
+            if args.adapter_scale_schedule:
+                scale_vals = [float(tok.strip()) for tok in args.adapter_scale_schedule.split(",") if tok.strip()]
+                if scale_vals:
+                    scale_list = [scale_vals[(i * len(scale_vals)) // budget] for i in range(budget)]
+                    encoded["_adapter_scale"] = torch.tensor(scale_list, dtype=torch.float32, device=device)
             oracle_fragment = (
                 repeat_encoded_condition(oracle_fragment_single, budget)
                 if oracle_fragment_single is not None else None

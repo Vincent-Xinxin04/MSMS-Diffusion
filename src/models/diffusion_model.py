@@ -1504,12 +1504,17 @@ class FEGDiffModel(nn.Module):
             spectrum_peaks = torch.zeros_like(spectrum_peaks)
             peak_mask_eff = torch.zeros_like(peak_mask_eff)
         else:
+            adapter_scale = encoded.get("_adapter_scale") if not self.training else None
             if (
                 not self.global_topology_after_adapter
                 and self.global_topology_head is not None
                 and fragment_override is None
             ):
-                global_cond, global_topology_pred = self.global_topology_head(global_cond)
+                g_topo_out, global_topology_pred = self.global_topology_head(global_cond)
+                if adapter_scale is not None:
+                    global_cond = global_cond + adapter_scale.to(dtype=global_cond.dtype).view(-1, 1) * (g_topo_out - global_cond)
+                else:
+                    global_cond = g_topo_out
             if (
                 self.fragment_backbone_adapter is not None
                 and fragment_override is None
@@ -1526,6 +1531,10 @@ class FEGDiffModel(nn.Module):
                         p_delta = p_delta_base * alpha_t.view(-1, 1, 1)
                     else:
                         g_delta, p_delta = g_delta_base, p_delta_base
+                    if adapter_scale is not None:
+                        s_a = adapter_scale.to(dtype=g_delta.dtype)
+                        g_delta = g_delta * s_a.view(-1, 1)
+                        p_delta = p_delta * s_a.view(-1, 1, 1)
                     global_cond = global_cond + g_delta.to(global_cond.dtype)
                     spectrum_peaks = spectrum_peaks + p_delta.to(spectrum_peaks.dtype)
                 else:
@@ -1551,10 +1560,16 @@ class FEGDiffModel(nn.Module):
                         encoded["_eval_adapter_cache"] = (g_delta_base, p_delta_base)
                         alpha_t = self.fragment_backbone_adapter.time_gate(t, g_delta_base.dtype)
                         if isinstance(alpha_t, torch.Tensor):
-                            global_cond = global_cond + (g_delta_base * alpha_t.view(-1, 1)).to(global_cond.dtype)
-                            spectrum_peaks = spectrum_peaks + (p_delta_base * alpha_t.view(-1, 1, 1)).to(spectrum_peaks.dtype)
+                            g_delta = g_delta_base * alpha_t.view(-1, 1)
+                            p_delta = p_delta_base * alpha_t.view(-1, 1, 1)
                         else:
-                            global_cond, spectrum_peaks = g_adapted_1, s_adapted_1
+                            g_delta, p_delta = g_delta_base, p_delta_base
+                        if adapter_scale is not None:
+                            s_a = adapter_scale.to(dtype=g_delta.dtype)
+                            g_delta = g_delta * s_a.view(-1, 1)
+                            p_delta = p_delta * s_a.view(-1, 1, 1)
+                        global_cond = global_cond + g_delta.to(global_cond.dtype)
+                        spectrum_peaks = spectrum_peaks + p_delta.to(spectrum_peaks.dtype)
                     else:
                         global_cond, spectrum_peaks = self.fragment_backbone_adapter(
                             global_cond,
@@ -1572,7 +1587,11 @@ class FEGDiffModel(nn.Module):
                 and self.global_topology_head is not None
                 and fragment_override is None
             ):
-                global_cond, global_topology_pred = self.global_topology_head(global_cond)
+                g_topo_out, global_topology_pred = self.global_topology_head(global_cond)
+                if adapter_scale is not None:
+                    global_cond = global_cond + adapter_scale.to(dtype=global_cond.dtype).view(-1, 1) * (g_topo_out - global_cond)
+                else:
+                    global_cond = g_topo_out
             cfg_drop_prob = float(self.cfg.get("cfg_condition_drop_prob", 0.0))
             if self.training and cfg_drop_prob > 0.0 and fragment_override is None:
                 cfg_drop_mask = torch.rand(X.shape[0], device=X.device) < cfg_drop_prob
