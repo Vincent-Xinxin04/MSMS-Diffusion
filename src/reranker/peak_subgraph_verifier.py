@@ -629,6 +629,8 @@ def main():
     parser.add_argument("--k-neg", type=int, default=15)
     parser.add_argument("--lr", type=float, default=3e-4)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--resume-weights", type=Path, default=None)
+    parser.add_argument("--start-epoch", type=int, default=1)
     args = parser.parse_args()
 
     world_size = int(os.environ.get("WORLD_SIZE", "1"))
@@ -664,6 +666,13 @@ def main():
     va_by_form, va_by_mass = build_hard_neg_index(va_mols)
 
     raw_model = PeakSubgraphCrossAttentionVerifier(dim=256, num_adducts=64, dropout=0.1).to(device)
+    best_val_t1 = -1.0
+    if args.resume_weights is not None and args.resume_weights.exists():
+        ckpt = torch.load(args.resume_weights, map_location=device, weights_only=False)
+        raw_model.load_state_dict(ckpt["model"], strict=True)
+        best_val_t1 = float(ckpt.get("va_acc1", -1.0))
+        if rank == 0:
+            print(f"[Resume] Loaded weights from {args.resume_weights} (saved ep={ckpt.get('epoch')}, va_acc1={best_val_t1:.4f})", flush=True)
     model = DDP(raw_model, device_ids=[local_rank], find_unused_parameters=False) if is_ddp else raw_model
     if rank == 0:
         n_params = sum(p.numel() for p in raw_model.parameters()) / 1e6
@@ -671,10 +680,10 @@ def main():
 
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-2)
     steps_per_ep = max(1, (len(tr_pairs) // world_size) // args.batch_size)
-    sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=args.epochs * steps_per_ep, eta_min=args.lr * 0.05)
+    rem_eps = max(1, args.epochs - args.start_epoch + 1)
+    sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=rem_eps * steps_per_ep, eta_min=args.lr * 0.05)
 
-    best_val_t1 = -1.0
-    for ep in range(1, args.epochs + 1):
+    for ep in range(args.start_epoch, args.epochs + 1):
         ep_t0 = time.perf_counter()
         model.train()
         rng = random.Random(args.seed + ep * 997)
