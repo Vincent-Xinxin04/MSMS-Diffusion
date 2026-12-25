@@ -11,8 +11,10 @@ simulation) using:
 from __future__ import annotations
 
 import argparse
+import gzip
 import json
 import math
+import os
 import random
 import re
 import time
@@ -22,8 +24,10 @@ from typing import Any
 
 import numpy as np
 import torch
+import torch.distributed as dist
 import torch.nn as nn
 import torch.nn.functional as F
+from torch.nn.parallel import DistributedDataParallel as DDP
 from rdkit import Chem, RDLogger
 from rdkit.Chem import AllChem, MACCSkeys, rdMolDescriptors
 from rdkit.Chem.inchi import MolToInchiKey
@@ -420,8 +424,7 @@ class PeakSubgraphCrossAttentionVerifier(nn.Module):
         return self.verify_head(feat).squeeze(-1)
 
 
-def load_nist_split(json_path: Path, adduct_vocab: dict[str, int] | None = None):
-    raw = json.loads(json_path.read_text(encoding="utf-8"))
+def load_nist_annotation_split(jsonl_gz_path: Path, adduct_vocab: dict[str, int] | None = None):
     build_vocab = adduct_vocab is None
     if build_vocab:
         adduct_vocab = {"UNK": 0}
@@ -429,21 +432,30 @@ def load_nist_split(json_path: Path, adduct_vocab: dict[str, int] | None = None)
     mol_by_smi: dict[str, int] = {}
     pairs: list[tuple[dict[str, Any], int]] = []
 
-    for smi, entry in raw.items():
-        mf = featurize_mol(smi)
-        if mf is None:
-            continue
-        mid = len(mols)
-        mf["smiles"] = smi
-        mols.append(mf)
-        mol_by_smi[smi] = mid
-        for sp in entry.get("spectra") or []:
-            if not sp.get("peaks"):
+    opener = gzip.open if str(jsonl_gz_path).endswith(".gz") else open
+    with opener(jsonl_gz_path, "rt", encoding="utf-8") as f:
+        for line in f:
+            if not line.strip():
                 continue
-            add = str(sp.get("precursor_type") or "UNK")
+            row = json.loads(line)
+            rec = row.get("original_record") or row
+            smi = rec.get("smiles")
+            peaks = rec.get("peaks") or []
+            if not smi or not peaks:
+                continue
+            mid = mol_by_smi.get(smi)
+            if mid is None:
+                mf = featurize_mol(smi)
+                if mf is None:
+                    continue
+                mid = len(mols)
+                mf["smiles"] = smi
+                mols.append(mf)
+                mol_by_smi[smi] = mid
+            add = str(rec.get("precursor_type") or "UNK")
             if build_vocab and add not in adduct_vocab and len(adduct_vocab) < 63:
                 adduct_vocab[add] = len(adduct_vocab)
-            sf = featurize_spectrum(sp, adduct_vocab)
+            sf = featurize_spectrum(rec, adduct_vocab)
             pairs.append((sf, mid))
     return mols, pairs, adduct_vocab
 
@@ -488,14 +500,13 @@ def sample_hard_negatives(
 def evaluate_on_candidate_pool(
     model: PeakSubgraphCrossAttentionVerifier,
     adduct_vocab: dict[str, int],
-    test_json: Path,
+    test_input_jsonl: Path,
     gt_jsonl: Path,
     shard_dir: Path,
     device: torch.device,
 ) -> dict[str, Any]:
     model.eval()
-    raw_test = json.loads(test_json.read_text(encoding="utf-8"))
-    test_entries = list(raw_test.values()) if isinstance(raw_test, dict) else raw_test
+    test_entries = [json.loads(l) for l in test_input_jsonl.read_text(encoding="utf-8").splitlines() if l.strip()]
     gt_rows = [json.loads(l) for l in gt_jsonl.read_text().splitlines() if l.strip()]
     gt_ik14 = [MolToInchiKey(Chem.MolFromSmiles(g["target_smiles"]))[:14] for g in gt_rows]
 
@@ -529,9 +540,7 @@ def evaluate_on_candidate_pool(
             if gt_pos is None:
                 continue
 
-            # Encode all spectra for this test entry (usually 1 spectrum in test.json)
-            sp_list = entry.get("spectra") or [entry]
-            sp = sp_list[0]
+            sp = (entry.get("spectra") or [entry])[0]
             sf = featurize_spectrum(sp, adduct_vocab)
             spec_b = collate_specs([sf], device)
             h_s, s_pad, z_s = model.encode_spec(spec_b)
@@ -609,7 +618,9 @@ def evaluate_on_candidate_pool(
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--data-dir", type=Path, required=True)
+    parser.add_argument("--train-ann", type=Path, required=True)
+    parser.add_argument("--val-ann", type=Path, required=True)
+    parser.add_argument("--test-input-jsonl", type=Path, required=True)
     parser.add_argument("--gt-jsonl", type=Path, required=True)
     parser.add_argument("--eval-shard-dir", type=Path, required=True)
     parser.add_argument("--out-dir", type=Path, required=True)
@@ -620,47 +631,69 @@ def main():
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
 
-    random.seed(args.seed)
-    np.random.seed(args.seed)
-    torch.manual_seed(args.seed)
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    world_size = int(os.environ.get("WORLD_SIZE", "1"))
+    local_rank = int(os.environ.get("LOCAL_RANK", "0"))
+    rank = int(os.environ.get("RANK", "0"))
+    is_ddp = world_size > 1
+    if is_ddp:
+        dist.init_process_group(backend="nccl")
+        torch.cuda.set_device(local_rank)
+    device = torch.device(f"cuda:{local_rank}" if torch.cuda.is_available() else "cpu")
+
+    random.seed(args.seed + rank)
+    np.random.seed(args.seed + rank)
+    torch.manual_seed(args.seed + rank)
     args.out_dir.mkdir(parents=True, exist_ok=True)
+    cache_pt = args.out_dir / "nist20_third_verifier_cache.pt"
 
     t0 = time.perf_counter()
-    print("[Data] Loading NIST20_third_subset train & val...", flush=True)
-    tr_mols, tr_pairs, adduct_vocab = load_nist_split(args.data_dir / "train.json")
-    va_mols, va_pairs, _ = load_nist_split(args.data_dir / "validation.json", adduct_vocab)
-    print(f"[Data] Train: {len(tr_pairs)} spectra / {len(tr_mols)} mols | Val: {len(va_pairs)} spectra / {len(va_mols)} mols | adducts={len(adduct_vocab)} ({time.perf_counter()-t0:.1f}s)", flush=True)
+    if rank == 0 and not cache_pt.exists():
+        print("[Data] Parsing NIST20_third_subset train & val annotations (cached for DDP)...", flush=True)
+        tr_mols, tr_pairs, adduct_vocab = load_nist_annotation_split(args.train_ann)
+        va_mols, va_pairs, _ = load_nist_annotation_split(args.val_ann, adduct_vocab)
+        torch.save({"tr_mols": tr_mols, "tr_pairs": tr_pairs, "va_mols": va_mols, "va_pairs": va_pairs, "adduct_vocab": adduct_vocab}, cache_pt)
+        print(f"[Data] Cached Train: {len(tr_pairs)} spectra / {len(tr_mols)} mols | Val: {len(va_pairs)} spectra / {len(va_mols)} mols ({time.perf_counter()-t0:.1f}s)", flush=True)
+    if is_ddp:
+        dist.barrier()
+    cached = torch.load(cache_pt, map_location="cpu", weights_only=False)
+    tr_mols, tr_pairs = cached["tr_mols"], cached["tr_pairs"]
+    va_mols, va_pairs = cached["va_mols"], cached["va_pairs"]
+    adduct_vocab = cached["adduct_vocab"]
 
     tr_by_form, tr_by_mass = build_hard_neg_index(tr_mols)
     va_by_form, va_by_mass = build_hard_neg_index(va_mols)
 
-    model = PeakSubgraphCrossAttentionVerifier(dim=256, num_adducts=64, dropout=0.1).to(device)
-    n_params = sum(p.numel() for p in model.parameters()) / 1e6
-    print(f"[Model] PeakSubgraphCrossAttentionVerifier params={n_params:.2f}M", flush=True)
+    raw_model = PeakSubgraphCrossAttentionVerifier(dim=256, num_adducts=64, dropout=0.1).to(device)
+    model = DDP(raw_model, device_ids=[local_rank], find_unused_parameters=False) if is_ddp else raw_model
+    if rank == 0:
+        n_params = sum(p.numel() for p in raw_model.parameters()) / 1e6
+        print(f"[Model] PeakSubgraphCrossAttentionVerifier params={n_params:.2f}M | DDP world_size={world_size}", flush=True)
 
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-2)
-    total_steps = args.epochs * (len(tr_pairs) // args.batch_size + 1)
-    sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=total_steps, eta_min=args.lr * 0.05)
+    steps_per_ep = max(1, (len(tr_pairs) // world_size) // args.batch_size)
+    sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=args.epochs * steps_per_ep, eta_min=args.lr * 0.05)
 
     best_val_t1 = -1.0
     for ep in range(1, args.epochs + 1):
         ep_t0 = time.perf_counter()
         model.train()
-        random.shuffle(tr_pairs)
+        rng = random.Random(args.seed + ep * 997)
+        perm_idx = list(range(len(tr_pairs)))
+        rng.shuffle(perm_idx)
+        my_idx = perm_idx[rank::world_size]
         tr_loss_infonce = 0.0
         tr_loss_list = 0.0
         n_batches = 0
 
-        for start in range(0, len(tr_pairs), args.batch_size):
-            chunk = tr_pairs[start: start + args.batch_size]
-            if len(chunk) < 8:
+        for start in range(0, len(my_idx), args.batch_size):
+            batch_indices = my_idx[start: start + args.batch_size]
+            if len(batch_indices) < 8:
                 continue
+            chunk = [tr_pairs[idx] for idx in batch_indices]
             B = len(chunk)
             spec_b = collate_specs([c[0] for c in chunk], device)
             pos_mids = [c[1] for c in chunk]
 
-            # Build unique molecule pool for this batch (positives + K hard negatives each)
             cand_mids_per_sample = []
             uniq_mids: list[int] = []
             mid_to_local: dict[int, int] = {}
@@ -678,15 +711,14 @@ def main():
 
             opt.zero_grad(set_to_none=True)
             with torch.autocast(device_type="cuda", dtype=torch.bfloat16):
-                h_s, s_pad, z_s = model.encode_spec(spec_b)
-                h_m, m_pad, z_m = model.encode_mol(mol_b)
+                m_ref = model.module if is_ddp else model
+                h_s, s_pad, z_s = m_ref.encode_spec(spec_b)
+                h_m, m_pad, z_m = m_ref.encode_mol(mol_b)
 
-                # 1. Dual-tower InfoNCE against all unique molecules in this batch
-                scale = model.logit_scale.exp().clamp(max=50.0)
+                scale = m_ref.logit_scale.exp().clamp(max=50.0)
                 logits_nce = (z_s @ z_m.T) * scale
                 loss_nce = F.cross_entropy(logits_nce, pos_local_idx)
 
-                # 2. Bidirectional Peak <-> Subgraph Cross-Attention Listwise Loss (B x (1 + K_neg))
                 K_all = 1 + args.k_neg
                 flat_m_idx = torch.tensor(
                     [mid_to_local[m] for row in cand_mids_per_sample for m in row],
@@ -697,11 +729,7 @@ def main():
                 pint_rep = spec_b["p_int"].unsqueeze(1).expand(B, K_all, -1).reshape(B * K_all, -1)
                 zs_rep = z_s.unsqueeze(1).expand(B, K_all, -1).reshape(B * K_all, -1)
 
-                hm_sel = h_m[flat_m_idx]
-                mpad_sel = m_pad[flat_m_idx]
-                zm_sel = z_m[flat_m_idx]
-
-                cross_logits = model.cross_score(hs_rep, spad_rep, pint_rep, zs_rep, hm_sel, mpad_sel, zm_sel)
+                cross_logits = m_ref.cross_score(hs_rep, spad_rep, pint_rep, zs_rep, h_m[flat_m_idx], m_pad[flat_m_idx], z_m[flat_m_idx])
                 cross_logits = cross_logits.view(B, K_all)
                 targets = torch.zeros(B, dtype=torch.long, device=device)
                 loss_list = F.cross_entropy(cross_logits, targets)
@@ -709,82 +737,90 @@ def main():
                 loss = loss_list + 0.5 * loss_nce
 
             loss.backward()
-            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+            if is_ddp:
+                for p in raw_model.parameters():
+                    if p.grad is not None:
+                        dist.all_reduce(p.grad, op=dist.ReduceOp.AVG)
+            torch.nn.utils.clip_grad_norm_(raw_model.parameters(), 1.0)
             opt.step()
             sched.step()
             tr_loss_infonce += float(loss_nce.item())
             tr_loss_list += float(loss_list.item())
             n_batches += 1
 
-        # Validation: 1-vs-15 hard-isomer Top-1 accuracy on NIST20 val split
-        model.eval()
-        va_t1 = va_t5 = va_tot = 0
-        with torch.no_grad(), torch.autocast(device_type="cuda", dtype=torch.bfloat16):
-            rng_state = random.getstate()
-            random.seed(12345)
-            for start in range(0, len(va_pairs), 64):
-                chunk = va_pairs[start: start + 64]
-                B = len(chunk)
-                spec_b = collate_specs([c[0] for c in chunk], device)
-                pos_mids = [c[1] for c in chunk]
-                cand_rows, uniq_mids, mid_to_local = [], [], {}
-                for pm in pos_mids:
-                    negs = sample_hard_negatives(pm, va_mols, va_by_form, va_by_mass, k_neg=15)
-                    row = [pm] + negs
-                    cand_rows.append(row)
-                    for m in row:
-                        if m not in mid_to_local:
-                            mid_to_local[m] = len(uniq_mids)
-                            uniq_mids.append(m)
-                mol_b = collate_mols([va_mols[m] for m in uniq_mids], device)
-                h_s, s_pad, z_s = model.encode_spec(spec_b)
-                h_m, m_pad, z_m = model.encode_mol(mol_b)
-                K_all = 16
-                flat_m_idx = torch.tensor([mid_to_local[m] for row in cand_rows for m in row], dtype=torch.long, device=device)
-                hs_rep = h_s.unsqueeze(1).expand(B, K_all, -1, -1).reshape(B * K_all, h_s.shape[1], -1)
-                spad_rep = s_pad.unsqueeze(1).expand(B, K_all, -1).reshape(B * K_all, -1)
-                pint_rep = spec_b["p_int"].unsqueeze(1).expand(B, K_all, -1).reshape(B * K_all, -1)
-                zs_rep = z_s.unsqueeze(1).expand(B, K_all, -1).reshape(B * K_all, -1)
-                cl = model.cross_score(hs_rep, spad_rep, pint_rep, zs_rep, h_m[flat_m_idx], m_pad[flat_m_idx], z_m[flat_m_idx]).view(B, K_all)
-                ranks = (cl[:, 1:] >= cl[:, :1]).sum(dim=1) + 1
-                va_t1 += int((ranks == 1).sum().item())
-                va_t5 += int((ranks <= 5).sum().item())
-                va_tot += B
-            random.setstate(rng_state)
+        if rank == 0:
+            raw_model.eval()
+            va_t1 = va_t5 = va_tot = 0
+            with torch.no_grad(), torch.autocast(device_type="cuda", dtype=torch.bfloat16):
+                rng_state = random.getstate()
+                random.seed(12345)
+                for start in range(0, len(va_pairs), 64):
+                    chunk = va_pairs[start: start + 64]
+                    B = len(chunk)
+                    spec_b = collate_specs([c[0] for c in chunk], device)
+                    pos_mids = [c[1] for c in chunk]
+                    cand_rows, uniq_mids, mid_to_local = [], [], {}
+                    for pm in pos_mids:
+                        negs = sample_hard_negatives(pm, va_mols, va_by_form, va_by_mass, k_neg=15)
+                        row = [pm] + negs
+                        cand_rows.append(row)
+                        for m in row:
+                            if m not in mid_to_local:
+                                mid_to_local[m] = len(uniq_mids)
+                                uniq_mids.append(m)
+                    mol_b = collate_mols([va_mols[m] for m in uniq_mids], device)
+                    h_s, s_pad, z_s = raw_model.encode_spec(spec_b)
+                    h_m, m_pad, z_m = raw_model.encode_mol(mol_b)
+                    K_all = 16
+                    flat_m_idx = torch.tensor([mid_to_local[m] for row in cand_rows for m in row], dtype=torch.long, device=device)
+                    hs_rep = h_s.unsqueeze(1).expand(B, K_all, -1, -1).reshape(B * K_all, h_s.shape[1], -1)
+                    spad_rep = s_pad.unsqueeze(1).expand(B, K_all, -1).reshape(B * K_all, -1)
+                    pint_rep = spec_b["p_int"].unsqueeze(1).expand(B, K_all, -1).reshape(B * K_all, -1)
+                    zs_rep = z_s.unsqueeze(1).expand(B, K_all, -1).reshape(B * K_all, -1)
+                    cl = raw_model.cross_score(hs_rep, spad_rep, pint_rep, zs_rep, h_m[flat_m_idx], m_pad[flat_m_idx], z_m[flat_m_idx]).view(B, K_all)
+                    ranks = (cl[:, 1:] >= cl[:, :1]).sum(dim=1) + 1
+                    va_t1 += int((ranks == 1).sum().item())
+                    va_t5 += int((ranks <= 5).sum().item())
+                    va_tot += B
+                random.setstate(rng_state)
 
-        va_acc1 = va_t1 / max(va_tot, 1)
-        va_acc5 = va_t5 / max(va_tot, 1)
-        print(
-            f"[Ep {ep:02d}/{args.epochs}] TR list={tr_loss_list/n_batches:.4f} nce={tr_loss_infonce/n_batches:.4f} | "
-            f"VA 16-way HardIsomer T1={100*va_acc1:.2f}% T5={100*va_acc5:.2f}% ({time.perf_counter()-ep_t0:.1f}s)",
-            flush=True,
-        )
-        if va_acc1 > best_val_t1:
-            best_val_t1 = va_acc1
-            torch.save({"model": model.state_dict(), "adduct_vocab": adduct_vocab, "epoch": ep, "va_acc1": va_acc1}, args.out_dir / "best_verifier.pt")
+            va_acc1 = va_t1 / max(va_tot, 1)
+            va_acc5 = va_t5 / max(va_tot, 1)
+            print(
+                f"[Ep {ep:02d}/{args.epochs}] TR list={tr_loss_list/max(1,n_batches):.4f} nce={tr_loss_infonce/max(1,n_batches):.4f} | "
+                f"VA 16-way HardIsomer T1={100*va_acc1:.2f}% T5={100*va_acc5:.2f}% ({time.perf_counter()-ep_t0:.1f}s)",
+                flush=True,
+            )
+            if va_acc1 > best_val_t1:
+                best_val_t1 = va_acc1
+                torch.save({"model": raw_model.state_dict(), "adduct_vocab": adduct_vocab, "epoch": ep, "va_acc1": va_acc1}, args.out_dir / "best_verifier.pt")
 
-        if ep in (5, 10, 15, 20, 25, args.epochs):
-            res = evaluate_on_candidate_pool(model, adduct_vocab, args.data_dir / "test.json", args.gt_jsonl, args.eval_shard_dir, device)
-            print(f"  [Test885 Pool Eval @ ep {ep:02d}]", flush=True)
-            for k, v in res.items():
-                print(
-                    f"    {k:18s}: T1={v['t1']:3d} ({100*v['acc1']:5.2f}%) | T5={v['t5']:3d} ({100*v['acc5']:5.2f}%) | "
-                    f"T10={v['t10']:3d} ({100*v['acc10']:5.2f}%) | MRR@10={v['mrr10']:.4f}",
-                    flush=True,
-                )
+            if ep in (5, 10, 15, 20, 25, args.epochs):
+                res = evaluate_on_candidate_pool(raw_model, adduct_vocab, args.test_input_jsonl, args.gt_jsonl, args.eval_shard_dir, device)
+                print(f"  [Test885 Pool Eval @ ep {ep:02d}]", flush=True)
+                for k, v in res.items():
+                    print(
+                        f"    {k:18s}: T1={v['t1']:3d} ({100*v['acc1']:5.2f}%) | T5={v['t5']:3d} ({100*v['acc5']:5.2f}%) | "
+                        f"T10={v['t10']:3d} ({100*v['acc10']:5.2f}%) | MRR@10={v['mrr10']:.4f}",
+                        flush=True,
+                    )
+        if is_ddp:
+            dist.barrier()
 
-    # Final eval using best val checkpoint
-    best = torch.load(args.out_dir / "best_verifier.pt", map_location=device, weights_only=False)
-    model.load_state_dict(best["model"])
-    res = evaluate_on_candidate_pool(model, best["adduct_vocab"], args.data_dir / "test.json", args.gt_jsonl, args.eval_shard_dir, device)
-    print(f"\n=== FINAL BEST VAL CKPT (ep={best['epoch']}, VA 16-way T1={100*best['va_acc1']:.2f}%) ON test885 ===", flush=True)
-    for k, v in res.items():
-        print(
-            f"  {k:18s}: T1={v['t1']:3d} ({100*v['acc1']:5.2f}%) | T5={v['t5']:3d} ({100*v['acc5']:5.2f}%) | "
-            f"T10={v['t10']:3d} ({100*v['acc10']:5.2f}%) | MRR@10={v['mrr10']:.4f}",
-            flush=True,
-        )
-    (args.out_dir / "test885_rerank_summary.json").write_text(json.dumps(res, indent=2), encoding="utf-8")
+    if rank == 0:
+        best = torch.load(args.out_dir / "best_verifier.pt", map_location=device, weights_only=False)
+        raw_model.load_state_dict(best["model"])
+        res = evaluate_on_candidate_pool(raw_model, best["adduct_vocab"], args.test_input_jsonl, args.gt_jsonl, args.eval_shard_dir, device)
+        print(f"\n=== FINAL BEST VAL CKPT (ep={best['epoch']}, VA 16-way T1={100*best['va_acc1']:.2f}%) ON test885 ===", flush=True)
+        for k, v in res.items():
+            print(
+                f"  {k:18s}: T1={v['t1']:3d} ({100*v['acc1']:5.2f}%) | T5={v['t5']:3d} ({100*v['acc5']:5.2f}%) | "
+                f"T10={v['t10']:3d} ({100*v['acc10']:5.2f}%) | MRR@10={v['mrr10']:.4f}",
+                flush=True,
+            )
+        (args.out_dir / "test885_rerank_summary.json").write_text(json.dumps(res, indent=2), encoding="utf-8")
+    if is_ddp:
+        dist.destroy_process_group()
 
 
 if __name__ == "__main__":
