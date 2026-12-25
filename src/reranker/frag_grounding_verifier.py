@@ -81,8 +81,9 @@ def extract_peak_grounding_targets(
                     break
                 spec_feat, mid = tr_pairs[tr_idx]
                 # Align in case a rare invalid smiles was skipped when building tr_pairs
-                if tr_mols[mid]["smiles"] != smi:
-                    # Check if this smi was skipped; if so continue without advancing tr_idx
+                # Note: multiple stereo SMILES share the same ik14/mid, so match by precursor_mz + formula!
+                orig_prec = float(orig.get("precursor_mz") or 0.0) / 1000.0
+                if abs(orig_prec - float(spec_feat["prec_mz"])) > 1e-4:
                     continue
                 tr_idx += 1
                 n_atoms = int(tr_mols[mid]["x"].shape[0])
