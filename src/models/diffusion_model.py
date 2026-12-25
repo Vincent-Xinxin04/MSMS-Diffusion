@@ -1052,9 +1052,7 @@ class FEGDiffModel(nn.Module):
                             dangling_i = ((arom_deg > 0.4) & (arom_deg < 1.5)).float() * node_mask.float()
                             dangling_pair = 0.5 * (dangling_i[:, :, None] + dangling_i[:, None, :])
                         else:
-                            a4_bond = torch.bmm(a2_bond, a2_bond)
-                            a5_bond = torch.bmm(a4_bond, a_bond)
-                            dangling_pair = (torch.log1p(a5_bond.clamp_min(0.0)) / 3.0).clamp(0.0, 2.0)
+                            dangling_pair = base_probs.new_zeros(batch, n, n)
                         cs_list.extend([tri_edge, dangling_pair])
                     chem_state = torch.stack(cs_list, dim=-1)
                 delta = delta + self.edge_corrector_relational(

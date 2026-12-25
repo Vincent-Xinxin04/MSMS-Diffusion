@@ -541,11 +541,9 @@ def apply_three_in_one_neural_repair_corruption(
         t_ref = 0.04 + 0.12 * float(torch.rand(1, device=device).item())
 
         if u_task < 0.50:
-            # Task 1: Masked-Ring Infilling (5-class: aromatic bonds; 4-class: single or double bonds -> no-bond)
-            if de >= 5:
-                cand = ((cls_b == 4) & valid_upper[b_idx]).nonzero(as_tuple=False)
-            else:
-                cand = (((cls_b == 1) | (cls_b == 2)) & valid_upper[b_idx]).nonzero(as_tuple=False)
+            # Task 1: Masked-Ring Infilling (5-class: aromatic bonds; 4-class: double bonds only -> no-bond)
+            target_cls = 4 if de >= 5 else 2
+            cand = ((cls_b == target_cls) & valid_upper[b_idx]).nonzero(as_tuple=False)
             if cand.numel() == 0:
                 cand = ((cls_b != 0) & valid_upper[b_idx]).nonzero(as_tuple=False)
             if cand.numel() > 0:
@@ -2404,6 +2402,7 @@ def main():
         if bool(cfg.model.get("freeze_base_diffusion", True)):
             if (
                 model.denoiser_lora_rank > 0
+                and not bool(cfg.model.get("freeze_denoiser_lora", False))
                 and training_stage in (
                     "backbone_adapt", "projection_corrector", "joint_finetune",
                 )
