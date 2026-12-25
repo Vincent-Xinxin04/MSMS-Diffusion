@@ -2416,6 +2416,16 @@ def main():
                 layer.requires_grad_(True)
             if hasattr(model.backbone, "mlp_out_E"):
                 model.backbone.mlp_out_E.requires_grad_(True)
+        if (
+            training_stage == "backbone_adapt"
+            and bool(cfg.model.get("backbone_adapt_unfreeze_peak_cross_attn", False))
+            and hasattr(model.backbone, "layers")
+        ):
+            for layer in model.backbone.layers:
+                if getattr(layer, "spectrum_cross_attention", None) is not None:
+                    layer.spectrum_cross_attention.requires_grad_(True)
+                if getattr(layer, "spectrum_peak_attention_gate", None) is not None:
+                    layer.spectrum_peak_attention_gate.requires_grad_(True)
         if str(cfg.model.ablation) == "cascade_masked":
             model.fragment_relation_encoder.requires_grad_(False)
     if training_stage == "projection_corrector":
@@ -2900,7 +2910,11 @@ def main():
             }
             with epoch_metrics_path.open("a", encoding="utf-8") as stream:
                 stream.write(json.dumps(epoch_record, ensure_ascii=False) + "\n")
-            val_total = val_losses.get("L_total", float("inf"))
+            val_total = (
+                val_losses.get("L_base", val_losses.get("L_total", float("inf")))
+                if training_stage == "backbone_adapt"
+                else val_losses.get("L_total", float("inf"))
+            )
             if skip_validation or val_total < best_val:
                 if not skip_validation:
                     best_val = val_total
@@ -2928,7 +2942,7 @@ def main():
                 if model_ema is not None:
                     with model_ema.apply_to(model):
                         ema_best_state = {**best_state, "model": model.state_dict()}
-                    _atomic_save(ema_best_state, os.path.join(run_dir, "ema_best.pt"))
+                        _atomic_save(ema_best_state, os.path.join(run_dir, "ema_best.pt"))
             latest_state = {
                 "model": model.state_dict(),
                 "optimizer": optimizer.state_dict(),
@@ -2952,7 +2966,7 @@ def main():
             if model_ema is not None:
                 with model_ema.apply_to(model):
                     ema_latest_state = {**latest_state, "model": model.state_dict()}
-                _atomic_save(ema_latest_state, os.path.join(run_dir, "ema_last.pt"))
+                    _atomic_save(ema_latest_state, os.path.join(run_dir, "ema_last.pt"))
             if (epoch + 1) % int(cfg.train.save_interval) == 0 or epoch == num_epochs - 1:
                 ckpt = os.path.join(run_dir, f"checkpoint_epoch{epoch + 1}.pt")
                 _atomic_save(latest_state, ckpt)
