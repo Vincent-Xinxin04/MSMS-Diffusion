@@ -479,6 +479,7 @@ def sample_molecules(
     final_low_temp_min: float = 1.0,
     cfg_scale: float = 1.0,
     cfg_min_t: float = 0.30,
+    sampling_steps: int = 0,
 ) -> torch.Tensor:
     """反向采样；固定谱图/碎片表征在整条链中只编码一次。"""
     bs, n, _ = X.shape
@@ -495,14 +496,32 @@ def sample_molecules(
                        generator=common_random_generator).to(X.device),
         )
 
-    all_steps = torch.arange(T, 0, -1, device=X.device, dtype=torch.long)
-    all_t_norm = all_steps.float() / T
-    all_alpha_bar = schedule.get_alpha_bar_int(all_steps)
-    all_alpha_bar_prev = schedule.get_alpha_bar_int(all_steps - 1)
-    all_beta = schedule.get_beta_int(all_steps)
+    if sampling_steps > 0 and sampling_steps < T:
+        # Exact closed-form strided discrete diffusion schedule:
+        # keep dense 1-step resolution in low-noise tail (t <= dense_low) for chemical
+        # validity & Stage 3 refinement, and evenly stride the high-noise head.
+        dense_low = min(50, max(10, sampling_steps // 2))
+        n_high = max(1, sampling_steps - dense_low)
+        high_grid = np.linspace(T, dense_low + 1, num=n_high, dtype=np.int64).tolist()
+        step_seq = sorted(set(high_grid), reverse=True) + list(range(dense_low, 0, -1))
+    else:
+        step_seq = list(range(T, 0, -1))
+
+    next_seq = step_seq[1:] + [0]
+    t_steps = torch.tensor(step_seq, device=X.device, dtype=torch.long)
+    s_steps = torch.tensor(next_seq, device=X.device, dtype=torch.long)
+    all_t_norm = t_steps.float() / T
+    all_alpha_bar_t = schedule.get_alpha_bar_int(t_steps)
+    all_alpha_bar_s = schedule.get_alpha_bar_int(s_steps)
+    # Exact multi-step transition Q_{s->t} = get_Qt_bar(alpha_bar_t / alpha_bar_s)
+    # (reduces bit-identically to get_Qt(beta_t) when s = t - 1).
+    alpha_ratio = (all_alpha_bar_t / all_alpha_bar_s.clamp_min(1e-8)).clamp(0.0, 1.0)
+    precomp_Qt = transition.get_Qt_bar(alpha_ratio)  # (N_steps, de, de)
+    precomp_Qsb = transition.get_Qt_bar(all_alpha_bar_s)
+    precomp_Qtb = transition.get_Qt_bar(all_alpha_bar_t)
 
     timesteps = tqdm(
-        range(T, 0, -1), desc=progress_desc, unit="step", position=1,
+        step_seq, desc=progress_desc, unit="step", position=1,
         leave=False, dynamic_ncols=True, disable=not show_progress,
     )
     for step_pos, t_int in enumerate(timesteps):
@@ -521,11 +540,9 @@ def sample_molecules(
             cfg_logits = uncond_lp + float(cfg_scale) * (cond_lp - uncond_lp)
             p_clean = torch.softmax(cfg_logits, dim=-1).to(p_clean.dtype)
 
-        alpha_bar_t = all_alpha_bar[step_pos].expand(bs)
-        beta_t = all_beta[step_pos].expand(bs)
-        Qt = transition.get_Qt(beta_t)
-        Qsb = transition.get_Qt_bar(all_alpha_bar_prev[step_pos].expand(bs))
-        Qtb = transition.get_Qt_bar(alpha_bar_t)
+        Qt = precomp_Qt[step_pos].unsqueeze(0).expand(bs, -1, -1)
+        Qsb = precomp_Qsb[step_pos].unsqueeze(0).expand(bs, -1, -1)
+        Qtb = precomp_Qtb[step_pos].unsqueeze(0).expand(bs, -1, -1)
 
         p_prev = reverse_posterior_given_clean(p_clean, E, Qt, Qsb, Qtb)
         if mid_temp != 1.0 and mid_temp_min_t <= t_norm <= mid_temp_max_t:
@@ -1180,6 +1197,14 @@ def main():
         help="多尺度残差碎片条件引导强度表（逗号分隔，例如 '0.0,0.5,1.0'），在总采样预算 K 内分层分配，默认 None (全部 1.0)",
     )
     parser.add_argument(
+        "--corrector-scale-schedule", type=str, default=None,
+        help="Stage 3 多尺度显式投影修正强度表（逗号分隔，例如 '0.0,0.75,1.5'），默认 None (全部 1.0)",
+    )
+    parser.add_argument(
+        "--sampling-steps", type=int, default=0,
+        help="反向扩散采样总步数（0 表示完整 T=500 步；设为 125 可用精确闭式跨步后验提速 4x，低噪声 t<=50 保持全密采样）",
+    )
+    parser.add_argument(
         "--max-samples", type=int, default=None,
         help="最多读取多少条输入谱图，便于在固定测试 split 上做小规模评估",
     )
@@ -1523,6 +1548,11 @@ def main():
                 if scale_vals:
                     scale_list = [scale_vals[(i * len(scale_vals)) // budget] for i in range(budget)]
                     encoded["_adapter_scale"] = torch.tensor(scale_list, dtype=torch.float32, device=device)
+            if args.corrector_scale_schedule:
+                c_vals = [float(tok.strip()) for tok in args.corrector_scale_schedule.split(",") if tok.strip()]
+                if c_vals:
+                    c_list = [c_vals[i % len(c_vals)] for i in range(budget)]
+                    encoded["_corrector_scale"] = torch.tensor(c_list, dtype=torch.float32, device=device)
             oracle_fragment = (
                 repeat_encoded_condition(oracle_fragment_single, budget)
                 if oracle_fragment_single is not None else None
@@ -1594,6 +1624,7 @@ def main():
                 final_low_temp_min=args.final_low_temp_min,
                 cfg_scale=args.cfg_scale,
                 cfg_min_t=args.cfg_min_t,
+                sampling_steps=args.sampling_steps,
             )
             final_attempt_uniforms_cpu = None
             if common_rng is not None:

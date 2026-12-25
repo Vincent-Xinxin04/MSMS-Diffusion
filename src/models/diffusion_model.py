@@ -1246,6 +1246,9 @@ class FEGDiffModel(nn.Module):
         strength = float(self.cfg.get("lambda0", 1.0)) * (1 - t.float()).clamp(0, 1).pow(
             float(self.cfg.get("gamma", 2.0))
         )
+        corrector_scale = fragment.get("_corrector_scale")
+        if corrector_scale is not None:
+            strength = strength * corrector_scale.to(device=strength.device, dtype=strength.dtype)
         if bool(self.cfg.get("correction_time_gate_enabled", False)):
             center = float(self.cfg.get("correction_time_gate_center", 0.2))
             width = float(self.cfg.get("correction_time_gate_width", 0.05))
@@ -1826,6 +1829,8 @@ class FEGDiffModel(nn.Module):
                     shuffled[key] = fragment[key][square, shifted[:, :, None], shifted[:, None, :]]
                 fragment = {**fragment, **shuffled}
 
+        if not self.training and encoded.get("_corrector_scale") is not None:
+            fragment["_corrector_scale"] = encoded["_corrector_scale"]
         (
             corrected_logits,
             guided_probs,
