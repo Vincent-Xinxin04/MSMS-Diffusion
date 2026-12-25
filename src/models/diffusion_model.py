@@ -1032,11 +1032,8 @@ class FEGDiffModel(nn.Module):
                         a_i_excl_j = (arom_deg[:, :, None] - arom_p).clamp(0.0, 4.0) / 2.0
                         a_j_excl_i = (arom_deg[:, None, :] - arom_p).clamp(0.0, 4.0) / 2.0
                     else:
-                        # 4-class Kekulized bonds: neighbor double-bond degree excluding pair (i, j)
-                        dbl_p = base_probs[..., 2].float() * valid.float()
-                        dbl_deg = dbl_p.sum(dim=-1)
-                        a_i_excl_j = (dbl_deg[:, :, None] - dbl_p).clamp(0.0, 3.0) / 2.0
-                        a_j_excl_i = (dbl_deg[:, None, :] - dbl_p).clamp(0.0, 3.0) / 2.0
+                        a_i_excl_j = base_probs.new_zeros(batch, n, n)
+                        a_j_excl_i = base_probs.new_zeros(batch, n, n)
                     arom_sum = 0.5 * (a_i_excl_j + a_j_excl_i)
                     arom_diff = (a_i_excl_j - a_j_excl_i).abs()
                     cs_list = [delta_b_pair, dv_sum, dv_diff, arom_sum, arom_diff]

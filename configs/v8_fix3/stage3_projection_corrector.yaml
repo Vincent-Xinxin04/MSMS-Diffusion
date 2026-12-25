@@ -1,0 +1,78 @@
+# v8_fix3 Stage 3 (Row 3): Frozen Row 2 (r=8) + Old v8 Stage 3 Proven Recipe (repair=0.30 double-bond, no_harm=0.02, ChemState dbl_deg=0) + min_conf=0.40
+defaults:
+  - dataset: fegdif
+  - general: general_default
+  - model: model_default
+  - train: train_default
+  - sampling/sampling_default
+
+dataset:
+  num_bond_types: 4
+  kekulize_aromatic_bonds: true
+
+model:
+  ablation: cascade_supervised
+  freeze_base_diffusion: true
+  freeze_denoiser_lora: true
+  freeze_spectrum_encoder: true
+  freeze_fragment_relation_encoder: true
+  freeze_edge_corrector: false
+  guidance: structured
+  spectrum_peak_cross_attention: true
+  extra_graph_features_enabled: true
+  stable_film: true
+  base_valence_projection: true
+  fragment_peak_relation_presence_residual_enabled: true
+  global_topology_head_enabled: true
+  global_topology_dim: 20
+  global_topology_after_adapter: true
+  global_topology_loss_weight: 0.0
+  cfg_condition_drop_prob: 0.0
+  ring_topology_reg_weight: 0.0
+  fragment_backbone_adapter_enabled: true
+  backbone_adapter_peak_summary_enabled: true
+  backbone_adapter_min_t: 0.12
+  backbone_adapter_gate_width: 0.02
+  backbone_adapter_topk_peaks: 12
+  encoder_lora_rank: 8
+  encoder_lora_alpha: 16.0
+  denoiser_lora_rank: 8
+  denoiser_lora_alpha: 16.0
+  fragment_local_bond_chunk: 32
+  projection_topk_peaks: 12
+  projection_min_confidence: 0.40
+  structure_aware_projection_enabled: true
+  structure_align_beta_init: 0.5
+  corrector_unfreeze_mapping_heads: true
+  corrector_chem_state_enabled: true
+  corrector_chem_state_dim: 7
+  corrector_defect_aug_prob: 0.0
+  corrector_self_refine_prob: 0.0
+  corrector_neural_repair_prob: 0.30
+  corrector_aromatic_focus_weight: 1.0
+  corrector_train_max_t: 220
+  correction_low_noise_window_enabled: true
+  correction_cutoff_t: 0.35
+  correction_cutoff_width: 0.05
+  correction_trust_gate_enabled: true
+  correction_trust_gate_peak_count_feature_enabled: true
+  correction_no_harm_weight: 0.02
+  edge_corrector_relational_enabled: true
+  edge_corrector_tri_rank: 32
+  projection_stage3_loss_weight: 0.1
+
+train:
+  training_stage: corrector_train
+  batch_size: 64
+  num_epochs: 12
+  lr: 2.5e-4
+  lr_schedule: cosine
+  min_lr_ratio: 0.05
+  ema_decay: 0.999
+  ddp_find_unused_parameters: false
+  warmup_steps: 150
+  weight_decay: 0.0001
+  grad_clip: 1.0
+  save_interval: 2
+  amp: true
+  amp_dtype: bfloat16
