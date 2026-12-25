@@ -116,8 +116,8 @@ class FragmentBackboneAdapter(nn.Module):
             else None
         )
         if self.sample_gate is not None:
-            nn.init.zeros_(self.sample_gate[-1].weight)
-            nn.init.constant_(self.sample_gate[-1].bias, -1.5)
+            nn.init.normal_(self.sample_gate[-1].weight, std=0.05)
+            nn.init.constant_(self.sample_gate[-1].bias, 0.0)
 
     @staticmethod
     def build_peak_summary(local: dict[str, torch.Tensor]) -> torch.Tensor:
