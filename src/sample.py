@@ -480,6 +480,7 @@ def sample_molecules(
     cfg_scale: float = 1.0,
     cfg_min_t: float = 0.30,
     sampling_steps: int = 0,
+    dense_low_t: int = 0,
 ) -> torch.Tensor:
     """反向采样；固定谱图/碎片表征在整条链中只编码一次。"""
     bs, n, _ = X.shape
@@ -500,7 +501,10 @@ def sample_molecules(
         # Exact closed-form strided discrete diffusion schedule:
         # keep dense 1-step resolution in low-noise tail (t <= dense_low) for chemical
         # validity & Stage 3 refinement, and evenly stride the high-noise head.
-        dense_low = min(50, max(10, sampling_steps // 2))
+        if dense_low_t > 0:
+            dense_low = min(int(dense_low_t), sampling_steps - 1, T - 1)
+        else:
+            dense_low = min(50, max(10, sampling_steps // 2))
         n_high = max(1, sampling_steps - dense_low)
         high_grid = np.linspace(T, dense_low + 1, num=n_high, dtype=np.int64).tolist()
         step_seq = sorted(set(high_grid), reverse=True) + list(range(dense_low, 0, -1))
@@ -1202,7 +1206,11 @@ def main():
     )
     parser.add_argument(
         "--sampling-steps", type=int, default=0,
-        help="反向扩散采样总步数（0 表示完整 T=500 步；设为 125 可用精确闭式跨步后验提速 4x，低噪声 t<=50 保持全密采样）",
+        help="反向扩散采样总步数（0 表示完整 T=500 步；设为 125/255 可用精确闭式跨步后验提速）",
+    )
+    parser.add_argument(
+        "--dense-low-t", type=int, default=0,
+        help="跨步加速时保持全密 1-step 采样的低噪截止时间步（例如 175 完整覆盖 Stage 3 cutoff_t=0.35；默认 0 使用 min(50, steps//2)）",
     )
     parser.add_argument(
         "--max-samples", type=int, default=None,
@@ -1625,6 +1633,7 @@ def main():
                 cfg_scale=args.cfg_scale,
                 cfg_min_t=args.cfg_min_t,
                 sampling_steps=args.sampling_steps,
+                dense_low_t=args.dense_low_t,
             )
             final_attempt_uniforms_cpu = None
             if common_rng is not None:

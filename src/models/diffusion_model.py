@@ -76,12 +76,14 @@ class FragmentBackboneAdapter(nn.Module):
         gate_width: float = 0.02,
         topk_peaks: int = 0,
         peak_summary_enabled: bool = False,
+        sample_gate_enabled: bool = False,
     ):
         super().__init__()
         self.min_t_cutoff = float(min_t_cutoff)
         self.gate_width = max(float(gate_width), 1e-4)
         self.topk_peaks = max(0, int(topk_peaks))
         self.peak_summary_enabled = bool(peak_summary_enabled)
+        self.sample_gate_enabled = bool(sample_gate_enabled)
 
         self.global_in = nn.Linear(hidden_dim, hidden_dim)
         self.global_norm = nn.LayerNorm(hidden_dim)
@@ -103,6 +105,19 @@ class FragmentBackboneAdapter(nn.Module):
         if self.peak_summary_proj is not None:
             nn.init.zeros_(self.peak_summary_proj.weight)
             nn.init.zeros_(self.peak_summary_proj.bias)
+
+        self.sample_gate = (
+            nn.Sequential(
+                nn.Linear(4, 16),
+                nn.SiLU(),
+                nn.Linear(16, 1),
+            )
+            if self.sample_gate_enabled
+            else None
+        )
+        if self.sample_gate is not None:
+            nn.init.zeros_(self.sample_gate[-1].weight)
+            nn.init.constant_(self.sample_gate[-1].bias, -1.5)
 
     @staticmethod
     def build_peak_summary(local: dict[str, torch.Tensor]) -> torch.Tensor:
@@ -162,6 +177,7 @@ class FragmentBackboneAdapter(nn.Module):
         peak_presence_prob: torch.Tensor | None = None,
         peak_summary: torch.Tensor | None = None,
         peak_indices: torch.Tensor | None = None,
+        sample_gate_features: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         mask_f = peak_mask.to(fragment_evidence.dtype)
         conf_w = peak_confidence.to(fragment_evidence.dtype).mean(dim=-1) * mask_f
@@ -199,6 +215,13 @@ class FragmentBackboneAdapter(nn.Module):
         if isinstance(alpha_t, torch.Tensor):
             global_delta = global_delta * alpha_t.view(-1, 1)
             peak_delta = peak_delta * alpha_t.view(-1, 1, 1)
+
+        if self.sample_gate is not None and sample_gate_features is not None:
+            g_sample = torch.sigmoid(
+                self.sample_gate(sample_gate_features.to(global_delta.dtype))
+            )
+            global_delta = global_delta * g_sample
+            peak_delta = peak_delta * g_sample.unsqueeze(-1)
 
         if peak_indices is not None:
             spectrum_peaks_out = spectrum_peaks.clone()
@@ -536,6 +559,9 @@ class FEGDiffModel(nn.Module):
                 topk_peaks=int(self.cfg.get("backbone_adapter_topk_peaks", 0)),
                 peak_summary_enabled=bool(
                     self.cfg.get("backbone_adapter_peak_summary_enabled", False)
+                ),
+                sample_gate_enabled=bool(
+                    self.cfg.get("backbone_adapter_sample_gate_enabled", False)
                 ),
             )
             if self.fragment_backbone_adapter_enabled
@@ -1197,6 +1223,25 @@ class FEGDiffModel(nn.Module):
             gate_logits = self.correction_trust_gate(gate_features).squeeze(-1)
             gate_logits = 0.5 * (gate_logits + gate_logits.transpose(1, 2))
             trust_scale = 2.0 * torch.sigmoid(gate_logits)
+            if bool(self.cfg.get("correction_confident_edge_anchor", False)):
+                conf_thresh = float(self.cfg.get("correction_confident_edge_threshold", 0.92))
+                anchor_floor = float(self.cfg.get("correction_confident_edge_floor", 0.15))
+                p_max = base_probs.max(dim=-1).values
+                base_conf = torch.sigmoid((p_max - conf_thresh) / 0.02)
+                orders_a = self.bond_order.view(1, 1, 1, de).to(base_probs.dtype)
+                atom_lim_a = (
+                    fragment["parent_atom_types"].float()
+                    * self.max_valence.view(1, 1, -1)
+                ).sum(-1) * node_mask.float()
+                base_val_a = (base_probs * orders_a).sum(-1).sum(-1) * node_mask.float()
+                val_hr_a = ((atom_lim_a - base_val_a) / 4.0).clamp(-2.0, 2.0)
+                v_anom = torch.maximum(val_hr_a[:, :, None].abs(), val_hr_a[:, None, :].abs())
+                chem_ok = torch.sigmoid((0.25 - v_anom) / 0.05)
+                frag_strong = (1.0 - torch.exp(-total_support.squeeze(-1).clamp_min(0))) * js_divergence
+                no_frag_contra = torch.sigmoid((0.20 - frag_strong) / 0.05)
+                lock_prob = base_conf * chem_ok * no_frag_contra
+                lock_prob = 0.5 * (lock_prob + lock_prob.transpose(1, 2))
+                trust_scale = trust_scale * (1.0 - (1.0 - anchor_floor) * lock_prob)
             delta = delta * trust_scale.unsqueeze(-1)
         selective = "none" if global_only else str(
             self.cfg.get("selective_fragment_guidance", "none")
@@ -1546,6 +1591,35 @@ class FEGDiffModel(nn.Module):
                         if self.fragment_backbone_adapter.peak_summary_enabled
                         else None
                     )
+                    sample_gate_features = None
+                    if self.fragment_backbone_adapter.sample_gate_enabled:
+                        n_atoms_g = node_mask.float().sum(dim=-1)
+                        n_norm_g = (n_atoms_g / 40.0).clamp(0.0, 2.0)
+                        atom_lim_g = (
+                            X.float() * self.max_valence.view(1, 1, -1)
+                        ).sum(-1) * node_mask.float()
+                        pfc_g = encoded.get("parent_formula_counts")
+                        if pfc_g is not None and pfc_g.shape[-1] >= 1:
+                            h_cnt_g = pfc_g[:, -1].float().clamp_min(0)
+                            b_tgt_g = 0.5 * (atom_lim_g.sum(dim=-1) - h_cnt_g)
+                            dbe_g = (b_tgt_g - n_atoms_g + 1.0).clamp(0.0, 20.0)
+                        else:
+                            dbe_g = torch.zeros_like(n_atoms_g)
+                        dbe_norm_g = dbe_g / 10.0
+                        l_pm_g = (
+                            local["peak_mask"] if "_early_peak_indices" in local else peak_mask_eff
+                        ).float()
+                        p_c_g = local.get("peak_presence_prob")
+                        if p_c_g is None:
+                            p_c_g = local["confidence"].float().max(dim=-1).values
+                        else:
+                            p_c_g = p_c_g.float()
+                        denom_g = l_pm_g.sum(dim=-1).clamp_min(1.0)
+                        mean_c_g = (p_c_g * l_pm_g).sum(dim=-1) / denom_g
+                        high_c_g = ((p_c_g > 0.3).float() * l_pm_g).sum(dim=-1) / denom_g
+                        sample_gate_features = torch.stack(
+                            [n_norm_g, dbe_norm_g, mean_c_g, high_c_g], dim=-1
+                        )
                     if not self.training:
                         g_adapted_1, s_adapted_1 = self.fragment_backbone_adapter(
                             global_cond,
@@ -1557,6 +1631,7 @@ class FEGDiffModel(nn.Module):
                             peak_presence_prob=local.get("peak_presence_prob"),
                             peak_summary=peak_summary,
                             peak_indices=local.get("_early_peak_indices"),
+                            sample_gate_features=sample_gate_features,
                         )
                         g_delta_base = g_adapted_1 - global_cond
                         p_delta_base = s_adapted_1 - spectrum_peaks
@@ -1584,6 +1659,7 @@ class FEGDiffModel(nn.Module):
                             peak_presence_prob=local.get("peak_presence_prob"),
                             peak_summary=peak_summary,
                             peak_indices=local.get("_early_peak_indices"),
+                            sample_gate_features=sample_gate_features,
                         )
             if (
                 self.global_topology_after_adapter
@@ -1709,11 +1785,16 @@ class FEGDiffModel(nn.Module):
                     if peak_evidence_weight is not None:
                         peak_evidence_weight = torch.gather(peak_evidence_weight, 1, top_idx)
                 min_proj_conf = float(self.cfg.get("projection_min_confidence", 0.0))
-                if min_proj_conf > 0.0:
+                conf_power = float(self.cfg.get("projection_confidence_power", 0.0))
+                if min_proj_conf > 0.0 or conf_power > 0.0:
                     p_conf_proj = local_for_proj.get("peak_presence_prob")
                     if p_conf_proj is None:
                         p_conf_proj = local_for_proj["confidence"].max(dim=-1).values
-                    conf_gate = torch.sigmoid((p_conf_proj.float() - min_proj_conf) / 0.08)
+                    conf_gate = torch.ones_like(p_conf_proj.float())
+                    if min_proj_conf > 0.0:
+                        conf_gate = conf_gate * torch.sigmoid((p_conf_proj.float() - min_proj_conf) / 0.08)
+                    if conf_power > 0.0:
+                        conf_gate = conf_gate * p_conf_proj.float().clamp(0.0, 1.0).pow(conf_power)
                     if peak_evidence_weight is None:
                         peak_evidence_weight = conf_gate * local_for_proj["peak_mask"].to(conf_gate.dtype)
                     else:

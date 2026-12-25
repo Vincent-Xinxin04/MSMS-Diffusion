@@ -768,17 +768,48 @@ def compute_losses(
     if training_stage == "corrector_train":
         # The spectrum encoder, backbone, and fragment branch are frozen by
         # --training-stage; L_diff + focus + no_harm (+ optional projection loss
-        # when mapping heads are unfrozen) updates the correction module.
+        # + optional differentiable chemical validity loss) updates the correction module.
         proj_s3_weight = float(cfg.model.get("projection_stage3_loss_weight", 0.0))
         proj_term = (
             proj_s3_weight * projection_loss
             if (proj_s3_weight > 0 and bool(cfg.model.get("corrector_unfreeze_mapping_heads", False)))
             else loss_diffusion * 0.0
         )
+        chem_valid_w = float(cfg.model.get("correction_chem_valid_loss_weight", 0.0))
+        chem_valid_term = loss_diffusion * 0.0
+        if chem_valid_w > 0.0 and "guided_probs" in out:
+            gp = out["guided_probs"].float()
+            de_c = gp.shape[-1]
+            # Standard bond orders: [0, 1, 2, 3] (4-class) or [0, 1, 2, 3, 1.5] (5-class)
+            bo_vals = [0.0, 1.0, 2.0, 3.0] if de_c == 4 else [0.0, 1.0, 2.0, 3.0, 1.5][:de_c]
+            orders_c = gp.new_tensor(bo_vals).view(1, 1, 1, de_c)
+            nm_c = batch["node_mask"].float()
+            # Max valence matching FEGDiffModel.max_valence
+            _val_map = {
+                "C": 4.0, "N": 4.0, "O": 2.0, "S": 6.0, "P": 5.0,
+                "F": 1.0, "Cl": 1.0, "Br": 1.0, "I": 1.0, "B": 3.0,
+                "Si": 4.0, "Se": 6.0, "As": 5.0, "Ag": 2.0, "Au": 3.0,
+                "Co": 6.0, "Cu": 4.0, "Fe": 6.0, "Pt": 6.0, "Sn": 4.0,
+                "V": 5.0, "D": 1.0,
+            }
+            mv_vec = gp.new_tensor([_val_map.get(a, 4.0) for a in cfg.dataset.atom_types])
+            max_val_c = (batch["X"].float() * mv_vec.view(1, 1, -1)).sum(-1) * nm_c
+            val_guided = (gp * orders_c).sum(-1).sum(-1) * nm_c
+            excess_l = F.relu(val_guided - max_val_c).square().sum() / nm_c.sum().clamp_min(1.0)
+            pfc_c = out.get("fragment_graph", {}).get("parent_formula_counts")
+            if pfc_c is not None and pfc_c.shape[-1] >= 1:
+                h_tgt_c = pfc_c[:, -1].float().clamp_min(0)
+                b_tgt_c = 0.5 * (max_val_c.sum(dim=-1) - h_tgt_c)
+                b_gui_c = 0.5 * val_guided.sum(dim=-1)
+                budget_l = ((b_gui_c - b_tgt_c) / nm_c.sum(dim=-1).clamp_min(1.0)).square().mean()
+            else:
+                budget_l = excess_l * 0.0
+            chem_valid_term = chem_valid_w * (excess_l + 0.4 * budget_l)
         total = (
             loss_diffusion
             + base_loss_aux
             + proj_term
+            + chem_valid_term
             + focus_weight * focus_loss
             + no_harm_weight * no_harm_loss
         )
