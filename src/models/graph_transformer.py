@@ -32,6 +32,7 @@ class GraphTransformer(nn.Module):
         edge_input_residual: bool = False,
         stable_film: bool = False,
         spectrum_peak_cross_attention: bool = False,
+        spectrum_peak_presence_bias_enabled: bool = False,
         extra_graph_features_enabled: bool = False,
     ):
         """
@@ -48,6 +49,9 @@ class GraphTransformer(nn.Module):
         self.edge_input_residual = edge_input_residual
         self.stable_film = stable_film
         self.spectrum_peak_cross_attention = bool(spectrum_peak_cross_attention)
+        self.spectrum_peak_presence_bias_enabled = bool(
+            spectrum_peak_presence_bias_enabled
+        )
         self.extra_graph_features_enabled = bool(extra_graph_features_enabled)
 
         x_in_dim = input_dims["X"] + (self.EXTRA_X_DIM if self.extra_graph_features_enabled else 0)
@@ -71,6 +75,7 @@ class GraphTransformer(nn.Module):
                     backbone=backbone,
                     stable_film=stable_film,
                     spectrum_peak_cross_attention=self.spectrum_peak_cross_attention,
+                    spectrum_peak_presence_bias_enabled=self.spectrum_peak_presence_bias_enabled,
                 )
                 for _ in range(num_layers)
             ]
@@ -158,6 +163,8 @@ class GraphTransformer(nn.Module):
         global_cond: torch.Tensor | None = None,
         spectrum_peaks: torch.Tensor | None = None,
         spectrum_peak_mask: torch.Tensor | None = None,
+        spectrum_peak_presence: torch.Tensor | None = None,
+        return_peak_attn: bool = False,
         compute_edge_logits: bool = True,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
         """
@@ -207,6 +214,8 @@ class GraphTransformer(nn.Module):
                 h, e, node_mask, cond, E[..., 1:].sum(-1),
                 spectrum_peaks=spectrum_peaks,
                 spectrum_peak_mask=spectrum_peak_mask,
+                spectrum_peak_presence=spectrum_peak_presence,
+                return_peak_attn=return_peak_attn,
             )
 
         if not compute_edge_logits:
@@ -238,7 +247,8 @@ class GraphTransformerLayer(nn.Module):
     def __init__(self, hidden_dim: int, num_heads: int, dropout: float,
                  cond_dim: int, backbone: str = "transformer",
                  stable_film: bool = False,
-                 spectrum_peak_cross_attention: bool = False):
+                 spectrum_peak_cross_attention: bool = False,
+                 spectrum_peak_presence_bias_enabled: bool = False):
         super().__init__()
         self.hidden_dim = hidden_dim
         self.num_heads = num_heads
@@ -262,8 +272,14 @@ class GraphTransformerLayer(nn.Module):
             # A zero scalar gate makes the new branch an exact no-op at warm start,
             # while allowing the gate itself to receive gradients on the first step.
             self.spectrum_peak_attention_gate = nn.Parameter(torch.zeros(()))
+            if spectrum_peak_presence_bias_enabled:
+                self.spectrum_peak_presence_bias_scale = nn.Parameter(torch.zeros(()))
+            else:
+                self.register_parameter("spectrum_peak_presence_bias_scale", None)
         else:
             self.register_parameter("spectrum_peak_attention_gate", None)
+            self.register_parameter("spectrum_peak_presence_bias_scale", None)
+        self._last_peak_attn: torch.Tensor | None = None
 
         self.norm1 = nn.LayerNorm(hidden_dim)
         self.norm2 = nn.LayerNorm(hidden_dim)
@@ -282,6 +298,8 @@ class GraphTransformerLayer(nn.Module):
         adjacency: torch.Tensor,
         spectrum_peaks: torch.Tensor | None = None,
         spectrum_peak_mask: torch.Tensor | None = None,
+        spectrum_peak_presence: torch.Tensor | None = None,
+        return_peak_attn: bool = False,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         bs, n, d = h.shape
 
@@ -309,6 +327,7 @@ class GraphTransformerLayer(nn.Module):
         h_out = local_out if self.backbone == "mpnn" else h_out + local_out
         h = h + F.dropout(h_out, p=self.dropout, training=self.training)
         h = self.norm1(h)
+        self._last_peak_attn = None
         if self.spectrum_cross_attention is not None:
             if spectrum_peaks is None or spectrum_peak_mask is None:
                 raise ValueError(
@@ -321,13 +340,46 @@ class GraphTransformerLayer(nn.Module):
             empty_spectra = ~safe_peak_mask.any(dim=-1)
             safe_peak_mask[:, 0] |= empty_spectra
             masked_peaks = spectrum_peaks.masked_fill(~peak_mask.unsqueeze(-1), 0.0)
-            peak_context, _ = self.spectrum_cross_attention(
-                query=h,
-                key=masked_peaks,
-                value=masked_peaks,
-                key_padding_mask=~safe_peak_mask,
-                need_weights=False,
-            )
+            if (
+                self.spectrum_peak_presence_bias_scale is not None
+                and spectrum_peak_presence is not None
+            ):
+                k_peaks = masked_peaks.shape[1]
+                bias_scale = 2.0 * torch.tanh(
+                    self.spectrum_peak_presence_bias_scale.float()
+                )
+                log_pres = torch.log(
+                    spectrum_peak_presence.float().clamp(1e-3, 1.0)
+                )
+                attn_bias_2d = (bias_scale * log_pres).masked_fill(
+                    ~safe_peak_mask, float("-inf")
+                )
+                attn_mask_3d = (
+                    attn_bias_2d.to(dtype=h.dtype)
+                    .unsqueeze(1)
+                    .unsqueeze(2)
+                    .expand(bs, self.num_heads, n, k_peaks)
+                    .reshape(bs * self.num_heads, n, k_peaks)
+                )
+                peak_context, peak_attn_weights = self.spectrum_cross_attention(
+                    query=h,
+                    key=masked_peaks,
+                    value=masked_peaks,
+                    attn_mask=attn_mask_3d,
+                    need_weights=return_peak_attn,
+                    average_attn_weights=True,
+                )
+            else:
+                peak_context, peak_attn_weights = self.spectrum_cross_attention(
+                    query=h,
+                    key=masked_peaks,
+                    value=masked_peaks,
+                    key_padding_mask=~safe_peak_mask,
+                    need_weights=return_peak_attn,
+                    average_attn_weights=True,
+                )
+            if return_peak_attn:
+                self._last_peak_attn = peak_attn_weights
             peak_context = peak_context * (~empty_spectra).view(bs, 1, 1)
             gate = torch.tanh(self.spectrum_peak_attention_gate)
             h = h + gate * F.dropout(peak_context, p=self.dropout, training=self.training)

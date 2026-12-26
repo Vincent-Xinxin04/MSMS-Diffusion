@@ -1,0 +1,69 @@
+# v10 Stage 2B: Fragment-Guided Peak-Atom Cross-Attention Alignment + Noise-Peak Key Bias + Base KL (1.5)
+# Warm-started from fragment-enriched v8_4class/stage2a_frag_20ep/ema_best.pt (r=16 / alpha=32 aligned).
+# Supervises all 6 layers' spectrum_cross_attention with exact candidate_mappings during training (0 inference cost)
+# and gates noise peaks via learnable spectrum_peak_presence_bias_scale (zero-harm init).
+defaults:
+  - dataset: fegdif
+  - general: general_default
+  - model: model_default
+  - train: train_default
+  - sampling/sampling_default
+
+dataset:
+  num_bond_types: 4
+  kekulize_aromatic_bonds: true
+
+model:
+  ablation: cascade_supervised
+  freeze_base_diffusion: true
+  freeze_denoiser_lora: false
+  freeze_spectrum_encoder: true
+  freeze_fragment_relation_encoder: true
+  freeze_edge_corrector: true
+  guidance: none
+  spectrum_peak_cross_attention: true
+  spectrum_peak_presence_bias_enabled: true
+  extra_graph_features_enabled: true
+  stable_film: true
+  base_valence_projection: true
+  bond_positive_weight: 1.0
+  fragment_peak_relation_presence_residual_enabled: true
+  global_topology_head_enabled: false
+  global_topology_loss_weight: 0.0
+  cfg_condition_drop_prob: 0.0
+  ring_topology_reg_weight: 0.0
+  fragment_backbone_adapter_enabled: true
+  backbone_adapter_peak_summary_enabled: true
+  backbone_adapter_sample_gate_enabled: true
+  backbone_adapter_min_t: 0.12
+  backbone_adapter_gate_width: 0.02
+  backbone_adapter_topk_peaks: 12
+  backbone_adapter_base_loss_weight: 1.0
+  backbone_adapt_fragment_weight: 0.0
+  backbone_adapt_attn_align_weight: 0.10
+  backbone_adapt_base_kl_weight: 1.5
+  backbone_adapt_base_ref_checkpoint: checkpoints/v8_4class/stage1c_joint_55ep/ema_best.pt
+  backbone_adapt_unfreeze_top_layers: 2
+  backbone_adapt_unfreeze_peak_cross_attn: true
+  encoder_lora_rank: 16
+  encoder_lora_alpha: 32.0
+  denoiser_lora_rank: 16
+  denoiser_lora_alpha: 32.0
+  fragment_local_bond_chunk: 32
+
+train:
+  training_stage: backbone_adapt
+  batch_size: 64
+  num_epochs: 10
+  lr: 1.5e-4
+  base_diffusion_lr: 2.5e-5
+  lr_schedule: cosine
+  min_lr_ratio: 0.05
+  ema_decay: 0.999
+  ddp_find_unused_parameters: false
+  warmup_steps: 100
+  weight_decay: 0.005
+  grad_clip: 1.0
+  save_interval: 2
+  amp: true
+  amp_dtype: bfloat16

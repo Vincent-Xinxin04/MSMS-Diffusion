@@ -765,6 +765,8 @@ def compute_losses(
             out["base_probs"], clean_edges, batch["node_mask"], node_pair_mask
         )
 
+    loss_base_kl = loss_diffusion * 0.0
+    loss_attn_align = loss_diffusion * 0.0
     if training_stage == "corrector_train":
         # The spectrum encoder, backbone, and fragment branch are frozen by
         # --training-stage; L_diff + focus + no_harm (+ optional projection loss
@@ -822,15 +824,73 @@ def compute_losses(
         ) + out.get("parameter_anchor", loss_diffusion * 0)
         aux_frag_w = float(cfg.model.get("backbone_adapt_fragment_weight", 0.05))
         base_kl_w = float(cfg.model.get("backbone_adapt_base_kl_weight", 0.0))
-        loss_base_kl = loss_diffusion * 0.0
         if base_kl_w > 0.0 and "_ref_base_probs" in out:
             p_ref = out["_ref_base_probs"].float().clamp_min(EPS)
             p_cur = F.softmax(out["base_logits"].float(), dim=-1).clamp_min(EPS)
             kl_edge = (p_ref * (p_ref.log() - p_cur.log())).sum(dim=-1)
             loss_base_kl = (kl_edge * node_pair_mask).sum() / node_pair_mask.sum().clamp_min(1.0)
+        attn_align_w = float(cfg.model.get("backbone_adapt_attn_align_weight", 0.0))
+        peak_attn_weights = out.get("peak_attn_weights")
+        if (
+            attn_align_w > 0.0
+            and peak_attn_weights
+            and "candidate_mappings" in batch
+        ):
+            bs_a, n_a, k_a = peak_attn_weights[0].shape
+            device_a = peak_attn_weights[0].device
+            b_idx_list: list[int] = []
+            n_idx_list: list[int] = []
+            k_idx_list: list[int] = []
+            for b_i, sample_peaks in enumerate(batch["candidate_mappings"]):
+                if b_i >= bs_a or not sample_peaks:
+                    continue
+                for k_i, peak_cands in enumerate(sample_peaks):
+                    if k_i >= k_a or not peak_cands:
+                        continue
+                    for cand in peak_cands:
+                        if not cand:
+                            continue
+                        for mapping in cand:
+                            for atom_i in mapping:
+                                if 0 <= atom_i < n_a:
+                                    b_idx_list.append(b_i)
+                                    n_idx_list.append(atom_i)
+                                    k_idx_list.append(k_i)
+            if b_idx_list:
+                target_m = torch.zeros(
+                    (bs_a, n_a, k_a), device=device_a, dtype=torch.float32
+                )
+                target_m[
+                    torch.tensor(b_idx_list, device=device_a, dtype=torch.long),
+                    torch.tensor(n_idx_list, device=device_a, dtype=torch.long),
+                    torch.tensor(k_idx_list, device=device_a, dtype=torch.long),
+                ] = 1.0
+                target_m = (
+                    target_m
+                    * batch["node_mask"].float().unsqueeze(-1)
+                    * batch["peak_mask"][:, :k_a].float().unsqueeze(1)
+                )
+                row_sum = target_m.sum(dim=-1, keepdim=True)
+                sup_atom_mask = (row_sum.squeeze(-1) > 0.5) & batch["node_mask"].bool()
+                if sup_atom_mask.any():
+                    target_p = target_m / row_sum.clamp_min(1.0)
+                    sup_f = sup_atom_mask.float()
+                    sup_denom = sup_f.sum().clamp_min(1.0)
+                    layer_losses = []
+                    for attn_l in peak_attn_weights:
+                        ce_l = -(
+                            target_p * attn_l.float().clamp_min(1e-6).log()
+                        ).sum(dim=-1)
+                        layer_losses.append((ce_l * sup_f).sum() / sup_denom)
+                    loss_attn_align = torch.stack(layer_losses).mean()
+                else:
+                    loss_attn_align = sum(a.sum() * 0.0 for a in peak_attn_weights)
+            else:
+                loss_attn_align = sum(a.sum() * 0.0 for a in peak_attn_weights)
         total = (
             base_diff_loss
             + base_kl_w * loss_base_kl
+            + attn_align_w * loss_attn_align
             + topo_weight * loss_global_topology
             + ring_reg_weight * loss_ring_reg
             + (
@@ -948,6 +1008,8 @@ def compute_losses(
         "L_correction_no_harm": no_harm_loss.detach(),
         "correction_no_harm_pairs": no_harm_pairs.detach(),
         "L_global_topology": loss_global_topology.detach(),
+        "L_base_kl": loss_base_kl.detach(),
+        "L_attn_align": loss_attn_align.detach(),
         "L_mapping": out.get("fragment_mapping_loss", loss_diffusion * 0).detach(),
         "L_fragment_peak_presence": out.get(
             "fragment_peak_presence_loss", loss_diffusion * 0
@@ -2477,6 +2539,8 @@ def main():
                     layer.spectrum_cross_attention.requires_grad_(True)
                 if getattr(layer, "spectrum_peak_attention_gate", None) is not None:
                     layer.spectrum_peak_attention_gate.requires_grad_(True)
+                if getattr(layer, "spectrum_peak_presence_bias_scale", None) is not None:
+                    layer.spectrum_peak_presence_bias_scale.requires_grad_(True)
         if str(cfg.model.ablation) == "cascade_masked":
             model.fragment_relation_encoder.requires_grad_(False)
     if training_stage == "projection_corrector":

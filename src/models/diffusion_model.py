@@ -446,6 +446,9 @@ class FEGDiffModel(nn.Module):
             spectrum_peak_cross_attention=bool(
                 self.cfg.get("spectrum_peak_cross_attention", False)
             ),
+            spectrum_peak_presence_bias_enabled=bool(
+                self.cfg.get("spectrum_peak_presence_bias_enabled", False)
+            ),
             extra_graph_features_enabled=bool(
                 self.cfg.get("extra_graph_features_enabled", False)
             ),
@@ -1679,12 +1682,52 @@ class FEGDiffModel(nn.Module):
                     global_cond = global_cond * keep[:, None]
                     spectrum_peaks = spectrum_peaks * keep[:, None, None]
                     peak_mask_eff = peak_mask_eff & (~cfg_drop_mask)[:, None]
+        peak_pres_full = None
+        if (
+            bool(self.cfg.get("spectrum_peak_presence_bias_enabled", False))
+            and not unconditional
+            and fragment_override is None
+        ):
+            p_full = local.get("full_peak_presence")
+            if p_full is not None and p_full.shape[1] == spectrum_peaks.shape[1]:
+                peak_pres_full = p_full.detach()
+            else:
+                p_pres_raw = local.get("peak_presence_prob")
+                if p_pres_raw is not None:
+                    if "_early_peak_indices" in local:
+                        epi = local["_early_peak_indices"]
+                        peak_pres_full = p_pres_raw.new_full(
+                            (X.shape[0], spectrum_peaks.shape[1]), 0.05
+                        )
+                        peak_pres_full.scatter_(1, epi, p_pres_raw)
+                    elif p_pres_raw.shape[1] == spectrum_peaks.shape[1]:
+                        peak_pres_full = p_pres_raw
+                    if peak_pres_full is not None:
+                        peak_pres_full = peak_pres_full.detach()
+        need_peak_attn = (
+            self.training
+            and str(self.cfg_train.get("training_stage", "legacy")) == "backbone_adapt"
+            and float(self.cfg.get("backbone_adapt_attn_align_weight", 0.0)) > 0.0
+            and not unconditional
+        )
         parent_nodes, _, base_logits = self.backbone(
             X, E, node_mask, t,
             global_cond=global_cond,
             spectrum_peaks=spectrum_peaks,
             spectrum_peak_mask=peak_mask_eff,
+            spectrum_peak_presence=peak_pres_full,
+            return_peak_attn=need_peak_attn,
         )
+        peak_attn_weights = None
+        if need_peak_attn and hasattr(self.backbone, "layers"):
+            collected_attn = []
+            for layer in self.backbone.layers:
+                attn_w = getattr(layer, "_last_peak_attn", None)
+                if attn_w is not None:
+                    collected_attn.append(attn_w)
+                layer._last_peak_attn = None
+            if collected_attn:
+                peak_attn_weights = collected_attn
         skip_muted_eval_correction = (
             (not self.training)
             and fragment_override is None
@@ -1937,6 +1980,11 @@ class FEGDiffModel(nn.Module):
             "fragment_evidence": encoded["fragment_local"]["evidence"],
             "fragment_relations": encoded["fragment_local"]["relations"],
             "parent_nodes": parent_nodes,
+            **(
+                {"peak_attn_weights": peak_attn_weights}
+                if peak_attn_weights is not None
+                else {}
+            ),
         }
 
     def forward(
