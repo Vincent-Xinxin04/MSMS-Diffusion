@@ -124,6 +124,8 @@ class FragmentRelationEncoder(nn.Module):
         peak_relation_presence_residual: bool = False,
         structure_aware_projection_enabled: bool = False,
         structure_align_beta_init: float = 0.0,
+        peak_adapter_layers: int = 0,
+        peak_presence_formula_conditioning: bool = False,
     ):
         super().__init__()
         if confidence_temperature <= 0 or not math.isfinite(confidence_temperature):
@@ -168,6 +170,8 @@ class FragmentRelationEncoder(nn.Module):
         self.peak_relation_presence_residual = bool(peak_relation_presence_residual)
         self.structure_aware_projection_enabled = bool(structure_aware_projection_enabled)
         self.structure_align_beta_init = float(structure_align_beta_init)
+        self.peak_adapter_layers = max(0, int(peak_adapter_layers))
+        self.peak_presence_formula_conditioning = bool(peak_presence_formula_conditioning)
         self.temperature = float(confidence_temperature)
         self.atom_types = tuple(atom_types or FORMULA_ATOM_TYPES)
         if self.atom_types != FORMULA_ATOM_TYPES:
@@ -178,6 +182,25 @@ class FragmentRelationEncoder(nn.Module):
         self.atom_dim = int(atom_dim)
         self.bond_dim = int(bond_dim)
         self.hidden_dim = int(hidden_dim)
+
+        if self.peak_adapter_layers > 0:
+            adapter_heads = max(4, hidden_dim // 64)
+            adapter_layer = nn.TransformerEncoderLayer(
+                d_model=hidden_dim,
+                nhead=adapter_heads,
+                dim_feedforward=hidden_dim * 2,
+                dropout=0.0,
+                activation="gelu",
+                batch_first=True,
+                norm_first=True,
+            )
+            self.peak_adapter = nn.TransformerEncoder(
+                adapter_layer, num_layers=self.peak_adapter_layers
+            )
+            self.peak_adapter_norm = nn.LayerNorm(hidden_dim)
+        else:
+            self.peak_adapter = None
+            self.peak_adapter_norm = None
 
         self.relation_head = nn.Sequential(
             nn.Linear(4 * hidden_dim, hidden_dim), nn.GELU(), nn.Linear(hidden_dim, 3)
@@ -213,6 +236,12 @@ class FragmentRelationEncoder(nn.Module):
         if self.peak_relation_presence_proj is not None:
             nn.init.zeros_(self.peak_relation_presence_proj.weight)
             nn.init.zeros_(self.peak_relation_presence_proj.bias)
+        if self.peak_presence_head is not None and self.peak_presence_formula_conditioning:
+            self.peak_presence_formula_proj = nn.Linear(len(FORMULA_ELEMENTS), hidden_dim)
+            nn.init.zeros_(self.peak_presence_formula_proj.weight)
+            nn.init.zeros_(self.peak_presence_formula_proj.bias)
+        else:
+            self.peak_presence_formula_proj = None
         self.structure_align_beta = (
             nn.Parameter(torch.tensor(self.structure_align_beta_init, dtype=torch.float32))
             if self.structure_aware_projection_enabled
@@ -401,6 +430,15 @@ class FragmentRelationEncoder(nn.Module):
         n = parent_atom_types.shape[1]
         if peak_mask is None:
             peak_mask = torch.ones(batch, count, dtype=torch.bool, device=peaks.device)
+        if self.peak_adapter is not None:
+            safe_pm = peak_mask.bool().clone()
+            empty_pm = ~safe_pm.any(dim=-1)
+            safe_pm[:, 0] |= empty_pm
+            adapted = self.peak_adapter(
+                peaks.masked_fill(~peak_mask.unsqueeze(-1), 0.0),
+                src_key_padding_mask=~safe_pm,
+            )
+            peaks = self.peak_adapter_norm(peaks + adapted) * peak_mask.unsqueeze(-1)
         sparse_relations, relations, relation_logits, relational_peaks = self._relation_graph(peaks, peak_mask)
         if not use_relations:
             sparse_relations = torch.zeros_like(sparse_relations)
@@ -417,7 +455,13 @@ class FragmentRelationEncoder(nn.Module):
         full_relational_peaks = relational_peaks
         full_peak_mask = peak_mask
         if self.peak_presence_head is not None:
-            peak_presence_logits = self.peak_presence_head(full_relational_peaks).squeeze(-1)
+            pres_in = full_relational_peaks
+            if self.peak_presence_formula_proj is not None and parent_formula_counts is not None:
+                pres_fctx = self.peak_presence_formula_proj(
+                    torch.log1p(parent_formula_counts.float().clamp_min(0))
+                ).to(pres_in.dtype)
+                pres_in = pres_in + pres_fctx[:, None, :]
+            peak_presence_logits = self.peak_presence_head(pres_in).squeeze(-1)
             if self.peak_relation_presence_proj is not None:
                 rel_denom = full_peak_mask.float().sum(dim=1, keepdim=True).clamp_min(1.0).unsqueeze(-1)
                 rel_strength = (full_sparse_relations.float().sum(dim=2) / rel_denom).to(

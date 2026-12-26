@@ -512,6 +512,12 @@ class FEGDiffModel(nn.Module):
             structure_align_beta_init=float(
                 self.cfg.get("structure_align_beta_init", 0.0)
             ),
+            peak_adapter_layers=int(
+                self.cfg.get("fragment_peak_adapter_layers", 0)
+            ),
+            peak_presence_formula_conditioning=bool(
+                self.cfg.get("fragment_peak_presence_formula_conditioning_enabled", False)
+            ),
             confidence_temperature=float(self.cfg.get("confidence_temperature", 1.0)),
             atom_types=self.atom_types,
         )
@@ -2022,14 +2028,22 @@ class FEGDiffModel(nn.Module):
             # The frozen diffusion trunk is still needed to provide the exact
             # parent-node context used by map_to_parent, but its edge head and
             # all correction/projection computations are irrelevant here.
+            need_struct_edge_probs = (
+                self.fragment_relation_encoder.structure_align_beta is not None
+            )
             with torch.no_grad():
-                parent_nodes, _, _ = self.backbone(
+                parent_nodes, _, stage2_base_logits = self.backbone(
                     X, E, node_mask, t,
                     global_cond=encoded["g_S"],
                     spectrum_peaks=encoded["h_k"],
                     spectrum_peak_mask=encoded["peak_mask"],
-                    compute_edge_logits=False,
+                    compute_edge_logits=need_struct_edge_probs,
                 )
+            stage2_parent_edge_probs = (
+                F.softmax(stage2_base_logits.detach().float(), dim=-1)
+                if (need_struct_edge_probs and stage2_base_logits is not None)
+                else None
+            )
             local_fragment = encoded["fragment_local"]
             stage2_projected_supervision = bool(
                 self.cfg.get("fragment_stage2_projected_edge_supervision_enabled", False)
@@ -2047,9 +2061,15 @@ class FEGDiffModel(nn.Module):
                 compact_node_mask = node_mask.index_select(
                     0, sparse_batch_index
                 )
+                compact_parent_edge_probs = (
+                    stage2_parent_edge_probs.index_select(0, sparse_batch_index)
+                    if stage2_parent_edge_probs is not None
+                    else None
+                )
                 compact_mapped = self.fragment_relation_encoder.map_to_parent(
                     compact_fragment, compact_parent_nodes, compact_X,
                     compact_node_mask, project_edges=stage2_projected_supervision,
+                    parent_edge_probs=compact_parent_edge_probs,
                 )
                 fragment = self._restore_sparse_fragment_peaks(
                     compact_mapped, local_fragment, X.shape[0], peak_mask.shape[1],
@@ -2059,6 +2079,7 @@ class FEGDiffModel(nn.Module):
                 fragment = self.fragment_relation_encoder.map_to_parent(
                     local_fragment, parent_nodes, X, node_mask,
                     project_edges=stage2_projected_supervision,
+                    parent_edge_probs=stage2_parent_edge_probs,
                 )
             with torch.autocast(device_type=X.device.type, enabled=False):
                 relation_losses = fragment_relation_loss(

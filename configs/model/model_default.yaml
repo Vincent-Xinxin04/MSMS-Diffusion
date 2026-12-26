@@ -164,3 +164,7 @@ corrector_chem_state_dim: 5  # 5 (v5/v6) or 7 (v7: + 3-ring indicator + dangling
 corrector_neural_repair_prob: 0.0  # 3-in-1 neural repair training probability (Masked-Ring / Bond-Order / 3-Ring Removal)
 # v8 Kekulized 4-class + DiGress/DiffMS-style ExtraFeatures (safe opt-in default)
 extra_graph_features_enabled: false  # Pure-GPU A^2..A^5 edge cycle-closure + node degree/valence/ring features in GraphTransformer
+# v11 Stage 2A/2B/3 clean monotonic ablation upgrades (safe opt-in defaults)
+fragment_peak_adapter_layers: 0  # Dedicated Transformer layers inside FragmentRelationEncoder (0% Stage 1 g_S drift)
+fragment_peak_presence_formula_conditioning_enabled: false  # Condition peak_presence_head on parent_formula_counts
+backbone_adapt_attn_align_max_t: 0.45  # Max normalized timestep for L_attn_align (low/mid-noise only)
