@@ -137,6 +137,11 @@ def _load_initial_model_state(model, state, ignore_prefixes: tuple[str, ...] = (
             name for name in target
             if name == "fragment_relation_encoder.structure_align_beta"
         )
+    if bool(model.cfg.get("spectrum_peak_presence_bias_enabled", False)):
+        allowed.update(
+            name for name in target
+            if name.endswith(".spectrum_peak_presence_bias_scale")
+        )
     if int(model.cfg.get("encoder_lora_rank", 0)) > 0:
         allowed.update(
             name for name in target
