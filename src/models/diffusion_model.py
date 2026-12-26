@@ -1061,8 +1061,12 @@ class FEGDiffModel(nn.Module):
                         a_i_excl_j = (arom_deg[:, :, None] - arom_p).clamp(0.0, 4.0) / 2.0
                         a_j_excl_i = (arom_deg[:, None, :] - arom_p).clamp(0.0, 4.0) / 2.0
                     else:
-                        a_i_excl_j = base_probs.new_zeros(batch, n, n)
-                        a_j_excl_i = base_probs.new_zeros(batch, n, n)
+                        # 4-class Kekulized mode: other-neighbor double-bond degree
+                        # captures conjugated/Kekule aromatic rings & missing double bonds.
+                        dbl_p = base_probs[..., 2].float() * valid.float()
+                        dbl_deg = dbl_p.sum(dim=-1)
+                        a_i_excl_j = (dbl_deg[:, :, None] - dbl_p).clamp(0.0, 4.0) / 2.0
+                        a_j_excl_i = (dbl_deg[:, None, :] - dbl_p).clamp(0.0, 4.0) / 2.0
                     arom_sum = 0.5 * (a_i_excl_j + a_j_excl_i)
                     arom_diff = (a_i_excl_j - a_j_excl_i).abs()
                     cs_list = [delta_b_pair, dv_sum, dv_diff, arom_sum, arom_diff]
@@ -1078,7 +1082,11 @@ class FEGDiffModel(nn.Module):
                             dangling_i = ((arom_deg > 0.4) & (arom_deg < 1.5)).float() * node_mask.float()
                             dangling_pair = 0.5 * (dangling_i[:, :, None] + dangling_i[:, None, :])
                         else:
-                            dangling_pair = base_probs.new_zeros(batch, n, n)
+                            a3_bond = torch.bmm(a2_bond, a_bond)
+                            a5_bond = torch.bmm(a3_bond, a2_bond)
+                            dangling_pair = (
+                                torch.log1p(a5_bond.clamp_min(0.0)) / 3.0
+                            ).clamp(0.0, 2.0) * valid.float()
                         cs_list.extend([tri_edge, dangling_pair])
                     chem_state = torch.stack(cs_list, dim=-1)
                 delta = delta + self.edge_corrector_relational(

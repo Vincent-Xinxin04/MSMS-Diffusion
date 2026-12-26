@@ -54,10 +54,10 @@ model:
   corrector_self_refine_prob: 0.0
   corrector_neural_repair_prob: 0.30
   corrector_aromatic_focus_weight: 1.0
-  corrector_train_max_t: 220
+  corrector_train_max_t: 110
   correction_low_noise_window_enabled: true
-  correction_cutoff_t: 0.35
-  correction_cutoff_width: 0.05
+  correction_cutoff_t: 0.18
+  correction_cutoff_width: 0.03
   correction_trust_gate_enabled: true
   correction_trust_gate_peak_count_feature_enabled: true
   correction_confident_edge_anchor: true

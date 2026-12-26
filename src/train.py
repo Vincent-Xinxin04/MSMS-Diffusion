@@ -877,6 +877,11 @@ def compute_losses(
                 )
                 row_sum = target_m.sum(dim=-1, keepdim=True)
                 sup_atom_mask = (row_sum.squeeze(-1) > 0.5) & batch["node_mask"].bool()
+                attn_max_t = float(cfg.model.get("backbone_adapt_attn_align_max_t", 0.45))
+                if t_normalized is not None and attn_max_t < 1.0:
+                    sup_atom_mask = sup_atom_mask & (
+                        t_normalized.to(device=device_a).float().view(-1, 1) <= attn_max_t
+                    )
                 if sup_atom_mask.any():
                     target_p = target_m / row_sum.clamp_min(1.0)
                     sup_f = sup_atom_mask.float()
