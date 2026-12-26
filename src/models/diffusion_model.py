@@ -1688,22 +1688,22 @@ class FEGDiffModel(nn.Module):
             and not unconditional
             and fragment_override is None
         ):
-            p_full = local.get("full_peak_presence")
-            if p_full is not None and p_full.shape[1] == spectrum_peaks.shape[1]:
-                peak_pres_full = p_full.detach()
-            else:
-                p_pres_raw = local.get("peak_presence_prob")
-                if p_pres_raw is not None:
-                    if "_early_peak_indices" in local:
-                        epi = local["_early_peak_indices"]
-                        peak_pres_full = p_pres_raw.new_full(
-                            (X.shape[0], spectrum_peaks.shape[1]), 0.05
-                        )
-                        peak_pres_full.scatter_(1, epi, p_pres_raw)
-                    elif p_pres_raw.shape[1] == spectrum_peaks.shape[1]:
-                        peak_pres_full = p_pres_raw
-                    if peak_pres_full is not None:
-                        peak_pres_full = peak_pres_full.detach()
+            p_pres_raw = local.get("peak_presence_prob")
+            if p_pres_raw is None:
+                p_pres_raw = local.get("full_peak_presence")
+            if p_pres_raw is not None:
+                if p_pres_raw.shape[1] == spectrum_peaks.shape[1]:
+                    peak_pres_full = p_pres_raw.detach()
+                elif (
+                    "_early_peak_indices" in local
+                    and p_pres_raw.shape[1] == local["_early_peak_indices"].shape[1]
+                ):
+                    epi = local["_early_peak_indices"]
+                    peak_pres_full = p_pres_raw.new_full(
+                        (X.shape[0], spectrum_peaks.shape[1]), 0.05
+                    )
+                    peak_pres_full.scatter_(1, epi, p_pres_raw)
+                    peak_pres_full = peak_pres_full.detach()
         need_peak_attn = (
             self.training
             and str(self.cfg_train.get("training_stage", "legacy")) == "backbone_adapt"
