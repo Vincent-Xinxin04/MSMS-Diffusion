@@ -814,15 +814,23 @@ def compute_losses(
             + no_harm_weight * no_harm_loss
         )
     elif training_stage == "backbone_adapt":
-        # Link 3 decoupled stage: train Encoder LoRA + Time-Gated Adapter + Denoiser LoRA
-        # directly on L_base (+ optional fragment auxiliary alignment + global topology head)
+        # Link 3 decoupled stage: train Time-Gated Adapter + Denoiser LoRA / Top Layers
+        # directly on L_base (+ optional Trust-Region Base KL Anchor + decoupled TopoHead)
         # with the backend edge corrector frozen/bypassed to eliminate tug-of-war.
         base_diff_loss = (
             (base_nll * weighted_mask).sum() / weighted_mask.sum().clamp(min=1)
         ) + out.get("parameter_anchor", loss_diffusion * 0)
         aux_frag_w = float(cfg.model.get("backbone_adapt_fragment_weight", 0.05))
+        base_kl_w = float(cfg.model.get("backbone_adapt_base_kl_weight", 0.0))
+        loss_base_kl = loss_diffusion * 0.0
+        if base_kl_w > 0.0 and "_ref_base_probs" in out:
+            p_ref = out["_ref_base_probs"].float().clamp_min(EPS)
+            p_cur = F.softmax(out["base_logits"].float(), dim=-1).clamp_min(EPS)
+            kl_edge = (p_ref * (p_ref.log() - p_cur.log())).sum(dim=-1)
+            loss_base_kl = (kl_edge * node_pair_mask).sum() / node_pair_mask.sum().clamp_min(1.0)
         total = (
             base_diff_loss
+            + base_kl_w * loss_base_kl
             + topo_weight * loss_global_topology
             + ring_reg_weight * loss_ring_reg
             + (
@@ -1298,6 +1306,7 @@ def run_epoch(
     profile_summary_path: str | None = None,
     python_profile_steps: int = 0,
     python_profile_summary_path: str | None = None,
+    base_ref_model: nn.Module | None = None,
 ):
     """Run one epoch with concise output and globally reduced loss summaries."""
     if max_batches is not None:
@@ -1470,6 +1479,17 @@ def run_epoch(
                         t=t, conditions=batch.get("conditions"),
                         supervision=batch if training or "candidate_mappings" in batch else None,
                     )
+                if training and base_ref_model is not None:
+                    with torch.no_grad():
+                        with autocast:
+                            ref_enc = base_ref_model.encode_condition(
+                                batch["X"], batch["S"], batch["peak_mask"],
+                                batch["node_mask"], batch.get("conditions"),
+                            )
+                            ref_out = base_ref_model.denoise(
+                                batch["X"], E_t, batch["node_mask"], t, ref_enc
+                            )
+                        out["_ref_base_probs"] = ref_out["base_probs"].detach()
                 return compute_losses(
                     out, batch, cfg, training=training, t_normalized=t
                 )
@@ -2842,6 +2862,23 @@ def main():
             f"warmup_updates={warmup_steps}, total_updates={total_lr_steps}, "
             f"ema_decay={ema_decay}",
         )
+    base_ref_model = None
+    base_kl_w_cfg = float(cfg.model.get("backbone_adapt_base_kl_weight", 0.0))
+    base_ref_ckpt_cfg = cfg.model.get("backbone_adapt_base_ref_checkpoint", None)
+    if training_stage == "backbone_adapt" and base_kl_w_cfg > 0.0 and base_ref_ckpt_cfg:
+        ref_cfg = OmegaConf.load(Path(str(base_ref_ckpt_cfg)).parent / "run_config.yaml")
+        ref_payload = torch.load(str(base_ref_ckpt_cfg), map_location="cpu", weights_only=False)
+        base_ref_model = FEGDiffModel(ref_cfg, ref_payload["model"]["marginals"], device).to(device)
+        base_ref_model.load_state_dict(ref_payload["model"], strict=False)
+        base_ref_model.eval()
+        for p_ref in base_ref_model.parameters():
+            p_ref.requires_grad_(False)
+        if rank == 0:
+            _log_line(
+                log_path,
+                f"已加载冻结 Base KL 参照模型: {base_ref_ckpt_cfg} (kl_weight={base_kl_w_cfg})",
+            )
+
     for epoch in range(start_epoch, num_epochs):
         if train_sampler is not None:
             train_sampler.set_epoch(epoch)
@@ -2898,6 +2935,7 @@ def main():
                 os.path.join(run_dir, f"train_profile_rank{rank}.json")
                 if args.profile_steps > 0 else None
             ),
+            base_ref_model=base_ref_model,
             python_profile_steps=args.python_profile_steps,
             python_profile_summary_path=(
                 os.path.join(run_dir, f"python_profile_rank{rank}.json")
