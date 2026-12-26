@@ -1,4 +1,4 @@
-# v10 Stage 3 (Row 3): Aligned r=16/alpha=32 + Peak-Presence Bias + Soft-Conf Projection + Asymmetric No-Harm Gate + Chem Validity Guard
+# v10 Stage 3 (Row 3): Aligned r=8/alpha=16 + Peak-Presence Bias + Soft-Conf Projection + Asymmetric No-Harm Gate + Chem Validity Guard
 # To be launched ONLY AFTER v10 Stage 2B passes full-885 500-step Row 2 inference gate!
 defaults:
   - dataset: fegdif
@@ -37,10 +37,10 @@ model:
   backbone_adapter_min_t: 0.12
   backbone_adapter_gate_width: 0.02
   backbone_adapter_topk_peaks: 12
-  encoder_lora_rank: 16
-  encoder_lora_alpha: 32.0
-  denoiser_lora_rank: 16
-  denoiser_lora_alpha: 32.0
+  encoder_lora_rank: 8
+  encoder_lora_alpha: 16.0
+  denoiser_lora_rank: 8
+  denoiser_lora_alpha: 16.0
   fragment_local_bond_chunk: 32
   projection_topk_peaks: 12
   projection_min_confidence: 0.25
