@@ -1815,6 +1815,7 @@ def run_epoch(
             "L_correction_focus", "correction_focus_pairs",
             "L_correction_no_harm", "correction_no_harm_pairs",
             "L_global_topology",
+            "L_base_kl", "L_attn_align",
             "L_fragment_peak_presence",
             "L_fragment_mass",
             "L_projection_presence", "L_projection_type", "L_projection_ranking",
