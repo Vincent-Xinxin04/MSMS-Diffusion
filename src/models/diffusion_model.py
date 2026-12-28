@@ -938,6 +938,7 @@ class FEGDiffModel(nn.Module):
             )
             early_topk_conf = 0
             early_topk_presence = 0
+            early_topk_clean_pres_gate = False
             if (
                 frozen_frag_forward
                 and local_peak_indices is None
@@ -945,9 +946,12 @@ class FEGDiffModel(nn.Module):
                 and str(self.cfg.get("guidance", "structured")) == "none"
                 and int(self.cfg.get("fragment_cross_attn_topk_peaks", 0)) > 0
             ):
-                # Lossless 2.6x speedup in Stage 2B: only decode the top-K peaks actually
-                # consumed by FragmentGuidedDenoiser (exact same peak_presence ranking).
+                # Bit-exact lossless 2.6x speedup in Stage 2B: only decode the exact top-K peaks
+                # consumed by FragmentGuidedDenoiser using the identical ranking score.
                 early_topk_presence = int(self.cfg.get("fragment_cross_attn_topk_peaks", 0))
+                early_topk_clean_pres_gate = bool(
+                    self.cfg.get("fragment_clean_presence_gate_enabled", False)
+                )
             elif frozen_frag_forward and local_peak_indices is None and supervision is None:
                 can_early_slice = True
                 if self.fragment_backbone_adapter is not None:
@@ -983,6 +987,7 @@ class FEGDiffModel(nn.Module):
                         local_peak_indices=None,
                         early_topk_conf=early_topk_conf,
                         early_topk_presence=early_topk_presence,
+                        early_topk_clean_pres_gate=early_topk_clean_pres_gate,
                         raw_peaks=S,
                     )
             else:
@@ -1902,7 +1907,9 @@ class FEGDiffModel(nn.Module):
             and not unconditional
             and fragment_override is None
         ):
-            p_pres_raw = local.get("peak_presence_prob")
+            p_pres_raw = local.get("full_peak_presence_all")
+            if p_pres_raw is None:
+                p_pres_raw = local.get("peak_presence_prob")
             if p_pres_raw is None:
                 p_pres_raw = local.get("full_peak_presence")
             if p_pres_raw is not None:
@@ -1973,13 +1980,17 @@ class FEGDiffModel(nn.Module):
                 f_counts = (choice_w.unsqueeze(-1) * local["fragment_formula_counts"].float()).sum(dim=2)
                 f_feat = torch.log1p(f_counts.clamp_min(0.0))  # (B, K_eff, 23)
                 p_sum = FragmentBackboneAdapter.build_peak_summary(local)  # (B, K_eff, 6)
-                loc_rel = local.get("local_relations")
-                if loc_rel is None:
-                    loc_rel = local.get("sparse_relations")
-                if loc_rel is not None and loc_rel.shape[1] == ek_t.shape[1]:
-                    r_deg = torch.log1p(loc_rel.float().sum(dim=2).clamp_min(0.0))  # (B, K_eff, 5)
+                loc_rel_deg = local.get("local_relation_deg")
+                if loc_rel_deg is not None and loc_rel_deg.shape[1] == ek_t.shape[1]:
+                    r_deg = torch.log1p(loc_rel_deg.float().clamp_min(0.0))  # (B, K_eff, 5)
                 else:
-                    r_deg = ek_t.new_zeros(ek_t.shape[0], ek_t.shape[1], 5, dtype=torch.float32)
+                    loc_rel = local.get("local_relations")
+                    if loc_rel is None:
+                        loc_rel = local.get("sparse_relations")
+                    if loc_rel is not None and loc_rel.shape[1] == ek_t.shape[1]:
+                        r_deg = torch.log1p(loc_rel.float().sum(dim=2).clamp_min(0.0))  # (B, K_eff, 5)
+                    else:
+                        r_deg = ek_t.new_zeros(ek_t.shape[0], ek_t.shape[1], 5, dtype=torch.float32)
                 ft_in = torch.cat(
                     [ek_t.float(), f_feat, p_sum.float(), r_deg], dim=-1
                 ).to(ek_t.dtype)

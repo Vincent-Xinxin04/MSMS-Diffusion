@@ -559,6 +559,7 @@ class FragmentRelationEncoder(nn.Module):
         local_peak_indices: list[list[int]] | None = None,
         early_topk_conf: int = 0,
         early_topk_presence: int = 0,
+        early_topk_clean_pres_gate: bool = False,
         raw_peaks: torch.Tensor | None = None,
     ) -> dict[str, torch.Tensor]:
         batch, count, hidden = peaks.shape
@@ -727,6 +728,11 @@ class FragmentRelationEncoder(nn.Module):
                     if full_peak_presence is not None
                     else eff_conf_all.max(dim=-1).values.float()
                 )
+                if early_topk_clean_pres_gate:
+                    full_choice_w = self.choice_head(full_slot).squeeze(-1).log_softmax(-1).exp()
+                    full_choice_w = full_choice_w / full_choice_w.sum(dim=-1, keepdim=True).clamp_min(1e-6)
+                    full_slot_max_pi = full_choice_w.max(dim=-1).values.float()
+                    pres_src = pres_src * (0.7 + 0.3 * full_slot_max_pi)
                 pres_score = pres_src.masked_fill(~full_peak_mask, -1e4)
                 keep_mask.scatter_(1, pres_score.topk(k_p, dim=1).indices, True)
             k_keep = int(keep_mask.sum(dim=1).max().item())
@@ -958,6 +964,12 @@ class FragmentRelationEncoder(nn.Module):
             result["local_relations"] = full_sparse_relations[
                 b_idx_r, early_peak_indices[:, :, None], early_peak_indices[:, None, :]
             ]
+            # Bit-exact full-spectrum relation degree before peak slicing
+            full_rel_deg = full_sparse_relations.float().sum(dim=2)
+            result["local_relation_deg"] = torch.gather(
+                full_rel_deg, 1, early_peak_indices.unsqueeze(-1).expand(-1, -1, full_rel_deg.shape[-1])
+            )
+            result["full_peak_presence_all"] = full_peak_presence
         elif sparse_batch_index is None:
             result["local_relations"] = full_sparse_relations
         return result
