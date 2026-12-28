@@ -111,12 +111,18 @@ projected_edge_presence_loss_scope: annotation_pairs
 
 # Stage 2B: 纯单路碎片引导去噪器 (FragmentGuidedDenoiser)
 fragment_guided_denoiser_enabled: false
+fragment_guided_co_membership_enabled: false
 fragment_guided_drop_prob: 0.10
-fragment_guided_spec_drop_prob: 0.15
-fragment_guided_gate_init: 0.25
-fragment_guided_dropout: 0.10
+fragment_guided_spec_drop_prob: 0.0
+fragment_guided_gate_init: 0.20
+fragment_guided_dropout: 0.0
 fragment_guided_time_gate_min_t: 0.0
 fragment_guided_time_gate_width: 0.03
+fragment_guided_frag_edge_focus_weight: 1.0
+fragment_guided_subgraph_loss_weight: 0.0
+fragment_guided_selective_kl_enabled: false
+fragment_guided_chem_valid_weight: 0.0
+fragment_guided_chem_valid_max_t: 0.35
 fragment_clean_presence_gate_enabled: false
 fragment_presence_gate_threshold: 0.35
 fragment_presence_gate_temp: 0.08
@@ -148,10 +154,14 @@ correction_trust_gate_enabled: true
 correction_trust_gate_peak_count_feature_enabled: true
 correction_trust_gate_size_coverage_enabled: false
 correction_trust_gate_train_only: false
+correction_confident_edge_anchor: false
+correction_confident_edge_threshold: 0.92
+correction_confident_edge_floor: 0.15
 edge_corrector_relational_enabled: true
 edge_corrector_tri_rank: 32
 corrector_chem_state_enabled: false
 corrector_chem_state_dim: 5
+correction_chem_valid_loss_weight: 0.0
 corrector_unfreeze_mapping_heads: false
 corrector_train_max_t: 200
 projection_stage3_loss_weight: 0.1

@@ -621,7 +621,7 @@ def apply_three_in_one_neural_repair_corruption(
         u_task = float(torch.rand(1, device=device).item())
         t_ref = 0.04 + 0.12 * float(torch.rand(1, device=device).item())
 
-        if u_task < 0.50:
+        if u_task < 0.35:
             # Task 1: Masked-Ring Infilling (5-class: aromatic bonds; 4-class: double bonds only -> no-bond)
             target_cls = 4 if de >= 5 else 2
             cand = ((cls_b == target_cls) & valid_upper[b_idx]).nonzero(as_tuple=False)
@@ -633,7 +633,7 @@ def apply_three_in_one_neural_repair_corruption(
                 chosen = cand[perm]
                 cls_b[chosen[:, 0], chosen[:, 1]] = 0
                 cls_b[chosen[:, 1], chosen[:, 0]] = 0
-        elif u_task < 0.83:
+        elif u_task < 0.65:
             # Task 2: Formula / Bond-Order Repair (flip 1-2 single <-> double bonds)
             cand = (((cls_b == 1) | (cls_b == 2)) & valid_upper[b_idx]).nonzero(as_tuple=False)
             if cand.numel() > 0:
@@ -644,8 +644,17 @@ def apply_three_in_one_neural_repair_corruption(
                 new_v = torch.where(old_v == 1, torch.full_like(old_v, 2), torch.full_like(old_v, 1))
                 cls_b[chosen[:, 0], chosen[:, 1]] = new_v
                 cls_b[chosen[:, 1], chosen[:, 0]] = new_v
+        elif u_task < 0.85:
+            # Task 3: Broken Bridge / Connectivity Repair (mask 1-2 single bonds to teach reconnection)
+            cand = ((cls_b == 1) & valid_upper[b_idx]).nonzero(as_tuple=False)
+            if cand.numel() > 0:
+                k = min(int(torch.randint(1, 3, (1,), device=device).item()), cand.shape[0])
+                perm = torch.randperm(cand.shape[0], device=device)[:k]
+                chosen = cand[perm]
+                cls_b[chosen[:, 0], chosen[:, 1]] = 0
+                cls_b[chosen[:, 1], chosen[:, 0]] = 0
         else:
-            # Task 3: Weird-Ring Removal (add 1 spurious 3-ring chord)
+            # Task 4: Weird-Ring Removal (add 1 spurious 3-ring chord)
             cand = dist2_upper[b_idx].nonzero(as_tuple=False)
             if cand.numel() > 0:
                 pick = cand[int(torch.randint(0, cand.shape[0], (1,), device=device).item())]
@@ -887,7 +896,9 @@ def compute_losses(
                 budget_l = ((b_gui_c - b_tgt_c) / nm_c.sum(dim=-1).clamp_min(1.0)).square().mean()
             else:
                 budget_l = excess_l * 0.0
-            chem_valid_term = chem_valid_w * (excess_l + 0.4 * budget_l)
+            deg_guided = ((1.0 - gp[..., 0]) * (node_pair_mask | node_pair_mask.transpose(1, 2)).float()).sum(-1) * nm_c
+            min_deg_l = (F.relu(1.0 - deg_guided).square() * nm_c).sum() / nm_c.sum().clamp_min(1.0)
+            chem_valid_term = chem_valid_w * (excess_l + 0.4 * budget_l + 0.3 * min_deg_l)
         total = (
             loss_diffusion
             + base_loss_aux
@@ -911,6 +922,63 @@ def compute_losses(
             eff_w_mask = weighted_mask * sample_w
         else:
             eff_w_mask = weighted_mask
+        # Build fragment-covered pair mask & subgraph membership matrix from training annotations
+        frag_focus_w = (
+            float(cfg.model.get("fragment_guided_frag_edge_focus_weight", 1.0))
+            if training_stage == "fragment_guided_train"
+            else 1.0
+        )
+        frag_sub_w = (
+            float(cfg.model.get("fragment_guided_subgraph_loss_weight", 0.0))
+            if training_stage == "fragment_guided_train"
+            else 0.0
+        )
+        selective_kl = (
+            bool(cfg.model.get("fragment_guided_selective_kl_enabled", False))
+            if training_stage == "fragment_guided_train"
+            else False
+        )
+        frag_covered_pair = None
+        frag_sub_masks: list[tuple[int, list[int]]] = []
+        if (
+            (frag_focus_w > 1.0 or frag_sub_w > 0.0 or selective_kl)
+            and "candidate_mappings" in batch
+        ):
+            bs_fc, n_fc = batch["node_mask"].shape
+            frag_covered_pair = torch.zeros(
+                (bs_fc, n_fc, n_fc), device=eff_w_mask.device, dtype=torch.bool
+            )
+            for b_i, sample_peaks in enumerate(batch["candidate_mappings"]):
+                if b_i >= bs_fc or not sample_peaks:
+                    continue
+                seen_subs = set()
+                for peak_cands in sample_peaks:
+                    if not peak_cands:
+                        continue
+                    for cand in peak_cands:
+                        if not cand:
+                            continue
+                        for mapping in cand:
+                            atoms = [a for a in mapping if 0 <= a < n_fc]
+                            if len(atoms) >= 2:
+                                key_s = tuple(sorted(set(atoms)))
+                                if key_s not in seen_subs:
+                                    seen_subs.add(key_s)
+                                    idx_t = torch.tensor(key_s, device=eff_w_mask.device, dtype=torch.long)
+                                    # Mark internal & boundary pairs incident to fragment atoms
+                                    frag_covered_pair[b_i, idx_t, :] = True
+                                    frag_covered_pair[b_i, :, idx_t] = True
+                                    if frag_sub_w > 0.0 and len(seen_subs) <= 12:
+                                        frag_sub_masks.append((b_i, list(key_s)))
+                        break  # top candidate per peak for clean coverage
+        if frag_focus_w > 1.0 and frag_covered_pair is not None:
+            is_true_bond_fg = clean_edges[..., 0] < 0.5
+            frag_bond_boost = torch.where(
+                frag_covered_pair & is_true_bond_fg,
+                eff_w_mask.new_full(eff_w_mask.shape, frag_focus_w),
+                eff_w_mask.new_ones(eff_w_mask.shape),
+            )
+            eff_w_mask = eff_w_mask * frag_bond_boost
         base_diff_loss = (
             (base_nll * eff_w_mask).sum() / eff_w_mask.sum().clamp(min=1)
         ) + out.get("parameter_anchor", loss_diffusion * 0)
@@ -920,7 +988,89 @@ def compute_losses(
             p_ref = out["_ref_base_probs"].float().clamp_min(EPS)
             p_cur = F.softmax(out["base_logits"].float(), dim=-1).clamp_min(EPS)
             kl_edge = (p_ref * (p_ref.log() - p_cur.log())).sum(dim=-1)
-            loss_base_kl = (kl_edge * node_pair_mask).sum() / node_pair_mask.sum().clamp_min(1.0)
+            kl_mask = (
+                node_pair_mask & (~frag_covered_pair)
+                if (selective_kl and frag_covered_pair is not None)
+                else node_pair_mask
+            )
+            loss_base_kl = (kl_edge * kl_mask).sum() / kl_mask.sum().clamp_min(1.0)
+        # Fragment-subgraph internal bond-type consistency loss (pure training-time supervision)
+        loss_fg_subgraph = loss_diffusion * 0.0
+        if frag_sub_w > 0.0 and frag_sub_masks:
+            p0_sub = F.softmax(out["base_logits"].float(), dim=-1)
+            e0_sub = (
+                F.one_hot(clean_edges.long(), num_classes=p0_sub.shape[-1]).float()
+                if clean_edges.ndim == 3
+                else clean_edges.float()
+            )
+            n_fc = p0_sub.shape[1]
+            sym_pm_sub = (node_pair_mask | node_pair_mask.transpose(1, 2)).float().unsqueeze(-1)
+            p_b_sub = p0_sub[..., 1:] * sym_pm_sub
+            e_b_sub = e0_sub[..., 1:] * sym_pm_sub
+            sub_losses = []
+            for b_i, atoms_k in frag_sub_masks:
+                idx_k = torch.tensor(atoms_k, device=p0_sub.device, dtype=torch.long)
+                sz_k = float(max(len(atoms_k), 1))
+                w_tk = (
+                    float((1.0 - t_normalized[b_i].float()).clamp(0.05, 1.0).item())
+                    if t_normalized is not None
+                    else 1.0
+                )
+                pred_c = 0.5 * p_b_sub[b_i][idx_k][:, idx_k].sum(dim=(0, 1)) / sz_k
+                true_c = 0.5 * e_b_sub[b_i][idx_k][:, idx_k].sum(dim=(0, 1)) / sz_k
+                sub_losses.append(F.smooth_l1_loss(pred_c, true_c) * w_tk)
+            if sub_losses:
+                loss_fg_subgraph = torch.stack(sub_losses).mean()
+        # Pure training-time differentiable chemical validity constraint (0 inference rules):
+        # valence non-excess + parent-formula DBE/bond-order budget + min-degree connectivity
+        fg_chem_w = (
+            float(cfg.model.get("fragment_guided_chem_valid_weight", 0.0))
+            if training_stage == "fragment_guided_train"
+            else 0.0
+        )
+        loss_fg_chem = loss_diffusion * 0.0
+        if fg_chem_w > 0.0 and "base_logits" in out:
+            chem_max_t = float(cfg.model.get("fragment_guided_chem_valid_max_t", 0.35))
+            if t_normalized is not None:
+                t_f = t_normalized.to(device=out["base_logits"].device).float()
+                w_chem_t = ((chem_max_t - t_f) / max(chem_max_t, 1e-4)).clamp(0.0, 1.0)
+            else:
+                w_chem_t = out["base_logits"].new_ones((out["base_logits"].shape[0],), dtype=torch.float32)
+            if (w_chem_t > 0.0).any():
+                p0_c = F.softmax(out["base_logits"].float(), dim=-1)
+                de_c = p0_c.shape[-1]
+                bo_vals = [0.0, 1.0, 2.0, 3.0] if de_c == 4 else [0.0, 1.0, 2.0, 3.0, 1.5][:de_c]
+                orders_c = p0_c.new_tensor(bo_vals).view(1, 1, 1, de_c)
+                nm_c = batch["node_mask"].float()
+                sym_pm_c = (node_pair_mask | node_pair_mask.transpose(1, 2)).float()
+                _val_map = {
+                    "C": 4.0, "N": 4.0, "O": 2.0, "S": 6.0, "P": 5.0,
+                    "F": 1.0, "Cl": 1.0, "Br": 1.0, "I": 1.0, "B": 3.0,
+                    "Si": 4.0, "Se": 6.0, "As": 5.0, "Ag": 2.0, "Au": 3.0,
+                    "Co": 6.0, "Cu": 4.0, "Fe": 6.0, "Pt": 6.0, "Sn": 4.0,
+                    "V": 5.0, "D": 1.0,
+                }
+                mv_vec = p0_c.new_tensor([_val_map.get(a, 4.0) for a in cfg.dataset.atom_types])
+                max_val_c = (batch["X"].float() * mv_vec.view(1, 1, -1)).sum(-1) * nm_c
+                val_pred = ((p0_c * orders_c).sum(-1) * sym_pm_c).sum(-1) * nm_c
+                n_ha_c = nm_c.sum(dim=-1).clamp_min(1.0)
+                ex_per = (F.relu(val_pred - max_val_c).square() * nm_c).sum(dim=-1) / n_ha_c
+                deg_pred = ((1.0 - p0_c[..., 0]) * sym_pm_c).sum(-1) * nm_c
+                deg_per = (F.relu(1.0 - deg_pred).square() * nm_c).sum(dim=-1) / n_ha_c
+                pfc_c = batch.get("conditions", {}).get("formula_counts")
+                if pfc_c is None:
+                    pfc_c = out.get("fragment_graph", {}).get("parent_formula_counts")
+                if pfc_c is not None and pfc_c.shape[-1] >= 1:
+                    h_tgt_c = pfc_c[:, -1].float().clamp_min(0)
+                    b_tgt_c = 0.5 * (max_val_c.sum(dim=-1) - h_tgt_c)
+                    b_pred_c = 0.5 * val_pred.sum(dim=-1)
+                    bud_per = ((b_pred_c - b_tgt_c) / n_ha_c).square()
+                else:
+                    bud_per = ex_per * 0.0
+                loss_fg_chem = (
+                    ((ex_per + 0.5 * bud_per + 0.3 * deg_per) * w_chem_t).sum()
+                    / w_chem_t.sum().clamp_min(1.0)
+                )
         attn_align_w = float(cfg.model.get("backbone_adapt_attn_align_weight", 0.0))
         peak_attn_weights = out.get("peak_attn_weights")
         if (
@@ -1065,6 +1215,8 @@ def compute_losses(
         total = (
             base_diff_loss
             + fg_struct_w * loss_fg_struct
+            + frag_sub_w * loss_fg_subgraph
+            + fg_chem_w * loss_fg_chem
             + base_kl_w * loss_base_kl
             + attn_align_w * loss_attn_align
             + topo_weight * loss_global_topology
@@ -2663,7 +2815,23 @@ def main():
         ):
             raise ValueError("初始化检查点的键类别先验与当前训练不一致")
         warm_state = dict(warm_start_payload["model"])
-        _load_initial_model_state(model, warm_state)
+        warm_ignore_list: list[str] = []
+        if training_stage == "corrector_train":
+            if (
+                model.edge_corrector_relational is not None
+                and "edge_corrector_relational.edge_fuse.0.weight" in warm_state
+                and warm_state["edge_corrector_relational.edge_fuse.0.weight"].shape
+                != model.edge_corrector_relational.edge_fuse[0].weight.shape
+            ):
+                warm_ignore_list.append("edge_corrector_relational.")
+            if (
+                model.correction_trust_gate is not None
+                and "correction_trust_gate.0.weight" in warm_state
+                and warm_state["correction_trust_gate.0.weight"].shape
+                != model.correction_trust_gate[0].weight.shape
+            ):
+                warm_ignore_list.append("correction_trust_gate.")
+        _load_initial_model_state(model, warm_state, ignore_prefixes=tuple(warm_ignore_list))
         if (
             bool(cfg.model.get("fragment_guided_denoiser_enabled", False))
             and not any(k.startswith("fragment_guided_denoiser.") for k in warm_state)
@@ -2852,6 +3020,7 @@ def main():
                 or ".fragment_cross_attention." in n
                 or ".fragment_norm." in n
                 or ".fragment_edge_" in n
+                or ".fragment_co_membership_" in n
                 or ".fragment_film_" in n
             ):
                 fg_new_params.append(p)
@@ -3400,11 +3569,19 @@ def main():
             }
             with epoch_metrics_path.open("a", encoding="utf-8") as stream:
                 stream.write(json.dumps(epoch_record, ensure_ascii=False) + "\n")
-            val_total = (
-                val_losses.get("L_base", val_losses.get("L_total", float("inf")))
-                if training_stage in ("backbone_adapt", "fragment_guided_train")
-                else val_losses.get("L_total", float("inf"))
-            )
+            if training_stage in ("backbone_adapt", "fragment_guided_train"):
+                val_total = (
+                    val_losses.get("L_base", val_losses.get("L_total", float("inf")))
+                    + 0.10 * val_losses.get("L_diff_bond", 0.0)
+                )
+            elif training_stage == "corrector_train":
+                val_total = (
+                    val_losses.get("L_diff", val_losses.get("L_total", float("inf")))
+                    + 0.05 * val_losses.get("L_diff_bond", 0.0)
+                    + 0.25 * val_losses.get("L_correction_no_harm", 0.0)
+                )
+            else:
+                val_total = val_losses.get("L_total", float("inf"))
             if skip_validation or val_total < best_val:
                 if not skip_validation:
                     best_val = val_total

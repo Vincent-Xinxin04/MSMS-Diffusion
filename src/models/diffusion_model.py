@@ -663,6 +663,9 @@ class FEGDiffModel(nn.Module):
                 ),
                 fragment_cross_attn_top_layers=fg_layers,
                 fragment_edge_bypass_enabled=True,
+                fragment_co_membership_enabled=bool(
+                    self.cfg.get("fragment_guided_co_membership_enabled", False)
+                ),
                 fragment_elem_pair_prior_dim=bond_dim,
                 fragment_film_enabled=True,
             )
@@ -1263,6 +1266,17 @@ class FEGDiffModel(nn.Module):
                                 torch.log1p(a5_bond.clamp_min(0.0)) / 3.0
                             ).clamp(0.0, 2.0) * valid.float()
                         cs_list.extend([tri_edge, dangling_pair])
+                    if cs_dim >= 9:
+                        # Dim 7: 2-hop alternative path log1p((A^2)_{ij})/2 (bridge-bond protection)
+                        # Dim 8: min predicted endpoint degree min(d_i, d_j)/3 (isolated-atom protection)
+                        alt_path_2hop = (
+                            torch.log1p(a2_bond.clamp_min(0.0)) / 2.0
+                        ).clamp(0.0, 2.0) * valid.float()
+                        deg_base = a_bond.sum(dim=-1) * node_mask.float()
+                        min_deg_pair = (
+                            torch.minimum(deg_base[:, :, None], deg_base[:, None, :]) / 3.0
+                        ).clamp(0.0, 2.0) * valid.float()
+                        cs_list.extend([alt_path_2hop, min_deg_pair])
                     chem_state = torch.stack(cs_list, dim=-1)
                 delta = delta + self.edge_corrector_relational(
                     edge_hidden,
@@ -2130,7 +2144,10 @@ class FEGDiffModel(nn.Module):
         )
         corr_fg_alpha = (
             float(self.cfg.get("corrector_fg_alpha", 0.0))
-            if (self.training and stage_now_fg in ("corrector_train", "projection_corrector"))
+            if (
+                stage_now_fg in ("corrector_train", "projection_corrector")
+                and not bool(encoded.get("_fg_eval_mode", False))
+            )
             else 0.0
         )
         fg_eval_alpha = float(encoded.get("_fg_alpha", 0.0)) if bool(encoded.get("_fg_eval_mode", False)) else 0.0
