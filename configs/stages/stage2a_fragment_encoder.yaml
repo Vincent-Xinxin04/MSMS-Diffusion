@@ -1,9 +1,9 @@
-# Stage 2A (v22, Fresh from Stage 1 Row 1): Anti-Overfitting + All-Pairs Negative Projection + Entry Physics
-# Fixes 4 curve-proven bugs from v13/v21:
-#   1) peak_adapter dropout=0.15 + wd=0.01 + label_smoothing=0.05 + pp_w=0.8 (cures VA pp 0.604->1.006 & VA conf 0.375->0.708)
-#   2) fragment_sparse_neg_peaks=8 + projected_edge_presence_loss_scope=all_pairs (cures TR prP 0.509 vs VA prP 0.378 mismatch)
-#   3) Entry 9-d relative-mass + parent-formula conditioning BEFORE peak_adapter (feeds all Stage 2A heads from layer 1)
-#   4) Fresh Epoch 1->12 training directly from locked Stage 1 Row 1 (no poisoned v13 warm-start)
+# Stage 2A (v22, Fresh from Stage 1 Row 1): Calibrated Prior + Balanced Regularization + All-Pairs Neg Projection
+# Fixes all curve-proven bugs:
+#   1) Calibrated peak_presence_positive_weight=0.30 (matches ~30% true peak prior; prevents 2.5x noise inflation)
+#   2) Sweet-spot anti-overfitting: peak_adapter dropout=0.05, wd=0.001, label_smoothing=0.02, pp_w=2.0, conf_neg_w=0.50
+#   3) fragment_sparse_neg_peaks=8 + projected_edge_presence_loss_scope=all_pairs (aligns TR/VA projection & cuts FPs)
+#   4) Entry 9-d relative-mass + parent-formula conditioning BEFORE peak_adapter
 defaults:
   - dataset: dataset
   - general: general
@@ -26,16 +26,17 @@ model:
   stable_film: true
   base_valence_projection: true
   fragment_peak_adapter_layers: 2
-  fragment_peak_adapter_dropout: 0.15
+  fragment_peak_adapter_dropout: 0.05
   fragment_peak_input_phys_enabled: true
   fragment_peak_presence_formula_conditioning_enabled: true
   fragment_physical_mass_relation_enabled: true
   fragment_peak_presence_phys_v2_enabled: true
   fragment_peak_ambiguity_weighting_enabled: true
   fragment_tree_monotonicity_loss_weight: 0.15
-  fragment_peak_presence_loss_weight: 0.8
-  fragment_peak_presence_label_smoothing: 0.05
-  fragment_confidence_negative_weight: 0.35
+  fragment_peak_presence_loss_weight: 2.0
+  fragment_peak_presence_positive_weight: 0.30
+  fragment_peak_presence_label_smoothing: 0.02
+  fragment_confidence_negative_weight: 0.50
   fragment_peak_relation_presence_residual_enabled: true
   structure_aware_projection_enabled: true
   structure_align_beta_init: 0.2
@@ -54,15 +55,15 @@ model:
 train:
   training_stage: fragment_pretrain
   batch_size: 48
-  num_epochs: 12
-  lr: 2.0e-4
+  num_epochs: 8
+  lr: 2.5e-4
   lr_schedule: cosine
   min_lr_ratio: 0.05
   ema_decay: 0.995
   ddp_find_unused_parameters: false
   warmup_steps: 150
-  weight_decay: 0.01
+  weight_decay: 0.001
   grad_clip: 1.0
-  save_interval: 4
+  save_interval: 2
   amp: true
   amp_dtype: bfloat16
