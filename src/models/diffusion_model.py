@@ -377,7 +377,7 @@ class FEGDiffModel(nn.Module):
         if (
             self.correction_trust_gate_enabled
             and str(self.cfg.get("guidance", "structured")) != "structured"
-            and str(self.cfg_train.get("training_stage", "legacy")) not in ("backbone_adapt", "fragment_poe_train", "fragment_res_train", "fragment_guided_train")
+            and str(self.cfg_train.get("training_stage", "legacy")) not in ("backbone_adapt", "fragment_guided_train")
         ):
             raise ValueError("逐边碎片可信度门控要求 model.guidance=structured")
         if (self.correction_trust_gate_peak_count_feature_enabled
@@ -622,123 +622,7 @@ class FEGDiffModel(nn.Module):
             )
         else:
             self.fragment_film_stat_proj = None
-        # v15 Decoupled Dual-Stream Fragment PoE side denoiser:
-        # Independent lightweight GraphTransformer conditioned ONLY on Stage 2A fragment
-        # evidence (e_k, f_kj, peak_summary, R_mn_deg, M_elem, 8d struct stats), with zero
-        # access to Stage 1 g_S / h_k or Stage 1 backbone (eliminates Shortcut completely).
-        self.fragment_poe_branch_enabled = bool(
-            self.cfg.get("fragment_poe_branch_enabled", False)
-        )
-        if self.fragment_poe_branch_enabled:
-            poe_hidden = int(self.cfg.get("fragment_poe_hidden_dim", 192))
-            poe_layers = int(self.cfg.get("fragment_poe_layers", 3))
-            poe_heads = int(self.cfg.get("fragment_poe_num_heads", 6))
-            self.fragment_side_denoiser = GraphTransformer(
-                num_layers=poe_layers,
-                input_dims={"X": atom_dim, "E": bond_dim},
-                hidden_dim=poe_hidden,
-                num_heads=poe_heads,
-                output_dims={"X": atom_dim, "E": bond_dim},
-                dropout=float(self.cfg.dropout),
-                use_global_cond=True,
-                backbone=str(self.cfg.get("backbone", "hybrid")),
-                edge_input_residual=False,
-                stable_film=True,
-                spectrum_peak_cross_attention=False,
-                spectrum_peak_presence_bias_enabled=False,
-                extra_graph_features_enabled=bool(
-                    self.cfg.get("extra_graph_features_enabled", True)
-                ),
-                fragment_cross_attn_top_layers=poe_layers,
-                fragment_edge_bypass_enabled=True,
-                fragment_elem_pair_prior_dim=bond_dim,
-                fragment_film_enabled=False,
-            )
-            for parameter in self.fragment_side_denoiser.mlp_out_X.parameters():
-                parameter.requires_grad_(False)
-            # Independent side denoiser should actively read fragment tokens & M_elem from step 0
-            with torch.no_grad():
-                for layer in self.fragment_side_denoiser.layers:
-                    if getattr(layer, "fragment_attention_gate", None) is not None:
-                        layer.fragment_attention_gate.fill_(1.0)
-                    if getattr(layer, "fragment_edge_gate", None) is not None:
-                        layer.fragment_edge_gate.fill_(1.0)
-            self.fragment_poe_token_proj = nn.Sequential(
-                nn.Linear(hidden + 23 + 6 + 5, poe_hidden),
-                nn.GELU(),
-                nn.LayerNorm(poe_hidden),
-                nn.Linear(poe_hidden, poe_hidden),
-            )
-            self.fragment_poe_global_proj = nn.Sequential(
-                nn.Linear(poe_hidden + 8, poe_hidden),
-                nn.GELU(),
-                nn.LayerNorm(poe_hidden),
-                nn.Linear(poe_hidden, poe_hidden),
-            )
-        else:
-            self.fragment_side_denoiser = None
-            self.fragment_poe_token_proj = None
-            self.fragment_poe_global_proj = None
-        # v16 Pure-Fragment Residual Denoiser on Frozen Stage 1:
-        # Sees stopgrad(H_S1, p_S1) + E_t + Stage 2A (e_k, f_kj, M_elem, 8d struct stats),
-        # outputs zero-init residual logit delta; anchored to 0 when F=empty so 100% of gain
-        # comes strictly from Stage 2A fragment evidence while strictly beating Stage 1 L_base.
-        self.fragment_res_denoiser_enabled = bool(
-            self.cfg.get("fragment_res_denoiser_enabled", False)
-        )
-        if self.fragment_res_denoiser_enabled:
-            res_hidden = int(self.cfg.get("fragment_res_hidden_dim", 256))
-            res_layers = int(self.cfg.get("fragment_res_layers", 2))
-            res_heads = int(self.cfg.get("fragment_res_num_heads", 8))
-            self.fragment_res_denoiser = GraphTransformer(
-                num_layers=res_layers,
-                input_dims={"X": atom_dim + hidden, "E": 3 * bond_dim},
-                hidden_dim=res_hidden,
-                num_heads=res_heads,
-                output_dims={"X": atom_dim, "E": bond_dim},
-                dropout=float(self.cfg.dropout),
-                use_global_cond=True,
-                backbone=str(self.cfg.get("backbone", "hybrid")),
-                edge_input_residual=False,
-                stable_film=True,
-                spectrum_peak_cross_attention=False,
-                spectrum_peak_presence_bias_enabled=False,
-                extra_graph_features_enabled=False,
-                fragment_cross_attn_top_layers=res_layers,
-                fragment_edge_bypass_enabled=True,
-                fragment_elem_pair_prior_dim=bond_dim,
-                fragment_film_enabled=False,
-            )
-            for parameter in self.fragment_res_denoiser.mlp_out_X.parameters():
-                parameter.requires_grad_(False)
-            # Zero-init final edge head so step 0 == exact Stage 1 bit-identically;
-            # init fragment gates to 1.0 so residual layers read fragment evidence immediately.
-            with torch.no_grad():
-                last_e = self.fragment_res_denoiser.mlp_out_E.net[-1]
-                nn.init.zeros_(last_e.weight)
-                nn.init.zeros_(last_e.bias)
-                for layer in self.fragment_res_denoiser.layers:
-                    if getattr(layer, "fragment_attention_gate", None) is not None:
-                        layer.fragment_attention_gate.fill_(1.0)
-                    if getattr(layer, "fragment_edge_gate", None) is not None:
-                        layer.fragment_edge_gate.fill_(1.0)
-            if self.fragment_poe_token_proj is None:
-                self.fragment_poe_token_proj = nn.Sequential(
-                    nn.Linear(hidden + 23 + 6 + 5, res_hidden),
-                    nn.GELU(),
-                    nn.LayerNorm(res_hidden),
-                    nn.Linear(res_hidden, res_hidden),
-                )
-            if self.fragment_poe_global_proj is None:
-                self.fragment_poe_global_proj = nn.Sequential(
-                    nn.Linear(res_hidden + 8, res_hidden),
-                    nn.GELU(),
-                    nn.LayerNorm(res_hidden),
-                    nn.Linear(res_hidden, res_hidden),
-                )
-        else:
-            self.fragment_res_denoiser = None
-        # v18 Fragment-Supervised Parallel Guided Denoiser on Frozen Stage 1:
+        # Stage 2B Fragment-Supervised Parallel Guided Denoiser on Frozen Stage 1:
         # Full 6-layer GraphTransformer copy-initialized from frozen Stage 1 backbone,
         # augmented with Stage 2A fragment cross-attention + edge bypass + M_elem + FiLM
         # in ALL layers. Stage 1 backbone remains 100% frozen (L2 drift == 0.000000).
@@ -775,22 +659,22 @@ class FEGDiffModel(nn.Module):
             )
             for parameter in self.fragment_guided_denoiser.mlp_out_X.parameters():
                 parameter.requires_grad_(False)
-            if self.fragment_poe_token_proj is None:
-                self.fragment_poe_token_proj = nn.Sequential(
-                    nn.Linear(hidden + 23 + 6 + 5, hidden),
-                    nn.GELU(),
-                    nn.LayerNorm(hidden),
-                    nn.Linear(hidden, hidden),
-                )
-            if self.fragment_poe_global_proj is None:
-                self.fragment_poe_global_proj = nn.Sequential(
-                    nn.Linear(hidden + 8, hidden),
-                    nn.GELU(),
-                    nn.LayerNorm(hidden),
-                    nn.Linear(hidden, hidden),
-                )
+            self.fragment_poe_token_proj = nn.Sequential(
+                nn.Linear(hidden + 23 + 6 + 5, hidden),
+                nn.GELU(),
+                nn.LayerNorm(hidden),
+                nn.Linear(hidden, hidden),
+            )
+            self.fragment_poe_global_proj = nn.Sequential(
+                nn.Linear(hidden + 8, hidden),
+                nn.GELU(),
+                nn.LayerNorm(hidden),
+                nn.Linear(hidden, hidden),
+            )
         else:
             self.fragment_guided_denoiser = None
+            self.fragment_poe_token_proj = None
+            self.fragment_poe_global_proj = None
         self.encoder_lora_rank = int(self.cfg.get("encoder_lora_rank", 0))
         self.encoder_lora_alpha = float(
             self.cfg.get("encoder_lora_alpha", max(2 * self.encoder_lora_rank, 1))
@@ -1001,7 +885,7 @@ class FEGDiffModel(nn.Module):
             training_stage_now = str(self.cfg_train.get("training_stage", "legacy"))
             frozen_frag_forward = (
                 (not self.training)
-                or training_stage_now in ("fragment_poe_train", "fragment_res_train")
+                or training_stage_now in ("fragment_guided_train",)
                 or (
                     training_stage_now == "backbone_adapt"
                     and float(self.cfg.get("backbone_adapt_fragment_weight", 0.05)) <= 0.0
@@ -1023,7 +907,7 @@ class FEGDiffModel(nn.Module):
                 needs_proj = (
                     self.ablation not in ("global_only", "cascade_masked")
                     and not (
-                        training_stage_now in ("backbone_adapt", "fragment_poe_train", "fragment_res_train")
+                        training_stage_now in ("backbone_adapt",)
                         and str(self.cfg.get("guidance", "structured")) == "none"
                     )
                 )
@@ -1037,7 +921,7 @@ class FEGDiffModel(nn.Module):
                     early_topk_conf = 0
                     early_topk_presence = 0
             if frozen_frag_forward and (
-                training_stage_now in ("backbone_adapt", "fragment_poe_train", "fragment_res_train", "corrector_train")
+                training_stage_now in ("backbone_adapt", "corrector_train")
                 or not self.training
             ):
                 with torch.no_grad():
@@ -1981,7 +1865,7 @@ class FEGDiffModel(nn.Module):
         poe_tokens = None
         poe_global = None
         if (
-            (self.fragment_token_proj is not None or self.fragment_side_denoiser is not None or self.fragment_res_denoiser is not None or self.fragment_guided_denoiser is not None)
+            (self.fragment_token_proj is not None or self.fragment_guided_denoiser is not None)
             and not unconditional
             and fragment_override is None
             and self.ablation not in ("global_only", "cascade_masked")
@@ -2067,14 +1951,10 @@ class FEGDiffModel(nn.Module):
                 # Compute element-pair fragment bond prior M_elem[X_i, X_j] and 8-d fragment structural stats
                 need_elem_prior = (
                     bool(self.cfg.get("fragment_elem_pair_prior_enabled", False))
-                    or self.fragment_side_denoiser is not None
-                    or self.fragment_res_denoiser is not None
                     or self.fragment_guided_denoiser is not None
                 )
                 need_struct_stats = (
                     self.fragment_film_stat_proj is not None
-                    or self.fragment_side_denoiser is not None
-                    or self.fragment_res_denoiser is not None
                     or self.fragment_guided_denoiser is not None
                 )
                 frag_struct_stats = None
@@ -2182,142 +2062,117 @@ class FEGDiffModel(nn.Module):
                 keep_f = (torch.rand(X.shape[0], device=X.device) >= frag_drop_p).float()
                 keep_f[0] = 1.0  # guarantee active gradients on every rank for DDP
                 frag_scale_eff = keep_f
-        res_zero_anchor = None
-        if (
-            self.fragment_side_denoiser is not None
-            and str(self.cfg_train.get("training_stage", "legacy")) == "fragment_poe_train"
-            and not bool(encoded.get("_poe_eval_fusion", False))
-        ):
-            # v15 Decoupled PoE training: train ONLY the fragment-only side denoiser.
-            # Stage 1 backbone is never called (0.000000 drift, 0% Shortcut, 2x faster).
-            # Optional fragment dropout trains p_frag(E0 | Gt, empty) jointly for exact Bayesian LR.
-            poe_g_in = poe_global
-            poe_f_scale = None
-            poe_drop_p = float(self.cfg.get("fragment_poe_drop_prob", 0.0))
-            if self.training and poe_drop_p > 0.0 and poe_global is not None:
-                keep_poe = (torch.rand(X.shape[0], device=X.device) >= poe_drop_p).float()
-                keep_poe[0] = 1.0  # guarantee active gradients on every rank for DDP
-                poe_g_in = poe_global * keep_poe.to(poe_global.dtype).view(-1, 1)
-                poe_f_scale = keep_poe
-            parent_nodes, _, base_logits = self.fragment_side_denoiser(
+        stage_now_fg = str(self.cfg_train.get("training_stage", "legacy"))
+        is_fg_train = (
+            self.fragment_guided_denoiser is not None
+            and stage_now_fg == "fragment_guided_train"
+            and not bool(encoded.get("_fg_eval_mode", False))
+            and not unconditional
+            and fragment_override is None
+            and poe_tokens is not None
+        )
+        corr_fg_alpha = (
+            float(self.cfg.get("corrector_fg_alpha", 0.0))
+            if (self.training and stage_now_fg in ("corrector_train", "projection_corrector"))
+            else 0.0
+        )
+        fg_eval_alpha = float(encoded.get("_fg_alpha", 0.0)) if bool(encoded.get("_fg_eval_mode", False)) else 0.0
+        fg_alpha_vec = encoded.get("_fg_alpha_vec") if bool(encoded.get("_fg_eval_mode", False)) else None
+        eff_fg_alpha = max(fg_eval_alpha, corr_fg_alpha)
+        fg_eval_active = (
+            not is_fg_train
+            and self.fragment_guided_denoiser is not None
+            and not unconditional
+            and fragment_override is None
+            and poe_tokens is not None
+            and eff_fg_alpha > 1e-6
+        )
+        fg_ref_probs = None
+        if is_fg_train:
+            fg_drop_p = float(self.cfg.get("fragment_guided_drop_prob", 0.15))
+            spec_drop_p = float(self.cfg.get("fragment_guided_spec_drop_prob", 0.0))
+            if self.training and (fg_drop_p > 0.0 or spec_drop_p > 0.0):
+                u_r = torch.rand(X.shape[0], device=X.device)
+                keep_fg = (u_r >= fg_drop_p).float()
+                keep_spec = (~((u_r >= fg_drop_p) & (u_r < fg_drop_p + spec_drop_p))).float()
+                keep_fg[0] = 1.0
+                keep_spec[0] = 1.0
+            elif bool(encoded.get("_fg_drop_fragment", False)):
+                keep_fg = torch.zeros(X.shape[0], device=X.device, dtype=torch.float32)
+                keep_spec = torch.ones(X.shape[0], device=X.device, dtype=torch.float32)
+            else:
+                keep_fg = torch.ones(X.shape[0], device=X.device, dtype=torch.float32)
+                keep_spec = torch.ones(X.shape[0], device=X.device, dtype=torch.float32)
+            fg_g_in = poe_global * keep_fg.to(poe_global.dtype).view(-1, 1)
+            fg_m_in = (
+                frag_elem_pair_prior * keep_fg.to(frag_elem_pair_prior.dtype).view(-1, 1, 1, 1)
+                if frag_elem_pair_prior is not None
+                else None
+            )
+            g_spec_in = global_cond * keep_spec.to(global_cond.dtype).view(-1, 1)
+            s_peaks_in = (
+                spectrum_peaks * keep_spec.to(spectrum_peaks.dtype).view(-1, 1, 1)
+                if spectrum_peaks is not None
+                else None
+            )
+            need_fg_kl = (
+                self.training
+                and float(self.cfg.get("backbone_adapt_base_kl_weight", 0.0)) > 0.0
+            )
+            fg_shared_extra = (
+                self.backbone._compute_extra_graph_features(E, node_mask)
+                if (need_fg_kl and self.backbone.extra_graph_features_enabled)
+                else None
+            )
+            if need_fg_kl:
+                with torch.no_grad():
+                    _, _, ref_lg_s1 = self.backbone(
+                        X, E, node_mask, t,
+                        global_cond=global_cond,
+                        spectrum_peaks=spectrum_peaks,
+                        spectrum_peak_mask=peak_mask_eff,
+                        spectrum_peak_presence=peak_pres_full,
+                        fragment_tokens=None,
+                        fragment_token_mask=None,
+                        fragment_global=None,
+                        fragment_elem_pair_prior=None,
+                        fragment_scale=None,
+                        return_peak_attn=False,
+                        precomputed_extra_features=fg_shared_extra,
+                    )
+                    fg_ref_probs = F.softmax(ref_lg_s1.float(), dim=-1).detach()
+            parent_nodes, _, base_logits = self.fragment_guided_denoiser(
                 X, E, node_mask, t,
-                global_cond=poe_g_in,
+                global_cond=g_spec_in,
+                spectrum_peaks=s_peaks_in,
+                spectrum_peak_mask=peak_mask_eff,
+                spectrum_peak_presence=peak_pres_full,
                 fragment_tokens=poe_tokens,
                 fragment_token_mask=frag_token_mask,
-                fragment_elem_pair_prior=frag_elem_pair_prior,
-                fragment_scale=poe_f_scale,
-                return_peak_attn=False,
+                fragment_global=fg_g_in,
+                fragment_elem_pair_prior=fg_m_in,
+                fragment_scale=keep_fg,
+                return_peak_attn=need_peak_attn,
+                precomputed_extra_features=fg_shared_extra,
             )
-        else:
-            stage_now_d = str(self.cfg_train.get("training_stage", "legacy"))
-            corr_poe_scale = (
-                float(self.cfg.get("corrector_poe_scale", 0.0))
-                if (stage_now_d == "corrector_train" and not bool(encoded.get("_poe_eval_fusion", False)))
-                else 0.0
+        elif fg_eval_active and fg_alpha_vec is None and eff_fg_alpha >= 0.999:
+            # Pure Stage 2B forward (single pass, same speed as Stage 1)
+            keep_fg = (
+                torch.zeros(X.shape[0], device=X.device, dtype=torch.float32)
+                if bool(encoded.get("_fg_drop_fragment", False))
+                else torch.ones(X.shape[0], device=X.device, dtype=torch.float32)
             )
-            eff_poe_scale = float(encoded.get("_poe_scale", 0.0)) if bool(encoded.get("_poe_eval_fusion", False)) else corr_poe_scale
-            eff_poe_min_t = float(encoded.get("_poe_min_t", 0.0)) if bool(encoded.get("_poe_eval_fusion", False)) else float(self.cfg.get("corrector_poe_min_t", 0.10))
-            eff_poe_max_t = float(encoded.get("_poe_max_t", 1.0)) if bool(encoded.get("_poe_eval_fusion", False)) else float(self.cfg.get("corrector_poe_max_t", 0.90))
-            eff_poe_size_gamma = float(encoded.get("_poe_size_gamma", 0.0)) if bool(encoded.get("_poe_eval_fusion", False)) else float(self.cfg.get("corrector_poe_size_gamma", 0.60))
-            poe_stride = max(1, int(encoded.get("_poe_stride", 1))) if bool(encoded.get("_poe_eval_fusion", False)) else 1
-            stride_ok = True
-            if poe_stride > 1:
-                step_idx_approx = int(round(float(t.float()[0].item()) * int(self.cfg.timesteps)))
-                stride_ok = (step_idx_approx % poe_stride == 0)
-            poe_will_run = (
-                (not self.training or corr_poe_scale > 1e-6)
-                and not unconditional
-                and fragment_override is None
-                and self.fragment_side_denoiser is not None
-                and poe_tokens is not None
-                and stride_ok
-                and eff_poe_scale > 1e-6
-                and float(t.float().max().item()) >= eff_poe_min_t
-                and float(t.float().min().item()) <= eff_poe_max_t
+            fg_g_in = poe_global * keep_fg.to(poe_global.dtype).view(-1, 1)
+            fg_m_in = (
+                frag_elem_pair_prior * keep_fg.to(frag_elem_pair_prior.dtype).view(-1, 1, 1, 1)
+                if frag_elem_pair_prior is not None
+                else None
             )
-            stage_now_fg = str(self.cfg_train.get("training_stage", "legacy"))
-            is_fg_train = (
-                self.fragment_guided_denoiser is not None
-                and stage_now_fg == "fragment_guided_train"
-                and not bool(encoded.get("_fg_eval_mode", False))
-                and not unconditional
-                and fragment_override is None
-                and poe_tokens is not None
-            )
-            corr_fg_alpha = (
-                float(self.cfg.get("corrector_fg_alpha", 0.0))
-                if (self.training and stage_now_fg in ("corrector_train", "projection_corrector"))
-                else 0.0
-            )
-            fg_eval_alpha = float(encoded.get("_fg_alpha", 0.0)) if bool(encoded.get("_fg_eval_mode", False)) else 0.0
-            fg_alpha_vec = encoded.get("_fg_alpha_vec") if bool(encoded.get("_fg_eval_mode", False)) else None
-            eff_fg_alpha = max(fg_eval_alpha, corr_fg_alpha)
-            fg_eval_active = (
-                not is_fg_train
-                and self.fragment_guided_denoiser is not None
-                and not unconditional
-                and fragment_override is None
-                and poe_tokens is not None
-                and eff_fg_alpha > 1e-6
-            )
-            fg_ref_probs = None
-            if is_fg_train:
-                fg_drop_p = float(self.cfg.get("fragment_guided_drop_prob", 0.15))
-                spec_drop_p = float(self.cfg.get("fragment_guided_spec_drop_prob", 0.0))
-                if self.training and (fg_drop_p > 0.0 or spec_drop_p > 0.0):
-                    u_r = torch.rand(X.shape[0], device=X.device)
-                    keep_fg = (u_r >= fg_drop_p).float()
-                    keep_spec = (~((u_r >= fg_drop_p) & (u_r < fg_drop_p + spec_drop_p))).float()
-                    keep_fg[0] = 1.0
-                    keep_spec[0] = 1.0
-                elif bool(encoded.get("_fg_drop_fragment", False)):
-                    keep_fg = torch.zeros(X.shape[0], device=X.device, dtype=torch.float32)
-                    keep_spec = torch.ones(X.shape[0], device=X.device, dtype=torch.float32)
-                else:
-                    keep_fg = torch.ones(X.shape[0], device=X.device, dtype=torch.float32)
-                    keep_spec = torch.ones(X.shape[0], device=X.device, dtype=torch.float32)
-                fg_g_in = poe_global * keep_fg.to(poe_global.dtype).view(-1, 1)
-                fg_m_in = (
-                    frag_elem_pair_prior * keep_fg.to(frag_elem_pair_prior.dtype).view(-1, 1, 1, 1)
-                    if frag_elem_pair_prior is not None
-                    else None
-                )
-                g_spec_in = global_cond * keep_spec.to(global_cond.dtype).view(-1, 1)
-                s_peaks_in = (
-                    spectrum_peaks * keep_spec.to(spectrum_peaks.dtype).view(-1, 1, 1)
-                    if spectrum_peaks is not None
-                    else None
-                )
-                need_fg_kl = (
-                    self.training
-                    and float(self.cfg.get("backbone_adapt_base_kl_weight", 0.0)) > 0.0
-                )
-                fg_shared_extra = (
-                    self.backbone._compute_extra_graph_features(E, node_mask)
-                    if (need_fg_kl and self.backbone.extra_graph_features_enabled)
-                    else None
-                )
-                if need_fg_kl:
-                    with torch.no_grad():
-                        _, _, ref_lg_s1 = self.backbone(
-                            X, E, node_mask, t,
-                            global_cond=global_cond,
-                            spectrum_peaks=spectrum_peaks,
-                            spectrum_peak_mask=peak_mask_eff,
-                            spectrum_peak_presence=peak_pres_full,
-                            fragment_tokens=None,
-                            fragment_token_mask=None,
-                            fragment_global=None,
-                            fragment_elem_pair_prior=None,
-                            fragment_scale=None,
-                            return_peak_attn=False,
-                            precomputed_extra_features=fg_shared_extra,
-                        )
-                        fg_ref_probs = F.softmax(ref_lg_s1.float(), dim=-1).detach()
+            with torch.no_grad():
                 parent_nodes, _, base_logits = self.fragment_guided_denoiser(
                     X, E, node_mask, t,
-                    global_cond=g_spec_in,
-                    spectrum_peaks=s_peaks_in,
+                    global_cond=global_cond,
+                    spectrum_peaks=spectrum_peaks,
                     spectrum_peak_mask=peak_mask_eff,
                     spectrum_peak_presence=peak_pres_full,
                     fragment_tokens=poe_tokens,
@@ -2325,11 +2180,29 @@ class FEGDiffModel(nn.Module):
                     fragment_global=fg_g_in,
                     fragment_elem_pair_prior=fg_m_in,
                     fragment_scale=keep_fg,
-                    return_peak_attn=need_peak_attn,
-                    precomputed_extra_features=fg_shared_extra,
+                    return_peak_attn=False,
                 )
-            elif fg_eval_active and fg_alpha_vec is None and eff_fg_alpha >= 0.999:
-                # Pure Stage 2B forward (single pass, same speed as Stage 1)
+        else:
+            shared_extra = (
+                self.backbone._compute_extra_graph_features(E, node_mask)
+                if (fg_eval_active and self.backbone.extra_graph_features_enabled)
+                else None
+            )
+            parent_nodes, _, base_logits = self.backbone(
+                    X, E, node_mask, t,
+                    global_cond=global_cond,
+                    spectrum_peaks=spectrum_peaks,
+                    spectrum_peak_mask=peak_mask_eff,
+                    spectrum_peak_presence=peak_pres_full,
+                    fragment_tokens=frag_tokens,
+                    fragment_token_mask=frag_token_mask,
+                    fragment_global=frag_global,
+                    fragment_elem_pair_prior=frag_elem_pair_prior,
+                    fragment_scale=frag_scale_eff,
+                    return_peak_attn=need_peak_attn,
+                    precomputed_extra_features=shared_extra,
+                )
+            if fg_eval_active:
                 keep_fg = (
                     torch.zeros(X.shape[0], device=X.device, dtype=torch.float32)
                     if bool(encoded.get("_fg_drop_fragment", False))
@@ -2342,7 +2215,7 @@ class FEGDiffModel(nn.Module):
                     else None
                 )
                 with torch.no_grad():
-                    parent_nodes, _, base_logits = self.fragment_guided_denoiser(
+                    fg_nodes, _, fg_logits = self.fragment_guided_denoiser(
                         X, E, node_mask, t,
                         global_cond=global_cond,
                         spectrum_peaks=spectrum_peaks,
@@ -2354,293 +2227,14 @@ class FEGDiffModel(nn.Module):
                         fragment_elem_pair_prior=fg_m_in,
                         fragment_scale=keep_fg,
                         return_peak_attn=False,
-                    )
-            else:
-                shared_extra = (
-                    self.backbone._compute_extra_graph_features(E, node_mask)
-                    if ((poe_will_run or fg_eval_active) and self.backbone.extra_graph_features_enabled)
-                    else None
-                )
-                backbone_ctx = (
-                    torch.no_grad()
-                    if (stage_now_d == "fragment_res_train" and not bool(encoded.get("_res_eval_mode", False)))
-                    else nullcontext()
-                )
-                with backbone_ctx:
-                    parent_nodes, _, base_logits = self.backbone(
-                        X, E, node_mask, t,
-                        global_cond=global_cond,
-                        spectrum_peaks=spectrum_peaks,
-                        spectrum_peak_mask=peak_mask_eff,
-                        spectrum_peak_presence=peak_pres_full,
-                        fragment_tokens=frag_tokens,
-                        fragment_token_mask=frag_token_mask,
-                        fragment_global=frag_global,
-                        fragment_elem_pair_prior=frag_elem_pair_prior,
-                        fragment_scale=frag_scale_eff,
-                        return_peak_attn=need_peak_attn,
                         precomputed_extra_features=shared_extra,
                     )
-                if fg_eval_active:
-                    keep_fg = (
-                        torch.zeros(X.shape[0], device=X.device, dtype=torch.float32)
-                        if bool(encoded.get("_fg_drop_fragment", False))
-                        else torch.ones(X.shape[0], device=X.device, dtype=torch.float32)
-                    )
-                    fg_g_in = poe_global * keep_fg.to(poe_global.dtype).view(-1, 1)
-                    fg_m_in = (
-                        frag_elem_pair_prior * keep_fg.to(frag_elem_pair_prior.dtype).view(-1, 1, 1, 1)
-                        if frag_elem_pair_prior is not None
-                        else None
-                    )
-                    with torch.no_grad():
-                        fg_nodes, _, fg_logits = self.fragment_guided_denoiser(
-                            X, E, node_mask, t,
-                            global_cond=global_cond,
-                            spectrum_peaks=spectrum_peaks,
-                            spectrum_peak_mask=peak_mask_eff,
-                            spectrum_peak_presence=peak_pres_full,
-                            fragment_tokens=poe_tokens,
-                            fragment_token_mask=frag_token_mask,
-                            fragment_global=fg_g_in,
-                            fragment_elem_pair_prior=fg_m_in,
-                            fragment_scale=keep_fg,
-                            return_peak_attn=False,
-                            precomputed_extra_features=shared_extra,
-                        )
-                    if fg_alpha_vec is not None and fg_alpha_vec.shape[0] == X.shape[0]:
-                        a_fg = fg_alpha_vec.to(device=X.device, dtype=torch.float32).view(-1, 1, 1, 1)
-                    else:
-                        a_fg = torch.full((X.shape[0], 1, 1, 1), eff_fg_alpha, device=X.device, dtype=torch.float32)
-                    base_logits = ((1.0 - a_fg) * base_logits.float() + a_fg * fg_logits.float()).to(base_logits.dtype)
-                    parent_nodes = ((1.0 - a_fg.squeeze(-1)) * parent_nodes.float() + a_fg.squeeze(-1) * fg_nodes.float()).to(parent_nodes.dtype)
-            # v15 Decoupled Fragment-Branch fusion (lossless shared extra features + 2B batched bayes_lr):
-            # Active at Row 2/3 inference AND optionally under no_grad during Stage 3 corrector_train
-            # so Stage 3 learns strictly complementary corrections on top of Row 2's distribution.
-            if poe_will_run:
-                poe_scale = eff_poe_scale
-                poe_min_t = eff_poe_min_t
-                poe_max_t = eff_poe_max_t
-                poe_mode = str(encoded.get("_poe_mode", "bayes_lr"))
-                t_f = t.float()
-                with torch.no_grad():
-                    s1_log_p = F.log_softmax(base_logits.float(), dim=-1)
-                    poe_scale_vec = encoded.get("_poe_scale_vec")
-                    if poe_scale_vec is not None and poe_scale_vec.shape[0] == X.shape[0]:
-                        lam = poe_scale_vec.to(device=X.device, dtype=torch.float32)
-                    else:
-                        lam = torch.full((X.shape[0],), poe_scale, device=X.device, dtype=torch.float32)
-                    in_win = (t_f >= poe_min_t) & (t_f <= poe_max_t)
-                    if bool(encoded.get("_poe_smooth_window", False)) and (poe_max_t > poe_min_t + 1e-4):
-                        u_t = ((t_f - poe_min_t) / (poe_max_t - poe_min_t)).clamp(0.0, 1.0)
-                        t_w = torch.sin(math.pi * u_t) * in_win.float()
-                    else:
-                        t_w = in_win.float()
-                    lam = lam * t_w
-                    if abs(eff_poe_size_gamma) > 1e-4:
-                        n_ha = node_mask.float().sum(dim=-1)
-                        size_mult = (1.0 + eff_poe_size_gamma * (n_ha - 15.0) / 15.0).clamp(0.85, 1.80)
-                        lam = lam * size_mult
-                    if bool(encoded.get("_poe_adaptive", False)) and frag_mean_conc is not None:
-                        alpha_c = ((frag_mean_conc.float() - 0.10) / 0.35).clamp(0.15, 1.0)
-                        lam = lam * alpha_c
-                    lam_4d = lam.view(-1, 1, 1, 1)
-                    if poe_mode == "bayes_lr":
-                        bs_p = X.shape[0]
-                        pre_ex_2 = (
-                            (
-                                shared_extra[0].repeat(2, 1, 1),
-                                shared_extra[1].repeat(2, 1, 1, 1),
-                                shared_extra[2].repeat(2, 1),
-                            )
-                            if (shared_extra is not None and self.fragment_side_denoiser.extra_graph_features_enabled)
-                            else None
-                        )
-                        g_2 = (
-                            torch.cat([poe_global, torch.zeros_like(poe_global)], dim=0)
-                            if poe_global is not None else None
-                        )
-                        fscale_2 = torch.cat([
-                            torch.ones(bs_p, device=X.device, dtype=torch.float32),
-                            torch.zeros(bs_p, device=X.device, dtype=torch.float32),
-                        ], dim=0)
-                        _, _, side_both = self.fragment_side_denoiser(
-                            X.repeat(2, 1, 1),
-                            E.repeat(2, 1, 1, 1),
-                            node_mask.repeat(2, 1),
-                            t.repeat(2),
-                            global_cond=g_2,
-                            fragment_tokens=poe_tokens.repeat(2, 1, 1),
-                            fragment_token_mask=frag_token_mask.repeat(2, 1),
-                            fragment_elem_pair_prior=(
-                                frag_elem_pair_prior.repeat(2, 1, 1, 1)
-                                if frag_elem_pair_prior is not None else None
-                            ),
-                            fragment_scale=fscale_2,
-                            return_peak_attn=False,
-                            precomputed_extra_features=pre_ex_2,
-                        )
-                        side_logits, side_uncond_logits = side_both.chunk(2, dim=0)
-                        side_log_p = F.log_softmax(side_logits.float(), dim=-1)
-                        side_uncond_log_p = F.log_softmax(side_uncond_logits.float(), dim=-1)
-                        fused = s1_log_p + lam_4d * (side_log_p - side_uncond_log_p)
-                    else:
-                        _, _, side_logits = self.fragment_side_denoiser(
-                            X, E, node_mask, t,
-                            global_cond=poe_global,
-                            fragment_tokens=poe_tokens,
-                            fragment_token_mask=frag_token_mask,
-                            fragment_elem_pair_prior=frag_elem_pair_prior,
-                            return_peak_attn=False,
-                            precomputed_extra_features=(
-                                shared_extra if self.fragment_side_denoiser.extra_graph_features_enabled else None
-                            ),
-                        )
-                        side_log_p = F.log_softmax(side_logits.float(), dim=-1)
-                        if poe_mode == "interp":
-                            fused = (1.0 - lam_4d) * s1_log_p + lam_4d * side_log_p
-                        else:
-                            marg_log_p = self.marginals.float().clamp_min(1e-6).log().view(1, 1, 1, -1)
-                            fused = s1_log_p + lam_4d * (side_log_p - marg_log_p)
-                    base_logits = fused.to(base_logits.dtype)
-            # v16 Pure-Fragment Residual Denoiser on Frozen Stage 1:
-            # Computes delta(H_S1, p_S1, E_t, F) - delta(H_S1, p_S1, E_t, empty)
-            # so 100% of logit update comes exclusively from Stage 2A fragment evidence.
-            if (
-                self.fragment_res_denoiser is not None
-                and not unconditional
-                and fragment_override is None
-                and poe_tokens is not None
-            ):
-                stage_now_r = str(self.cfg_train.get("training_stage", "legacy"))
-                is_res_train = (stage_now_r == "fragment_res_train" and not bool(encoded.get("_res_eval_mode", False)))
-                res_scale_eval = float(encoded.get("_res_scale", 1.0)) if bool(encoded.get("_res_eval_mode", False)) else 1.0
-                res_min_t = float(encoded.get("_res_min_t", 0.0)) if bool(encoded.get("_res_eval_mode", False)) else 0.0
-                res_max_t = float(encoded.get("_res_max_t", 1.0)) if bool(encoded.get("_res_eval_mode", False)) else 1.0
-                t_f_r = t.float()
-                res_active = (
-                    is_res_train
-                    or (
-                        res_scale_eval > 1e-6
-                        and float(t_f_r.max().item()) >= res_min_t
-                        and float(t_f_r.min().item()) <= res_max_t
-                    )
-                )
-                if res_active:
-                    h_s1_det = parent_nodes.detach()
-                    p_s1_det = F.softmax(base_logits.detach().float(), dim=-1).to(E.dtype)
-                    m_el_in = (
-                        frag_elem_pair_prior.to(E.dtype)
-                        if frag_elem_pair_prior is not None
-                        else torch.zeros_like(E)
-                    )
-                    x_res_in = torch.cat([X.to(h_s1_det.dtype), h_s1_det], dim=-1)
-                    e_res_in = torch.cat([E, p_s1_det, m_el_in], dim=-1)
-                    if is_res_train:
-                        res_drop_p = float(self.cfg.get("fragment_res_drop_prob", 0.15))
-                        if self.training and res_drop_p > 0.0:
-                            keep_r = (torch.rand(X.shape[0], device=X.device) >= res_drop_p).float()
-                            keep_r[0] = 1.0
-                            g_r_in = poe_global * keep_r.to(poe_global.dtype).view(-1, 1)
-                            m_el_masked = m_el_in * keep_r.to(E.dtype).view(-1, 1, 1, 1)
-                            e_res_in = torch.cat([E, p_s1_det, m_el_masked], dim=-1)
-                            _, _, res_delta = self.fragment_res_denoiser(
-                                x_res_in, e_res_in, node_mask, t,
-                                global_cond=g_r_in,
-                                fragment_tokens=poe_tokens,
-                                fragment_token_mask=frag_token_mask,
-                                fragment_elem_pair_prior=m_el_masked,
-                                fragment_scale=keep_r,
-                                return_peak_attn=False,
-                            )
-                            drop_mask_r = (keep_r < 0.5).float()
-                            if drop_mask_r.sum() > 0:
-                                pm_r = (node_mask[:, :, None] & node_mask[:, None, :]).float()
-                                res_zero_anchor = (
-                                    (res_delta.float().pow(2).mean(dim=-1) * pm_r * drop_mask_r.view(-1, 1, 1)).sum()
-                                    / (pm_r * drop_mask_r.view(-1, 1, 1)).sum().clamp_min(1.0)
-                                )
-                            # Only apply delta on conditional samples; unconditional samples stay anchored to 0
-                            base_logits = base_logits.detach() + res_delta.to(base_logits.dtype)
-                        else:
-                            _, _, res_delta = self.fragment_res_denoiser(
-                                x_res_in, e_res_in, node_mask, t,
-                                global_cond=poe_global,
-                                fragment_tokens=poe_tokens,
-                                fragment_token_mask=frag_token_mask,
-                                fragment_elem_pair_prior=m_el_in,
-                                return_peak_attn=False,
-                            )
-                            base_logits = base_logits.detach() + res_delta.to(base_logits.dtype)
-                    else:
-                        # Inference: exact pure-fragment residual delta(F) - delta(empty) via 2B batched forward
-                        bs_r = X.shape[0]
-                        zeros_m = torch.zeros_like(m_el_in)
-                        e_res_uncond = torch.cat([E, p_s1_det, zeros_m], dim=-1)
-                        e_res_2 = torch.cat([e_res_in, e_res_uncond], dim=0)
-                        g_r_2 = torch.cat([poe_global, torch.zeros_like(poe_global)], dim=0)
-                        m_el_2 = torch.cat([m_el_in, zeros_m], dim=0)
-                        fscale_r2 = torch.cat([
-                            torch.ones(bs_r, device=X.device, dtype=torch.float32),
-                            torch.zeros(bs_r, device=X.device, dtype=torch.float32),
-                        ], dim=0)
-                        _, _, delta_both = self.fragment_res_denoiser(
-                            x_res_in.repeat(2, 1, 1),
-                            e_res_2,
-                            node_mask.repeat(2, 1),
-                            t.repeat(2),
-                            global_cond=g_r_2,
-                            fragment_tokens=poe_tokens.repeat(2, 1, 1),
-                            fragment_token_mask=frag_token_mask.repeat(2, 1),
-                            fragment_elem_pair_prior=m_el_2,
-                            fragment_scale=fscale_r2,
-                            return_peak_attn=False,
-                        )
-                        d_cond, d_uncond = delta_both.chunk(2, dim=0)
-                        pure_delta = d_cond.float() - d_uncond.float()
-                        res_scale_vec = encoded.get("_res_scale_vec")
-                        if res_scale_vec is not None and res_scale_vec.shape[0] == bs_r:
-                            lam_r = res_scale_vec.to(device=X.device, dtype=torch.float32)
-                        else:
-                            lam_r = torch.full((bs_r,), res_scale_eval, device=X.device, dtype=torch.float32)
-                        lam_r = lam_r * ((t_f_r >= res_min_t) & (t_f_r <= res_max_t)).float()
-                        res_sg = float(encoded.get("_res_size_gamma", 0.0))
-                        if abs(res_sg) > 1e-4:
-                            n_ha_r = node_mask.float().sum(dim=-1)
-                            lam_r = lam_r * (1.0 + res_sg * (n_ha_r - 15.0) / 15.0).clamp(0.85, 1.80)
-                        base_logits = (base_logits.float() + lam_r.view(-1, 1, 1, 1) * pure_delta).to(base_logits.dtype)
-        # Fragment-Delta Guidance (Frag-CFG): amplify pure fragment log-likelihood ratio
-        # logits_guided = logits_S1 + w_frag * (logits_S2 - logits_S1) at inference.
-        # Optional Uncertainty-Aware mode scales w_frag smoothly by fragment certainty.
-        if (
-            not self.training
-            and not unconditional
-            and frag_tokens is not None
-            and fragment_override is None
-        ):
-            frag_cfg_w = float(encoded.get("_frag_cfg_scale", 1.0))
-            frag_cfg_max_t = float(encoded.get("_frag_cfg_max_t", 0.65))
-            if abs(frag_cfg_w - 1.0) > 1e-4 and float(t.float().min().item()) <= frag_cfg_max_t:
-                zeros_scale = torch.zeros(X.shape[0], device=X.device, dtype=X.dtype)
-                _, _, s1_logits = self.backbone(
-                    X, E, node_mask, t,
-                    global_cond=global_cond,
-                    spectrum_peaks=spectrum_peaks,
-                    spectrum_peak_mask=peak_mask_eff,
-                    spectrum_peak_presence=peak_pres_full,
-                    fragment_tokens=frag_tokens,
-                    fragment_token_mask=frag_token_mask,
-                    fragment_global=frag_global,
-                    fragment_elem_pair_prior=frag_elem_pair_prior,
-                    fragment_scale=zeros_scale,
-                    return_peak_attn=False,
-                )
-                if bool(encoded.get("_frag_cfg_adaptive", False)) and frag_mean_conc is not None:
-                    alpha_c = ((frag_mean_conc - 0.15) / 0.35).clamp(0.0, 1.0)
-                    w_eff = (1.0 + (frag_cfg_w - 1.0) * alpha_c).to(base_logits.dtype).view(-1, 1, 1, 1)
+                if fg_alpha_vec is not None and fg_alpha_vec.shape[0] == X.shape[0]:
+                    a_fg = fg_alpha_vec.to(device=X.device, dtype=torch.float32).view(-1, 1, 1, 1)
                 else:
-                    w_eff = frag_cfg_w
-                base_logits = s1_logits + w_eff * (base_logits - s1_logits)
+                    a_fg = torch.full((X.shape[0], 1, 1, 1), eff_fg_alpha, device=X.device, dtype=torch.float32)
+                base_logits = ((1.0 - a_fg) * base_logits.float() + a_fg * fg_logits.float()).to(base_logits.dtype)
+                parent_nodes = ((1.0 - a_fg.squeeze(-1)) * parent_nodes.float() + a_fg.squeeze(-1) * fg_nodes.float()).to(parent_nodes.dtype)
         peak_attn_weights = None
         use_frag_attn_indices = False
         attn_src_model = (
@@ -2688,7 +2282,7 @@ class FEGDiffModel(nn.Module):
             or skip_muted_eval_correction
             or unconditional
             or (
-                str(self.cfg_train.get("training_stage", "legacy")) in ("backbone_adapt", "fragment_poe_train", "fragment_res_train")
+                str(self.cfg_train.get("training_stage", "legacy")) in ("backbone_adapt",)
                 and str(self.cfg.get("guidance", "structured")) == "none"
             )
         ):
@@ -2937,11 +2531,6 @@ class FEGDiffModel(nn.Module):
                 if (use_frag_attn_indices and frag_attn_peak_indices is not None)
                 else {}
             ),
-            **(
-                {"parameter_anchor": float(self.cfg.get("fragment_res_zero_anchor_weight", 0.5)) * res_zero_anchor}
-                if res_zero_anchor is not None
-                else {}
-            ),
         }
 
     def forward(
@@ -3085,8 +2674,7 @@ class FEGDiffModel(nn.Module):
         out = self.denoise(X, E, node_mask, t, encoded)
         relation_loss = out["base_logits"].sum() * 0.0
         skip_backbone_adapt_frag_loss = (
-            training_stage in ("fragment_poe_train", "fragment_res_train")
-            or (
+            (
                 training_stage == "backbone_adapt"
                 and float(self.cfg.get("backbone_adapt_fragment_weight", 0.05)) <= 0.0
             )

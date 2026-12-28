@@ -180,20 +180,6 @@ def _load_initial_model_state(model, state, ignore_prefixes: tuple[str, ...] = (
             or name == "backbone.fragment_film_gate"
             or name.startswith("fragment_film_stat_proj.")
         )
-    if bool(model.cfg.get("fragment_poe_branch_enabled", False)):
-        allowed.update(
-            name for name in target
-            if name.startswith("fragment_side_denoiser.")
-            or name.startswith("fragment_poe_token_proj.")
-            or name.startswith("fragment_poe_global_proj.")
-        )
-    if bool(model.cfg.get("fragment_res_denoiser_enabled", False)):
-        allowed.update(
-            name for name in target
-            if name.startswith("fragment_res_denoiser.")
-            or name.startswith("fragment_poe_token_proj.")
-            or name.startswith("fragment_poe_global_proj.")
-        )
     if bool(model.cfg.get("fragment_guided_denoiser_enabled", False)):
         allowed.update(
             name for name in target
@@ -909,7 +895,7 @@ def compute_losses(
             + focus_weight * focus_loss
             + no_harm_weight * no_harm_loss
         )
-    elif training_stage in ("backbone_adapt", "fragment_poe_train", "fragment_res_train", "fragment_guided_train"):
+    elif training_stage in ("backbone_adapt", "fragment_guided_train"):
         # Link 3 decoupled stage: train Time-Gated Adapter + Denoiser LoRA / Top Layers
         # directly on L_base (+ optional Trust-Region Base KL Anchor + decoupled TopoHead)
         # with the backend edge corrector frozen/bypassed to eliminate tug-of-war.
@@ -1659,7 +1645,7 @@ def run_epoch(
                 if 1 <= corrector_max_t < T:
                     stage_max_t = corrector_max_t
             t_int = torch.randint(1, stage_max_t + 1, (bs,), device=device)  # 离散步 t ∈ [1, stage_max_t]
-            if training and stage_name in ("backbone_adapt", "fragment_poe_train", "fragment_res_train", "fragment_guided_train"):
+            if training and stage_name in ("backbone_adapt", "fragment_guided_train"):
                 mid_t_prob = float(cfg.model.get("backbone_adapt_mid_t_prob", 0.0))
                 if mid_t_prob > 0.0:
                     lo_t = max(1, int(round(0.10 * T)))
@@ -2226,8 +2212,8 @@ def main():
     parser.add_argument(
         "--training-stage",
         choices=(
-            "legacy", "fragment_pretrain", "backbone_adapt", "fragment_poe_train",
-            "fragment_res_train", "fragment_guided_train", "corrector_train", "projection_corrector", "joint_finetune",
+            "legacy", "fragment_pretrain", "backbone_adapt",
+            "fragment_guided_train", "corrector_train", "projection_corrector", "joint_finetune",
         ),
         default=None,
         help=(
@@ -2369,7 +2355,7 @@ def main():
             cfg.model.freeze_edge_corrector = True
             cfg.model.freeze_fragment_peak_time_gate = True
             cfg.model.guidance = "none"
-        elif training_stage in ("fragment_poe_train", "fragment_res_train", "fragment_guided_train"):
+        elif training_stage in ("fragment_guided_train",):
             cfg.model.freeze_fragment_relation_encoder = True
             cfg.model.freeze_edge_corrector = True
             cfg.model.freeze_fragment_peak_time_gate = True
@@ -2795,25 +2781,7 @@ def main():
                     model.fragment_film_stat_proj.requires_grad_(True)
         if str(cfg.model.ablation) == "cascade_masked":
             model.fragment_relation_encoder.requires_grad_(False)
-    if training_stage == "fragment_poe_train":
-        if getattr(model, "fragment_side_denoiser", None) is None:
-            raise ValueError("fragment_poe_train 要求 model.fragment_poe_branch_enabled=true")
-        model.requires_grad_(False)
-        model.fragment_side_denoiser.requires_grad_(True)
-        for parameter in model.fragment_side_denoiser.mlp_out_X.parameters():
-            parameter.requires_grad_(False)
-        model.fragment_poe_token_proj.requires_grad_(True)
-        model.fragment_poe_global_proj.requires_grad_(True)
-    elif training_stage == "fragment_res_train":
-        if getattr(model, "fragment_res_denoiser", None) is None:
-            raise ValueError("fragment_res_train 要求 model.fragment_res_denoiser_enabled=true")
-        model.requires_grad_(False)
-        model.fragment_res_denoiser.requires_grad_(True)
-        for parameter in model.fragment_res_denoiser.mlp_out_X.parameters():
-            parameter.requires_grad_(False)
-        model.fragment_poe_token_proj.requires_grad_(True)
-        model.fragment_poe_global_proj.requires_grad_(True)
-    elif training_stage == "fragment_guided_train":
+    if training_stage == "fragment_guided_train":
         if getattr(model, "fragment_guided_denoiser", None) is None:
             raise ValueError("fragment_guided_train 要求 model.fragment_guided_denoiser_enabled=true")
         model.requires_grad_(False)
@@ -2823,10 +2791,6 @@ def main():
         model.fragment_poe_token_proj.requires_grad_(True)
         model.fragment_poe_global_proj.requires_grad_(True)
     else:
-        if getattr(model, "fragment_side_denoiser", None) is not None:
-            model.fragment_side_denoiser.requires_grad_(False)
-        if getattr(model, "fragment_res_denoiser", None) is not None:
-            model.fragment_res_denoiser.requires_grad_(False)
         if getattr(model, "fragment_guided_denoiser", None) is not None:
             model.fragment_guided_denoiser.requires_grad_(False)
         if getattr(model, "fragment_poe_token_proj", None) is not None:
@@ -2984,7 +2948,7 @@ def main():
         global_step = int(warm_start_payload.get("global_step", 0))
         # Reset local warmup step for cascade adaptation / corrector stages so newly
         # initialized adapters, LoRA, or edge correctors warm up smoothly.
-        if training_stage in ("backbone_adapt", "fragment_poe_train", "fragment_res_train", "fragment_guided_train", "corrector_train"):
+        if training_stage in ("backbone_adapt", "fragment_guided_train", "corrector_train"):
             lr_step = 0
         else:
             lr_step = global_step
@@ -3082,7 +3046,7 @@ def main():
         ddp_find_unused = bool(
             cascade
             and training_stage in (
-                "backbone_adapt", "fragment_poe_train", "fragment_res_train", "fragment_guided_train", "corrector_train",
+                "backbone_adapt", "fragment_guided_train", "corrector_train",
                 "projection_corrector", "joint_finetune",
             )
         )
@@ -3385,7 +3349,7 @@ def main():
                 stream.write(json.dumps(epoch_record, ensure_ascii=False) + "\n")
             val_total = (
                 val_losses.get("L_base", val_losses.get("L_total", float("inf")))
-                if training_stage in ("backbone_adapt", "fragment_poe_train", "fragment_res_train", "fragment_guided_train")
+                if training_stage in ("backbone_adapt", "fragment_guided_train")
                 else val_losses.get("L_total", float("inf"))
             )
             if skip_validation or val_total < best_val:

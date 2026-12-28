@@ -475,10 +475,6 @@ def sample_molecules(
     mid_temp: float = 1.0,
     mid_temp_min_t: float = 0.3,
     mid_temp_max_t: float = 0.8,
-    final_low_temp_steps: int = 0,
-    final_low_temp_min: float = 1.0,
-    cfg_scale: float = 1.0,
-    cfg_min_t: float = 0.30,
     sampling_steps: int = 0,
     dense_low_t: int = 0,
 ) -> torch.Tensor:
@@ -535,14 +531,6 @@ def sample_molecules(
             X, E, node_mask, t, encoded, fragment_override=fragment_override
         )
         p_clean = out["guided_probs"]
-        if cfg_scale != 1.0 and t_norm >= cfg_min_t and fragment_override is None:
-            out_uncond = model.denoise(
-                X, E, node_mask, t, encoded, fragment_override=None, unconditional=True
-            )
-            cond_lp = p_clean.float().clamp_min(1e-12).log()
-            uncond_lp = out_uncond["base_probs"].float().clamp_min(1e-12).log()
-            cfg_logits = uncond_lp + float(cfg_scale) * (cond_lp - uncond_lp)
-            p_clean = torch.softmax(cfg_logits, dim=-1).to(p_clean.dtype)
 
         Qt = precomp_Qt[step_pos].unsqueeze(0).expand(bs, -1, -1)
         Qsb = precomp_Qsb[step_pos].unsqueeze(0).expand(bs, -1, -1)
@@ -551,10 +539,6 @@ def sample_molecules(
         p_prev = reverse_posterior_given_clean(p_clean, E, Qt, Qsb, Qtb)
         if mid_temp != 1.0 and mid_temp_min_t <= t_norm <= mid_temp_max_t:
             p_prev = _apply_sampling_temperature(p_prev, mid_temp)
-        if final_low_temp_steps > 0 and final_low_temp_min < 1.0 and t_int <= final_low_temp_steps:
-            frac = float(final_low_temp_steps + 1 - t_int) / float(final_low_temp_steps)
-            low_temp = 1.0 - frac * (1.0 - float(final_low_temp_min))
-            p_prev = _apply_sampling_temperature(p_prev, low_temp)
         if t_int == 1 and bond_presence_logit_bias != 0.0:
             p_prev = _apply_bond_presence_logit_bias(
                 p_prev, bond_presence_logit_bias
@@ -817,10 +801,6 @@ def main():
         help="每条谱图独立生成的分子图数量，用于 Top-k 评估",
     )
     parser.add_argument(
-        "--legacy-condition-batch-encoding", action="store_true",
-        help="按 2026-11-21 前的路径在扩展候选 batch 后逐候选重复编码谱图条件",
-    )
-    parser.add_argument(
         "--inference-mode", action="store_true",
         help="使用 PyTorch inference_mode 替代 no_grad；候选预算和采样逻辑不变",
     )
@@ -857,14 +837,6 @@ def main():
         help="应用 --mid-temp 的最大归一化时间步（默认 0.8）",
     )
     parser.add_argument(
-        "--final-low-temp-steps", type=int, default=0,
-        help="最后 N 步反向扩散线性低温退火步数（例如 10 表示 t<=10 从 1.0 线性降温至 --final-low-temp-min；默认 0 关闭）",
-    )
-    parser.add_argument(
-        "--final-low-temp-min", type=float, default=1.0,
-        help="最后 N 步低温退火在 t=1 处的目标温度（例如 0.35；默认 1.0 关闭）",
-    )
-    parser.add_argument(
         "--neural-self-refine-steps", type=int, default=0,
         help="采样完成后对不合法/分子式不匹配候选复用同一神经去噪器+修正器做异常边局部掩码重去噪步数（0 关闭，推荐 2–3；零启发式修边）",
     )
@@ -873,32 +845,8 @@ def main():
         help="异常边局部掩码重去噪的起始归一化时间步 t_ref（默认 0.08，打破 t=0 自锁）",
     )
     parser.add_argument(
-        "--cfg-scale", type=float, default=1.0,
-        help="Classifier-Free Guidance 引导强度 w（默认 1.0 关闭；配合 CFG 训练权重可设为 1.5–2.5）",
-    )
-    parser.add_argument(
-        "--cfg-min-t", type=float, default=0.30,
-        help="CFG 生效的最低归一化时间步（默认 0.30，即仅在骨架定型期 t>=150 启用）",
-    )
-    parser.add_argument(
-        "--adapter-scale-schedule", type=str, default=None,
-        help="多尺度残差碎片条件引导强度表（逗号分隔，例如 '0.0,0.5,1.0'），在总采样预算 K 内分层分配，默认 None (全部 1.0)",
-    )
-    parser.add_argument(
         "--corrector-scale-schedule", type=str, default=None,
         help="Stage 3 多尺度显式投影修正强度表（逗号分隔，例如 '0.0,0.75,1.5'），默认 None (全部 1.0)",
-    )
-    parser.add_argument(
-        "--frag-cfg-scale", type=float, default=1.0,
-        help="Stage 2/3 碎片增量引导强度 w_frag（默认 1.0 关闭；>1.0 时放大 logits_S2 - logits_S1）",
-    )
-    parser.add_argument(
-        "--frag-cfg-max-t", type=float, default=0.65,
-        help="Fragment-Delta Guidance 生效的最高归一化时间步（默认 0.65）",
-    )
-    parser.add_argument(
-        "--frag-cfg-adaptive", action="store_true",
-        help="按碎片分支平均槽位集中度动态调节 Frag-CFG 强度（高纯度碎片强引导，高歧义大分子回落 1.0）",
     )
     parser.add_argument(
         "--fg-alpha", type=float, default=0.0,
@@ -906,15 +854,11 @@ def main():
     )
     parser.add_argument(
         "--fg-alpha-schedule", type=str, default=None,
-        help="v18 多尺度融合权重表（逗号分隔，如 '0.4,0.7,1.0'）",
+        help="Stage 2B 多尺度融合权重表（逗号分隔，如 '0.4,0.7,1.0'）",
     )
     parser.add_argument(
         "--fg-drop-fragment", action="store_true",
-        help="v18 零碎片对照消融开关（强制置空 Stage 2A 碎片证据）",
-    )
-    parser.add_argument(
-        "--frag-conflict-refine", action="store_true",
-        help="在 neural_self_refine 中额外对碎片冲突边执行强制重掩码（默认关闭，保持 v8_row3 原版价态修复 refine）",
+        help="Stage 2B 零碎片对照消融开关（强制置空 Stage 2A 碎片证据）",
     )
     parser.add_argument(
         "--sampling-steps", type=int, default=0,
@@ -1012,8 +956,6 @@ def main():
     if args.fragment_oracle_annotations:
         if str(cfg.model.ablation) not in CASCADE_MODES:
             parser.error("真实碎片 oracle 需要 cascade 模型 checkpoint")
-        if args.legacy_condition_batch_encoding:
-            parser.error("oracle 诊断要求 cached single-condition encoding")
         oracle_samples = load_oracle_annotation_samples(
             args.fragment_oracle_annotations, cfg, len(samples)
         )
@@ -1090,16 +1032,10 @@ def main():
         "mid_temp": float(args.mid_temp),
         "mid_temp_min_t": float(args.mid_temp_min_t),
         "mid_temp_max_t": float(args.mid_temp_max_t),
-        "final_low_temp_steps": int(args.final_low_temp_steps),
-        "final_low_temp_min": float(args.final_low_temp_min),
         "neural_self_refine_steps": int(args.neural_self_refine_steps),
         "max_samples": args.max_samples,
         "spectrum_condition_control": args.spectrum_condition_control,
-        "condition_encoding_mode": (
-            "legacy_repeated_candidate_batch"
-            if args.legacy_condition_batch_encoding
-            else "cached_single_condition_expanded"
-        ),
+        "condition_encoding_mode": "cached_single_condition_expanded",
         "inference_mode": bool(args.inference_mode),
         "diagnostic_graph_limit": max(0, int(args.diagnostic_graph_limit)),
         "device": str(device),
@@ -1236,45 +1172,25 @@ def main():
                         cfg.model.get("signed_fragment_evidence_enabled", False)
                     ),
                 )
-            if args.legacy_condition_batch_encoding:
-                # Reproduce the historical inference order: first construct a
-                # candidate-sized batch, then encode the repeated conditions.
-                batch, ref_smiles, formulas, _ = repeat_inference_batch(
-                    batch, ref_smiles, formulas, budget
-                )
-                x, spec = batch["X"], batch["S"]
-                pm, nm = batch["peak_mask"], batch["node_mask"]
-                cond = batch["conditions"]
-                encoded = model.encode_condition(x, spec, pm, nm, cond)
-            else:
-                # All candidate draws share one spectrum/formula. Cache its
-                # condition representation and expand it across candidates.
-                single_encoded = model.encode_condition(
-                    batch["X"], batch["S"], batch["peak_mask"],
-                    batch["node_mask"], batch["conditions"],
-                    skip_fragment_encoder=oracle_samples is not None,
-                )
-                batch, ref_smiles, formulas, _ = repeat_inference_batch(
-                    batch, ref_smiles, formulas, budget
-                )
-                x, spec = batch["X"], batch["S"]
-                pm, nm = batch["peak_mask"], batch["node_mask"]
-                cond = batch["conditions"]
-                encoded = repeat_encoded_condition(single_encoded, budget)
-            if args.adapter_scale_schedule:
-                scale_vals = [float(tok.strip()) for tok in args.adapter_scale_schedule.split(",") if tok.strip()]
-                if scale_vals:
-                    scale_list = [scale_vals[(i * len(scale_vals)) // budget] for i in range(budget)]
-                    encoded["_adapter_scale"] = torch.tensor(scale_list, dtype=torch.float32, device=device)
+            # All candidate draws share one spectrum/formula. Cache its
+            # condition representation and expand it across candidates.
+            single_encoded = model.encode_condition(
+                batch["X"], batch["S"], batch["peak_mask"],
+                batch["node_mask"], batch["conditions"],
+                skip_fragment_encoder=oracle_samples is not None,
+            )
+            batch, ref_smiles, formulas, _ = repeat_inference_batch(
+                batch, ref_smiles, formulas, budget
+            )
+            x, spec = batch["X"], batch["S"]
+            pm, nm = batch["peak_mask"], batch["node_mask"]
+            cond = batch["conditions"]
+            encoded = repeat_encoded_condition(single_encoded, budget)
             if args.corrector_scale_schedule:
                 c_vals = [float(tok.strip()) for tok in args.corrector_scale_schedule.split(",") if tok.strip()]
                 if c_vals:
                     c_list = [c_vals[i % len(c_vals)] for i in range(budget)]
                     encoded["_corrector_scale"] = torch.tensor(c_list, dtype=torch.float32, device=device)
-            if abs(float(args.frag_cfg_scale) - 1.0) > 1e-4:
-                encoded["_frag_cfg_scale"] = float(args.frag_cfg_scale)
-                encoded["_frag_cfg_max_t"] = float(args.frag_cfg_max_t)
-                encoded["_frag_cfg_adaptive"] = bool(args.frag_cfg_adaptive)
             encoded["_fg_eval_mode"] = True
             fg_sched_vals = (
                 [float(tok.strip()) for tok in args.fg_alpha_schedule.split(",") if tok.strip()]
@@ -1354,10 +1270,6 @@ def main():
                 mid_temp=args.mid_temp,
                 mid_temp_min_t=args.mid_temp_min_t,
                 mid_temp_max_t=args.mid_temp_max_t,
-                final_low_temp_steps=args.final_low_temp_steps,
-                final_low_temp_min=args.final_low_temp_min,
-                cfg_scale=args.cfg_scale,
-                cfg_min_t=args.cfg_min_t,
                 sampling_steps=args.sampling_steps,
                 dense_low_t=args.dense_low_t,
             )
@@ -1405,29 +1317,7 @@ def main():
                     bad_pair_direct = bad_atom[:, :, None] & bad_atom[:, None, :]
                     bad_existing = (bad_atom[:, :, None] | bad_atom[:, None, :]) & has_bond
                     mask_edge = (bad_pair_direct | bad_existing) & pm_refine
-                    # Conflict-driven fragment masking (opt-in via --frag-conflict-refine)
-                    frag_g = (ref_out if _ref_step > 0 else final).get("fragment_graph")
-                    if args.frag_conflict_refine and frag_g is not None and "edge_support" in frag_g and "edge_evidence" in frag_g:
-                        f_sup = frag_g["edge_support"].float().squeeze(-1)
-                        f_ev = frag_g["edge_evidence"].float()
-                        f_bond_p = f_ev[..., 1:].sum(dim=-1)
-                        # Contradiction: fragment strongly supports a bond where cur_e has none,
-                        # or strongly disagrees on bond order.
-                        cur_no_bond = (cur_cls == 0)
-                        frag_says_bond = (f_sup > 0.35) & (f_bond_p > 0.65) & cur_no_bond & pm_refine
-                        frag_cls = f_ev.argmax(dim=-1)
-                        frag_cls_conf = f_ev.max(dim=-1).values
-                        frag_wrong_type = (f_sup > 0.50) & (frag_cls != cur_cls) & (frag_cls > 0) & (frag_cls_conf > 0.70) & pm_refine
-                        frag_conflict_score = (f_sup * (frag_says_bond | frag_wrong_type).float())
-                        triu_m = torch.triu(torch.ones(n_mat, n_mat, device=device, dtype=torch.bool), diagonal=1).unsqueeze(0)
-                        flat_sc = frag_conflict_score.masked_fill(~triu_m, 0.0).reshape(x.shape[0], -1)
-                        k_conf = min(4, flat_sc.shape[1])
-                        top_vals, top_idx = flat_sc.topk(k_conf, dim=-1)
-                        frag_mask_flat = torch.zeros_like(flat_sc, dtype=torch.bool)
-                        frag_mask_flat.scatter_(1, top_idx, top_vals > 0.0)
-                        frag_mask_2d = frag_mask_flat.reshape(x.shape[0], n_mat, n_mat)
-                        mask_edge = mask_edge | frag_mask_2d | frag_mask_2d.transpose(1, 2)
-                    # Fallback for graphs without local valence/dangling-arom/fragment-conflict flags:
+                    # Fallback for graphs without local valence/dangling-arom flags:
                     # mask uncertain existing bonds (confidence < 0.85) so the denoiser+corrector can re-predict them.
                     no_local_bad = ~mask_edge.any(dim=(1, 2))
                     if no_local_bad.any():
@@ -1854,11 +1744,7 @@ def main():
             reference_path = Path(str(output_path) + ".reference_graph_summary.json")
             _atomic_write_json(reference_path, reference_payload)
             print(f"逐步真实分子图对照已保存至 {reference_path}")
-    condition_encoding_mode = (
-        "legacy_repeated_candidate_batch"
-        if args.legacy_condition_batch_encoding
-        else "cached_single_condition_expanded"
-    )
+    condition_encoding_mode = "cached_single_condition_expanded"
     _atomic_write_json(output_path, {
         "experiment": experiment_signature(cfg),
         "condition_encoding_mode": condition_encoding_mode,
@@ -1868,12 +1754,10 @@ def main():
             "final_step_attempts": int(args.final_step_attempts),
             "require_connected": bool(args.require_connected),
             "rank_by_frequency": bool(args.rank_by_frequency),
-        "mid_temp": float(args.mid_temp),
-        "mid_temp_min_t": float(args.mid_temp_min_t),
-        "mid_temp_max_t": float(args.mid_temp_max_t),
-        "final_low_temp_steps": int(args.final_low_temp_steps),
-        "final_low_temp_min": float(args.final_low_temp_min),
-        "neural_self_refine_steps": int(args.neural_self_refine_steps),
+            "mid_temp": float(args.mid_temp),
+            "mid_temp_min_t": float(args.mid_temp_min_t),
+            "mid_temp_max_t": float(args.mid_temp_max_t),
+            "neural_self_refine_steps": int(args.neural_self_refine_steps),
             "bond_presence_logit_bias": float(args.bond_presence_logit_bias),
             "common_random_numbers": bool(args.common_random_numbers),
             "condition_encoding_mode": condition_encoding_mode,
