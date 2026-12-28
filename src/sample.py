@@ -618,318 +618,6 @@ def _apply_bond_presence_logit_bias(probabilities: torch.Tensor, bias: float) ->
     return torch.softmax(log_probabilities, dim=-1).to(probabilities.dtype)
 
 
-def _target_hydrogen_count(formula: str) -> int:
-    match = re.search(r"(?:^|[^A-Za-z])H(\d*)", formula)
-    if match:
-        return int(match.group(1) or 1)
-    match = re.search(r"^H(\d*)", formula)
-    return int(match.group(1) or 1) if match else 0
-
-
-def _repair_single_bond_for_formula(
-    X: torch.Tensor,
-    edges: torch.Tensor,
-    final_probabilities: torch.Tensor,
-    atom_types: list[str],
-    target_formula: str,
-    require_connected: bool,
-    max_pairs: int = 24,
-) -> tuple[Chem.Mol | None, dict | None, torch.Tensor | None, int]:
-    """Try one probable bond-class edit to correct an H-only formula mismatch.
-
-    Search the most uncertain atom pairs, and only consider bond-order changes
-    in the direction required by the hydrogen-count error. A repair is accepted
-    only when RDKit sanitization, the complete formula, and requested
-    connectivity all pass.
-    """
-    with rdBase.BlockLogs():
-        original_mol, original_diagnostic = graph_to_mol_with_diagnostics(
-            X, edges, atom_types, target_formula=target_formula
-        )
-    if original_mol is None or matches_formula(original_mol, target_formula):
-        return original_mol, original_diagnostic, edges, 0
-    if require_connected and len(Chem.GetMolFrags(original_mol)) != 1:
-        return original_mol, original_diagnostic, edges, 0
-
-    target_h = _target_hydrogen_count(target_formula)
-    current_h = _target_hydrogen_count(molecule_formula(original_mol))
-    hydrogen_delta = target_h - current_h
-    if hydrogen_delta == 0:
-        return original_mol, original_diagnostic, edges, 0
-
-    edge_classes = edges.argmax(dim=-1) if edges.dim() == 3 else edges.long()
-    probabilities = final_probabilities.float()
-    n = int(X.shape[0])
-    bond_orders = (0.0, 1.0, 2.0, 3.0, 1.5)
-    edits = []
-    for i in range(n):
-        for j in range(i + 1, n):
-            current_type = int(edge_classes[i, j])
-            current_order = bond_orders[current_type]
-            row = probabilities[i, j]
-            top = torch.topk(row, k=min(2, row.numel())).values
-            margin = float(top[0] - top[-1]) if top.numel() > 1 else 1.0
-            for new_type in range(min(len(bond_orders), row.numel())):
-                if new_type == current_type:
-                    continue
-                order_delta = bond_orders[new_type] - current_order
-                if (hydrogen_delta < 0 and order_delta <= 0) or (
-                    hydrogen_delta > 0 and order_delta >= 0
-                ):
-                    continue
-                old_prob = float(row[current_type].clamp_min(1e-12))
-                new_prob = float(row[new_type].clamp_min(1e-12))
-                edits.append((-(new_prob / old_prob), margin, i, j, new_type))
-    edits.sort()
-    tested = 0
-    best = None
-    for _, _, i, j, new_type in edits[:max_pairs * 2]:
-        repaired_edges = edges.clone()
-        if repaired_edges.dim() == 2:
-            repaired_edges[i, j] = new_type
-            repaired_edges[j, i] = new_type
-        else:
-            repaired_edges[i, j] = 0
-            repaired_edges[j, i] = 0
-            repaired_edges[i, j, new_type] = 1
-            repaired_edges[j, i, new_type] = 1
-        tested += 1
-        with rdBase.BlockLogs():
-            molecule, diagnostic = graph_to_mol_with_diagnostics(
-                X, repaired_edges, atom_types, target_formula=target_formula
-            )
-        if molecule is None or not matches_formula(molecule, target_formula):
-            continue
-        if require_connected and len(Chem.GetMolFrags(molecule)) != 1:
-            continue
-        score = edits[tested - 1][0]
-        if best is None or score < best[0]:
-            best = (score, molecule, diagnostic, repaired_edges)
-    if best is None:
-        return original_mol, original_diagnostic, edges, tested
-    return best[1], best[2], best[3], tested
-
-
-_STANDARD_MAX_VALENCE = {
-    "H": 1.0, "B": 3.0, "C": 4.0, "N": 3.0, "O": 2.0,
-    "F": 1.0, "Si": 4.0, "P": 5.0, "S": 6.0, "Cl": 1.0,
-    "Br": 1.0, "I": 1.0,
-}
-
-
-def _set_edge_type(edges: torch.Tensor, i: int, j: int, bond_type: int) -> None:
-    if edges.dim() == 2:
-        edges[i, j] = bond_type
-        edges[j, i] = bond_type
-    else:
-        edges[i, j] = 0
-        edges[j, i] = 0
-        edges[i, j, bond_type] = 1
-        edges[j, i, bond_type] = 1
-
-
-def _reproject_invalid_aromatic_bonds(
-    X: torch.Tensor,
-    edges: torch.Tensor,
-    final_probabilities: torch.Tensor,
-    atom_types: list[str],
-) -> tuple[torch.Tensor, int]:
-    """Re-project aromatic bonds outside complete 5/6-membered rings to their
-    highest-probability non-aromatic bond class under final_probabilities."""
-    edge_classes = edges.argmax(dim=-1) if edges.dim() == 3 else edges.long()
-    n = int(X.shape[0])
-    atom_idx = X.argmax(dim=-1).tolist() if X.dim() == 2 else X.long().tolist()
-    bond_map = {
-        1: Chem.BondType.SINGLE,
-        2: Chem.BondType.DOUBLE,
-        3: Chem.BondType.TRIPLE,
-        4: Chem.BondType.AROMATIC,
-    }
-    rw = Chem.RWMol()
-    for idx in atom_idx[:n]:
-        rw.AddAtom(Chem.Atom(atom_types[int(idx)]))
-    arom_pairs = []
-    for i in range(n):
-        for j in range(i + 1, n):
-            bt = int(edge_classes[i, j])
-            if bt in bond_map:
-                rw.AddBond(i, j, bond_map[bt])
-                if bt == 4:
-                    arom_pairs.append((i, j))
-    if not arom_pairs:
-        return edges, 0
-    mol = rw.GetMol()
-    try:
-        Chem.FastFindRings(mol)
-    except Exception:
-        return edges, 0
-    ri = mol.GetRingInfo()
-    good_arom_bonds: set[int] = set()
-    for ring_atoms in ri.AtomRings():
-        if len(ring_atoms) in (5, 6):
-            ring_bonds = []
-            for k in range(len(ring_atoms)):
-                b = mol.GetBondBetweenAtoms(ring_atoms[k], ring_atoms[(k + 1) % len(ring_atoms)])
-                if b is None:
-                    ring_bonds = []
-                    break
-                ring_bonds.append(b)
-            if ring_bonds and all(b.GetBondType() == Chem.BondType.AROMATIC for b in ring_bonds):
-                for b in ring_bonds:
-                    good_arom_bonds.add(b.GetIdx())
-
-    probs = final_probabilities.float()
-    repaired = edges.clone()
-    changed = 0
-    for i, j in arom_pairs:
-        b = mol.GetBondBetweenAtoms(i, j)
-        if b is None or b.GetIdx() in good_arom_bonds:
-            continue
-        non_arom_probs = probs[i, j, :4]
-        new_type = int(non_arom_probs.argmax().item())
-        _set_edge_type(repaired, i, j, new_type)
-        changed += 1
-    return repaired, changed
-
-
-def _repair_invalid_graph_for_formula(
-    X: torch.Tensor,
-    edges: torch.Tensor,
-    final_probabilities: torch.Tensor,
-    atom_types: list[str],
-    target_formula: str,
-    require_connected: bool,
-    decode_diagnostic: dict | None = None,
-    max_edits: int = 48,
-) -> tuple[Chem.Mol | None, dict | None, torch.Tensor, int]:
-    """Posterior-guided repair for KekulizeException / AtomValenceException graphs.
-
-    Uses only the model's final_probabilities, RDKit sanitization, target formula,
-    and connectivity requirement. Never reads any reference structure.
-    """
-    def _is_acceptable(molecule: Chem.Mol | None) -> bool:
-        if molecule is None or not matches_formula(molecule, target_formula):
-            return False
-        return not require_connected or len(Chem.GetMolFrags(molecule)) == 1
-
-    error_type = (decode_diagnostic or {}).get("error_type") or ""
-    error_msg = (decode_diagnostic or {}).get("error") or ""
-    tested = 0
-    best_valid = None  # (score, mol, diag, edges)
-
-    # Step 1: For Kekulize/AtomKekulize errors, first re-project stray/invalid
-    # aromatic bonds outside complete 5/6-membered rings to their highest-prob
-    # non-aromatic class under final_probabilities.
-    if error_type in ("KekulizeException", "AtomKekulizeException"):
-        reproj_edges, n_changed = _reproject_invalid_aromatic_bonds(
-            X, edges, final_probabilities, atom_types
-        )
-        if n_changed > 0:
-            tested += 1
-            with rdBase.BlockLogs():
-                reproj_mol, reproj_diag = graph_to_mol_with_diagnostics(
-                    X, reproj_edges, atom_types, target_formula=target_formula
-                )
-            if _is_acceptable(reproj_mol):
-                return reproj_mol, reproj_diag, reproj_edges, tested
-            if reproj_mol is not None:
-                best_valid = (0.0, reproj_mol, reproj_diag, reproj_edges)
-                rep2, diag2, edges2, t2 = _repair_single_bond_for_formula(
-                    X, reproj_edges, final_probabilities, atom_types,
-                    target_formula, require_connected,
-                )
-                tested += t2
-                if _is_acceptable(rep2):
-                    return rep2, diag2, edges2, tested
-
-    # Step 2: Focused posterior-ranked 1-bond edits on problematic atoms.
-    edge_classes = edges.argmax(dim=-1) if edges.dim() == 3 else edges.long()
-    probs = final_probabilities.float()
-    n = int(X.shape[0])
-    num_classes = int(probs.shape[-1])
-    bond_orders = (0.0, 1.0, 2.0, 3.0, 1.5)
-
-    focus_atoms: set[int] = set()
-    reduce_only = False
-    if error_type in ("KekulizeException", "AtomKekulizeException"):
-        m = re.search(r"Unkekulized atoms:\s*([0-9\s]+)", error_msg)
-        if m:
-            for tok in m.group(1).split():
-                idx = int(tok)
-                if 0 <= idx < n:
-                    focus_atoms.add(idx)
-        if not focus_atoms:
-            for i in range(n):
-                for j in range(i + 1, n):
-                    if int(edge_classes[i, j]) == 4:
-                        focus_atoms.add(i)
-                        focus_atoms.add(j)
-    elif error_type == "AtomValenceException":
-        reduce_only = True
-        for row in (decode_diagnostic or {}).get("atom_valences") or []:
-            idx = int(row.get("index", -1))
-            el = str(row.get("element", ""))
-            bo = float(row.get("bond_order_sum", 0.0))
-            if 0 <= idx < n and bo > _STANDARD_MAX_VALENCE.get(el, 4.0) + 1e-6:
-                focus_atoms.add(idx)
-
-    if not focus_atoms:
-        if best_valid is not None:
-            return best_valid[1], best_valid[2], best_valid[3], tested
-        return None, decode_diagnostic, edges, tested
-
-    edits = []
-    for i in range(n):
-        for j in range(i + 1, n):
-            if i not in focus_atoms and j not in focus_atoms:
-                continue
-            old_type = int(edge_classes[i, j])
-            old_order = bond_orders[old_type] if old_type < len(bond_orders) else 0.0
-            row = probs[i, j]
-            old_prob = float(row[old_type].clamp_min(1e-12))
-            for new_type in range(min(len(bond_orders), num_classes)):
-                if new_type == old_type:
-                    continue
-                if reduce_only and bond_orders[new_type] >= old_order:
-                    continue
-                new_prob = float(row[new_type].clamp_min(1e-12))
-                edits.append((-(new_prob / old_prob), i, j, new_type))
-    edits.sort()
-
-    best_acceptable = None
-    for score, i, j, new_type in edits[:max_edits]:
-        cand_edges = edges.clone()
-        _set_edge_type(cand_edges, i, j, new_type)
-        tested += 1
-        with rdBase.BlockLogs():
-            cand_mol, cand_diag = graph_to_mol_with_diagnostics(
-                X, cand_edges, atom_types, target_formula=target_formula
-            )
-        if cand_mol is None:
-            continue
-        if _is_acceptable(cand_mol):
-            best_acceptable = (score, cand_mol, cand_diag, cand_edges)
-            break
-        if best_valid is None or score < best_valid[0]:
-            best_valid = (score, cand_mol, cand_diag, cand_edges)
-
-    if best_acceptable is not None:
-        return best_acceptable[1], best_acceptable[2], best_acceptable[3], tested
-
-    if best_valid is not None:
-        _, valid_mol, valid_diag, valid_edges = best_valid
-        rep2, diag2, edges2, t2 = _repair_single_bond_for_formula(
-            X, valid_edges, final_probabilities, atom_types,
-            target_formula, require_connected,
-        )
-        tested += t2
-        if _is_acceptable(rep2):
-            return rep2, diag2, edges2, tested
-        return valid_mol, valid_diag, valid_edges, tested
-
-    return None, decode_diagnostic, edges, tested
-
-
 def _chain_graph_stats(edge_classes: np.ndarray, atom_types: np.ndarray,
                        sizes: list[int], bond_orders: np.ndarray,
                        max_valence: np.ndarray) -> dict[str, float]:
@@ -1153,14 +841,6 @@ def main():
         help="末步重采样要求候选为单连通分子；默认读取通用采样配置",
     )
     parser.add_argument(
-        "--formula-guided-edge-repair", action=argparse.BooleanOptionalAction, default=True,
-        help="末步重采样后，对合法但氢数不匹配的图尝试少量高不确定度键级修正；默认开启（可用 --no-formula-guided-edge-repair 关闭）",
-    )
-    parser.add_argument(
-        "--kekulize-guided-repair", action=argparse.BooleanOptionalAction, default=True,
-        help="末步重采样后，对 KekulizeException/AtomValenceException 失败图使用末步后验概率做受控单键/芳香重投影修复；默认开启（可用 --no-kekulize-guided-repair 关闭）",
-    )
-    parser.add_argument(
         "--rank-by-frequency", action=argparse.BooleanOptionalAction, default=True,
         help="按 100 条独立采样链中同一分子(InChIKey-14)的出现频次优先排序（同频次按拟合分数排序）；默认开启（可用 --no-rank-by-frequency 关闭）",
     )
@@ -1221,64 +901,8 @@ def main():
         help="按碎片分支平均槽位集中度动态调节 Frag-CFG 强度（高纯度碎片强引导，高歧义大分子回落 1.0）",
     )
     parser.add_argument(
-        "--poe-scale", type=float, default=0.0,
-        help="v15 解耦碎片 PoE 融合强度 lambda（0.0=关闭，与 Stage 1 严格一致；>0 时融合 log p_S1 + lambda*(log p_frag - log pi_marg)）",
-    )
-    parser.add_argument(
-        "--poe-min-t", type=float, default=0.0,
-        help="v15 PoE 融合生效的最低归一化时间步（默认 0.0）",
-    )
-    parser.add_argument(
-        "--poe-max-t", type=float, default=1.0,
-        help="v15 PoE 融合生效的最高归一化时间步（默认 1.0）",
-    )
-    parser.add_argument(
-        "--poe-adaptive", action="store_true",
-        help="按碎片分支平均槽位集中度动态调节 PoE lambda 强度",
-    )
-    parser.add_argument(
-        "--poe-mode", choices=("bayes_lr", "interp", "poe_marg"), default="bayes_lr",
-        help="v15 PoE 融合模式：bayes_lr(精确贝叶斯似然比)、interp(无偏凸几何平均)、poe_marg(减静态边缘先验)",
-    )
-    parser.add_argument(
-        "--poe-size-gamma", type=float, default=0.0,
-        help="v15 PoE 分子尺寸自适应斜率 gamma（0.0=关闭；>0 时大分子自动增强碎片似然比，clamp 到 [0.85, 1.80]）",
-    )
-    parser.add_argument(
-        "--poe-smooth-window", action="store_true",
-        help="v15 PoE 使用平滑正弦钟形时间窗 sin(pi*(t-t_min)/(t_max-t_min)) 替代硬截断",
-    )
-    parser.add_argument(
-        "--poe-stride", type=int, default=1,
-        help="v15 PoE 注入步长（1=每步注入；2/4=每 2/4 步注入一次，校准 500 步累积强度并提速 ~1.5-2x）",
-    )
-    parser.add_argument(
-        "--poe-scale-schedule", type=str, default=None,
-        help="v15 多尺度 PoE 抽样预算分层表（逗号分隔，如 '0.0,0.15,0.30'，在 K 次抽样中分层分配 lambda）",
-    )
-    parser.add_argument(
-        "--res-scale", type=float, default=0.0,
-        help="v16 纯碎片残差去噪强度 lambda（0.0=关闭，与 Stage 1 严格一致；>0 时加 lambda*(delta(F)-delta(empty))）",
-    )
-    parser.add_argument(
-        "--res-scale-schedule", type=str, default=None,
-        help="v16 多尺度纯碎片残差抽样分层表（逗号分隔，如 '0.0,0.5,1.0'）",
-    )
-    parser.add_argument(
-        "--res-min-t", type=float, default=0.0,
-        help="v16 纯碎片残差生效的最低归一化时间步（默认 0.0）",
-    )
-    parser.add_argument(
-        "--res-max-t", type=float, default=1.0,
-        help="v16 纯碎片残差生效的最高归一化时间步（默认 1.0）",
-    )
-    parser.add_argument(
-        "--res-size-gamma", type=float, default=0.0,
-        help="v16 纯碎片残差分子尺寸自适应斜率",
-    )
-    parser.add_argument(
         "--fg-alpha", type=float, default=0.0,
-        help="v18 碎片引导并行去噪器融合权重 alpha（0.0=纯 Stage 1；1.0=纯 Stage 2B；0<alpha<1=(1-alpha)*S1+alpha*S2）",
+        help="Stage 2B 碎片引导并行去噪器融合权重 alpha（0.0=纯 Stage 1；1.0=纯 Stage 2B；0<alpha<1=(1-alpha)*S1+alpha*S2）",
     )
     parser.add_argument(
         "--fg-alpha-schedule", type=str, default=None,
@@ -1462,8 +1086,6 @@ def main():
         "final_step_attempts": args.final_step_attempts,
         "bond_presence_logit_bias": args.bond_presence_logit_bias,
         "require_connected": bool(args.require_connected),
-        "formula_guided_edge_repair": bool(args.formula_guided_edge_repair),
-        "kekulize_guided_repair": bool(args.kekulize_guided_repair),
         "rank_by_frequency": bool(args.rank_by_frequency),
         "mid_temp": float(args.mid_temp),
         "mid_temp_min_t": float(args.mid_temp_min_t),
@@ -1653,38 +1275,6 @@ def main():
                 encoded["_frag_cfg_scale"] = float(args.frag_cfg_scale)
                 encoded["_frag_cfg_max_t"] = float(args.frag_cfg_max_t)
                 encoded["_frag_cfg_adaptive"] = bool(args.frag_cfg_adaptive)
-            encoded["_poe_eval_fusion"] = True
-            poe_sched_vals = (
-                [float(tok.strip()) for tok in args.poe_scale_schedule.split(",") if tok.strip()]
-                if args.poe_scale_schedule else []
-            )
-            eff_poe_max = max(poe_sched_vals) if poe_sched_vals else float(args.poe_scale)
-            if eff_poe_max > 1e-6:
-                encoded["_poe_scale"] = eff_poe_max
-                if poe_sched_vals:
-                    p_list = [poe_sched_vals[(i * len(poe_sched_vals)) // budget] for i in range(budget)]
-                    encoded["_poe_scale_vec"] = torch.tensor(p_list, dtype=torch.float32, device=device)
-                encoded["_poe_min_t"] = float(args.poe_min_t)
-                encoded["_poe_max_t"] = float(args.poe_max_t)
-                encoded["_poe_adaptive"] = bool(args.poe_adaptive)
-                encoded["_poe_mode"] = str(args.poe_mode)
-                encoded["_poe_size_gamma"] = float(args.poe_size_gamma)
-                encoded["_poe_smooth_window"] = bool(args.poe_smooth_window)
-                encoded["_poe_stride"] = max(1, int(args.poe_stride))
-            encoded["_res_eval_mode"] = True
-            res_sched_vals = (
-                [float(tok.strip()) for tok in args.res_scale_schedule.split(",") if tok.strip()]
-                if args.res_scale_schedule else []
-            )
-            eff_res_max = max(res_sched_vals) if res_sched_vals else float(args.res_scale)
-            encoded["_res_scale"] = eff_res_max
-            if eff_res_max > 1e-6:
-                if res_sched_vals:
-                    r_list = [res_sched_vals[(i * len(res_sched_vals)) // budget] for i in range(budget)]
-                    encoded["_res_scale_vec"] = torch.tensor(r_list, dtype=torch.float32, device=device)
-                encoded["_res_min_t"] = float(args.res_min_t)
-                encoded["_res_max_t"] = float(args.res_max_t)
-                encoded["_res_size_gamma"] = float(args.res_size_gamma)
             encoded["_fg_eval_mode"] = True
             fg_sched_vals = (
                 [float(tok.strip()) for tok in args.fg_alpha_schedule.split(",") if tok.strip()]
@@ -1926,35 +1516,6 @@ def main():
                             break
                         if mol is None and other_mol is not None:
                             mol, decode_diagnostic, chosen_edge = other_mol, other_diagnostic, alternative
-                if args.kekulize_guided_repair and mol is None:
-                    repaired, repaired_diagnostic, repaired_edges, kek_edits_tested = (
-                        _repair_invalid_graph_for_formula(
-                            x_cpu[index, :n], chosen_edge[:n, :n],
-                            final_probs_cpu[index, :n, :n], atom_types, formulas[index],
-                            args.require_connected,
-                            decode_diagnostic=decode_diagnostic,
-                        )
-                    )
-                    repair_edits_tested += kek_edits_tested
-                    if acceptable(repaired) or (mol is None and repaired is not None):
-                        mol = repaired
-                        decode_diagnostic = repaired_diagnostic
-                        chosen_edge = chosen_edge.clone()
-                        chosen_edge[:n, :n] = repaired_edges
-                if args.formula_guided_edge_repair and mol is not None and not acceptable(mol):
-                    repaired, repaired_diagnostic, repaired_edges, formula_edits_tested = (
-                        _repair_single_bond_for_formula(
-                            x_cpu[index, :n], chosen_edge[:n, :n],
-                            final_probs_cpu[index, :n, :n], atom_types, formulas[index],
-                            args.require_connected,
-                        )
-                    )
-                    repair_edits_tested += formula_edits_tested
-                    if acceptable(repaired):
-                        mol = repaired
-                        decode_diagnostic = repaired_diagnostic
-                        chosen_edge = chosen_edge.clone()
-                        chosen_edge[:n, :n] = repaired_edges
                 selected_edges.append(chosen_edge)
                 generated_formula = molecule_formula(mol) if mol is not None else None
                 formula_match = matches_formula(mol, formulas[index])
@@ -2306,9 +1867,7 @@ def main():
             "samples_per_input": int(budget),
             "final_step_attempts": int(args.final_step_attempts),
             "require_connected": bool(args.require_connected),
-            "formula_guided_edge_repair": bool(args.formula_guided_edge_repair),
-        "kekulize_guided_repair": bool(args.kekulize_guided_repair),
-        "rank_by_frequency": bool(args.rank_by_frequency),
+            "rank_by_frequency": bool(args.rank_by_frequency),
         "mid_temp": float(args.mid_temp),
         "mid_temp_min_t": float(args.mid_temp_min_t),
         "mid_temp_max_t": float(args.mid_temp_max_t),

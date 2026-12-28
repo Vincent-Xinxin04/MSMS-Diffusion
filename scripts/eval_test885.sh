@@ -24,8 +24,7 @@ for i in 0 1 2 3 4 5 6 7; do
     --config "$CFG" --checkpoint "$CKPT" \
     --samples "$TEST_RAW" --reference-file "$TEST_REF" \
     --samples-per-input 100 --final-step-attempts 32 \
-    --inference-mode --bf16 --rank-by-frequency \
-    --no-formula-guided-edge-repair --no-kekulize-guided-repair --require-connected \
+    --inference-mode --bf16 --rank-by-frequency --require-connected \
     --neural-self-refine-steps 0 \
     --shard-index "$i" --num-shards 8 \
     --output "$OUT_DIR/s${i}.json" --seed 42 --skip-mces \
