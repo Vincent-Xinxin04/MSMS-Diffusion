@@ -1,0 +1,8 @@
+name: madgen
+channels:
+  - conda-forge
+  - nodefaults
+dependencies:
+  - python=3.9
+  - rdkit=2022.03.5
+  - pip

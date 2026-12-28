@@ -1,0 +1,59 @@
+# Spec2Mol benchmark configuration for MassSpecGym dataset
+#
+# Usage:
+#   python scripts/benchmark_spec2mol.py --config configs/spec2mol_benchmark_msg.yaml
+#
+# Key differences from CANOPUS:
+#   - Data paths point to MassSpecGym dataset
+
+# MassSpecGym data paths
+data:
+  datadir: "data/msg"
+  labels_file: "data/msg/labels.tsv"
+  split_file: "data/msg/split.tsv"
+  spec_folder: "data/msg/spec_files"
+  subform_folder: "data/msg/subformulae/default_subformulae"
+  hf_cache_dir: data/safes/
+
+# Architecture and EMA weights are read from the coleygroup/MIST checkpoint.
+# Download: https://zenodo.org/records/23303289
+mist_encoder:
+  checkpoint: "checkpoints/mist_msg_aug.ckpt"
+  cls_type: "ms1"
+  inten_transform: "float"
+  max_peaks: 10
+
+# DLM decoder (same as CANOPUS - decoder is shared)
+dlm:
+  checkpoint: "frigid_pretrained_checkpoints/DLM.ckpt"
+
+# Fingerprint settings
+fingerprint:
+  bits: 4096
+  radius: 2
+  threshold: 0.1879101470
+
+# Generation settings
+generation:
+  batch_size: 16
+  softmax_temp: 1.0
+  randomness: 10.0
+  top_k: 100
+
+# Formula filter settings
+formula_filter:
+  n_required: 10
+  max_attempts: 100
+
+# Evaluation settings
+evaluation:
+  split: "test"
+  max_spectra: null  # Test all samples in test set (803 samples)
+  metrics:
+    - accuracy
+    - tanimoto
+
+# Output settings
+output:
+  results_dir: "results/benchmarks_msg"
+

@@ -1,0 +1,64 @@
+# Stage 2B (Row 2, Pure Single-Path): Calibrated Fragment-Aligned 6L Guided Denoiser
+# 100% frozen Stage 1 (L2 drift == 0.000000) + locked Stage 2A (checkpoints/stage2/s2a/ema_best.pt)
+# Pure single-path inference (--fg-alpha 1.0)
+defaults:
+  - dataset: dataset
+  - general: general
+  - model: model
+  - train: train
+  - sampling: sampling
+
+dataset:
+  num_bond_types: 4
+  kekulize_aromatic_bonds: true
+
+model:
+  ablation: cascade_supervised
+  freeze_base_diffusion: true
+  freeze_denoiser_lora: true
+  freeze_spectrum_encoder: true
+  freeze_fragment_relation_encoder: true
+  freeze_edge_corrector: true
+  guidance: none
+  spectrum_peak_cross_attention: true
+  extra_graph_features_enabled: true
+  stable_film: true
+  base_valence_projection: true
+  bond_positive_weight: 1.0
+
+  # Match locked Stage 2A architecture
+  fragment_peak_adapter_layers: 2
+  fragment_peak_presence_formula_conditioning_enabled: true
+  fragment_physical_mass_relation_enabled: true
+  fragment_peak_relation_presence_residual_enabled: true
+  structure_aware_projection_enabled: true
+  structure_align_beta_init: 0.2
+  fragment_local_bond_chunk: 32
+
+  # Pure single-path 6L FragmentGuidedDenoiser
+  fragment_guided_denoiser_enabled: true
+  fragment_guided_drop_prob: 0.10
+  fragment_guided_spec_drop_prob: 0.15
+  fragment_guided_gate_init: 0.25
+  fragment_guided_dropout: 0.10
+  fragment_slot_concentration_weight_enabled: true
+  fragment_cross_attn_topk_peaks: 16
+  backbone_adapt_attn_align_weight: 0.10
+  backbone_adapt_attn_align_max_t: 0.60
+  backbone_adapt_base_kl_weight: 0.03
+
+train:
+  training_stage: fragment_guided_train
+  batch_size: 48
+  num_epochs: 6
+  lr: 5.0e-5
+  lr_schedule: cosine
+  min_lr_ratio: 0.05
+  ema_decay: 0.999
+  ddp_find_unused_parameters: false
+  warmup_steps: 150
+  weight_decay: 0.0001
+  grad_clip: 1.0
+  save_interval: 3
+  amp: true
+  amp_dtype: bfloat16

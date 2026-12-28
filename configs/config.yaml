@@ -1,0 +1,7 @@
+# FEG-Diff 根配置：通过 defaults 组合各模块默认配置
+defaults:
+  - dataset: dataset
+  - general: general
+  - model: model
+  - train: train
+  - sampling: sampling

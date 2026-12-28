@@ -1,0 +1,537 @@
+"""可切换的母体图去噪骨干：Transformer、边感知 MPNN 与混合模型。
+
+节点类型由分子式固定；仅预测干净图键类别。局部消息根据当前噪声图
+聚合，全局注意力覆盖全部有效原子对；输出节点、对称原子对与键 logits。
+"""
+from __future__ import annotations
+
+import math
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+from src.models.layers import MLP, FiLM, sinusoidal_embedding
+
+
+class GraphTransformer(nn.Module):
+    EXTRA_X_DIM = 7
+    EXTRA_E_DIM = 4
+    EXTRA_Y_DIM = 5
+
+    def __init__(
+        self,
+        num_layers: int,
+        input_dims: dict,
+        hidden_dim: int,
+        num_heads: int,
+        output_dims: dict,
+        dropout: float = 0.0,
+        use_global_cond: bool = True,
+        backbone: str = "transformer",
+        edge_input_residual: bool = False,
+        stable_film: bool = False,
+        spectrum_peak_cross_attention: bool = False,
+        spectrum_peak_presence_bias_enabled: bool = False,
+        extra_graph_features_enabled: bool = False,
+        fragment_cross_attn_top_layers: int = 0,
+        fragment_edge_bypass_enabled: bool = False,
+        fragment_elem_pair_prior_dim: int = 0,
+        fragment_film_enabled: bool = False,
+    ):
+        """
+        :param input_dims: {"X": dx, "E": de}
+        :param output_dims: {"X": dx, "E": de}
+        :param use_global_cond: 是否将全局谱表征作为条件注入 FiLM。
+        """
+        super().__init__()
+        if hidden_dim < 1 or num_heads < 1 or hidden_dim % num_heads:
+            raise ValueError("hidden_dim 必须为正数且能被 num_heads 整除")
+        self.hidden_dim = hidden_dim
+        self.backbone = backbone
+        self.use_global_cond = use_global_cond
+        self.edge_input_residual = edge_input_residual
+        self.stable_film = stable_film
+        self.spectrum_peak_cross_attention = bool(spectrum_peak_cross_attention)
+        self.spectrum_peak_presence_bias_enabled = bool(
+            spectrum_peak_presence_bias_enabled
+        )
+        self.extra_graph_features_enabled = bool(extra_graph_features_enabled)
+        self.fragment_cross_attn_top_layers = max(0, int(fragment_cross_attn_top_layers))
+        self.fragment_edge_bypass_enabled = bool(fragment_edge_bypass_enabled)
+        self.fragment_elem_pair_prior_dim = max(0, int(fragment_elem_pair_prior_dim))
+        self.fragment_film_enabled = bool(fragment_film_enabled)
+
+        x_in_dim = input_dims["X"] + (self.EXTRA_X_DIM if self.extra_graph_features_enabled else 0)
+        e_in_dim = input_dims["E"] + (self.EXTRA_E_DIM if self.extra_graph_features_enabled else 0)
+        self.mlp_in_X = MLP([x_in_dim, hidden_dim, hidden_dim])
+        self.mlp_in_E = MLP([e_in_dim, hidden_dim, hidden_dim])
+
+        self.time_mlp = MLP([hidden_dim, hidden_dim * 2, hidden_dim])
+        cond_dim = (hidden_dim * 2 if use_global_cond else hidden_dim) + (
+            self.EXTRA_Y_DIM if self.extra_graph_features_enabled else 0
+        )
+        self.global_mlp = MLP([cond_dim, hidden_dim * 2, hidden_dim])
+        if self.fragment_film_enabled:
+            self.fragment_film_proj = nn.Sequential(
+                nn.Linear(hidden_dim, hidden_dim),
+                nn.GELU(),
+                nn.LayerNorm(hidden_dim),
+                nn.Linear(hidden_dim, hidden_dim),
+            )
+            self.fragment_film_gate = nn.Parameter(torch.zeros(()))
+        else:
+            self.fragment_film_proj = None
+            self.register_parameter("fragment_film_gate", None)
+
+        self.layers = nn.ModuleList(
+            [
+                GraphTransformerLayer(
+                    hidden_dim=hidden_dim,
+                    num_heads=num_heads,
+                    dropout=dropout,
+                    cond_dim=hidden_dim,
+                    backbone=backbone,
+                    stable_film=stable_film,
+                    spectrum_peak_cross_attention=self.spectrum_peak_cross_attention,
+                    spectrum_peak_presence_bias_enabled=self.spectrum_peak_presence_bias_enabled,
+                    fragment_cross_attention_enabled=(
+                        self.fragment_cross_attn_top_layers > 0
+                        and layer_idx >= num_layers - self.fragment_cross_attn_top_layers
+                    ),
+                    fragment_edge_bypass_enabled=self.fragment_edge_bypass_enabled,
+                    fragment_elem_pair_prior_dim=self.fragment_elem_pair_prior_dim,
+                )
+                for layer_idx in range(num_layers)
+            ]
+        )
+
+        self.mlp_out_X = MLP([hidden_dim, hidden_dim, output_dims["X"]])
+        self.mlp_out_E = MLP([hidden_dim, hidden_dim, output_dims["E"]])
+
+    @staticmethod
+    def _compute_extra_graph_features(
+        E: torch.Tensor, node_mask: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Pure-GPU DiGress/DiffMS-style structural & cycle-closure features (<0.1ms):
+        - X_extra (7d): [deg/4, val/4, r3_node/2, r4_node/2, r5_node/2, r6_node/2, has_double]
+        - E_extra (4d): log1p([A^2, A^3, A^4, A^5]) / 3.0 (exact 3/4/5/6-ring closure signals!)
+        - y_extra (5d): [n_r3/2, n_r4/2, n_r5/3, n_r6_proxy/4, bond_ratio]
+        """
+        bs, n, _, de = E.shape
+        device = E.device
+        dtype = E.dtype
+        off_diag = ~torch.eye(n, device=device, dtype=torch.bool).unsqueeze(0)
+        pair_mask = (node_mask[:, :, None] & node_mask[:, None, :] & off_diag).float()
+        a_sym = E[..., 1:].float().sum(dim=-1) * pair_mask
+        a_sym = 0.5 * (a_sym + a_sym.transpose(1, 2))
+
+        orders = torch.tensor([0.0, 1.0, 2.0, 3.0, 1.5][:de], device=device, dtype=torch.float32)
+        val = (E.float() * orders.view(1, 1, 1, de)).sum(dim=-1) * pair_mask
+        val_node = (val.sum(dim=-1) / 4.0).clamp(0.0, 2.0)
+        deg = a_sym.sum(dim=-1)
+        deg_node = (deg / 4.0).clamp(0.0, 2.0)
+        has_dbl = ((E[..., 2].float() * pair_mask).sum(dim=-1) > 0.5).float() if de > 2 else torch.zeros_like(deg)
+
+        a2 = torch.bmm(a_sym, a_sym)
+        a3 = torch.bmm(a2, a_sym)
+        a4 = torch.bmm(a3, a_sym)
+        a5 = torch.bmm(a4, a_sym)
+        a6_diag = (a3 * a3).sum(dim=-1)  # exact diag(A^6) since A^3 is symmetric!
+
+        d3 = torch.diagonal(a3, dim1=1, dim2=2).clamp_min(0.0)
+        d4 = (torch.diagonal(a4, dim1=1, dim2=2) - deg * (2.0 * deg - 1.0)).clamp_min(0.0)
+        d5 = (torch.diagonal(a5, dim1=1, dim2=2) - 5.0 * d3 * (2.0 * deg - 2.0).clamp_min(0.0)).clamp_min(0.0)
+        r3_n = (d3 / 2.0 / 2.0).clamp(0.0, 2.0)
+        r4_n = (d4 / 2.0 / 2.0).clamp(0.0, 2.0)
+        r5_n = (d5 / 2.0 / 2.0).clamp(0.0, 2.0)
+        r6_n = (torch.log1p(a6_diag) / 6.0).clamp(0.0, 2.0)
+
+        nm_f = node_mask.float()
+        x_extra = torch.stack([deg_node, val_node, r3_n, r4_n, r5_n, r6_n, has_dbl], dim=-1) * nm_f.unsqueeze(-1)
+
+        e_extra = torch.stack(
+            [
+                torch.log1p(a2.clamp_min(0.0)) / 3.0,
+                torch.log1p(a3.clamp_min(0.0)) / 3.0,
+                torch.log1p(a4.clamp_min(0.0)) / 3.0,
+                torch.log1p(a5.clamp_min(0.0)) / 3.0,
+            ],
+            dim=-1,
+        ).clamp(0.0, 2.0) * pair_mask.unsqueeze(-1)
+
+        n_atoms = nm_f.sum(dim=-1).clamp_min(1.0)
+        n_bonds = 0.5 * a_sym.sum(dim=(1, 2))
+        rings = (n_bonds - n_atoms + 1.0).clamp_min(0.0)
+        n_r3 = (d3.sum(dim=-1) / 6.0).clamp_min(0.0)
+        n_r4 = (d4.sum(dim=-1) / 8.0).clamp_min(0.0)
+        n_r5 = (d5.sum(dim=-1) / 10.0).clamp_min(0.0)
+        n_r6 = (rings - n_r3 - n_r4 - n_r5).clamp_min(0.0)
+        y_extra = torch.stack(
+            [
+                (n_r3 / 2.0).clamp_max(2.0),
+                (n_r4 / 2.0).clamp_max(2.0),
+                (n_r5 / 3.0).clamp_max(2.0),
+                (n_r6 / 4.0).clamp_max(2.0),
+                (n_bonds / n_atoms / 2.0).clamp_max(2.0),
+            ],
+            dim=-1,
+        )
+        return x_extra.to(dtype), e_extra.to(dtype), y_extra.to(dtype)
+
+    def forward(
+        self,
+        X: torch.Tensor,
+        E: torch.Tensor,
+        node_mask: torch.Tensor,
+        t: torch.Tensor,
+        global_cond: torch.Tensor | None = None,
+        spectrum_peaks: torch.Tensor | None = None,
+        spectrum_peak_mask: torch.Tensor | None = None,
+        spectrum_peak_presence: torch.Tensor | None = None,
+        fragment_tokens: torch.Tensor | None = None,
+        fragment_token_mask: torch.Tensor | None = None,
+        fragment_global: torch.Tensor | None = None,
+        fragment_elem_pair_prior: torch.Tensor | None = None,
+        fragment_scale: torch.Tensor | None = None,
+        return_peak_attn: bool = False,
+        compute_edge_logits: bool = True,
+        precomputed_extra_features: tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
+        """
+        :param X: (bs, n, dx)
+        :param E: (bs, n, n, de)
+        :param node_mask: (bs, n)
+        :param t: (bs,) 归一化时间
+        :param global_cond: (bs, d_cond) 可选全局条件（谱池化）
+        :param spectrum_peaks: (bs, k, d) 可选逐峰谱图表征
+        :param spectrum_peak_mask: (bs, k) 有效谱峰掩码
+        :return: (h_i, h_ij, edge_logits)
+        """
+        if self.extra_graph_features_enabled:
+            if precomputed_extra_features is not None:
+                x_ex, e_ex, y_ex = precomputed_extra_features
+            else:
+                x_ex, e_ex, y_ex = self._compute_extra_graph_features(E, node_mask)
+            h = self.mlp_in_X(torch.cat([X, x_ex], dim=-1))  # (bs, n, d)
+            e = self.mlp_in_E(torch.cat([E, e_ex], dim=-1))  # (bs, n, n, d)
+        else:
+            y_ex = None
+            h = self.mlp_in_X(X)  # (bs, n, d)
+            e = self.mlp_in_E(E)  # (bs, n, n, d)
+        e = self._symmetrize(e)
+
+        t_emb = sinusoidal_embedding(t, self.hidden_dim)  # (bs, d)
+        t_emb = self.time_mlp(t_emb)
+
+        if self.use_global_cond:
+            global_cond = self._pad_cond(global_cond)
+            cond_parts = [t_emb, global_cond]
+        else:
+            cond_parts = [t_emb]
+        if y_ex is not None:
+            cond_parts.append(y_ex.to(t_emb.dtype))
+        cond_in = torch.cat(cond_parts, dim=-1) if len(cond_parts) > 1 else cond_parts[0]
+        cond = self.global_mlp(cond_in)  # (bs, d)
+        if self.fragment_film_proj is not None and fragment_global is not None:
+            film_delta = self.fragment_film_proj(fragment_global.to(cond.dtype))
+            film_gate = torch.tanh(self.fragment_film_gate)
+            if fragment_scale is not None:
+                film_gate = film_gate * fragment_scale.to(dtype=cond.dtype).view(-1, 1)
+            cond = cond + film_gate * film_delta
+        if self.stable_film:
+            cond = F.layer_norm(cond.float(), (self.hidden_dim,)).to(cond.dtype)
+
+        if self.spectrum_peak_cross_attention and (
+            spectrum_peaks is None or spectrum_peak_mask is None
+        ):
+            raise ValueError(
+                "启用 spectrum_peak_cross_attention 时必须提供逐峰表征和峰掩码"
+            )
+
+        for layer in self.layers:
+            h, e = layer(
+                h, e, node_mask, cond, E[..., 1:].sum(-1),
+                spectrum_peaks=spectrum_peaks,
+                spectrum_peak_mask=spectrum_peak_mask,
+                spectrum_peak_presence=spectrum_peak_presence,
+                fragment_tokens=fragment_tokens,
+                fragment_token_mask=fragment_token_mask,
+                fragment_elem_pair_prior=fragment_elem_pair_prior,
+                fragment_scale=fragment_scale,
+                return_peak_attn=return_peak_attn,
+            )
+
+        if not compute_edge_logits:
+            return h, e, None
+
+        edge_out = self.mlp_out_E(e)
+        if self.edge_input_residual:
+            if E.shape[-1] != edge_out.shape[-1]:
+                raise ValueError("输入边类别与输出边类别维度必须一致")
+            edge_out = edge_out + E
+
+        return h, e, edge_out
+
+    @staticmethod
+    def _symmetrize(e: torch.Tensor) -> torch.Tensor:
+        return (e + e.transpose(1, 2)) / 2.0
+
+    @staticmethod
+    def _pad_cond(g: torch.Tensor | None) -> torch.Tensor:
+        """确保全局条件非空。"""
+        if g is None:
+            raise ValueError("use_global_cond=True 时必须提供 global_cond")
+        return g
+
+
+class GraphTransformerLayer(nn.Module):
+    """单层图 Transformer：带边偏置的多头自注意力 + 边更新 + FiLM。"""
+
+    def __init__(self, hidden_dim: int, num_heads: int, dropout: float,
+                 cond_dim: int, backbone: str = "transformer",
+                 stable_film: bool = False,
+                 spectrum_peak_cross_attention: bool = False,
+                 spectrum_peak_presence_bias_enabled: bool = False,
+                 fragment_cross_attention_enabled: bool = False,
+                 fragment_edge_bypass_enabled: bool = False,
+                 fragment_elem_pair_prior_dim: int = 0):
+        super().__init__()
+        self.hidden_dim = hidden_dim
+        self.num_heads = num_heads
+        self.head_dim = hidden_dim // num_heads
+
+        if backbone not in ("transformer", "mpnn", "hybrid"):
+            raise ValueError(f"Unknown backbone: {backbone}")
+        self.backbone = backbone
+        self.stable_film = stable_film
+        self.local = MLP([hidden_dim * 2, hidden_dim, hidden_dim]) if backbone != "transformer" else None
+        self.qkv = nn.Linear(hidden_dim, hidden_dim * 3)
+        self.out = nn.Linear(hidden_dim, hidden_dim)
+        self.edge_bias = nn.Linear(hidden_dim, num_heads)
+        self.spectrum_cross_attention = (
+            nn.MultiheadAttention(
+                hidden_dim, num_heads, dropout=dropout, batch_first=True
+            )
+            if spectrum_peak_cross_attention else None
+        )
+        if self.spectrum_cross_attention is not None:
+            # A zero scalar gate makes the new branch an exact no-op at warm start,
+            # while allowing the gate itself to receive gradients on the first step.
+            self.spectrum_peak_attention_gate = nn.Parameter(torch.zeros(()))
+            if spectrum_peak_presence_bias_enabled:
+                self.spectrum_peak_presence_bias_scale = nn.Parameter(torch.zeros(()))
+            else:
+                self.register_parameter("spectrum_peak_presence_bias_scale", None)
+        else:
+            self.register_parameter("spectrum_peak_attention_gate", None)
+            self.register_parameter("spectrum_peak_presence_bias_scale", None)
+        self._last_peak_attn: torch.Tensor | None = None
+        self.fragment_cross_attention = (
+            nn.MultiheadAttention(
+                hidden_dim, num_heads, dropout=dropout, batch_first=True
+            )
+            if fragment_cross_attention_enabled else None
+        )
+        if self.fragment_cross_attention is not None:
+            self.fragment_norm = nn.LayerNorm(hidden_dim)
+            self.fragment_attention_gate = nn.Parameter(torch.zeros(()))
+            if fragment_edge_bypass_enabled:
+                edge_mid = max(64, hidden_dim // 2)
+                self.fragment_edge_sum = nn.Linear(hidden_dim, edge_mid)
+                self.fragment_edge_prod = nn.Linear(hidden_dim, edge_mid)
+                self.fragment_edge_prior_proj = (
+                    nn.Linear(fragment_elem_pair_prior_dim, edge_mid)
+                    if fragment_elem_pair_prior_dim > 0 else None
+                )
+                self.fragment_edge_out = nn.Linear(edge_mid, hidden_dim)
+                self.fragment_edge_gate = nn.Parameter(torch.zeros(()))
+            else:
+                self.fragment_edge_sum = None
+                self.fragment_edge_prod = None
+                self.fragment_edge_prior_proj = None
+                self.fragment_edge_out = None
+                self.register_parameter("fragment_edge_gate", None)
+        else:
+            self.fragment_norm = None
+            self.register_parameter("fragment_attention_gate", None)
+            self.fragment_edge_sum = None
+            self.fragment_edge_prod = None
+            self.fragment_edge_prior_proj = None
+            self.fragment_edge_out = None
+            self.register_parameter("fragment_edge_gate", None)
+        self._last_frag_attn: torch.Tensor | None = None
+
+        self.norm1 = nn.LayerNorm(hidden_dim)
+        self.norm2 = nn.LayerNorm(hidden_dim)
+        self.film = FiLM(hidden_dim, cond_dim)
+
+        self.edge_mlp = MLP([hidden_dim * 3, hidden_dim * 2, hidden_dim])
+        self.edge_norm = nn.LayerNorm(hidden_dim)
+        self.dropout = dropout
+
+    def forward(
+        self,
+        h: torch.Tensor,
+        e: torch.Tensor,
+        node_mask: torch.Tensor,
+        cond: torch.Tensor,
+        adjacency: torch.Tensor,
+        spectrum_peaks: torch.Tensor | None = None,
+        spectrum_peak_mask: torch.Tensor | None = None,
+        spectrum_peak_presence: torch.Tensor | None = None,
+        fragment_tokens: torch.Tensor | None = None,
+        fragment_token_mask: torch.Tensor | None = None,
+        fragment_elem_pair_prior: torch.Tensor | None = None,
+        fragment_scale: torch.Tensor | None = None,
+        return_peak_attn: bool = False,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        bs, n, d = h.shape
+
+        local_out = torch.zeros_like(h)
+        if self.local is not None:
+            valid = node_mask[:, :, None] & node_mask[:, None, :]
+            off = ~torch.eye(n, device=h.device, dtype=torch.bool)
+            weights = adjacency * valid * off
+            messages = self.local(torch.cat([h[:, None].expand(-1, n, -1, -1), e], -1))
+            local_out = (messages * weights.unsqueeze(-1)).sum(2) / weights.sum(2, keepdim=True).clamp_min(1)
+        # ---- 节点自注意力 (PyTorch 2.x SDPA Flash/MemEfficient kernel) ----
+        qkv = self.qkv(h).reshape(bs, n, 3, self.num_heads, self.head_dim)
+        q, k, v = qkv.unbind(dim=2)
+        q = q.transpose(1, 2)
+        k = k.transpose(1, 2)
+        v = v.transpose(1, 2)
+
+        bias = self.edge_bias(e).permute(0, 3, 1, 2)  # (bs,h,n,n)
+        valid_keys = node_mask[:, None, :].expand(-1, n, -1)
+        valid_keys = valid_keys | torch.eye(n, device=h.device, dtype=torch.bool)
+        attn_bias = bias.masked_fill(~valid_keys.unsqueeze(1), float("-inf"))
+        h_out = F.scaled_dot_product_attention(q, k, v, attn_mask=attn_bias)  # (bs,h,n,d_h)
+        h_out = h_out.transpose(1, 2).reshape(bs, n, d)
+        h_out = self.out(h_out)
+        h_out = local_out if self.backbone == "mpnn" else h_out + local_out
+        h = h + F.dropout(h_out, p=self.dropout, training=self.training)
+        h = self.norm1(h)
+        self._last_peak_attn = None
+        if self.spectrum_cross_attention is not None:
+            if spectrum_peaks is None or spectrum_peak_mask is None:
+                raise ValueError(
+                    "逐峰交叉注意力层必须接收逐峰表征和峰掩码"
+                )
+            peak_mask = spectrum_peak_mask.bool()
+            if peak_mask.shape[1] == 0:
+                raise ValueError("逐峰交叉注意力至少需要一个峰位槽")
+            safe_peak_mask = peak_mask.clone()
+            empty_spectra = ~safe_peak_mask.any(dim=-1)
+            safe_peak_mask[:, 0] |= empty_spectra
+            masked_peaks = spectrum_peaks.masked_fill(~peak_mask.unsqueeze(-1), 0.0)
+            if (
+                self.spectrum_peak_presence_bias_scale is not None
+                and spectrum_peak_presence is not None
+            ):
+                k_peaks = masked_peaks.shape[1]
+                bias_scale = 2.0 * torch.tanh(
+                    self.spectrum_peak_presence_bias_scale.float()
+                )
+                log_pres = torch.log(
+                    spectrum_peak_presence.float().clamp(1e-3, 1.0)
+                )
+                attn_bias_2d = (bias_scale * log_pres).masked_fill(
+                    ~safe_peak_mask, float("-inf")
+                )
+                attn_mask_3d = (
+                    attn_bias_2d.to(dtype=h.dtype)
+                    .unsqueeze(1)
+                    .unsqueeze(2)
+                    .expand(bs, self.num_heads, n, k_peaks)
+                    .reshape(bs * self.num_heads, n, k_peaks)
+                )
+                peak_context, peak_attn_weights = self.spectrum_cross_attention(
+                    query=h,
+                    key=masked_peaks,
+                    value=masked_peaks,
+                    attn_mask=attn_mask_3d,
+                    need_weights=return_peak_attn,
+                    average_attn_weights=True,
+                )
+            else:
+                peak_context, peak_attn_weights = self.spectrum_cross_attention(
+                    query=h,
+                    key=masked_peaks,
+                    value=masked_peaks,
+                    key_padding_mask=~safe_peak_mask,
+                    need_weights=return_peak_attn,
+                    average_attn_weights=True,
+                )
+            if return_peak_attn:
+                self._last_peak_attn = peak_attn_weights
+            peak_context = peak_context * (~empty_spectra).view(bs, 1, 1)
+            gate = torch.tanh(self.spectrum_peak_attention_gate)
+            h = h + gate * F.dropout(peak_context, p=self.dropout, training=self.training)
+        self._last_frag_attn = None
+        if (
+            self.fragment_cross_attention is not None
+            and fragment_tokens is not None
+            and fragment_token_mask is not None
+        ):
+            f_mask = fragment_token_mask.bool()
+            if f_mask.shape[1] > 0:
+                safe_f_mask = f_mask.clone()
+                empty_f = ~safe_f_mask.any(dim=-1)
+                safe_f_mask[:, 0] |= empty_f
+                masked_ftok = fragment_tokens.masked_fill(~f_mask.unsqueeze(-1), 0.0)
+                frag_ctx, frag_attn_w = self.fragment_cross_attention(
+                    query=self.fragment_norm(h),
+                    key=masked_ftok,
+                    value=masked_ftok,
+                    key_padding_mask=~safe_f_mask,
+                    need_weights=return_peak_attn,
+                    average_attn_weights=True,
+                )
+                if return_peak_attn:
+                    self._last_frag_attn = frag_attn_w
+                frag_ctx = frag_ctx * (~empty_f).view(bs, 1, 1)
+                frag_ctx_drop = F.dropout(frag_ctx, p=self.dropout, training=self.training)
+                fgate = torch.tanh(self.fragment_attention_gate)
+                if fragment_scale is not None:
+                    fgate = fgate * fragment_scale.to(dtype=frag_ctx.dtype).view(bs, 1, 1)
+                h = h + fgate * frag_ctx_drop
+                if self.fragment_edge_out is not None:
+                    fs = self.fragment_edge_sum(frag_ctx_drop)
+                    fp = self.fragment_edge_prod(frag_ctx_drop)
+                    f_pair = (
+                        fs.unsqueeze(2) + fs.unsqueeze(1)
+                        + fp.unsqueeze(2) * fp.unsqueeze(1)
+                    )
+                    if (
+                        self.fragment_edge_prior_proj is not None
+                        and fragment_elem_pair_prior is not None
+                    ):
+                        f_pair = f_pair + self.fragment_edge_prior_proj(
+                            fragment_elem_pair_prior.to(f_pair.dtype)
+                        )
+                    fe = self.fragment_edge_out(F.gelu(f_pair))
+                    egate = torch.tanh(self.fragment_edge_gate)
+                    if fragment_scale is not None:
+                        egate = egate * fragment_scale.to(dtype=fe.dtype).view(bs, 1, 1, 1)
+                    pair_valid = (
+                        node_mask.unsqueeze(1).unsqueeze(-1)
+                        * node_mask.unsqueeze(2).unsqueeze(-1)
+                    ).to(fe.dtype)
+                    e = e + egate * fe * pair_valid
+        h = self.film(h, cond.unsqueeze(1))
+        if self.stable_film:
+            h = F.layer_norm(h.float(), (self.hidden_dim,)).to(h.dtype)
+        h = h * node_mask.unsqueeze(-1).float()
+
+        # ---- 边更新（对称化） ----
+        hi = h.unsqueeze(2).expand(-1, -1, n, -1)
+        hj = h.unsqueeze(1).expand(-1, n, -1, -1)
+        e_in = torch.cat([hi, hj, e], dim=-1)  # (bs,n,n,3d)
+        e_out = self.edge_mlp(e_in)
+        e_out = (e_out + e_out.transpose(1, 2)) / 2.0
+        e = e + F.dropout(e_out, p=self.dropout, training=self.training)
+        e = self.edge_norm(e)
+        e = e * node_mask.unsqueeze(1).unsqueeze(-1) * node_mask.unsqueeze(2).unsqueeze(-1)
+
+        return h, e
