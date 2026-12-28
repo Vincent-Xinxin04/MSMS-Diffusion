@@ -973,7 +973,7 @@ def compute_losses(
                                         sub_cnt += 1
                         break  # top candidate per peak for clean coverage
             cov_atom_t = torch.from_numpy(cov_atom_np).to(device=eff_w_mask.device, non_blocking=True)
-            frag_covered_pair = cov_atom_t[:, :, None] | cov_atom_t[:, None, :]
+            frag_covered_pair = cov_atom_t[:, :, None] & cov_atom_t[:, None, :]
             if m_sub_np is not None:
                 m_sub_cpu = torch.from_numpy(m_sub_np)
                 sub_valid_cpu = torch.from_numpy(sub_valid_np)
@@ -1021,7 +1021,8 @@ def compute_losses(
                 true_c = 0.5 * torch.einsum("bmi,bmj,bijc->bmc", m_sub, m_sub, e_b_sub) / sz_sub
                 sub_err = F.smooth_l1_loss(pred_c, true_c, reduction="none").mean(dim=-1)  # (B, M)
                 w_tk = (
-                    (1.0 - t_normalized.to(device=p0_sub.device).float()).clamp(0.05, 1.0).unsqueeze(-1)
+                    ((t_normalized.to(device=p0_sub.device).float() <= 0.35).float()
+                     * (1.0 - t_normalized.to(device=p0_sub.device).float()).clamp(0.05, 1.0)).unsqueeze(-1)
                     if t_normalized is not None
                     else sub_v.new_ones((sub_v.shape[0], 1))
                 )
