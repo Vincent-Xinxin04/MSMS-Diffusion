@@ -2558,8 +2558,8 @@ def fragment_relation_loss(
         [float(w) for w in raw_bond_order_weights]
         if raw_bond_order_weights is not None else None
     )
-    if not 0 < positive_bond_weight < 1:
-        raise ValueError("fragment_positive_bond_weight 必须在 0 与 1 之间")
+    if not 0 <= positive_bond_weight < 1:
+        raise ValueError("fragment_positive_bond_weight 必须在 [0, 1) 之间（0 表示无偏标准 BCE）")
     if peak_presence_weight < 0:
         raise ValueError("fragment_peak_presence_loss_weight 必须为非负数")
     if local_atom_type_weight < 0:
