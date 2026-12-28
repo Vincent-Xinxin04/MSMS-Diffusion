@@ -2994,7 +2994,7 @@ def main():
         global_step = int(warm_start_payload.get("global_step", 0))
         # Reset local warmup step for cascade adaptation / corrector stages so newly
         # initialized adapters, LoRA, or edge correctors warm up smoothly.
-        if training_stage in ("backbone_adapt", "fragment_guided_train", "corrector_train"):
+        if training_stage in ("fragment_pretrain", "backbone_adapt", "fragment_guided_train", "corrector_train"):
             lr_step = 0
         else:
             lr_step = global_step
