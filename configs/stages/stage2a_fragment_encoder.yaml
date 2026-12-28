@@ -42,8 +42,10 @@ model:
   structure_align_beta_init: 0.2
   fragment_sparse_neg_peaks: 8
   projected_edge_presence_loss_scope: all_pairs
-  projected_edge_presence_loss_weight: 1.5
-  projected_edge_presence_positive_weight: 0.35
+  projected_edge_presence_loss_weight: 2.5
+  projected_edge_presence_positive_weight: 0.0
+  fragment_positive_bond_weight: 0.0
+  fragment_local_bond_loss_weight: 1.5
   fragment_local_bond_order_weights: [1.0, 1.5, 2.0]
   fragment_local_bond_chunk: 32
   fragment_pretrain_max_t: 150

@@ -2067,12 +2067,20 @@ def _batched_candidate_local_losses(
     presence_bce = F.binary_cross_entropy_with_logits(
         presence_logit, positive.float(), reduction="none"
     )
-    positive_mean = (presence_bce * positive).sum(-1) / positive_count.clamp_min(1)
-    negative_mean = (presence_bce * negative).sum(-1) / negative_count.clamp_min(1)
-    both = (positive_count > 0) & (negative_count > 0)
-    presence_balanced = positive_weight * positive_mean + (1 - positive_weight) * negative_mean
     presence_ordinary = (presence_bce * valid_pair).sum(-1) / valid_pair.sum(-1).clamp_min(1)
-    presence_losses = torch.where(both, presence_balanced, presence_ordinary)
+    if positive_weight <= 0.0:
+        # Unbiased per-pair BCE + normalized local bond-count calibration
+        # (eliminates 5x-11x dense-hairball bond inflation on large fragments)
+        pred_b_cnt = (torch.sigmoid(presence_logit) * valid_pair.float()).sum(-1)
+        true_b_cnt = positive_count.float()
+        cnt_cal = F.smooth_l1_loss(pred_b_cnt, true_b_cnt, reduction="none") / lengths_t[:, None].float().clamp_min(1.0)
+        presence_losses = presence_ordinary + 0.20 * cnt_cal
+    else:
+        positive_mean = (presence_bce * positive).sum(-1) / positive_count.clamp_min(1)
+        negative_mean = (presence_bce * negative).sum(-1) / negative_count.clamp_min(1)
+        both = (positive_count > 0) & (negative_count > 0)
+        presence_balanced = positive_weight * positive_mean + (1 - positive_weight) * negative_mean
+        presence_losses = torch.where(both, presence_balanced, presence_ordinary)
     positive_order_logits = pair_logits[..., 1:]
     order_targets = (labels - 1).clamp_min(0)
     order_ce = F.cross_entropy(
@@ -3498,12 +3506,15 @@ def fragment_relation_loss(
             proj_pos_weight = float(
                 cfg.get("projected_edge_presence_positive_weight", positive_bond_weight)
             )
-            balanced_loss = (
-                proj_pos_weight * positive_loss
-                + (1 - proj_pos_weight) * negative_loss
-            )
-            has_both = (positive_count > 0) & (negative_count > 0)
-            per_sample_loss = torch.where(has_both, balanced_loss, all_loss)
+            if proj_pos_weight <= 0.0:
+                per_sample_loss = all_loss
+            else:
+                balanced_loss = (
+                    proj_pos_weight * positive_loss
+                    + (1 - proj_pos_weight) * negative_loss
+                )
+                has_both = (positive_count > 0) & (negative_count > 0)
+                per_sample_loss = torch.where(has_both, balanced_loss, all_loss)
             active_samples = supervised_pairs.any((-1, -2))
             projection_presence_terms.append(
                 (per_sample_loss * active_samples).sum()
