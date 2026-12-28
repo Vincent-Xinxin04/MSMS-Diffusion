@@ -1,4 +1,4 @@
-# Stage 2B (v21, Pure Single-Path Row 2): Calibrated Fragment-Aligned 6L Guided Denoiser
+# Stage 2B (v22, Pure Single-Path Row 2): Calibrated Zero-Dropout Fragment-Aligned 6L Guided Denoiser
 # 100% frozen Stage 1 (L2 drift == 0.000000) + upgraded Stage 2A (checkpoints/stage2/s2a_v21/ema_best.pt)
 # Pure single-path inference (--fg-alpha 1.0)
 defaults:
@@ -36,36 +36,36 @@ model:
   structure_align_beta_init: 0.2
   fragment_local_bond_chunk: 32
 
-  # Pure single-path 6L FragmentGuidedDenoiser (v21 upgrades)
+  # Pure single-path 6L FragmentGuidedDenoiser (v22: match Stage 1 dropout=0 & spec_drop=0)
   fragment_guided_denoiser_enabled: true
   fragment_guided_drop_prob: 0.10
-  fragment_guided_spec_drop_prob: 0.15
-  fragment_guided_gate_init: 0.25
-  fragment_guided_dropout: 0.10
-  fragment_guided_time_gate_min_t: 0.12
-  fragment_guided_time_gate_width: 0.03
+  fragment_guided_spec_drop_prob: 0.0
+  fragment_guided_gate_init: 0.20
+  fragment_guided_dropout: 0.0
+  fragment_guided_time_gate_min_t: 0.06
+  fragment_guided_time_gate_width: 0.02
   fragment_clean_presence_gate_enabled: true
   fragment_presence_gate_threshold: 0.35
   fragment_presence_gate_temp: 0.08
   fragment_slot_concentration_weight_enabled: true
-  fragment_cross_attn_topk_peaks: 16
+  fragment_cross_attn_topk_peaks: 24
   backbone_adapt_attn_align_weight: 0.10
   backbone_adapt_attn_align_max_t: 0.60
-  backbone_adapt_base_kl_weight: 0.03
+  backbone_adapt_base_kl_weight: 0.02
 
 train:
   training_stage: fragment_guided_train
   batch_size: 48
-  num_epochs: 6
-  lr: 1.0e-4
-  fragment_guided_backbone_lr: 1.5e-5
+  num_epochs: 8
+  lr: 1.5e-4
+  fragment_guided_backbone_lr: 2.0e-5
   lr_schedule: cosine
   min_lr_ratio: 0.05
-  ema_decay: 0.998
+  ema_decay: 0.995
   ddp_find_unused_parameters: false
   warmup_steps: 150
   weight_decay: 0.0001
   grad_clip: 1.0
-  save_interval: 3
+  save_interval: 4
   amp: true
   amp_dtype: bfloat16

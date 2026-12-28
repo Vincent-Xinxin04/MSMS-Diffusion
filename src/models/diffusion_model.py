@@ -2316,7 +2316,7 @@ class FEGDiffModel(nn.Module):
             or skip_muted_eval_correction
             or unconditional
             or (
-                str(self.cfg_train.get("training_stage", "legacy")) in ("backbone_adapt",)
+                str(self.cfg_train.get("training_stage", "legacy")) in ("backbone_adapt", "fragment_guided_train")
                 and str(self.cfg.get("guidance", "structured")) == "none"
             )
         ):

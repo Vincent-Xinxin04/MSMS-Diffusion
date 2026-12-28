@@ -1869,6 +1869,11 @@ def run_epoch(
         if training and uneven_inputs and isinstance(model, DistributedDataParallel)
         else nullcontext()
     )
+    val_rng_context = (
+        torch.random.fork_rng(devices=[device] if device.type == "cuda" else [])
+        if not training
+        else nullcontext()
+    )
     progress_bar = tqdm(
         total=progress_total,
         initial=initial_batch,
@@ -1880,7 +1885,9 @@ def run_epoch(
     )
     iterator = iter(loader)
     batch_index = 0
-    with join_context:
+    with join_context, val_rng_context:
+        if not training:
+            torch.manual_seed(12345 + int(rank))
         while True:
             if profile_active:
                 with profile_region("dataloader_wait", synchronize_cuda=False):
