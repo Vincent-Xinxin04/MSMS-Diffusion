@@ -972,13 +972,14 @@ def compute_losses(
                                         frag_sub_masks.append((b_i, list(key_s)))
                         break  # top candidate per peak for clean coverage
         if frag_focus_w > 1.0 and frag_covered_pair is not None:
-            is_true_bond_fg = clean_edges[..., 0] < 0.5
-            frag_bond_boost = torch.where(
-                frag_covered_pair & is_true_bond_fg,
+            # Upweight BOTH bond and no-bond pairs in fragment-covered regions equally
+            # so gradient focuses on fragment subgraphs with ZERO Bayes class-prior bias!
+            frag_pair_boost = torch.where(
+                frag_covered_pair,
                 eff_w_mask.new_full(eff_w_mask.shape, frag_focus_w),
                 eff_w_mask.new_ones(eff_w_mask.shape),
             )
-            eff_w_mask = eff_w_mask * frag_bond_boost
+            eff_w_mask = eff_w_mask * frag_pair_boost
         base_diff_loss = (
             (base_nll * eff_w_mask).sum() / eff_w_mask.sum().clamp(min=1)
         ) + out.get("parameter_anchor", loss_diffusion * 0)
