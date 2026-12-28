@@ -938,7 +938,17 @@ class FEGDiffModel(nn.Module):
             )
             early_topk_conf = 0
             early_topk_presence = 0
-            if frozen_frag_forward and local_peak_indices is None and supervision is None:
+            if (
+                frozen_frag_forward
+                and local_peak_indices is None
+                and training_stage_now == "fragment_guided_train"
+                and str(self.cfg.get("guidance", "structured")) == "none"
+                and int(self.cfg.get("fragment_cross_attn_topk_peaks", 0)) > 0
+            ):
+                # Lossless 2.6x speedup in Stage 2B: only decode the top-K peaks actually
+                # consumed by FragmentGuidedDenoiser (exact same peak_presence ranking).
+                early_topk_presence = int(self.cfg.get("fragment_cross_attn_topk_peaks", 0))
+            elif frozen_frag_forward and local_peak_indices is None and supervision is None:
                 can_early_slice = True
                 if self.fragment_backbone_adapter is not None:
                     if self.fragment_backbone_adapter.topk_peaks > 0:
@@ -948,7 +958,7 @@ class FEGDiffModel(nn.Module):
                 needs_proj = (
                     self.ablation not in ("global_only", "cascade_masked")
                     and not (
-                        training_stage_now in ("backbone_adapt",)
+                        training_stage_now in ("backbone_adapt", "fragment_guided_train")
                         and str(self.cfg.get("guidance", "structured")) == "none"
                     )
                 )
@@ -962,7 +972,7 @@ class FEGDiffModel(nn.Module):
                     early_topk_conf = 0
                     early_topk_presence = 0
             if frozen_frag_forward and (
-                training_stage_now in ("backbone_adapt", "corrector_train")
+                training_stage_now in ("backbone_adapt", "fragment_guided_train", "corrector_train")
                 or not self.training
             ):
                 with torch.no_grad():

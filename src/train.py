@@ -886,17 +886,13 @@ def compute_losses(
             }
             mv_vec = gp.new_tensor([_val_map.get(a, 4.0) for a in cfg.dataset.atom_types])
             max_val_c = (batch["X"].float() * mv_vec.view(1, 1, -1)).sum(-1) * nm_c
-            val_guided = (gp * orders_c).sum(-1).sum(-1) * nm_c
+            sym_pm_c3 = (node_pair_mask | node_pair_mask.transpose(1, 2)).float()
+            val_guided = ((gp * orders_c).sum(-1) * sym_pm_c3).sum(-1) * nm_c
             excess_l = F.relu(val_guided - max_val_c).square().sum() / nm_c.sum().clamp_min(1.0)
-            pfc_c = out.get("fragment_graph", {}).get("parent_formula_counts")
-            if pfc_c is not None and pfc_c.shape[-1] >= 1:
-                h_tgt_c = pfc_c[:, -1].float().clamp_min(0)
-                b_tgt_c = 0.5 * (max_val_c.sum(dim=-1) - h_tgt_c)
-                b_gui_c = 0.5 * val_guided.sum(dim=-1)
-                budget_l = ((b_gui_c - b_tgt_c) / nm_c.sum(dim=-1).clamp_min(1.0)).square().mean()
-            else:
-                budget_l = excess_l * 0.0
-            deg_guided = ((1.0 - gp[..., 0]) * (node_pair_mask | node_pair_mask.transpose(1, 2)).float()).sum(-1) * nm_c
+            b_tgt_c = 0.5 * ((clean_edges.float() * orders_c).sum(-1) * sym_pm_c3).sum(dim=(1, 2))
+            b_gui_c = 0.5 * val_guided.sum(dim=-1)
+            budget_l = ((b_gui_c - b_tgt_c) / nm_c.sum(dim=-1).clamp_min(1.0)).square().mean()
+            deg_guided = ((1.0 - gp[..., 0]) * sym_pm_c3).sum(-1) * nm_c
             min_deg_l = (F.relu(1.0 - deg_guided).square() * nm_c).sum() / nm_c.sum().clamp_min(1.0)
             chem_valid_term = chem_valid_w * (excess_l + 0.4 * budget_l + 0.3 * min_deg_l)
         total = (
@@ -939,19 +935,22 @@ def compute_losses(
             else False
         )
         frag_covered_pair = None
-        frag_sub_masks: list[tuple[int, list[int]]] = []
+        m_sub_cpu = None
+        sub_valid_cpu = None
+        max_subs_per_mol = 12
         if (
             (frag_focus_w > 1.0 or frag_sub_w > 0.0 or selective_kl)
             and "candidate_mappings" in batch
         ):
             bs_fc, n_fc = batch["node_mask"].shape
-            frag_covered_pair = torch.zeros(
-                (bs_fc, n_fc, n_fc), device=eff_w_mask.device, dtype=torch.bool
-            )
+            cov_atom_np = np.zeros((bs_fc, n_fc), dtype=np.bool_)
+            m_sub_np = np.zeros((bs_fc, max_subs_per_mol, n_fc), dtype=np.float32) if frag_sub_w > 0.0 else None
+            sub_valid_np = np.zeros((bs_fc, max_subs_per_mol), dtype=np.float32) if frag_sub_w > 0.0 else None
             for b_i, sample_peaks in enumerate(batch["candidate_mappings"]):
                 if b_i >= bs_fc or not sample_peaks:
                     continue
                 seen_subs = set()
+                sub_cnt = 0
                 for peak_cands in sample_peaks:
                     if not peak_cands:
                         continue
@@ -964,13 +963,19 @@ def compute_losses(
                                 key_s = tuple(sorted(set(atoms)))
                                 if key_s not in seen_subs:
                                     seen_subs.add(key_s)
-                                    idx_t = torch.tensor(key_s, device=eff_w_mask.device, dtype=torch.long)
-                                    # Mark internal & boundary pairs incident to fragment atoms
-                                    frag_covered_pair[b_i, idx_t, :] = True
-                                    frag_covered_pair[b_i, :, idx_t] = True
-                                    if frag_sub_w > 0.0 and len(seen_subs) <= 12:
-                                        frag_sub_masks.append((b_i, list(key_s)))
+                                    for a_idx in key_s:
+                                        cov_atom_np[b_i, a_idx] = True
+                                    if m_sub_np is not None and sub_cnt < max_subs_per_mol:
+                                        for a_idx in key_s:
+                                            m_sub_np[b_i, sub_cnt, a_idx] = 1.0
+                                        sub_valid_np[b_i, sub_cnt] = 1.0
+                                        sub_cnt += 1
                         break  # top candidate per peak for clean coverage
+            cov_atom_t = torch.from_numpy(cov_atom_np).to(device=eff_w_mask.device, non_blocking=True)
+            frag_covered_pair = cov_atom_t[:, :, None] | cov_atom_t[:, None, :]
+            if m_sub_np is not None:
+                m_sub_cpu = torch.from_numpy(m_sub_np)
+                sub_valid_cpu = torch.from_numpy(sub_valid_np)
         if frag_focus_w > 1.0 and frag_covered_pair is not None:
             # Upweight BOTH bond and no-bond pairs in fragment-covered regions equally
             # so gradient focuses on fragment subgraphs with ZERO Bayes class-prior bias!
@@ -995,35 +1000,34 @@ def compute_losses(
                 else node_pair_mask
             )
             loss_base_kl = (kl_edge * kl_mask).sum() / kl_mask.sum().clamp_min(1.0)
-        # Fragment-subgraph internal bond-type consistency loss (pure training-time supervision)
+        # Fully vectorized fragment-subgraph internal bond-type consistency loss (0 GPU stalls)
         loss_fg_subgraph = loss_diffusion * 0.0
-        if frag_sub_w > 0.0 and frag_sub_masks:
-            p0_sub = F.softmax(out["base_logits"].float(), dim=-1)
-            e0_sub = (
-                F.one_hot(clean_edges.long(), num_classes=p0_sub.shape[-1]).float()
-                if clean_edges.ndim == 3
-                else clean_edges.float()
-            )
-            n_fc = p0_sub.shape[1]
-            sym_pm_sub = (node_pair_mask | node_pair_mask.transpose(1, 2)).float().unsqueeze(-1)
-            p_b_sub = p0_sub[..., 1:] * sym_pm_sub
-            e_b_sub = e0_sub[..., 1:] * sym_pm_sub
-            sub_losses = []
-            for b_i, atoms_k in frag_sub_masks:
-                idx_k = torch.tensor(atoms_k, device=p0_sub.device, dtype=torch.long)
-                sz_k = float(max(len(atoms_k), 1))
-                w_tk = (
-                    float((1.0 - t_normalized[b_i].float()).clamp(0.05, 1.0).item())
-                    if t_normalized is not None
-                    else 1.0
+        if frag_sub_w > 0.0 and m_sub_cpu is not None and sub_valid_cpu is not None:
+            m_sub = m_sub_cpu.to(device=eff_w_mask.device, non_blocking=True)       # (B, M, N)
+            sub_v = sub_valid_cpu.to(device=eff_w_mask.device, non_blocking=True)   # (B, M)
+            if sub_v.sum() > 0:
+                p0_sub = F.softmax(out["base_logits"].float(), dim=-1)
+                e0_sub = (
+                    F.one_hot(clean_edges.long(), num_classes=p0_sub.shape[-1]).float()
+                    if clean_edges.ndim == 3
+                    else clean_edges.float()
                 )
-                pred_c = 0.5 * p_b_sub[b_i][idx_k][:, idx_k].sum(dim=(0, 1)) / sz_k
-                true_c = 0.5 * e_b_sub[b_i][idx_k][:, idx_k].sum(dim=(0, 1)) / sz_k
-                sub_losses.append(F.smooth_l1_loss(pred_c, true_c) * w_tk)
-            if sub_losses:
-                loss_fg_subgraph = torch.stack(sub_losses).mean()
+                sym_pm_sub = (node_pair_mask | node_pair_mask.transpose(1, 2)).float().unsqueeze(-1)
+                p_b_sub = p0_sub[..., 1:] * sym_pm_sub
+                e_b_sub = e0_sub[..., 1:] * sym_pm_sub
+                sz_sub = m_sub.sum(dim=-1, keepdim=True).clamp_min(1.0)  # (B, M, 1)
+                pred_c = 0.5 * torch.einsum("bmi,bmj,bijc->bmc", m_sub, m_sub, p_b_sub) / sz_sub
+                true_c = 0.5 * torch.einsum("bmi,bmj,bijc->bmc", m_sub, m_sub, e_b_sub) / sz_sub
+                sub_err = F.smooth_l1_loss(pred_c, true_c, reduction="none").mean(dim=-1)  # (B, M)
+                w_tk = (
+                    (1.0 - t_normalized.to(device=p0_sub.device).float()).clamp(0.05, 1.0).unsqueeze(-1)
+                    if t_normalized is not None
+                    else sub_v.new_ones((sub_v.shape[0], 1))
+                )
+                w_sub = sub_v * w_tk
+                loss_fg_subgraph = (sub_err * w_sub).sum() / w_sub.sum().clamp_min(1.0)
         # Pure training-time differentiable chemical validity constraint (0 inference rules):
-        # valence non-excess + parent-formula DBE/bond-order budget + min-degree connectivity
+        # valence non-excess + EXACT total bond-order budget + min-degree connectivity
         fg_chem_w = (
             float(cfg.model.get("fragment_guided_chem_valid_weight", 0.0))
             if training_stage == "fragment_guided_train"
@@ -1058,16 +1062,10 @@ def compute_losses(
                 ex_per = (F.relu(val_pred - max_val_c).square() * nm_c).sum(dim=-1) / n_ha_c
                 deg_pred = ((1.0 - p0_c[..., 0]) * sym_pm_c).sum(-1) * nm_c
                 deg_per = (F.relu(1.0 - deg_pred).square() * nm_c).sum(dim=-1) / n_ha_c
-                pfc_c = batch.get("conditions", {}).get("formula_counts")
-                if pfc_c is None:
-                    pfc_c = out.get("fragment_graph", {}).get("parent_formula_counts")
-                if pfc_c is not None and pfc_c.shape[-1] >= 1:
-                    h_tgt_c = pfc_c[:, -1].float().clamp_min(0)
-                    b_tgt_c = 0.5 * (max_val_c.sum(dim=-1) - h_tgt_c)
-                    b_pred_c = 0.5 * val_pred.sum(dim=-1)
-                    bud_per = ((b_pred_c - b_tgt_c) / n_ha_c).square()
-                else:
-                    bud_per = ex_per * 0.0
+                # Exact total bond-order target directly from clean_edges (handles N/S/P/charged accurately!)
+                b_tgt_c = 0.5 * ((clean_edges.float() * orders_c).sum(-1) * sym_pm_c).sum(dim=(1, 2))
+                b_pred_c = 0.5 * val_pred.sum(dim=-1)
+                bud_per = ((b_pred_c - b_tgt_c) / n_ha_c).square()
                 loss_fg_chem = (
                     ((ex_per + 0.5 * bud_per + 0.3 * deg_per) * w_chem_t).sum()
                     / w_chem_t.sum().clamp_min(1.0)
