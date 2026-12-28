@@ -530,6 +530,12 @@ class FEGDiffModel(nn.Module):
             peak_adapter_layers=int(
                 self.cfg.get("fragment_peak_adapter_layers", 0)
             ),
+            peak_adapter_dropout=float(
+                self.cfg.get("fragment_peak_adapter_dropout", 0.0)
+            ),
+            peak_input_phys_enabled=bool(
+                self.cfg.get("fragment_peak_input_phys_enabled", False)
+            ),
             peak_presence_formula_conditioning=bool(
                 self.cfg.get("fragment_peak_presence_formula_conditioning_enabled", False)
             ),
@@ -846,6 +852,9 @@ class FEGDiffModel(nn.Module):
                         for i in range(mapping_limit)
                     ]
 
+                sparse_neg_peaks = max(
+                    0, int(self.cfg.get("fragment_sparse_neg_peaks", 0))
+                )
                 local_peak_indices = []
                 for sample_index, sample_peaks in enumerate(candidate_mappings):
                     sample_atom_count = (
@@ -857,6 +866,7 @@ class FEGDiffModel(nn.Module):
                         if sample_index < len(metadata_batch) else []
                     )
                     row = []
+                    pos_set = set()
                     for peak_index, candidate_groups in enumerate(sample_peaks[:peaks]):
                         has_local_target = False
                         for candidate_index, mappings in enumerate(candidate_groups):
@@ -884,6 +894,31 @@ class FEGDiffModel(nn.Module):
                                 break
                         if has_local_target:
                             row.append(peak_index)
+                            pos_set.add(peak_index)
+                    if sparse_neg_peaks > 0 and self.training:
+                        valid_k = int(peak_mask[sample_index].bool().sum().item())
+                        neg_cands = [
+                            pi for pi in range(min(valid_k, peaks))
+                            if pi not in pos_set
+                        ]
+                        if neg_cands:
+                            if len(neg_cands) <= sparse_neg_peaks:
+                                row.extend(neg_cands)
+                            else:
+                                # Half highest-intensity hard negatives + half random unannotated peaks
+                                inten_row = S[sample_index, :peaks, 1].detach().float().cpu()
+                                neg_sorted = sorted(
+                                    neg_cands, key=lambda pi: float(inten_row[pi]), reverse=True
+                                )
+                                n_hard = sparse_neg_peaks // 2
+                                chosen_neg = neg_sorted[:n_hard]
+                                rem_neg = neg_sorted[n_hard:]
+                                n_rand = sparse_neg_peaks - len(chosen_neg)
+                                if n_rand > 0 and rem_neg:
+                                    perm = torch.randperm(len(rem_neg))[:n_rand].tolist()
+                                    chosen_neg.extend(rem_neg[idx] for idx in perm)
+                                row.extend(chosen_neg)
+                            row.sort()
                     local_peak_indices.append(row)
             training_stage_now = str(self.cfg_train.get("training_stage", "legacy"))
             frozen_frag_forward = (
