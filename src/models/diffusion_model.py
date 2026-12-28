@@ -2760,10 +2760,8 @@ class FEGDiffModel(nn.Module):
         out = self.denoise(X, E, node_mask, t, encoded)
         relation_loss = out["base_logits"].sum() * 0.0
         skip_backbone_adapt_frag_loss = (
-            (
-                training_stage == "backbone_adapt"
-                and float(self.cfg.get("backbone_adapt_fragment_weight", 0.05)) <= 0.0
-            )
+            training_stage in ("backbone_adapt", "fragment_guided_train")
+            and float(self.cfg.get("backbone_adapt_fragment_weight", 0.05)) <= 0.0
         )
         compute_corrector_proj_loss = (
             training_stage == "corrector_train"
