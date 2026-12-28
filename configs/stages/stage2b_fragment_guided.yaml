@@ -61,7 +61,7 @@ train:
   fragment_guided_backbone_lr: 1.5e-5
   lr_schedule: cosine
   min_lr_ratio: 0.05
-  ema_decay: 0.999
+  ema_decay: 0.998
   ddp_find_unused_parameters: false
   warmup_steps: 150
   weight_decay: 0.0001

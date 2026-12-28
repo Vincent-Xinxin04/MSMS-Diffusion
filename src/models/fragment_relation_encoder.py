@@ -233,8 +233,10 @@ class FragmentRelationEncoder(nn.Module):
             self.relation_mass_proj = nn.Linear(16, 3)
             nn.init.zeros_(self.relation_mass_proj.weight)
             nn.init.zeros_(self.relation_mass_proj.bias)
+            self.peak_presence_phys_proj = nn.Linear(5, 1)
+            nn.init.zeros_(self.peak_presence_phys_proj.weight)
+            nn.init.zeros_(self.peak_presence_phys_proj.bias)
             if self.peak_presence_phys_v2_enabled:
-                self.peak_presence_phys_proj = None
                 self.peak_presence_phys_mlp = nn.Sequential(
                     nn.Linear(9, 32),
                     nn.GELU(),
@@ -243,9 +245,6 @@ class FragmentRelationEncoder(nn.Module):
                 nn.init.zeros_(self.peak_presence_phys_mlp[-1].weight)
                 nn.init.zeros_(self.peak_presence_phys_mlp[-1].bias)
             else:
-                self.peak_presence_phys_proj = nn.Linear(5, 1)
-                nn.init.zeros_(self.peak_presence_phys_proj.weight)
-                nn.init.zeros_(self.peak_presence_phys_proj.bias)
                 self.peak_presence_phys_mlp = None
         else:
             self.relation_mass_proj = None
@@ -583,7 +582,7 @@ class FragmentRelationEncoder(nn.Module):
                     peak_presence_logits
                     + self.peak_presence_phys_mlp(phys_feats9).squeeze(-1)
                 )
-            elif self.peak_presence_phys_proj is not None and raw_peaks is not None:
+            if self.peak_presence_phys_proj is not None and raw_peaks is not None:
                 mz_p = (raw_peaks[:, :count, 0].float() / 500.0).clamp(0.0, 4.0)
                 inten_p = raw_peaks[:, :count, 1].float().clamp(0.0, 1.0)
                 inten_sum = (inten_p * full_peak_mask.float()).sum(dim=1, keepdim=True).clamp_min(1e-6)
