@@ -536,6 +536,9 @@ class FEGDiffModel(nn.Module):
             physical_mass_relation_enabled=bool(
                 self.cfg.get("fragment_physical_mass_relation_enabled", False)
             ),
+            peak_presence_phys_v2_enabled=bool(
+                self.cfg.get("fragment_peak_presence_phys_v2_enabled", False)
+            ),
             tree_consistent_projection_enabled=bool(
                 self.cfg.get("tree_consistent_projection_enabled", False)
             ),
@@ -1894,7 +1897,20 @@ class FEGDiffModel(nn.Module):
                 choice_w = choice_w / choice_w.sum(dim=-1, keepdim=True).clamp_min(1e-6)
                 slot_max_pi = choice_w.max(dim=-1).values  # (B, K_eff) in (0, 1]
                 peak_conf_max = local["confidence"].float().max(dim=-1).values.clamp(0.0, 1.0)
-                slot_conc = (peak_conf_max * slot_max_pi).clamp(0.0, 1.0)
+                p_pres_src = local.get("peak_presence_prob")
+                if p_pres_src is None:
+                    p_pres_src = local.get("full_peak_presence")
+                clean_pres_gate = bool(
+                    self.cfg.get("fragment_clean_presence_gate_enabled", False)
+                )
+                if clean_pres_gate and p_pres_src is not None:
+                    gate_thresh = float(self.cfg.get("fragment_presence_gate_threshold", 0.35))
+                    gate_temp = max(1e-3, float(self.cfg.get("fragment_presence_gate_temp", 0.08)))
+                    pres_gate = torch.sigmoid((p_pres_src.float() - gate_thresh) / gate_temp)
+                    slot_conc = (pres_gate * (0.5 + 0.5 * slot_max_pi)).clamp(0.0, 1.0)
+                else:
+                    pres_gate = None
+                    slot_conc = (peak_conf_max * slot_max_pi).clamp(0.0, 1.0)
                 f_counts = (choice_w.unsqueeze(-1) * local["fragment_formula_counts"].float()).sum(dim=2)
                 f_feat = torch.log1p(f_counts.clamp_min(0.0))  # (B, K_eff, 23)
                 p_sum = FragmentBackboneAdapter.build_peak_summary(local)  # (B, K_eff, 6)
@@ -1918,12 +1934,12 @@ class FEGDiffModel(nn.Module):
                 frag_topk = int(self.cfg.get("fragment_cross_attn_topk_peaks", 0))
                 top_idx_f = None
                 if frag_topk > 0 and frag_topk < ft_in.shape[1]:
-                    p_pres_f = local.get("peak_presence_prob")
-                    if p_pres_f is None:
-                        p_pres_f = local.get("full_peak_presence")
-                    if p_pres_f is None:
-                        p_pres_f = peak_conf_max
-                    rank_f = p_pres_f.float() * (0.5 + 0.5 * slot_max_pi) if conc_weight_enabled else p_pres_f.float()
+                    p_pres_f = p_pres_src if p_pres_src is not None else peak_conf_max
+                    rank_f = (
+                        p_pres_f.float() * (0.7 + 0.3 * slot_max_pi)
+                        if clean_pres_gate
+                        else (p_pres_f.float() * (0.5 + 0.5 * slot_max_pi) if conc_weight_enabled else p_pres_f.float())
+                    )
                     rank_f = rank_f.masked_fill(~frag_token_mask.bool(), -1e4)
                     top_idx_f = rank_f.topk(frag_topk, dim=1).indices
                     ft_in = torch.gather(
@@ -1932,17 +1948,23 @@ class FEGDiffModel(nn.Module):
                     frag_token_mask = torch.gather(frag_token_mask, 1, top_idx_f)
                     slot_conc = torch.gather(slot_conc, 1, top_idx_f)
                     peak_conf_max = torch.gather(peak_conf_max, 1, top_idx_f)
+                    if pres_gate is not None:
+                        pres_gate = torch.gather(pres_gate, 1, top_idx_f)
                     if frag_attn_peak_indices is not None:
                         frag_attn_peak_indices = torch.gather(frag_attn_peak_indices, 1, top_idx_f)
                     else:
                         frag_attn_peak_indices = top_idx_f
                 if self.fragment_token_proj is not None:
                     frag_tokens = self.fragment_token_proj(ft_in)
-                    if conc_weight_enabled:
+                    if clean_pres_gate and pres_gate is not None:
+                        frag_tokens = frag_tokens * pres_gate.to(frag_tokens.dtype).unsqueeze(-1)
+                    elif conc_weight_enabled:
                         frag_tokens = frag_tokens * (0.25 + 0.75 * slot_conc).to(frag_tokens.dtype).unsqueeze(-1)
                 if self.fragment_poe_token_proj is not None:
                     poe_tokens = self.fragment_poe_token_proj(ft_in)
-                    if conc_weight_enabled:
+                    if clean_pres_gate and pres_gate is not None:
+                        poe_tokens = poe_tokens * pres_gate.to(poe_tokens.dtype).unsqueeze(-1)
+                    elif conc_weight_enabled:
                         poe_tokens = poe_tokens * (0.25 + 0.75 * slot_conc).to(poe_tokens.dtype).unsqueeze(-1)
                 mask_f_tok = frag_token_mask.float()
                 frag_mean_conc = (
@@ -2103,6 +2125,10 @@ class FEGDiffModel(nn.Module):
             else:
                 keep_fg = torch.ones(X.shape[0], device=X.device, dtype=torch.float32)
                 keep_spec = torch.ones(X.shape[0], device=X.device, dtype=torch.float32)
+            fg_min_t = float(self.cfg.get("fragment_guided_time_gate_min_t", 0.0))
+            if fg_min_t > 0.0:
+                fg_t_width = max(1e-3, float(self.cfg.get("fragment_guided_time_gate_width", 0.03)))
+                keep_fg = keep_fg * torch.sigmoid((t.float() - fg_min_t) / fg_t_width)
             fg_g_in = poe_global * keep_fg.to(poe_global.dtype).view(-1, 1)
             fg_m_in = (
                 frag_elem_pair_prior * keep_fg.to(frag_elem_pair_prior.dtype).view(-1, 1, 1, 1)
@@ -2162,6 +2188,10 @@ class FEGDiffModel(nn.Module):
                 if bool(encoded.get("_fg_drop_fragment", False))
                 else torch.ones(X.shape[0], device=X.device, dtype=torch.float32)
             )
+            fg_min_t = float(self.cfg.get("fragment_guided_time_gate_min_t", 0.0))
+            if fg_min_t > 0.0:
+                fg_t_width = max(1e-3, float(self.cfg.get("fragment_guided_time_gate_width", 0.03)))
+                keep_fg = keep_fg * torch.sigmoid((t.float() - fg_min_t) / fg_t_width)
             fg_g_in = poe_global * keep_fg.to(poe_global.dtype).view(-1, 1)
             fg_m_in = (
                 frag_elem_pair_prior * keep_fg.to(frag_elem_pair_prior.dtype).view(-1, 1, 1, 1)
@@ -2208,6 +2238,10 @@ class FEGDiffModel(nn.Module):
                     if bool(encoded.get("_fg_drop_fragment", False))
                     else torch.ones(X.shape[0], device=X.device, dtype=torch.float32)
                 )
+                fg_min_t = float(self.cfg.get("fragment_guided_time_gate_min_t", 0.0))
+                if fg_min_t > 0.0:
+                    fg_t_width = max(1e-3, float(self.cfg.get("fragment_guided_time_gate_width", 0.03)))
+                    keep_fg = keep_fg * torch.sigmoid((t.float() - fg_min_t) / fg_t_width)
                 fg_g_in = poe_global * keep_fg.to(poe_global.dtype).view(-1, 1)
                 fg_m_in = (
                     frag_elem_pair_prior * keep_fg.to(frag_elem_pair_prior.dtype).view(-1, 1, 1, 1)

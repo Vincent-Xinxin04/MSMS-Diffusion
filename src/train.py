@@ -153,6 +153,7 @@ def _load_initial_model_state(model, state, ignore_prefixes: tuple[str, ...] = (
             name for name in target
             if name.startswith("fragment_relation_encoder.relation_mass_proj.")
             or name.startswith("fragment_relation_encoder.peak_presence_phys_proj.")
+            or name.startswith("fragment_relation_encoder.peak_presence_phys_mlp.")
             or name == "fragment_relation_encoder.neutral_loss_masses"
         )
     if bool(model.cfg.get("tree_consistent_projection_enabled", False)):
@@ -2822,7 +2823,52 @@ def main():
             )
     encoder_lr = cfg.train.get("encoder_lr")
     base_lr = float(cfg.train.lr)
-    if cascade:
+    if training_stage == "fragment_guided_train" and cfg.train.get("fragment_guided_backbone_lr") is not None:
+        fg_bb_lr = float(cfg.train.get("fragment_guided_backbone_lr"))
+        if not 0 < fg_bb_lr <= base_lr:
+            raise ValueError("train.fragment_guided_backbone_lr 必须在 (0, train.lr] 内")
+        fg_gate_params = []
+        fg_new_params = []
+        fg_bb_params = []
+        for n, p in model.named_parameters():
+            if not p.requires_grad:
+                continue
+            if (
+                n.endswith(".fragment_attention_gate")
+                or n.endswith(".fragment_edge_gate")
+                or n.endswith(".fragment_film_gate")
+            ):
+                fg_gate_params.append(p)
+            elif (
+                n.startswith("fragment_poe_token_proj.")
+                or n.startswith("fragment_poe_global_proj.")
+                or ".fragment_cross_attention." in n
+                or ".fragment_norm." in n
+                or ".fragment_edge_" in n
+                or ".fragment_film_" in n
+            ):
+                fg_new_params.append(p)
+            else:
+                fg_bb_params.append(p)
+        optimizer_params = []
+        if fg_new_params:
+            optimizer_params.append({"params": fg_new_params})
+        if fg_gate_params:
+            optimizer_params.append({"params": fg_gate_params, "weight_decay": 0.0})
+        if fg_bb_params:
+            optimizer_params.append({
+                "params": fg_bb_params,
+                "lr": fg_bb_lr,
+                "lr_scale": fg_bb_lr / base_lr,
+            })
+        if rank == 0:
+            print(
+                f"FragmentGuided 差分学习率: new_frag={base_lr:.1e} ({len(fg_new_params)}t) | "
+                f"gates={base_lr:.1e} wd=0 ({len(fg_gate_params)}t) | "
+                f"copied_backbone={fg_bb_lr:.1e} ({len(fg_bb_params)}t)",
+                flush=True,
+            )
+    elif cascade:
         # Keep LoRA and new independent fragment bypass parameters in the
         # main adapter/module param group (full base_lr) instead of throttling them!
         frag_gate_lr = cfg.train.get("fragment_gate_lr")

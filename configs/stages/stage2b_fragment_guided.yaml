@@ -1,5 +1,5 @@
-# Stage 2B (Row 2, Pure Single-Path): Calibrated Fragment-Aligned 6L Guided Denoiser
-# 100% frozen Stage 1 (L2 drift == 0.000000) + locked Stage 2A (checkpoints/stage2/s2a/ema_best.pt)
+# Stage 2B (v21, Pure Single-Path Row 2): Calibrated Fragment-Aligned 6L Guided Denoiser
+# 100% frozen Stage 1 (L2 drift == 0.000000) + upgraded Stage 2A (checkpoints/stage2/s2a_v21/ema_best.pt)
 # Pure single-path inference (--fg-alpha 1.0)
 defaults:
   - dataset: dataset
@@ -26,21 +26,27 @@ model:
   base_valence_projection: true
   bond_positive_weight: 1.0
 
-  # Match locked Stage 2A architecture
+  # Match Stage 2A v21 checkpoint architecture
   fragment_peak_adapter_layers: 2
   fragment_peak_presence_formula_conditioning_enabled: true
   fragment_physical_mass_relation_enabled: true
+  fragment_peak_presence_phys_v2_enabled: true
   fragment_peak_relation_presence_residual_enabled: true
   structure_aware_projection_enabled: true
   structure_align_beta_init: 0.2
   fragment_local_bond_chunk: 32
 
-  # Pure single-path 6L FragmentGuidedDenoiser
+  # Pure single-path 6L FragmentGuidedDenoiser (v21 upgrades)
   fragment_guided_denoiser_enabled: true
   fragment_guided_drop_prob: 0.10
   fragment_guided_spec_drop_prob: 0.15
   fragment_guided_gate_init: 0.25
   fragment_guided_dropout: 0.10
+  fragment_guided_time_gate_min_t: 0.12
+  fragment_guided_time_gate_width: 0.03
+  fragment_clean_presence_gate_enabled: true
+  fragment_presence_gate_threshold: 0.35
+  fragment_presence_gate_temp: 0.08
   fragment_slot_concentration_weight_enabled: true
   fragment_cross_attn_topk_peaks: 16
   backbone_adapt_attn_align_weight: 0.10
@@ -51,7 +57,8 @@ train:
   training_stage: fragment_guided_train
   batch_size: 48
   num_epochs: 6
-  lr: 5.0e-5
+  lr: 1.0e-4
+  fragment_guided_backbone_lr: 1.5e-5
   lr_schedule: cosine
   min_lr_ratio: 0.05
   ema_decay: 0.999

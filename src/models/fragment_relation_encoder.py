@@ -127,6 +127,7 @@ class FragmentRelationEncoder(nn.Module):
         peak_adapter_layers: int = 0,
         peak_presence_formula_conditioning: bool = False,
         physical_mass_relation_enabled: bool = False,
+        peak_presence_phys_v2_enabled: bool = False,
         tree_consistent_projection_enabled: bool = False,
     ):
         super().__init__()
@@ -175,7 +176,13 @@ class FragmentRelationEncoder(nn.Module):
         self.peak_adapter_layers = max(0, int(peak_adapter_layers))
         self.peak_presence_formula_conditioning = bool(peak_presence_formula_conditioning)
         self.physical_mass_relation_enabled = bool(physical_mass_relation_enabled)
+        self.peak_presence_phys_v2_enabled = bool(peak_presence_phys_v2_enabled)
         self.tree_consistent_projection_enabled = bool(tree_consistent_projection_enabled)
+        self.register_buffer(
+            "formula_element_masses",
+            torch.tensor(FORMULA_ELEMENT_MASSES, dtype=torch.float32),
+            persistent=False,
+        )
         self.temperature = float(confidence_temperature)
         self.atom_types = tuple(atom_types or FORMULA_ATOM_TYPES)
         if self.atom_types != FORMULA_ATOM_TYPES:
@@ -226,12 +233,24 @@ class FragmentRelationEncoder(nn.Module):
             self.relation_mass_proj = nn.Linear(16, 3)
             nn.init.zeros_(self.relation_mass_proj.weight)
             nn.init.zeros_(self.relation_mass_proj.bias)
-            self.peak_presence_phys_proj = nn.Linear(5, 1)
-            nn.init.zeros_(self.peak_presence_phys_proj.weight)
-            nn.init.zeros_(self.peak_presence_phys_proj.bias)
+            if self.peak_presence_phys_v2_enabled:
+                self.peak_presence_phys_proj = None
+                self.peak_presence_phys_mlp = nn.Sequential(
+                    nn.Linear(9, 32),
+                    nn.GELU(),
+                    nn.Linear(32, 1),
+                )
+                nn.init.zeros_(self.peak_presence_phys_mlp[-1].weight)
+                nn.init.zeros_(self.peak_presence_phys_mlp[-1].bias)
+            else:
+                self.peak_presence_phys_proj = nn.Linear(5, 1)
+                nn.init.zeros_(self.peak_presence_phys_proj.weight)
+                nn.init.zeros_(self.peak_presence_phys_proj.bias)
+                self.peak_presence_phys_mlp = None
         else:
             self.relation_mass_proj = None
             self.peak_presence_phys_proj = None
+            self.peak_presence_phys_mlp = None
         self.relation_value = nn.ModuleList(
             nn.Linear(hidden_dim, hidden_dim, bias=False) for _ in self.relation_names
         )
@@ -527,7 +546,44 @@ class FragmentRelationEncoder(nn.Module):
                     peak_presence_logits
                     + self.peak_relation_presence_proj(rel_strength).squeeze(-1)
                 )
-            if self.peak_presence_phys_proj is not None and raw_peaks is not None:
+            if self.peak_presence_phys_mlp is not None and raw_peaks is not None:
+                mz_raw = raw_peaks[:, :count, 0].float()
+                inten_p = raw_peaks[:, :count, 1].float().clamp(0.0, 1.0)
+                inten_sum = (inten_p * full_peak_mask.float()).sum(dim=1, keepdim=True).clamp_min(1e-6)
+                if parent_formula_counts is not None:
+                    parent_mass = (
+                        parent_formula_counts.float()
+                        * self.formula_element_masses.to(peaks.device)
+                    ).sum(dim=-1, keepdim=True).clamp_min(10.0)
+                else:
+                    parent_mass = mz_raw.max(dim=1, keepdim=True).values.clamp_min(10.0)
+                valid_cnt = full_peak_mask.float().sum(dim=1, keepdim=True).clamp_min(1.0)
+                inten_masked = inten_p.masked_fill(~full_peak_mask, -1.0)
+                inten_rank = (
+                    ((inten_masked.unsqueeze(2) > inten_masked.unsqueeze(1)) & full_peak_mask.unsqueeze(1))
+                    .float()
+                    .sum(dim=2)
+                    / valid_cnt
+                ).clamp(0.0, 1.0)
+                phys_feats9 = torch.stack(
+                    [
+                        (mz_raw / 500.0).clamp(0.0, 4.0),
+                        (mz_raw / parent_mass).clamp(0.0, 1.5),
+                        ((parent_mass - mz_raw) / 500.0).clamp(-1.0, 3.0),
+                        (mz_raw > parent_mass + 2.5).float(),
+                        ((mz_raw - (parent_mass + 1.0078)).abs() < 2.5).float(),
+                        torch.sqrt(inten_p + 1e-8),
+                        torch.log1p(10.0 * inten_p) / 2.5,
+                        (inten_p / inten_sum).clamp(0.0, 1.0),
+                        inten_rank,
+                    ],
+                    dim=-1,
+                ).to(peak_presence_logits.dtype)
+                peak_presence_logits = (
+                    peak_presence_logits
+                    + self.peak_presence_phys_mlp(phys_feats9).squeeze(-1)
+                )
+            elif self.peak_presence_phys_proj is not None and raw_peaks is not None:
                 mz_p = (raw_peaks[:, :count, 0].float() / 500.0).clamp(0.0, 4.0)
                 inten_p = raw_peaks[:, :count, 1].float().clamp(0.0, 1.0)
                 inten_sum = (inten_p * full_peak_mask.float()).sum(dim=1, keepdim=True).clamp_min(1e-6)
@@ -2351,7 +2407,7 @@ def fragment_relation_loss(
 ):
     """Marginal local supervision plus optional direct parent-edge projection losses."""
     zero = prediction["evidence"].sum() * 0.0
-    graph_terms, confidence_terms, peak_presence_terms, relation_terms = [], [], [], []
+    graph_terms, confidence_terms, confidence_neg_terms, peak_presence_terms, relation_terms = [], [], [], [], []
     component_terms = {
         "membership": [], "descriptor": [], "local_bond": [],
         "local_bond_presence": [], "local_bond_type": [],
@@ -2425,6 +2481,9 @@ def fragment_relation_loss(
     )
     peak_presence_positive_weight = float(
         cfg.get("fragment_peak_presence_positive_weight", 0.5)
+    )
+    confidence_negative_weight = float(
+        cfg.get("fragment_confidence_negative_weight", 0.0)
     )
     positive_bond_weight = float(cfg.get("fragment_positive_bond_weight", 0.5))
     raw_bond_order_weights = cfg.get("fragment_local_bond_order_weights", None)
@@ -2895,6 +2954,9 @@ def fragment_relation_loss(
                 else:
                     per_sample = zero
                 peak_presence_terms.append(per_sample)
+                if confidence_negative_weight > 0 and negative.any():
+                    full_conf_neg = prediction.get("full_confidence", prediction["confidence"])[b].float().clamp(1e-6, 1 - 1e-6)
+                    confidence_neg_terms.append(-torch.log1p(-full_conf_neg)[negative].mean())
 
             projection_coverage_by_sample.append(
                 _mapping_pair_coverage(
@@ -3369,9 +3431,12 @@ def fragment_relation_loss(
                  - torch.log1p(-projected_presence) * negative).sum((-1, -2))
                 / supervised_pairs.sum((-1, -2)).clamp_min(1)
             )
+            proj_pos_weight = float(
+                cfg.get("projected_edge_presence_positive_weight", positive_bond_weight)
+            )
             balanced_loss = (
-                positive_bond_weight * positive_loss
-                + (1 - positive_bond_weight) * negative_loss
+                proj_pos_weight * positive_loss
+                + (1 - proj_pos_weight) * negative_loss
             )
             has_both = (positive_count > 0) & (negative_count > 0)
             per_sample_loss = torch.where(has_both, balanced_loss, all_loss)
@@ -3499,9 +3564,13 @@ def fragment_relation_loss(
                 (violation.mean(dim=-1) * r_mask).sum() / r_mask.sum().clamp_min(1.0)
             )
 
+    confidence_neg_loss = (
+        torch.stack(confidence_neg_terms).mean() if confidence_neg_terms else zero
+    )
     local_total = (
         graph_loss
         + float(cfg.get("confidence_loss_weight", 0.2)) * confidence_loss
+        + confidence_negative_weight * confidence_neg_loss
         + peak_presence_weight * peak_presence_loss
         + float(cfg.get("fragment_relation_loss_weight", 0.2)) * relation_loss
         + tree_mono_weight * tree_mono_loss
