@@ -62,8 +62,8 @@ model:
   backbone_adapt_base_kl_weight: 0.01
   backbone_adapt_attn_align_weight: 0.0
   backbone_adapt_attn_align_max_t: 0.60
-  fragment_guided_chem_valid_weight: 0.025
-  fragment_guided_chem_valid_max_t: 0.55
+  fragment_guided_chem_valid_weight: 0.005
+  fragment_guided_chem_valid_max_t: 0.20
 
 train:
   training_stage: fragment_guided_train

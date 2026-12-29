@@ -692,7 +692,7 @@ class FEGDiffModel(nn.Module):
                     nn.Linear(16, 1),
                 )
                 nn.init.normal_(self.fragment_guided_sample_gate[-1].weight, std=0.05)
-                nn.init.constant_(self.fragment_guided_sample_gate[-1].bias, 0.0)
+                nn.init.constant_(self.fragment_guided_sample_gate[-1].bias, 1.0)
             else:
                 self.fragment_guided_sample_gate = None
         else:
