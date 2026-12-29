@@ -188,6 +188,7 @@ def _load_initial_model_state(model, state, ignore_prefixes: tuple[str, ...] = (
             if name.startswith("fragment_guided_denoiser.")
             or name.startswith("fragment_poe_token_proj.")
             or name.startswith("fragment_poe_global_proj.")
+            or name.startswith("fragment_guided_sample_gate.")
         )
     if bool(model.cfg.get("spectrum_peak_presence_bias_enabled", False)):
         allowed.update(
@@ -3041,6 +3042,7 @@ def main():
             elif (
                 n.startswith("fragment_poe_token_proj.")
                 or n.startswith("fragment_poe_global_proj.")
+                or n.startswith("fragment_guided_sample_gate.")
                 or ".fragment_cross_attention." in n
                 or ".fragment_norm." in n
                 or ".fragment_edge_" in n

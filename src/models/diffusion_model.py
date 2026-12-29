@@ -685,10 +685,21 @@ class FEGDiffModel(nn.Module):
                 nn.LayerNorm(hidden),
                 nn.Linear(hidden, hidden),
             )
+            if bool(self.cfg.get("fragment_guided_sample_gate_enabled", False)):
+                self.fragment_guided_sample_gate = nn.Sequential(
+                    nn.Linear(4, 16),
+                    nn.SiLU(),
+                    nn.Linear(16, 1),
+                )
+                nn.init.normal_(self.fragment_guided_sample_gate[-1].weight, std=0.05)
+                nn.init.constant_(self.fragment_guided_sample_gate[-1].bias, 0.0)
+            else:
+                self.fragment_guided_sample_gate = None
         else:
             self.fragment_guided_denoiser = None
             self.fragment_poe_token_proj = None
             self.fragment_poe_global_proj = None
+            self.fragment_guided_sample_gate = None
         self.encoder_lora_rank = int(self.cfg.get("encoder_lora_rank", 0))
         self.encoder_lora_alpha = float(
             self.cfg.get("encoder_lora_alpha", max(2 * self.encoder_lora_rank, 1))
@@ -1759,6 +1770,38 @@ class FEGDiffModel(nn.Module):
             explicit_positive_correction,
         )
 
+    def _compute_fg_sample_gate(
+        self,
+        node_mask: torch.Tensor,
+        peak_mask_eff: torch.Tensor,
+        local: dict[str, torch.Tensor],
+    ) -> torch.Tensor:
+        """Pure Stage 2 molecule-level adaptive fragment trust gate in (0, 1)."""
+        n_ha = (node_mask.float().sum(dim=-1) / 40.0).clamp(0.0, 2.0)
+        p_pres = local.get("full_peak_presence_all")
+        if p_pres is None:
+            p_pres = local.get("peak_presence_prob")
+        if p_pres is None:
+            p_pres = local["confidence"].float().max(dim=-1).values
+        else:
+            p_pres = p_pres.float()
+        pm = (
+            peak_mask_eff.float()
+            if p_pres.shape[1] == peak_mask_eff.shape[1]
+            else local["peak_mask"].float()
+        )
+        n_pk = pm.sum(dim=-1).clamp_min(1.0)
+        mean_p = (p_pres * pm).sum(dim=-1) / n_pk
+        hi_frac = ((p_pres > 0.42).float() * pm).sum(dim=-1) / n_pk
+        log_npk = torch.log1p(pm.sum(dim=-1)) / math.log1p(64.0)
+        feats = torch.stack([n_ha, mean_p, hi_frac, log_npk], dim=-1)
+        g_mol = torch.sigmoid(
+            self.fragment_guided_sample_gate(
+                feats.to(self.fragment_guided_sample_gate[0].weight.dtype)
+            )
+        ).squeeze(-1).float()
+        return g_mol
+
     def denoise(
         self,
         X: torch.Tensor,
@@ -2209,6 +2252,8 @@ class FEGDiffModel(nn.Module):
             if fg_min_t > 0.0:
                 fg_t_width = max(1e-3, float(self.cfg.get("fragment_guided_time_gate_width", 0.03)))
                 keep_fg = keep_fg * torch.sigmoid((t.float() - fg_min_t) / fg_t_width)
+            if self.fragment_guided_sample_gate is not None:
+                keep_fg = keep_fg * self._compute_fg_sample_gate(node_mask, peak_mask_eff, local)
             fg_g_in = poe_global * keep_fg.to(poe_global.dtype).view(-1, 1)
             fg_m_in = (
                 frag_elem_pair_prior * keep_fg.to(frag_elem_pair_prior.dtype).view(-1, 1, 1, 1)
@@ -2272,6 +2317,8 @@ class FEGDiffModel(nn.Module):
             if fg_min_t > 0.0:
                 fg_t_width = max(1e-3, float(self.cfg.get("fragment_guided_time_gate_width", 0.03)))
                 keep_fg = keep_fg * torch.sigmoid((t.float() - fg_min_t) / fg_t_width)
+            if self.fragment_guided_sample_gate is not None:
+                keep_fg = keep_fg * self._compute_fg_sample_gate(node_mask, peak_mask_eff, local)
             fg_g_in = poe_global * keep_fg.to(poe_global.dtype).view(-1, 1)
             fg_m_in = (
                 frag_elem_pair_prior * keep_fg.to(frag_elem_pair_prior.dtype).view(-1, 1, 1, 1)
