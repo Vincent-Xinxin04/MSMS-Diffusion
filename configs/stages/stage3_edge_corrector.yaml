@@ -27,9 +27,9 @@ model:
   cascade_valence_projection: true
   bond_positive_weight: 1.0
 
-  # Match Stage 2A v22 + Stage 2B v23 frozen architecture
+  # Match locked Stage 2A (s2a_v23) + Stage 2B (s2b_v29) frozen architecture
   fragment_peak_adapter_layers: 2
-  fragment_peak_adapter_dropout: 0.15
+  fragment_peak_adapter_dropout: 0.05
   fragment_peak_input_phys_enabled: true
   fragment_peak_presence_formula_conditioning_enabled: true
   fragment_physical_mass_relation_enabled: true
@@ -39,12 +39,13 @@ model:
   structure_align_beta_init: 0.2
   fragment_local_bond_chunk: 32
   fragment_guided_denoiser_enabled: true
+  fragment_guided_top_layers: 2
   fragment_guided_co_membership_enabled: true
   fragment_guided_dropout: 0.0
-  fragment_guided_time_gate_min_t: 0.06
-  fragment_guided_time_gate_width: 0.02
+  fragment_guided_time_gate_min_t: 0.08
+  fragment_guided_time_gate_width: 0.025
   fragment_clean_presence_gate_enabled: true
-  fragment_presence_gate_threshold: 0.35
+  fragment_presence_gate_threshold: 0.42
   fragment_presence_gate_temp: 0.08
   fragment_slot_concentration_weight_enabled: true
   fragment_cross_attn_topk_peaks: 24
@@ -61,6 +62,8 @@ model:
   projection_min_confidence: 0.25
   corrector_unfreeze_mapping_heads: true
   projected_edge_presence_loss_scope: all_pairs
+  projected_edge_presence_positive_weight: 0.0
+  fragment_positive_bond_weight: 0.0
   projection_stage3_loss_weight: 0.05
 
   # Bridge-protected 9-dim chem-state + confident-edge anchor + anti-harm + realistic defect training
