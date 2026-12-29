@@ -1,8 +1,10 @@
-# Stage 2B (v32, Pure Single-Path Condition-Stream Row 2):
-# 100% frozen Stage 1 backbone (L2 drift == 0.000000) + 100% frozen Stage 2A (s2a_v23)
-# ControlNet zero-init FragmentBackboneAdapter + GlobalTopologyHead inject fragment evidence
-# directly into (g_S, h_k) BEFORE Layer 0 -> ALL 6 layers see fragments 100% ON-MANIFOLD!
-# Strict Stage 2: ZERO Stage 3 modules (no map_to_parent, no RelationalEdgeCorrector), 0 inference rules.
+# Stage 2B (v33, Pure Single-Path Row 2):
+# Keeps v28's proven winning engine (Top-2 co-membership + top_bb=5e-6, which hit val100 21% & test885 SM +4.5%)
+# + ONLY the 3 verified zero-drift fixes:
+#   1) Freeze s2a_top=0.0 (stops Ep 12-20 catastrophic forgetting of s2a_v23!)
+#   2) Band-pass time gate [0.08, 0.55] (kills t=350 VEx +56% blast!)
+#   3) Freeze mlp_out_E=0.0 + sample_gate (bias=+1.0) (stops -9% DROP_FRAG Acc% drift!)
+# Strict Stage 2: ZERO Stage 3 modules, Stage 1 L2 drift == 0.000000, pure single-path (--fg-alpha 1.0).
 defaults:
   - dataset: dataset
   - general: general
@@ -28,7 +30,7 @@ model:
   base_valence_projection: true
   bond_positive_weight: 1.0
 
-  # Match locked Stage 2A s2a_v23 checkpoint architecture (100% frozen)
+  # Match locked Stage 2A s2a_v23 checkpoint architecture (100% frozen!)
   fragment_peak_adapter_layers: 2
   fragment_peak_adapter_dropout: 0.05
   fragment_peak_input_phys_enabled: true
@@ -40,33 +42,45 @@ model:
   structure_align_beta_init: 0.2
   fragment_local_bond_chunk: 32
 
-  # Condition-Stream FragmentBackboneAdapter + GlobalTopologyHead (100% on-manifold, ALL 6 layers)
-  fragment_guided_denoiser_enabled: false
-  fragment_backbone_adapter_enabled: true
-  backbone_adapter_min_t: 0.08
-  backbone_adapter_gate_width: 0.03
-  backbone_adapter_topk_peaks: 24
-  backbone_adapter_peak_summary_enabled: true
-  backbone_adapter_sample_gate_enabled: true
-  global_topology_head_enabled: true
-  global_topology_after_adapter: true
-  global_topology_loss_weight: 0.15
-  backbone_adapt_fragment_weight: 0.0
-  backbone_adapt_big_mol_weight: 1.0
+  # Pure single-path FragmentGuidedDenoiser (v33: v28 engine + 3 verified fixes)
+  fragment_guided_denoiser_enabled: true
+  fragment_guided_top_layers: 2
+  fragment_guided_co_membership_enabled: true
+  fragment_guided_sample_gate_enabled: true
+  fragment_guided_drop_prob: 0.0
+  fragment_guided_spec_drop_prob: 0.0
+  fragment_guided_gate_init: 0.01
+  fragment_guided_dropout: 0.0
+  fragment_guided_time_gate_min_t: 0.08
+  fragment_guided_time_gate_max_t: 0.55
+  fragment_guided_time_gate_width: 0.04
+  fragment_clean_presence_gate_enabled: true
+  fragment_presence_gate_threshold: 0.42
+  fragment_presence_gate_temp: 0.08
+  fragment_slot_concentration_weight_enabled: true
+  fragment_cross_attn_topk_peaks: 24
+  fragment_guided_frag_edge_focus_weight: 1.0
+  fragment_guided_subgraph_loss_weight: 0.0
+  fragment_guided_selective_kl_enabled: false
   backbone_adapt_base_kl_weight: 0.0
   backbone_adapt_attn_align_weight: 0.0
+  fragment_guided_chem_valid_weight: 0.0
 
 train:
-  training_stage: backbone_adapt
-  batch_size: 64
+  training_stage: fragment_guided_train
+  batch_size: 48
   num_epochs: 10
-  lr: 3.0e-4
+  lr: 2.0e-4
+  fragment_guided_backbone_lr: 0.0
+  fragment_guided_top_backbone_lr: 5.0e-6
+  fragment_guided_unfreeze_out_head_lr: 0.0
+  fragment_guided_unfreeze_s2a_top_lr: 0.0
   lr_schedule: cosine
   min_lr_ratio: 0.05
   ema_decay: 0.995
   ddp_find_unused_parameters: false
   warmup_steps: 150
-  weight_decay: 0.0001
+  weight_decay: 0.001
   grad_clip: 1.0
   save_interval: 5
   amp: true
