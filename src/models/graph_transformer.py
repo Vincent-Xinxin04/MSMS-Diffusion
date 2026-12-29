@@ -200,7 +200,6 @@ class GraphTransformer(nn.Module):
         return_peak_attn: bool = False,
         compute_edge_logits: bool = True,
         precomputed_extra_features: tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None = None,
-        mid_layer_edge_prior_fn=None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
         """
         :param X: (bs, n, dx)
@@ -253,16 +252,7 @@ class GraphTransformer(nn.Module):
                 "启用 spectrum_peak_cross_attention 时必须提供逐峰表征和峰掩码"
             )
 
-        mid_idx = len(self.layers) // 2
-        for layer_idx, layer in enumerate(self.layers):
-            if mid_layer_edge_prior_fn is not None and layer_idx == mid_idx:
-                mid_prior = mid_layer_edge_prior_fn(h)
-                if mid_prior is not None:
-                    fragment_elem_pair_prior = (
-                        mid_prior.to(dtype=e.dtype)
-                        if fragment_elem_pair_prior is None
-                        else (fragment_elem_pair_prior + mid_prior.to(dtype=fragment_elem_pair_prior.dtype))
-                    )
+        for layer in self.layers:
             h, e = layer(
                 h, e, node_mask, cond, E[..., 1:].sum(-1),
                 spectrum_peaks=spectrum_peaks,
