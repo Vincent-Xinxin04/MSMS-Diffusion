@@ -936,12 +936,14 @@ class FEGDiffModel(nn.Module):
                     and bool(self.cfg.get("freeze_fragment_relation_encoder", False))
                 )
             )
+            frozen_frag_forward = (
+                not any(p.requires_grad for p in self.fragment_relation_encoder.parameters())
+            )
             early_topk_conf = 0
             early_topk_presence = 0
             early_topk_clean_pres_gate = False
             if (
-                frozen_frag_forward
-                and local_peak_indices is None
+                local_peak_indices is None
                 and training_stage_now == "fragment_guided_train"
                 and str(self.cfg.get("guidance", "structured")) == "none"
                 and int(self.cfg.get("fragment_cross_attn_topk_peaks", 0)) > 0
@@ -996,6 +998,9 @@ class FEGDiffModel(nn.Module):
                     parent_formula_counts=conditions.get("formula_counts"),
                     use_relations=True,
                     local_peak_indices=local_peak_indices,
+                    early_topk_conf=early_topk_conf,
+                    early_topk_presence=early_topk_presence,
+                    early_topk_clean_pres_gate=early_topk_clean_pres_gate,
                     raw_peaks=S,
                 )
         return {

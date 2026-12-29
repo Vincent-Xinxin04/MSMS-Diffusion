@@ -3003,10 +3003,25 @@ def main():
         fg_bb_lr = float(cfg.train.get("fragment_guided_backbone_lr"))
         if not 0.0 <= fg_bb_lr <= base_lr:
             raise ValueError("train.fragment_guided_backbone_lr 必须在 [0, train.lr] 内（0 表示冻结拷贝主干防过拟合）")
+        fg_out_lr = float(cfg.train.get("fragment_guided_unfreeze_out_head_lr", 0.0))
+        fg_s2a_lr = float(cfg.train.get("fragment_guided_unfreeze_s2a_top_lr", 0.0))
+        s2a_top_prefixes = (
+            "fragment_relation_encoder.peak_adapter.",
+            "fragment_relation_encoder.slot_query.",
+            "fragment_relation_encoder.local_init.",
+            "fragment_relation_encoder.local_message.",
+            "fragment_relation_encoder.local_norm.",
+        )
         fg_gate_params = []
         fg_new_params = []
+        fg_out_params = []
+        fg_s2a_params = []
         fg_bb_params = []
         for n, p in model.named_parameters():
+            if fg_s2a_lr > 0.0 and n.startswith(s2a_top_prefixes):
+                p.requires_grad_(True)
+                fg_s2a_params.append(p)
+                continue
             if not p.requires_grad:
                 continue
             if (
@@ -3025,6 +3040,8 @@ def main():
                 or ".fragment_film_" in n
             ):
                 fg_new_params.append(p)
+            elif fg_out_lr > 0.0 and n.startswith("fragment_guided_denoiser.mlp_out_E."):
+                fg_out_params.append(p)
             else:
                 fg_bb_params.append(p)
         optimizer_params = []
@@ -3032,6 +3049,18 @@ def main():
             optimizer_params.append({"params": fg_new_params})
         if fg_gate_params:
             optimizer_params.append({"params": fg_gate_params, "weight_decay": 0.0})
+        if fg_out_params:
+            optimizer_params.append({
+                "params": fg_out_params,
+                "lr": fg_out_lr,
+                "lr_scale": fg_out_lr / base_lr,
+            })
+        if fg_s2a_params:
+            optimizer_params.append({
+                "params": fg_s2a_params,
+                "lr": fg_s2a_lr,
+                "lr_scale": fg_s2a_lr / base_lr,
+            })
         if fg_bb_params:
             if fg_bb_lr == 0.0:
                 for p in fg_bb_params:
@@ -3046,6 +3075,8 @@ def main():
             print(
                 f"FragmentGuided 差分学习率: new_frag={base_lr:.1e} ({len(fg_new_params)}t) | "
                 f"gates={base_lr:.1e} wd=0 ({len(fg_gate_params)}t) | "
+                f"out_E={fg_out_lr:.1e} ({len(fg_out_params)}t) | "
+                f"s2a_top={fg_s2a_lr:.1e} ({len(fg_s2a_params)}t) | "
                 f"copied_backbone={'FROZEN' if fg_bb_lr == 0.0 else f'{fg_bb_lr:.1e}'} ({len(fg_bb_params)}t)",
                 flush=True,
             )

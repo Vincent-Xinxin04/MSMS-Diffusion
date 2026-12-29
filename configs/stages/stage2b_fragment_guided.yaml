@@ -28,7 +28,7 @@ model:
 
   # Match Stage 2A v22 checkpoint architecture (dropout auto-off in eval)
   fragment_peak_adapter_layers: 2
-  fragment_peak_adapter_dropout: 0.15
+  fragment_peak_adapter_dropout: 0.05
   fragment_peak_input_phys_enabled: true
   fragment_peak_presence_formula_conditioning_enabled: true
   fragment_physical_mass_relation_enabled: true
@@ -38,29 +38,29 @@ model:
   structure_align_beta_init: 0.2
   fragment_local_bond_chunk: 32
 
-  # Pure single-path 6L FragmentGuidedDenoiser (v25: freeze copied Stage 1 backbone -> ZERO overfit!)
+  # Pure single-path 6L FragmentGuidedDenoiser (v26: end-to-end top-2A + mlp_out_E + frozen 190t Stage 1)
   fragment_guided_denoiser_enabled: true
   fragment_guided_co_membership_enabled: true
   fragment_guided_drop_prob: 0.0
   fragment_guided_spec_drop_prob: 0.0
   fragment_guided_gate_init: 0.05
   fragment_guided_dropout: 0.0
-  fragment_guided_time_gate_min_t: 0.06
-  fragment_guided_time_gate_width: 0.02
+  fragment_guided_time_gate_min_t: 0.08
+  fragment_guided_time_gate_width: 0.025
   fragment_clean_presence_gate_enabled: true
-  fragment_presence_gate_threshold: 0.35
+  fragment_presence_gate_threshold: 0.42
   fragment_presence_gate_temp: 0.08
   fragment_slot_concentration_weight_enabled: true
   fragment_cross_attn_topk_peaks: 24
-  # Pure unbiased CE + light fragment-subgraph & low-t chem constraints (0 KL fighting fragment layers)
+  # Pure unbiased CE + fragment-subgraph & low-t chem constraints (0 KL, 0 attn_align drag)
   fragment_guided_frag_edge_focus_weight: 1.0
-  fragment_guided_subgraph_loss_weight: 0.03
+  fragment_guided_subgraph_loss_weight: 0.05
   fragment_guided_selective_kl_enabled: false
   backbone_adapt_base_kl_weight: 0.0
-  backbone_adapt_attn_align_weight: 0.005
+  backbone_adapt_attn_align_weight: 0.0
   backbone_adapt_attn_align_max_t: 0.60
-  fragment_guided_chem_valid_weight: 0.03
-  fragment_guided_chem_valid_max_t: 0.25
+  fragment_guided_chem_valid_weight: 0.05
+  fragment_guided_chem_valid_max_t: 0.30
 
 train:
   training_stage: fragment_guided_train
@@ -68,6 +68,8 @@ train:
   num_epochs: 10
   lr: 2.0e-4
   fragment_guided_backbone_lr: 0.0
+  fragment_guided_unfreeze_out_head_lr: 3.0e-5
+  fragment_guided_unfreeze_s2a_top_lr: 3.0e-5
   lr_schedule: cosine
   min_lr_ratio: 0.05
   ema_decay: 0.995
