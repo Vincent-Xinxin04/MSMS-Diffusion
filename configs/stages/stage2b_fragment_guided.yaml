@@ -1,6 +1,8 @@
-# Stage 2B (v23, Pure Single-Path Row 2): Co-Membership Fragment-Guided Denoiser + Training-Time Constraints
-# 100% frozen Stage 1 (L2 drift == 0.000000) + fresh Stage 2A (checkpoints/stage2/s2a_v22/ema_best.pt)
-# Pure single-path inference (--fg-alpha 1.0), 0 inference-time rules
+# Stage 2B (v32, Pure Single-Path Condition-Stream Row 2):
+# 100% frozen Stage 1 backbone (L2 drift == 0.000000) + 100% frozen Stage 2A (s2a_v23)
+# ControlNet zero-init FragmentBackboneAdapter + GlobalTopologyHead inject fragment evidence
+# directly into (g_S, h_k) BEFORE Layer 0 -> ALL 6 layers see fragments 100% ON-MANIFOLD!
+# Strict Stage 2: ZERO Stage 3 modules (no map_to_parent, no RelationalEdgeCorrector), 0 inference rules.
 defaults:
   - dataset: dataset
   - general: general
@@ -26,7 +28,7 @@ model:
   base_valence_projection: true
   bond_positive_weight: 1.0
 
-  # Match Stage 2A v22 checkpoint architecture (dropout auto-off in eval)
+  # Match locked Stage 2A s2a_v23 checkpoint architecture (100% frozen)
   fragment_peak_adapter_layers: 2
   fragment_peak_adapter_dropout: 0.05
   fragment_peak_input_phys_enabled: true
@@ -38,48 +40,33 @@ model:
   structure_align_beta_init: 0.2
   fragment_local_bond_chunk: 32
 
-  # Pure single-path FragmentGuidedDenoiser (v31: STRICT Stage 2, Band-Pass [0.08, 0.55] + Regularized Top-2 Co-Adapt dropout=0.10 + Frozen out_E + KL 0.01)
-  fragment_guided_denoiser_enabled: true
-  fragment_guided_top_layers: 2
-  fragment_guided_co_membership_enabled: true
-  fragment_guided_sample_gate_enabled: true
-  fragment_guided_drop_prob: 0.0
-  fragment_guided_spec_drop_prob: 0.0
-  fragment_guided_gate_init: 0.01
-  fragment_guided_dropout: 0.10
-  fragment_guided_time_gate_min_t: 0.08
-  fragment_guided_time_gate_max_t: 0.55
-  fragment_guided_time_gate_width: 0.04
-  fragment_clean_presence_gate_enabled: true
-  fragment_presence_gate_threshold: 0.42
-  fragment_presence_gate_temp: 0.08
-  fragment_slot_concentration_weight_enabled: true
-  fragment_cross_attn_topk_peaks: 24
-  # Band-pass [0.08, 0.55] eliminates t=350 symmetry VEx blast (+56%); dropout=0.10 + top_bb=5e-6 co-adapts Layers 4-5 cleanly on-manifold
-  fragment_guided_frag_edge_focus_weight: 1.0
-  fragment_guided_subgraph_loss_weight: 0.0
-  fragment_guided_selective_kl_enabled: false
-  backbone_adapt_base_kl_weight: 0.01
+  # Condition-Stream FragmentBackboneAdapter + GlobalTopologyHead (100% on-manifold, ALL 6 layers)
+  fragment_guided_denoiser_enabled: false
+  fragment_backbone_adapter_enabled: true
+  backbone_adapter_min_t: 0.08
+  backbone_adapter_gate_width: 0.03
+  backbone_adapter_topk_peaks: 24
+  backbone_adapter_peak_summary_enabled: true
+  backbone_adapter_sample_gate_enabled: true
+  global_topology_head_enabled: true
+  global_topology_after_adapter: true
+  global_topology_loss_weight: 0.15
+  backbone_adapt_fragment_weight: 0.0
+  backbone_adapt_big_mol_weight: 1.0
+  backbone_adapt_base_kl_weight: 0.0
   backbone_adapt_attn_align_weight: 0.0
-  backbone_adapt_attn_align_max_t: 0.60
-  fragment_guided_chem_valid_weight: 0.005
-  fragment_guided_chem_valid_max_t: 0.20
 
 train:
-  training_stage: fragment_guided_train
-  batch_size: 48
+  training_stage: backbone_adapt
+  batch_size: 64
   num_epochs: 10
-  lr: 2.0e-4
-  fragment_guided_backbone_lr: 0.0
-  fragment_guided_top_backbone_lr: 5.0e-6
-  fragment_guided_unfreeze_out_head_lr: 0.0
-  fragment_guided_unfreeze_s2a_top_lr: 3.0e-5
+  lr: 3.0e-4
   lr_schedule: cosine
   min_lr_ratio: 0.05
   ema_decay: 0.995
   ddp_find_unused_parameters: false
   warmup_steps: 150
-  weight_decay: 0.001
+  weight_decay: 0.0001
   grad_clip: 1.0
   save_interval: 5
   amp: true
