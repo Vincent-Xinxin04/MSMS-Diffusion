@@ -3005,6 +3005,13 @@ def main():
             raise ValueError("train.fragment_guided_backbone_lr 必须在 [0, train.lr] 内（0 表示冻结拷贝主干防过拟合）")
         fg_out_lr = float(cfg.train.get("fragment_guided_unfreeze_out_head_lr", 0.0))
         fg_s2a_lr = float(cfg.train.get("fragment_guided_unfreeze_s2a_top_lr", 0.0))
+        fg_top_bb_lr = float(cfg.train.get("fragment_guided_top_backbone_lr", 0.0))
+        fg_num_layers = int(cfg.model.num_layers)
+        fg_top_k = int(cfg.model.get("fragment_guided_top_layers", fg_num_layers))
+        fg_top_prefixes = tuple(
+            f"fragment_guided_denoiser.layers.{idx}."
+            for idx in range(max(0, fg_num_layers - fg_top_k), fg_num_layers)
+        )
         s2a_top_prefixes = (
             "fragment_relation_encoder.peak_adapter.",
             "fragment_relation_encoder.slot_query.",
@@ -3016,6 +3023,7 @@ def main():
         fg_new_params = []
         fg_out_params = []
         fg_s2a_params = []
+        fg_top_bb_params = []
         fg_bb_params = []
         for n, p in model.named_parameters():
             if fg_s2a_lr > 0.0 and n.startswith(s2a_top_prefixes):
@@ -3042,6 +3050,8 @@ def main():
                 fg_new_params.append(p)
             elif fg_out_lr > 0.0 and n.startswith("fragment_guided_denoiser.mlp_out_E."):
                 fg_out_params.append(p)
+            elif fg_top_bb_lr > 0.0 and n.startswith(fg_top_prefixes):
+                fg_top_bb_params.append(p)
             else:
                 fg_bb_params.append(p)
         optimizer_params = []
@@ -3061,6 +3071,13 @@ def main():
                 "lr": fg_s2a_lr,
                 "lr_scale": fg_s2a_lr / base_lr,
             })
+        if fg_top_bb_params:
+            optimizer_params.append({
+                "params": fg_top_bb_params,
+                "lr": fg_top_bb_lr,
+                "lr_scale": fg_top_bb_lr / base_lr,
+                "weight_decay": 0.01,
+            })
         if fg_bb_params:
             if fg_bb_lr == 0.0:
                 for p in fg_bb_params:
@@ -3077,6 +3094,7 @@ def main():
                 f"gates={base_lr:.1e} wd=0 ({len(fg_gate_params)}t) | "
                 f"out_E={fg_out_lr:.1e} ({len(fg_out_params)}t) | "
                 f"s2a_top={fg_s2a_lr:.1e} ({len(fg_s2a_params)}t) | "
+                f"top_bb={fg_top_bb_lr:.1e} ({len(fg_top_bb_params)}t) | "
                 f"copied_backbone={'FROZEN' if fg_bb_lr == 0.0 else f'{fg_bb_lr:.1e}'} ({len(fg_bb_params)}t)",
                 flush=True,
             )

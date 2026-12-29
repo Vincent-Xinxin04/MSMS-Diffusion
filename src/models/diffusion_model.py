@@ -661,7 +661,9 @@ class FEGDiffModel(nn.Module):
                 extra_graph_features_enabled=bool(
                     self.cfg.get("extra_graph_features_enabled", False)
                 ),
-                fragment_cross_attn_top_layers=fg_layers,
+                fragment_cross_attn_top_layers=int(
+                    self.cfg.get("fragment_guided_top_layers", fg_layers)
+                ),
                 fragment_edge_bypass_enabled=True,
                 fragment_co_membership_enabled=bool(
                     self.cfg.get("fragment_guided_co_membership_enabled", False)
