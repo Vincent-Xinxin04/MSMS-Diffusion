@@ -37,6 +37,7 @@ class GraphTransformer(nn.Module):
         fragment_cross_attn_top_layers: int = 0,
         fragment_edge_bypass_enabled: bool = False,
         fragment_co_membership_enabled: bool = False,
+        fragment_co_membership_per_head_enabled: bool = False,
         fragment_elem_pair_prior_dim: int = 0,
         fragment_film_enabled: bool = False,
     ):
@@ -61,6 +62,7 @@ class GraphTransformer(nn.Module):
         self.fragment_cross_attn_top_layers = max(0, int(fragment_cross_attn_top_layers))
         self.fragment_edge_bypass_enabled = bool(fragment_edge_bypass_enabled)
         self.fragment_co_membership_enabled = bool(fragment_co_membership_enabled)
+        self.fragment_co_membership_per_head_enabled = bool(fragment_co_membership_per_head_enabled)
         self.fragment_elem_pair_prior_dim = max(0, int(fragment_elem_pair_prior_dim))
         self.fragment_film_enabled = bool(fragment_film_enabled)
 
@@ -103,6 +105,7 @@ class GraphTransformer(nn.Module):
                     ),
                     fragment_edge_bypass_enabled=self.fragment_edge_bypass_enabled,
                     fragment_co_membership_enabled=self.fragment_co_membership_enabled,
+                    fragment_co_membership_per_head_enabled=self.fragment_co_membership_per_head_enabled,
                     fragment_elem_pair_prior_dim=self.fragment_elem_pair_prior_dim,
                 )
                 for layer_idx in range(num_layers)
@@ -299,6 +302,7 @@ class GraphTransformerLayer(nn.Module):
                  fragment_cross_attention_enabled: bool = False,
                  fragment_edge_bypass_enabled: bool = False,
                  fragment_co_membership_enabled: bool = False,
+                 fragment_co_membership_per_head_enabled: bool = False,
                  fragment_elem_pair_prior_dim: int = 0):
         super().__init__()
         self.hidden_dim = hidden_dim
@@ -352,8 +356,13 @@ class GraphTransformerLayer(nn.Module):
                     self.fragment_co_membership_proj = nn.Linear(hidden_dim, edge_mid)
                     nn.init.zeros_(self.fragment_co_membership_proj.weight)
                     nn.init.zeros_(self.fragment_co_membership_proj.bias)
+                    self.fragment_co_membership_per_head_enabled = (
+                        bool(fragment_co_membership_per_head_enabled)
+                        and (edge_mid % num_heads == 0)
+                    )
                 else:
                     self.fragment_co_membership_proj = None
+                    self.fragment_co_membership_per_head_enabled = False
                 self.fragment_edge_out = nn.Linear(edge_mid, hidden_dim)
                 self.fragment_edge_gate = nn.Parameter(torch.zeros(()))
             else:
@@ -361,6 +370,7 @@ class GraphTransformerLayer(nn.Module):
                 self.fragment_edge_prod = None
                 self.fragment_edge_prior_proj = None
                 self.fragment_co_membership_proj = None
+                self.fragment_co_membership_per_head_enabled = False
                 self.fragment_edge_out = None
                 self.register_parameter("fragment_edge_gate", None)
         else:
@@ -370,6 +380,7 @@ class GraphTransformerLayer(nn.Module):
             self.fragment_edge_prod = None
             self.fragment_edge_prior_proj = None
             self.fragment_co_membership_proj = None
+            self.fragment_co_membership_per_head_enabled = False
             self.fragment_edge_out = None
             self.register_parameter("fragment_edge_gate", None)
         self._last_frag_attn: torch.Tensor | None = None
@@ -493,16 +504,19 @@ class GraphTransformerLayer(nn.Module):
                 safe_f_mask[:, 0] |= empty_f
                 masked_ftok = fragment_tokens.masked_fill(~f_mask.unsqueeze(-1), 0.0)
                 need_frag_w = return_peak_attn or (self.fragment_co_membership_proj is not None)
+                per_head_co = bool(getattr(self, "fragment_co_membership_per_head_enabled", False))
                 frag_ctx, frag_attn_w = self.fragment_cross_attention(
                     query=self.fragment_norm(h),
                     key=masked_ftok,
                     value=masked_ftok,
                     key_padding_mask=~safe_f_mask,
                     need_weights=need_frag_w,
-                    average_attn_weights=True,
+                    average_attn_weights=not per_head_co,
                 )
-                if return_peak_attn:
-                    self._last_frag_attn = frag_attn_w
+                if return_peak_attn and frag_attn_w is not None:
+                    self._last_frag_attn = (
+                        frag_attn_w.mean(dim=1) if frag_attn_w.ndim == 4 else frag_attn_w
+                    )
                 frag_ctx = frag_ctx * (~empty_f).view(bs, 1, 1)
                 frag_ctx_drop = F.dropout(frag_ctx, p=self.dropout, training=self.training)
                 fgate = torch.tanh(self.fragment_attention_gate)
@@ -521,14 +535,26 @@ class GraphTransformerLayer(nn.Module):
                         and frag_attn_w is not None
                     ):
                         # Pairwise fragment co-membership edge injection:
-                        # A_{i,k} * A_{j,k} routes fragment k's edge embedding to specific pair (i, j)
-                        attn_clean = (
-                            frag_attn_w.to(masked_ftok.dtype)
-                            * (~empty_f).view(bs, 1, 1)
-                            * f_mask.unsqueeze(1)
-                        )
+                        # Per-head (8-head) routing lets each head specialize on a distinct
+                        # chemical motif/ring system for BG & HG multi-group assembly.
                         fk_edge = self.fragment_co_membership_proj(masked_ftok)  # (B, K, edge_mid)
-                        co_edge = torch.einsum("bik,bjk,bkd->bijd", attn_clean, attn_clean, fk_edge)
+                        if per_head_co and frag_attn_w.ndim == 4:
+                            attn_clean = (
+                                frag_attn_w.to(masked_ftok.dtype)
+                                * (~empty_f).view(bs, 1, 1, 1)
+                                * f_mask.view(bs, 1, 1, -1)
+                            )
+                            fk_h = fk_edge.view(bs, fk_edge.shape[1], self.num_heads, -1)
+                            co_edge = torch.einsum(
+                                "bhik,bhjk,bkhd->bijhd", attn_clean, attn_clean, fk_h
+                            ).reshape(bs, n, n, fk_edge.shape[-1])
+                        else:
+                            attn_clean = (
+                                frag_attn_w.to(masked_ftok.dtype)
+                                * (~empty_f).view(bs, 1, 1)
+                                * f_mask.unsqueeze(1)
+                            )
+                            co_edge = torch.einsum("bik,bjk,bkd->bijd", attn_clean, attn_clean, fk_edge)
                         f_pair = f_pair + co_edge.to(f_pair.dtype)
                     if (
                         self.fragment_edge_prior_proj is not None

@@ -668,6 +668,9 @@ class FEGDiffModel(nn.Module):
                 fragment_co_membership_enabled=bool(
                     self.cfg.get("fragment_guided_co_membership_enabled", False)
                 ),
+                fragment_co_membership_per_head_enabled=bool(
+                    self.cfg.get("fragment_guided_co_membership_per_head_enabled", False)
+                ),
                 fragment_elem_pair_prior_dim=bond_dim,
                 fragment_film_enabled=True,
             )

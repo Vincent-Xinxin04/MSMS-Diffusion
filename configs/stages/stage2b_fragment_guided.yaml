@@ -42,13 +42,14 @@ model:
   structure_align_beta_init: 0.2
   fragment_local_bond_chunk: 32
 
-  # Pure single-path FragmentGuidedDenoiser (v37: BG-to-positive surgical upgrade on v35 6-layer engine)
-  # 1) Zero-centered elem_pair_prior (eliminates uniform C-C blast on 105 pairs in BG!)
-  # 2) Pure two-sided DBE/b_tgt conservation (0.25 @ t<=0.35, ZERO one-sided ex_per -> crushes BG FMF% without hurting recall!)
-  # 3) big_mol_weight=1.5 (explicitly focuses 6-layer co-adaptation on BG/HG while keeping SM +5%!)
+  # Pure single-path FragmentGuidedDenoiser (v38: Architectural Upgrade — 8-Head Per-Head Co-Membership + Deterministic Anti-Harm KL)
+  # 1) 8-Head Per-Head Co-Membership: each attention head routes a distinct chemical motif/ring system for BG & HG
+  # 2) Deterministic Anti-Harm KL (0.08 on S1-confident-correct edges p_S1(y)>=0.70): slashes Lost on SM & BG while leaving uncertain/wrong edges 100% free!
+  # 3) Keeps v37 winners: zero-centered elem_pair_prior + pure two-sided DBE (0.25@t<=0.35) + big_mol_w=1.5 + 15 epochs for full convergence!
   fragment_guided_denoiser_enabled: true
   fragment_guided_top_layers: 6
   fragment_guided_co_membership_enabled: true
+  fragment_guided_co_membership_per_head_enabled: true
   fragment_guided_sample_gate_enabled: true
   fragment_elem_pair_prior_center: true
   fragment_guided_drop_prob: 0.15
@@ -66,8 +67,10 @@ model:
   fragment_guided_frag_edge_focus_weight: 1.0
   fragment_guided_subgraph_loss_weight: 0.0
   fragment_guided_selective_kl_enabled: false
+  fragment_guided_anti_harm_kl_enabled: true
+  fragment_guided_anti_harm_kl_threshold: 0.70
   backbone_adapt_big_mol_weight: 1.5
-  backbone_adapt_base_kl_weight: 0.0
+  backbone_adapt_base_kl_weight: 0.08
   backbone_adapt_attn_align_weight: 0.0
   fragment_guided_chem_valid_weight: 0.25
   fragment_guided_chem_valid_max_t: 0.35
@@ -76,7 +79,7 @@ model:
 train:
   training_stage: fragment_guided_train
   batch_size: 48
-  num_epochs: 10
+  num_epochs: 15
   lr: 2.0e-4
   fragment_guided_backbone_lr: 5.0e-6
   fragment_guided_top_backbone_lr: 0.0

@@ -996,11 +996,23 @@ def compute_losses(
             p_ref = out["_ref_base_probs"].float().clamp_min(EPS)
             p_cur = F.softmax(out["base_logits"].float(), dim=-1).clamp_min(EPS)
             kl_edge = (p_ref * (p_ref.log() - p_cur.log())).sum(dim=-1)
-            kl_mask = (
-                node_pair_mask & (~frag_covered_pair)
-                if (selective_kl and frag_covered_pair is not None)
-                else node_pair_mask
-            )
+            if bool(cfg.model.get("fragment_guided_anti_harm_kl_enabled", False)):
+                # Anti-Harm KL: lock edges where frozen Stage 1 is ALREADY right & confident
+                # (slashes Lost on SM & BG), while leaving uncertain/wrong edges 100% free for Gained!
+                anti_harm_thresh = float(cfg.model.get("fragment_guided_anti_harm_kl_threshold", 0.70))
+                e0_kl = (
+                    F.one_hot(clean_edges.long(), num_classes=p_ref.shape[-1]).float()
+                    if clean_edges.ndim == 3
+                    else clean_edges.float()
+                )
+                p_ref_true = (p_ref * e0_kl).sum(dim=-1)
+                kl_mask = node_pair_mask & (p_ref_true >= anti_harm_thresh)
+            else:
+                kl_mask = (
+                    node_pair_mask & (~frag_covered_pair)
+                    if (selective_kl and frag_covered_pair is not None)
+                    else node_pair_mask
+                )
             loss_base_kl = (kl_edge * kl_mask).sum() / kl_mask.sum().clamp_min(1.0)
         # Fully vectorized fragment-subgraph internal bond-type consistency loss (0 GPU stalls)
         loss_fg_subgraph = loss_diffusion * 0.0
