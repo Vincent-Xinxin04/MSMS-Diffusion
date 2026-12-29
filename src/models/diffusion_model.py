@@ -2245,6 +2245,28 @@ class FEGDiffModel(nn.Module):
                         precomputed_extra_features=fg_shared_extra,
                     )
                     fg_ref_probs = F.softmax(ref_lg_s1.float(), dim=-1).detach()
+            mid_proj_fn = None
+            if (
+                bool(self.cfg.get("fragment_guided_mid_proj_enabled", False))
+                and "local_nodes" in local
+                and self.fragment_relation_encoder is not None
+            ):
+                def _make_mid_proj(loc_dict, x_in, e_in, nm_in, kf_in):
+                    def _fn(h_mid: torch.Tensor) -> torch.Tensor:
+                        with torch.no_grad():
+                            mp = self.fragment_relation_encoder.map_to_parent(
+                                loc_dict, h_mid.detach(), x_in, nm_in,
+                                project_edges=True, parent_edge_probs=e_in,
+                            )
+                            ev = mp["edge_evidence"].float()
+                            sup = mp["edge_support"].float()
+                            if sup.ndim == 3:
+                                sup = sup.unsqueeze(-1)
+                            w_sup = 1.0 - torch.exp(-sup.clamp_min(0.0))
+                            prior = ev * w_sup * kf_in.to(ev.device, dtype=torch.float32).view(-1, 1, 1, 1)
+                            return prior.detach()
+                    return _fn
+                mid_proj_fn = _make_mid_proj(local, X, E, node_mask, keep_fg)
             parent_nodes, _, base_logits = self.fragment_guided_denoiser(
                 X, E, node_mask, t,
                 global_cond=g_spec_in,
@@ -2258,6 +2280,7 @@ class FEGDiffModel(nn.Module):
                 fragment_scale=keep_fg,
                 return_peak_attn=need_peak_attn,
                 precomputed_extra_features=fg_shared_extra,
+                mid_layer_edge_prior_fn=mid_proj_fn,
             )
         elif fg_eval_active and fg_alpha_vec is None and eff_fg_alpha >= 0.999:
             # Pure Stage 2B forward (single pass, same speed as Stage 1)
@@ -2276,6 +2299,28 @@ class FEGDiffModel(nn.Module):
                 if frag_elem_pair_prior is not None
                 else None
             )
+            mid_proj_fn_eval = None
+            if (
+                bool(self.cfg.get("fragment_guided_mid_proj_enabled", False))
+                and "local_nodes" in local
+                and self.fragment_relation_encoder is not None
+            ):
+                def _make_mid_proj_eval(loc_dict, x_in, e_in, nm_in, kf_in):
+                    def _fn(h_mid: torch.Tensor) -> torch.Tensor:
+                        with torch.no_grad():
+                            mp = self.fragment_relation_encoder.map_to_parent(
+                                loc_dict, h_mid.detach(), x_in, nm_in,
+                                project_edges=True, parent_edge_probs=e_in,
+                            )
+                            ev = mp["edge_evidence"].float()
+                            sup = mp["edge_support"].float()
+                            if sup.ndim == 3:
+                                sup = sup.unsqueeze(-1)
+                            w_sup = 1.0 - torch.exp(-sup.clamp_min(0.0))
+                            prior = ev * w_sup * kf_in.to(ev.device, dtype=torch.float32).view(-1, 1, 1, 1)
+                            return prior.detach()
+                    return _fn
+                mid_proj_fn_eval = _make_mid_proj_eval(local, X, E, node_mask, keep_fg)
             with torch.no_grad():
                 parent_nodes, _, base_logits = self.fragment_guided_denoiser(
                     X, E, node_mask, t,
@@ -2289,6 +2334,7 @@ class FEGDiffModel(nn.Module):
                     fragment_elem_pair_prior=fg_m_in,
                     fragment_scale=keep_fg,
                     return_peak_attn=False,
+                    mid_layer_edge_prior_fn=mid_proj_fn_eval,
                 )
         else:
             shared_extra = (
