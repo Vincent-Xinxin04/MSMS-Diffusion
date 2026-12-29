@@ -3001,8 +3001,8 @@ def main():
     base_lr = float(cfg.train.lr)
     if training_stage == "fragment_guided_train" and cfg.train.get("fragment_guided_backbone_lr") is not None:
         fg_bb_lr = float(cfg.train.get("fragment_guided_backbone_lr"))
-        if not 0 < fg_bb_lr <= base_lr:
-            raise ValueError("train.fragment_guided_backbone_lr 必须在 (0, train.lr] 内")
+        if not 0.0 <= fg_bb_lr <= base_lr:
+            raise ValueError("train.fragment_guided_backbone_lr 必须在 [0, train.lr] 内（0 表示冻结拷贝主干防过拟合）")
         fg_gate_params = []
         fg_new_params = []
         fg_bb_params = []
@@ -3033,16 +3033,20 @@ def main():
         if fg_gate_params:
             optimizer_params.append({"params": fg_gate_params, "weight_decay": 0.0})
         if fg_bb_params:
-            optimizer_params.append({
-                "params": fg_bb_params,
-                "lr": fg_bb_lr,
-                "lr_scale": fg_bb_lr / base_lr,
-            })
+            if fg_bb_lr == 0.0:
+                for p in fg_bb_params:
+                    p.requires_grad_(False)
+            else:
+                optimizer_params.append({
+                    "params": fg_bb_params,
+                    "lr": fg_bb_lr,
+                    "lr_scale": fg_bb_lr / base_lr,
+                })
         if rank == 0:
             print(
                 f"FragmentGuided 差分学习率: new_frag={base_lr:.1e} ({len(fg_new_params)}t) | "
                 f"gates={base_lr:.1e} wd=0 ({len(fg_gate_params)}t) | "
-                f"copied_backbone={fg_bb_lr:.1e} ({len(fg_bb_params)}t)",
+                f"copied_backbone={'FROZEN' if fg_bb_lr == 0.0 else f'{fg_bb_lr:.1e}'} ({len(fg_bb_params)}t)",
                 flush=True,
             )
     elif cascade:
