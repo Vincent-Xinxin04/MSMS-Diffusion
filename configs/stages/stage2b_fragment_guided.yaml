@@ -68,9 +68,9 @@ model:
   fragment_guided_subgraph_loss_weight: 0.0
   fragment_guided_selective_kl_enabled: false
   fragment_guided_anti_harm_kl_enabled: true
-  fragment_guided_anti_harm_kl_threshold: 0.70
+  fragment_guided_anti_harm_kl_threshold: 0.85
   backbone_adapt_big_mol_weight: 1.5
-  backbone_adapt_base_kl_weight: 15.0
+  backbone_adapt_base_kl_weight: 3.0
   backbone_adapt_attn_align_weight: 0.0
   fragment_guided_chem_valid_weight: 0.25
   fragment_guided_chem_valid_max_t: 0.35
