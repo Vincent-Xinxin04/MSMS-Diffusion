@@ -71,9 +71,9 @@ train:
   batch_size: 48
   num_epochs: 10
   lr: 2.0e-4
-  fragment_guided_backbone_lr: 1.5e-5
+  fragment_guided_backbone_lr: 3.0e-6
   fragment_guided_top_backbone_lr: 0.0
-  fragment_guided_unfreeze_out_head_lr: 1.5e-5
+  fragment_guided_unfreeze_out_head_lr: 3.0e-6
   fragment_guided_unfreeze_s2a_top_lr: 0.0
   lr_schedule: cosine
   min_lr_ratio: 0.05
