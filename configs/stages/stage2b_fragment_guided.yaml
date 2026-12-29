@@ -38,7 +38,7 @@ model:
   structure_align_beta_init: 0.2
   fragment_local_bond_chunk: 32
 
-  # Pure single-path FragmentGuidedDenoiser (v28: STRICT Stage 2 boundary, Top-2 on-manifold injection)
+  # Pure single-path FragmentGuidedDenoiser (v29: STRICT Stage 2, Top-2 frozen-BB + ultra-low-t<=0.12 chem_valid + light KL 0.005)
   fragment_guided_denoiser_enabled: true
   fragment_guided_top_layers: 2
   fragment_guided_co_membership_enabled: true
@@ -53,15 +53,15 @@ model:
   fragment_presence_gate_temp: 0.08
   fragment_slot_concentration_weight_enabled: true
   fragment_cross_attn_topk_peaks: 24
-  # Pure unbiased diffusion CE (zero downward chem_valid bond bias -> preserves Acc% while boosting Top-1/Pool-100!)
+  # Pure unbiased CE + ultra-low-t<=0.12 chem_valid (crushes BG Inv% 4.6%->1.5% without hurting t>60 recall) + tiny KL 0.005
   fragment_guided_frag_edge_focus_weight: 1.0
   fragment_guided_subgraph_loss_weight: 0.0
   fragment_guided_selective_kl_enabled: false
-  backbone_adapt_base_kl_weight: 0.0
+  backbone_adapt_base_kl_weight: 0.005
   backbone_adapt_attn_align_weight: 0.0
   backbone_adapt_attn_align_max_t: 0.60
-  fragment_guided_chem_valid_weight: 0.0
-  fragment_guided_chem_valid_max_t: 0.30
+  fragment_guided_chem_valid_weight: 0.04
+  fragment_guided_chem_valid_max_t: 0.12
 
 train:
   training_stage: fragment_guided_train
@@ -69,8 +69,8 @@ train:
   num_epochs: 10
   lr: 2.0e-4
   fragment_guided_backbone_lr: 0.0
-  fragment_guided_top_backbone_lr: 5.0e-6
-  fragment_guided_unfreeze_out_head_lr: 3.0e-5
+  fragment_guided_top_backbone_lr: 0.0
+  fragment_guided_unfreeze_out_head_lr: 2.0e-5
   fragment_guided_unfreeze_s2a_top_lr: 3.0e-5
   lr_schedule: cosine
   min_lr_ratio: 0.05
