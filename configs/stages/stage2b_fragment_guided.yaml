@@ -42,7 +42,7 @@ model:
   structure_align_beta_init: 0.2
   fragment_local_bond_chunk: 32
 
-  # Pure single-path FragmentGuidedDenoiser (v34: ALL 6 layers + full co-adaptation 1.5e-5 + dropout=0.10 + drop_prob=0.15 + frozen S1 & S2A)
+  # Pure single-path FragmentGuidedDenoiser (v35: ALL 6 layers + full co-adaptation 1.5e-5 + dropout=0.0 matching S1 + drop_prob=0.15 + frozen S1 & S2A)
   fragment_guided_denoiser_enabled: true
   fragment_guided_top_layers: 6
   fragment_guided_co_membership_enabled: true
@@ -50,7 +50,7 @@ model:
   fragment_guided_drop_prob: 0.15
   fragment_guided_spec_drop_prob: 0.0
   fragment_guided_gate_init: 0.01
-  fragment_guided_dropout: 0.10
+  fragment_guided_dropout: 0.0
   fragment_guided_time_gate_min_t: 0.08
   fragment_guided_time_gate_max_t: 0.55
   fragment_guided_time_gate_width: 0.04
