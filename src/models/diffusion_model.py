@@ -2137,6 +2137,11 @@ class FEGDiffModel(nn.Module):
                         xf = X.float()  # (B, N, A)
                         frag_elem_pair_prior = torch.einsum("bxyc,bix,bjy->bijc", elem_mat, xf, xf)
                         p_valid_m = (node_mask[:, :, None] & node_mask[:, None, :]).float().unsqueeze(-1)
+                        if bool(self.cfg.get("fragment_elem_pair_prior_center", False)):
+                            off_n = (~torch.eye(X.shape[1], device=X.device, dtype=torch.bool)).float().view(1, X.shape[1], X.shape[1], 1)
+                            pv_off = p_valid_m * off_n
+                            p_mean = (frag_elem_pair_prior * pv_off).sum(dim=(1, 2), keepdim=True) / pv_off.sum(dim=(1, 2), keepdim=True).clamp_min(1.0)
+                            frag_elem_pair_prior = (frag_elem_pair_prior - p_mean) * pv_off
                         frag_elem_pair_prior = (frag_elem_pair_prior * p_valid_m).to(ref_dtype)
                     if need_struct_stats:
                         w_sum = w_ks.sum(dim=(1, 2)).clamp_min(1e-4)

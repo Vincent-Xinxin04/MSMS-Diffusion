@@ -1069,8 +1069,12 @@ def compute_losses(
                 b_tgt_c = 0.5 * ((clean_edges.float() * orders_c).sum(-1) * sym_pm_c).sum(dim=(1, 2))
                 b_pred_c = 0.5 * val_pred.sum(dim=-1)
                 bud_per = ((b_pred_c - b_tgt_c) / n_ha_c).square()
+                if bool(cfg.model.get("fragment_guided_chem_dbe_only", False)):
+                    chem_per = bud_per
+                else:
+                    chem_per = ex_per + 0.5 * bud_per + 0.3 * deg_per
                 loss_fg_chem = (
-                    ((ex_per + 0.5 * bud_per + 0.3 * deg_per) * w_chem_t).sum()
+                    (chem_per * w_chem_t).sum()
                     / w_chem_t.sum().clamp_min(1.0)
                 )
         attn_align_w = float(cfg.model.get("backbone_adapt_attn_align_weight", 0.0))

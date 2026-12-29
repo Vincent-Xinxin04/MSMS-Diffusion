@@ -42,6 +42,7 @@ model:
   fragment_guided_top_layers: 6
   fragment_guided_co_membership_enabled: true
   fragment_guided_sample_gate_enabled: true
+  fragment_elem_pair_prior_center: true
   fragment_guided_dropout: 0.0
   fragment_guided_time_gate_min_t: 0.08
   fragment_guided_time_gate_max_t: 0.55
