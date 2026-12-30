@@ -117,6 +117,8 @@ fragment_guided_co_membership_enabled: false
 fragment_guided_co_membership_per_head_enabled: false
 fragment_guided_triangle_update_enabled: false
 fragment_subgraph_tokenizer_enabled: false
+fragment_relation_gnn_enabled: false
+fragment_per_peak_elem_co_membership_enabled: false
 fragment_guided_sample_gate_enabled: false
 fragment_elem_pair_prior_center: false
 fragment_guided_drop_prob: 0.10

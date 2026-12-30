@@ -42,22 +42,25 @@ model:
   structure_align_beta_init: 0.2
   fragment_local_bond_chunk: 32
 
-  # Pure single-path FragmentGuidedDenoiser (v38: Architectural Upgrade — 8-Head Per-Head Co-Membership + Deterministic Anti-Harm KL)
-  # 1) 8-Head Per-Head Co-Membership: each attention head routes a distinct chemical motif/ring system for BG & HG
-  # 2) Deterministic Anti-Harm KL (0.08 on S1-confident-correct edges p_S1(y)>=0.70): slashes Lost on SM & BG while leaving uncertain/wrong edges 100% free!
-  # 3) Keeps v37 winners: zero-centered elem_pair_prior + pure two-sided DBE (0.25@t<=0.35) + big_mol_w=1.5 + 15 epochs for full convergence!
+  # Stage 2B Clean Paradigm (s2b_v47):
+  # 1) FragmentRelationGNN over Stage 2A's KxK fragment-fragment relation matrix R[k,m]
+  # 2) Per-Peak Element-Pair Co-Membership M_k[X_i,X_j] * (A_{i,k}*A_{j,k}) + 8-head routing + TriangleEdgeUpdate
+  # 3) Clean 2-loss objective ONLY (L_diff + 0.02*L_attn_align) — deleted all 7 noisy auxiliary losses/gates!
+  # 4) 2-Step Training: Step 1 freezes copied backbone (0.0) & out_E (0.0) with spec_drop_prob=0.50 to force true fragment mastery!
   fragment_guided_denoiser_enabled: true
   fragment_guided_residual_mode: false
   fragment_guided_top_layers: 6
+  fragment_relation_gnn_enabled: true
+  fragment_per_peak_elem_co_membership_enabled: true
   fragment_guided_co_membership_enabled: true
   fragment_guided_co_membership_per_head_enabled: true
   fragment_guided_triangle_update_enabled: true
   fragment_subgraph_tokenizer_enabled: true
-  fragment_guided_sample_gate_enabled: true
+  fragment_guided_sample_gate_enabled: false
   fragment_elem_pair_prior_center: true
-  fragment_guided_drop_prob: 0.15
-  fragment_guided_spec_drop_prob: 0.0
-  fragment_guided_gate_init: 0.01
+  fragment_guided_drop_prob: 0.0
+  fragment_guided_spec_drop_prob: 0.50
+  fragment_guided_gate_init: 0.05
   fragment_guided_dropout: 0.0
   fragment_guided_time_gate_min_t: 0.08
   fragment_guided_time_gate_max_t: 0.55
@@ -68,24 +71,24 @@ model:
   fragment_slot_concentration_weight_enabled: true
   fragment_cross_attn_topk_peaks: 24
   fragment_guided_frag_edge_focus_weight: 1.0
-  fragment_guided_subgraph_loss_weight: 0.05
+  fragment_guided_subgraph_loss_weight: 0.0
   fragment_guided_selective_kl_enabled: false
   fragment_guided_anti_harm_kl_enabled: false
   fragment_guided_anti_harm_kl_threshold: 0.85
-  backbone_adapt_big_mol_weight: 1.5
+  backbone_adapt_big_mol_weight: 1.0
   backbone_adapt_base_kl_weight: 0.0
   backbone_adapt_attn_align_weight: 0.02
   backbone_adapt_attn_align_max_t: 0.55
-  fragment_guided_chem_valid_weight: 0.25
+  fragment_guided_chem_valid_weight: 0.0
   fragment_guided_chem_valid_max_t: 0.35
   fragment_guided_chem_dbe_only: true
 
 train:
   training_stage: fragment_guided_train
   batch_size: 48
-  num_epochs: 10
+  num_epochs: 8
   lr: 2.0e-4
-  fragment_guided_backbone_lr: 8.0e-6
+  fragment_guided_backbone_lr: 0.0
   fragment_guided_top_backbone_lr: 0.0
   fragment_guided_unfreeze_out_head_lr: 0.0
   fragment_guided_unfreeze_s2a_top_lr: 0.0

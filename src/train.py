@@ -188,6 +188,7 @@ def _load_initial_model_state(model, state, ignore_prefixes: tuple[str, ...] = (
             if name.startswith("fragment_guided_denoiser.")
             or name.startswith("fragment_poe_token_proj.")
             or name.startswith("fragment_poe_global_proj.")
+            or name.startswith("fragment_relation_gnn.")
             or name.startswith("fragment_guided_sample_gate.")
         )
     if bool(model.cfg.get("spectrum_peak_presence_bias_enabled", False)):
@@ -2986,6 +2987,8 @@ def main():
                 parameter.requires_grad_(False)
         model.fragment_poe_token_proj.requires_grad_(True)
         model.fragment_poe_global_proj.requires_grad_(True)
+        if getattr(model, "fragment_relation_gnn", None) is not None:
+            model.fragment_relation_gnn.requires_grad_(True)
         if getattr(model, "fragment_guided_sample_gate", None) is not None:
             model.fragment_guided_sample_gate.requires_grad_(True)
     else:
@@ -2995,6 +2998,8 @@ def main():
             model.fragment_poe_token_proj.requires_grad_(False)
         if getattr(model, "fragment_poe_global_proj", None) is not None:
             model.fragment_poe_global_proj.requires_grad_(False)
+        if getattr(model, "fragment_relation_gnn", None) is not None:
+            model.fragment_relation_gnn.requires_grad_(False)
     if training_stage == "projection_corrector":
         model.fragment_relation_encoder.requires_grad_(False)
         model.fragment_relation_encoder.local_query.requires_grad_(True)
@@ -3064,10 +3069,12 @@ def main():
                 bool(cfg.model.get("fragment_guided_residual_mode", False))
                 or n.startswith("fragment_poe_token_proj.")
                 or n.startswith("fragment_poe_global_proj.")
+                or n.startswith("fragment_relation_gnn.")
                 or n.startswith("fragment_guided_sample_gate.")
                 or ".fragment_cross_attention." in n
                 or ".fragment_norm." in n
                 or ".fragment_edge_" in n
+                or ".fragment_per_peak_" in n
                 or ".fragment_co_membership_" in n
                 or ".fragment_film_" in n
                 or ".fragment_tri_" in n
@@ -3125,7 +3132,7 @@ def main():
         if rank == 0:
             print(
                 f"FragmentGuided 差分学习率: new_frag={base_lr:.1e} ({len(fg_new_params)}t) | "
-                f"gates={base_lr:.1e} wd=0 ({len(fg_gate_params)}t) | "
+                f"gates={base_lr * 10.0:.1e} wd=0 ({len(fg_gate_params)}t) | "
                 f"out_E={fg_out_lr:.1e} ({len(fg_out_params)}t) | "
                 f"s2a_top={fg_s2a_lr:.1e} ({len(fg_s2a_params)}t) | "
                 f"top_bb={fg_top_bb_lr:.1e} ({len(fg_top_bb_params)}t) | "

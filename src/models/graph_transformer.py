@@ -40,6 +40,7 @@ class GraphTransformer(nn.Module):
         fragment_co_membership_per_head_enabled: bool = False,
         fragment_triangle_update_enabled: bool = False,
         fragment_elem_pair_prior_dim: int = 0,
+        fragment_per_peak_prior_dim: int = 0,
         fragment_film_enabled: bool = False,
     ):
         """
@@ -66,6 +67,7 @@ class GraphTransformer(nn.Module):
         self.fragment_co_membership_per_head_enabled = bool(fragment_co_membership_per_head_enabled)
         self.fragment_triangle_update_enabled = bool(fragment_triangle_update_enabled)
         self.fragment_elem_pair_prior_dim = max(0, int(fragment_elem_pair_prior_dim))
+        self.fragment_per_peak_prior_dim = max(0, int(fragment_per_peak_prior_dim))
         self.fragment_film_enabled = bool(fragment_film_enabled)
 
         x_in_dim = input_dims["X"] + (self.EXTRA_X_DIM if self.extra_graph_features_enabled else 0)
@@ -110,6 +112,7 @@ class GraphTransformer(nn.Module):
                     fragment_co_membership_per_head_enabled=self.fragment_co_membership_per_head_enabled,
                     fragment_triangle_update_enabled=self.fragment_triangle_update_enabled,
                     fragment_elem_pair_prior_dim=self.fragment_elem_pair_prior_dim,
+                    fragment_per_peak_prior_dim=self.fragment_per_peak_prior_dim,
                 )
                 for layer_idx in range(num_layers)
             ]
@@ -202,6 +205,7 @@ class GraphTransformer(nn.Module):
         fragment_token_mask: torch.Tensor | None = None,
         fragment_global: torch.Tensor | None = None,
         fragment_elem_pair_prior: torch.Tensor | None = None,
+        fragment_per_peak_prior: torch.Tensor | None = None,
         fragment_scale: torch.Tensor | None = None,
         return_peak_attn: bool = False,
         compute_edge_logits: bool = True,
@@ -267,6 +271,7 @@ class GraphTransformer(nn.Module):
                 fragment_tokens=fragment_tokens,
                 fragment_token_mask=fragment_token_mask,
                 fragment_elem_pair_prior=fragment_elem_pair_prior,
+                fragment_per_peak_prior=fragment_per_peak_prior,
                 fragment_scale=fragment_scale,
                 return_peak_attn=return_peak_attn,
             )
@@ -307,7 +312,8 @@ class GraphTransformerLayer(nn.Module):
                  fragment_co_membership_enabled: bool = False,
                  fragment_co_membership_per_head_enabled: bool = False,
                  fragment_triangle_update_enabled: bool = False,
-                 fragment_elem_pair_prior_dim: int = 0):
+                 fragment_elem_pair_prior_dim: int = 0,
+                 fragment_per_peak_prior_dim: int = 0):
         super().__init__()
         self.hidden_dim = hidden_dim
         self.num_heads = num_heads
@@ -356,6 +362,12 @@ class GraphTransformerLayer(nn.Module):
                     nn.Linear(fragment_elem_pair_prior_dim, edge_mid)
                     if fragment_elem_pair_prior_dim > 0 else None
                 )
+                if fragment_per_peak_prior_dim > 0:
+                    self.fragment_per_peak_prior_proj = nn.Linear(fragment_per_peak_prior_dim, edge_mid)
+                    nn.init.normal_(self.fragment_per_peak_prior_proj.weight, std=0.02)
+                    nn.init.zeros_(self.fragment_per_peak_prior_proj.bias)
+                else:
+                    self.fragment_per_peak_prior_proj = None
                 if fragment_co_membership_enabled:
                     self.fragment_co_membership_proj = nn.Linear(hidden_dim, edge_mid)
                     nn.init.normal_(self.fragment_co_membership_proj.weight, std=0.02)
@@ -396,6 +408,7 @@ class GraphTransformerLayer(nn.Module):
                 self.fragment_edge_sum = None
                 self.fragment_edge_prod = None
                 self.fragment_edge_prior_proj = None
+                self.fragment_per_peak_prior_proj = None
                 self.fragment_co_membership_proj = None
                 self.fragment_co_membership_per_head_enabled = False
                 self.fragment_edge_out = None
@@ -449,6 +462,7 @@ class GraphTransformerLayer(nn.Module):
         fragment_tokens: torch.Tensor | None = None,
         fragment_token_mask: torch.Tensor | None = None,
         fragment_elem_pair_prior: torch.Tensor | None = None,
+        fragment_per_peak_prior: torch.Tensor | None = None,
         fragment_scale: torch.Tensor | None = None,
         return_peak_attn: bool = False,
     ) -> tuple[torch.Tensor, torch.Tensor]:
@@ -599,6 +613,18 @@ class GraphTransformerLayer(nn.Module):
                             )
                             co_edge = torch.einsum("bik,bjk,bkd->bijd", attn_clean, attn_clean, fk_edge)
                         f_pair = f_pair + co_edge.to(f_pair.dtype)
+                        if (
+                            self.fragment_per_peak_prior_proj is not None
+                            and fragment_per_peak_prior is not None
+                        ):
+                            # Per-peak element-pair bond prior weighted by atom co-membership:
+                            # P_frag[i,j] = sum_k (A_{i,k} * A_{j,k}) * M_k[X_i, X_j]
+                            attn_m = attn_clean.mean(dim=1) if attn_clean.ndim == 4 else attn_clean
+                            co_pair = torch.einsum("bik,bjk->bkij", attn_m, attn_m)
+                            pp_prior = (
+                                co_pair.unsqueeze(-1) * fragment_per_peak_prior.to(co_pair.dtype)
+                            ).sum(dim=1)
+                            f_pair = f_pair + self.fragment_per_peak_prior_proj(pp_prior.to(f_pair.dtype))
                     if (
                         self.fragment_edge_prior_proj is not None
                         and fragment_elem_pair_prior is not None
@@ -743,6 +769,7 @@ class FragmentResidualDenoiser(nn.Module):
         fragment_token_mask: torch.Tensor | None = None,
         fragment_global: torch.Tensor | None = None,
         fragment_elem_pair_prior: torch.Tensor | None = None,
+        fragment_per_peak_prior: torch.Tensor | None = None,
         fragment_scale: torch.Tensor | None = None,
         return_peak_attn: bool = False,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
@@ -772,6 +799,7 @@ class FragmentResidualDenoiser(nn.Module):
                 fragment_tokens=fragment_tokens,
                 fragment_token_mask=fragment_token_mask,
                 fragment_elem_pair_prior=fragment_elem_pair_prior,
+                fragment_per_peak_prior=fragment_per_peak_prior,
                 fragment_scale=fragment_scale,
                 return_peak_attn=return_peak_attn,
             )
@@ -788,3 +816,71 @@ class FragmentResidualDenoiser(nn.Module):
             pair_valid = pair_valid * fragment_scale.to(delta_e.dtype).view(bs, 1, 1, 1)
         delta_e = delta_e * pair_valid
         return h, e, delta_e
+
+
+class FragmentRelationGNN(nn.Module):
+    """2-layer edge-biased Transformer over Stage 2A's K selected fragment peaks
+    using the predicted K x K fragment-fragment relation matrix R[k, m]
+    (complementary, subset, overlap, neutral-loss relations).
+
+    Runs strictly in Stage 2 fragment space (ZERO parent mapping / ZERO Stage 3 modules).
+    """
+
+    def __init__(self, hidden_dim: int, num_heads: int = 4, rel_dim: int = 5, num_layers: int = 2, dropout: float = 0.0):
+        super().__init__()
+        self.hidden_dim = hidden_dim
+        self.num_heads = num_heads
+        self.head_dim = hidden_dim // num_heads
+        self.layers = nn.ModuleList()
+        for _ in range(max(1, int(num_layers))):
+            self.layers.append(
+                nn.ModuleDict(
+                    {
+                        "norm1": nn.LayerNorm(hidden_dim),
+                        "qkv": nn.Linear(hidden_dim, hidden_dim * 3),
+                        "rel_bias": nn.Linear(rel_dim, num_heads),
+                        "out": nn.Linear(hidden_dim, hidden_dim),
+                        "norm2": nn.LayerNorm(hidden_dim),
+                        "ffn": MLP([hidden_dim, hidden_dim * 2, hidden_dim]),
+                    }
+                )
+            )
+            nn.init.normal_(self.layers[-1]["out"].weight, std=0.02)
+            nn.init.zeros_(self.layers[-1]["out"].bias)
+        self.dropout = float(dropout)
+
+    def forward(
+        self,
+        tokens: torch.Tensor,
+        token_mask: torch.Tensor,
+        relations: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        bs, k, d = tokens.shape
+        if k == 0:
+            return tokens
+        mask_b = token_mask.bool()
+        safe_mask = mask_b.clone()
+        empty = ~safe_mask.any(dim=-1)
+        safe_mask[:, 0] |= empty
+        valid_keys = safe_mask[:, None, :].expand(-1, k, -1) | torch.eye(k, device=tokens.device, dtype=torch.bool).unsqueeze(0)
+        x = tokens
+        for layer in self.layers:
+            h = layer["norm1"](x)
+            qkv = layer["qkv"](h).reshape(bs, k, 3, self.num_heads, self.head_dim)
+            q, k_t, v = qkv.unbind(dim=2)
+            q = q.transpose(1, 2)
+            k_t = k_t.transpose(1, 2)
+            v = v.transpose(1, 2)
+            rel_in = (
+                relations.to(h.dtype)
+                if relations is not None
+                else h.new_zeros((bs, k, k, layer["rel_bias"].in_features))
+            )
+            bias = layer["rel_bias"](rel_in).permute(0, 3, 1, 2)
+            attn_bias = bias.masked_fill(~valid_keys.unsqueeze(1), float("-inf"))
+            out = F.scaled_dot_product_attention(q, k_t, v, attn_mask=attn_bias)
+            out = out.transpose(1, 2).reshape(bs, k, d)
+            x = x + F.dropout(layer["out"](out), p=self.dropout, training=self.training)
+            x = x + F.dropout(layer["ffn"](layer["norm2"](x)), p=self.dropout, training=self.training)
+            x = x * mask_b.to(x.dtype).unsqueeze(-1)
+        return x

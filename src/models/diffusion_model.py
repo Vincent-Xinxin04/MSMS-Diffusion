@@ -9,7 +9,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from src.models.fragment_relation_encoder import FragmentRelationEncoder, fragment_relation_loss
-from src.models.graph_transformer import FragmentResidualDenoiser, GraphTransformer
+from src.models.graph_transformer import FragmentRelationGNN, FragmentResidualDenoiser, GraphTransformer
 from src.models.global_spectrum_encoder import GlobalSpectrumEncoder
 from src.models.layers import apply_lora_to_linear_layers, set_lora_only_trainable
 
@@ -698,10 +698,24 @@ class FEGDiffModel(nn.Module):
                         self.cfg.get("fragment_guided_triangle_update_enabled", False)
                     ),
                     fragment_elem_pair_prior_dim=bond_dim,
+                    fragment_per_peak_prior_dim=(
+                        bond_dim if bool(self.cfg.get("fragment_per_peak_elem_co_membership_enabled", False)) else 0
+                    ),
                     fragment_film_enabled=True,
                 )
                 for parameter in self.fragment_guided_denoiser.mlp_out_X.parameters():
                     parameter.requires_grad_(False)
+            self.fragment_relation_gnn = (
+                FragmentRelationGNN(
+                    hidden_dim=hidden,
+                    num_heads=min(4, int(self.cfg.num_heads)),
+                    rel_dim=5,
+                    num_layers=2,
+                    dropout=fg_dropout,
+                )
+                if bool(self.cfg.get("fragment_relation_gnn_enabled", False))
+                else None
+            )
             self.fragment_subgraph_tokenizer_enabled = bool(
                 self.cfg.get("fragment_subgraph_tokenizer_enabled", False)
             )
@@ -730,6 +744,7 @@ class FEGDiffModel(nn.Module):
                 self.fragment_guided_sample_gate = None
         else:
             self.fragment_guided_denoiser = None
+            self.fragment_relation_gnn = None
             self.fragment_subgraph_tokenizer_enabled = False
             self.fragment_poe_token_proj = None
             self.fragment_poe_global_proj = None
@@ -848,6 +863,8 @@ class FEGDiffModel(nn.Module):
                     layer.fragment_attention_gate.fill_(gate_init)
                 if getattr(layer, "fragment_edge_gate", None) is not None:
                     layer.fragment_edge_gate.fill_(gate_init)
+                if getattr(layer, "fragment_tri_gate", None) is not None:
+                    layer.fragment_tri_gate.fill_(gate_init)
             if getattr(self.fragment_guided_denoiser, "fragment_film_gate", None) is not None:
                 self.fragment_guided_denoiser.fragment_film_gate.fill_(gate_init)
         return copied
@@ -2013,6 +2030,7 @@ class FEGDiffModel(nn.Module):
         frag_token_mask = None
         frag_global = None
         frag_elem_pair_prior = None
+        frag_per_peak_prior = None
         frag_mean_conc = None
         frag_attn_peak_indices = None
         poe_tokens = None
@@ -2036,6 +2054,7 @@ class FEGDiffModel(nn.Module):
                     frag_token_mask,
                     frag_global,
                     frag_elem_pair_prior,
+                    frag_per_peak_prior,
                     frag_mean_conc,
                     frag_attn_peak_indices,
                     poe_tokens,
@@ -2189,6 +2208,29 @@ class FEGDiffModel(nn.Module):
                         poe_tokens = poe_tokens * pres_gate.to(poe_tokens.dtype).unsqueeze(-1)
                     elif conc_weight_enabled:
                         poe_tokens = poe_tokens * (0.25 + 0.75 * slot_conc).to(poe_tokens.dtype).unsqueeze(-1)
+                    if self.fragment_relation_gnn is not None:
+                        rel_src = local.get("local_relations")
+                        if rel_src is None:
+                            rel_src = local.get("sparse_relations")
+                        if rel_src is not None and rel_src.shape[1] == ek_t.shape[1] and rel_src.shape[2] == ek_t.shape[1]:
+                            if top_idx_f is not None:
+                                r_dim = rel_src.shape[-1]
+                                k_sel = top_idx_f.shape[1]
+                                rel_1 = torch.gather(
+                                    rel_src, 1,
+                                    top_idx_f[:, :, None, None].expand(-1, -1, rel_src.shape[2], r_dim),
+                                )
+                                rel_sel = torch.gather(
+                                    rel_1, 2,
+                                    top_idx_f[:, None, :, None].expand(-1, k_sel, -1, r_dim),
+                                )
+                            else:
+                                rel_sel = rel_src
+                        else:
+                            rel_sel = None
+                        poe_tokens = self.fragment_relation_gnn(poe_tokens, frag_token_mask, rel_sel)
+                        if clean_pres_gate and pres_gate is not None:
+                            poe_tokens = poe_tokens * pres_gate.to(poe_tokens.dtype).unsqueeze(-1)
                 mask_f_tok = frag_token_mask.float()
                 frag_mean_conc = (
                     (slot_conc * mask_f_tok).sum(dim=1) / mask_f_tok.sum(dim=1).clamp_min(1.0)
@@ -2229,10 +2271,17 @@ class FEGDiffModel(nn.Module):
                         la_mt = la_m.transpose(1, 2)  # (B*M, A, L)
                         w_flat = w_ks.reshape(b_sz * k_sz * s_sz, 1, 1)
                         elem_slices = []
+                        need_per_peak_elem = bool(
+                            self.cfg.get("fragment_per_peak_elem_co_membership_enabled", False)
+                        )
+                        elem_k_slices = []
                         for c_idx in range(de_sz):
                             adj_c = lb_f[..., c_idx].reshape(b_sz * k_sz * s_sz, l_sz, l_sz) * w_flat
                             mat_c = torch.bmm(torch.bmm(la_mt, adj_c), la_m)  # (B*M, A, A)
-                            elem_slices.append(mat_c.view(b_sz, k_sz * s_sz, a_sz, a_sz).sum(dim=1))
+                            mat_ks = mat_c.view(b_sz, k_sz, s_sz, a_sz, a_sz)
+                            elem_slices.append(mat_ks.sum(dim=(1, 2)))
+                            if need_per_peak_elem:
+                                elem_k_slices.append(mat_ks.sum(dim=2))  # (B, K_sel, A, A)
                         elem_mat = torch.stack(elem_slices, dim=-1)  # (B, A, A, de)
                         elem_mat = 0.5 * (elem_mat + elem_mat.transpose(1, 2))
                         elem_mat = torch.log1p(elem_mat.clamp_min(0.0))
@@ -2246,6 +2295,16 @@ class FEGDiffModel(nn.Module):
                             p_mean = (frag_elem_pair_prior * pv_off).sum(dim=(1, 2), keepdim=True) / pv_off.sum(dim=(1, 2), keepdim=True).clamp_min(1.0)
                             frag_elem_pair_prior = (frag_elem_pair_prior - p_mean) * pv_off
                         frag_elem_pair_prior = (frag_elem_pair_prior * p_valid_m).to(ref_dtype)
+                        if need_per_peak_elem and elem_k_slices:
+                            elem_k = torch.stack(elem_k_slices, dim=-1)  # (B, K_sel, A, A, de)
+                            elem_k = 0.5 * (elem_k + elem_k.transpose(2, 3))
+                            elem_k = torch.log1p(elem_k.clamp_min(0.0))
+                            tmp_k = torch.einsum("bkxyc,bix->bkiyc", elem_k, xf)
+                            pp_k = torch.einsum("bkiyc,bjy->bkijc", tmp_k, xf)
+                            off_nk = (~torch.eye(X.shape[1], device=X.device, dtype=torch.bool)).float().view(1, 1, X.shape[1], X.shape[1], 1)
+                            pv_k = p_valid_m.unsqueeze(1) * off_nk
+                            pk_mean = (pp_k * pv_k).sum(dim=(2, 3), keepdim=True) / pv_k.sum(dim=(2, 3), keepdim=True).clamp_min(1.0)
+                            frag_per_peak_prior = ((pp_k - pk_mean) * pv_k).to(ref_dtype)
                     if need_struct_stats:
                         w_sum = w_ks.sum(dim=(1, 2)).clamp_min(1e-4)
                         n_act_ks = act_f.sum(dim=-1)  # (B, K_sel, S)
@@ -2289,6 +2348,7 @@ class FEGDiffModel(nn.Module):
                         frag_token_mask,
                         frag_global,
                         frag_elem_pair_prior,
+                        frag_per_peak_prior,
                         frag_mean_conc,
                         frag_attn_peak_indices,
                         poe_tokens,
@@ -2352,7 +2412,14 @@ class FEGDiffModel(nn.Module):
                 keep_spec[0] = 1.0
             elif bool(encoded.get("_fg_drop_fragment", False)):
                 keep_fg = torch.zeros(X.shape[0], device=X.device, dtype=torch.float32)
-                keep_spec = torch.ones(X.shape[0], device=X.device, dtype=torch.float32)
+                keep_spec = (
+                    torch.zeros(X.shape[0], device=X.device, dtype=torch.float32)
+                    if bool(encoded.get("_fg_drop_spectrum", False))
+                    else torch.ones(X.shape[0], device=X.device, dtype=torch.float32)
+                )
+            elif bool(encoded.get("_fg_drop_spectrum", False)):
+                keep_fg = torch.ones(X.shape[0], device=X.device, dtype=torch.float32)
+                keep_spec = torch.zeros(X.shape[0], device=X.device, dtype=torch.float32)
             else:
                 keep_fg = torch.ones(X.shape[0], device=X.device, dtype=torch.float32)
                 keep_spec = torch.ones(X.shape[0], device=X.device, dtype=torch.float32)
@@ -2444,6 +2511,7 @@ class FEGDiffModel(nn.Module):
                     fragment_token_mask=frag_token_mask,
                     fragment_global=fg_g_in,
                     fragment_elem_pair_prior=fg_m_in,
+                    fragment_per_peak_prior=frag_per_peak_prior,
                     fragment_scale=keep_fg,
                     return_peak_attn=need_peak_attn,
                     precomputed_extra_features=fg_shared_extra,
@@ -2453,6 +2521,11 @@ class FEGDiffModel(nn.Module):
             keep_fg = (
                 torch.zeros(X.shape[0], device=X.device, dtype=torch.float32)
                 if bool(encoded.get("_fg_drop_fragment", False))
+                else torch.ones(X.shape[0], device=X.device, dtype=torch.float32)
+            )
+            keep_spec_ev = (
+                torch.zeros(X.shape[0], device=X.device, dtype=torch.float32)
+                if bool(encoded.get("_fg_drop_spectrum", False))
                 else torch.ones(X.shape[0], device=X.device, dtype=torch.float32)
             )
             fg_min_t = float(self.cfg.get("fragment_guided_time_gate_min_t", 0.0))
@@ -2470,12 +2543,18 @@ class FEGDiffModel(nn.Module):
                 if frag_elem_pair_prior is not None
                 else None
             )
+            g_spec_ev = global_cond * keep_spec_ev.to(global_cond.dtype).view(-1, 1)
+            s_peaks_ev = (
+                spectrum_peaks * keep_spec_ev.to(spectrum_peaks.dtype).view(-1, 1, 1)
+                if spectrum_peaks is not None
+                else None
+            )
             with torch.no_grad():
                 if self.fragment_guided_residual_mode:
                     h_s1, e_s1, logits_s1 = self.backbone(
                         X, E, node_mask, t,
-                        global_cond=global_cond,
-                        spectrum_peaks=spectrum_peaks,
+                        global_cond=g_spec_ev,
+                        spectrum_peaks=s_peaks_ev,
                         spectrum_peak_mask=peak_mask_eff,
                         spectrum_peak_presence=peak_pres_full,
                         fragment_tokens=None,
@@ -2501,14 +2580,15 @@ class FEGDiffModel(nn.Module):
                 else:
                     parent_nodes, _, base_logits = self.fragment_guided_denoiser(
                         X, E, node_mask, t,
-                        global_cond=global_cond,
-                        spectrum_peaks=spectrum_peaks,
+                        global_cond=g_spec_ev,
+                        spectrum_peaks=s_peaks_ev,
                         spectrum_peak_mask=peak_mask_eff,
                         spectrum_peak_presence=peak_pres_full,
                         fragment_tokens=poe_tokens,
                         fragment_token_mask=frag_token_mask,
                         fragment_global=fg_g_in,
                         fragment_elem_pair_prior=fg_m_in,
+                        fragment_per_peak_prior=frag_per_peak_prior,
                         fragment_scale=keep_fg,
                         return_peak_attn=False,
                     )
@@ -2563,6 +2643,7 @@ class FEGDiffModel(nn.Module):
                             fragment_token_mask=frag_token_mask,
                             fragment_global=fg_g_in,
                             fragment_elem_pair_prior=fg_m_in,
+                            fragment_per_peak_prior=frag_per_peak_prior,
                             fragment_scale=keep_fg,
                             return_peak_attn=False,
                         )
@@ -2579,6 +2660,7 @@ class FEGDiffModel(nn.Module):
                             fragment_token_mask=frag_token_mask,
                             fragment_global=fg_g_in,
                             fragment_elem_pair_prior=fg_m_in,
+                            fragment_per_peak_prior=frag_per_peak_prior,
                             fragment_scale=keep_fg,
                             return_peak_attn=False,
                             precomputed_extra_features=shared_extra,
