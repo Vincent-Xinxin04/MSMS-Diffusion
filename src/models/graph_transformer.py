@@ -451,19 +451,37 @@ class GraphTransformerLayer(nn.Module):
         )
         if self.fragment_partition_attention_enabled:
             edge_mid_p = max(64, hidden_dim // 2)
-            self.fragment_part_q = nn.Linear(hidden_dim, 64)
-            self.fragment_part_k = nn.Linear(hidden_dim, 64)
+            self.fragment_part_q = nn.Sequential(
+                nn.Linear(hidden_dim, 128),
+                nn.GELU(),
+                nn.LayerNorm(128),
+                nn.Linear(128, 64),
+            )
+            self.fragment_part_k = nn.Sequential(
+                nn.Linear(hidden_dim, 128),
+                nn.GELU(),
+                nn.LayerNorm(128),
+                nn.Linear(128, 64),
+            )
             self.fragment_part_v = nn.Linear(hidden_dim, hidden_dim)
-            self.fragment_part_log_tau = nn.Parameter(torch.tensor(math.log(6.0)))
-            self.fragment_part_elem_beta = nn.Parameter(torch.tensor(0.5))
+            self.fragment_part_edge_aff = nn.Linear(hidden_dim, 1)
+            self.fragment_part_rel_couple = nn.Linear(5, 1, bias=False)
+            self.fragment_part_log_tau = nn.Parameter(torch.tensor(math.log(8.0)))
+            self.fragment_part_elem_beta = nn.Parameter(torch.tensor(0.8))
+            self.fragment_part_edge_gamma = nn.Parameter(torch.tensor(0.5))
+            self.fragment_part_rel_gamma = nn.Parameter(torch.tensor(0.3))
             self.fragment_part_edge_proj = nn.Linear(4, edge_mid_p)
             self.fragment_part_rel_proj = nn.Linear(5, edge_mid_p)
         else:
             self.fragment_part_q = None
             self.fragment_part_k = None
             self.fragment_part_v = None
+            self.fragment_part_edge_aff = None
+            self.fragment_part_rel_couple = None
             self.register_parameter("fragment_part_log_tau", None)
             self.register_parameter("fragment_part_elem_beta", None)
+            self.register_parameter("fragment_part_edge_gamma", None)
+            self.register_parameter("fragment_part_rel_gamma", None)
             self.fragment_part_edge_proj = None
             self.fragment_part_rel_proj = None
         self._last_frag_attn: torch.Tensor | None = None
@@ -581,8 +599,14 @@ class GraphTransformerLayer(nn.Module):
             h = h + gate * F.dropout(peak_context, p=self.dropout, training=self.training)
         self._last_frag_attn = None
         self._last_frag_part = None
+        skip_muted_frag = (
+            (not self.training)
+            and fragment_scale is not None
+            and float(fragment_scale.abs().max().item()) < 1e-3
+        )
         if (
-            self.fragment_cross_attention is not None
+            not skip_muted_frag
+            and self.fragment_cross_attention is not None
             and fragment_tokens is not None
             and fragment_token_mask is not None
         ):
@@ -633,16 +657,44 @@ class GraphTransformerLayer(nn.Module):
                     cap_hi = (n_valid - 0.25).clamp_min(0.5)
                     part_cap = cap_raw.clamp(min=0.5)
                     part_cap = torch.minimum(part_cap, cap_hi)
-                    mean_l = (part_logits * nm_f32).sum(dim=1, keepdim=True) / n_valid
-                    logits_c = (part_logits - mean_l) * nm_f32
                     ratio_c = (part_cap / (n_valid - part_cap).clamp_min(0.25)).clamp(1e-3, 1e3)
-                    b_off = torch.log(ratio_c)
-                    for _ in range(4):
-                        p_it = torch.sigmoid(logits_c + b_off) * nm_f32
-                        err = p_it.sum(dim=1, keepdim=True) - part_cap
-                        deriv = (p_it * (1.0 - p_it)).sum(dim=1, keepdim=True).clamp_min(1e-3)
-                        b_off = b_off - (err / deriv).clamp(-3.0, 3.0)
-                    part_P = torch.sigmoid(logits_c + b_off) * nm_f32 * pm_f32 * (~empty_f).float().view(bs, 1, 1)
+                    log_ratio_c = torch.log(ratio_c)
+
+                    def _solve_cap(s_logits: torch.Tensor, n_iter: int = 3) -> torch.Tensor:
+                        ml = (s_logits * nm_f32).sum(dim=1, keepdim=True) / n_valid
+                        lc = (s_logits - ml) * nm_f32
+                        bo = log_ratio_c
+                        for _ in range(n_iter):
+                            p_it = torch.sigmoid(lc + bo) * nm_f32
+                            err = p_it.sum(dim=1, keepdim=True) - part_cap
+                            deriv = (p_it * (1.0 - p_it)).sum(dim=1, keepdim=True).clamp_min(1e-3)
+                            bo = bo - (err / deriv).clamp(-3.0, 3.0)
+                        return torch.sigmoid(lc + bo) * nm_f32 * pm_f32 * (~empty_f).float().view(bs, 1, 1)
+
+                    part_P0 = _solve_cap(part_logits, n_iter=3)
+                    # 1-step graph-edge connectedness + cross-peak relation R[k,m] propagation:
+                    # propagates heteroatom-anchored fragment membership across likely bonds & complementary peaks
+                    off_n_b = (~torch.eye(n, device=h.device, dtype=torch.bool)).unsqueeze(0)
+                    valid_e_b = node_mask.unsqueeze(1) & node_mask.unsqueeze(2) & off_n_b
+                    safe_e_b = valid_e_b.clone()
+                    no_nbr = ~safe_e_b.any(dim=-1)
+                    safe_e_b = safe_e_b | (torch.eye(n, device=h.device, dtype=torch.bool).unsqueeze(0) & no_nbr.unsqueeze(-1))
+                    e_aff_raw = self.fragment_part_edge_aff(e).squeeze(-1).float()
+                    e_aff_raw = e_aff_raw.masked_fill(~safe_e_b, -1e4)
+                    e_aff = F.softmax(e_aff_raw, dim=-1) * (~no_nbr).float().unsqueeze(-1) * nm_f32
+                    prop_e = torch.bmm(e_aff, part_P0)
+                    edge_g = 4.0 * torch.tanh(self.fragment_part_edge_gamma.float())
+                    part_logits_2 = part_logits + edge_g * prop_e
+                    if self.fragment_part_rel_couple is not None and fragment_rel_mat is not None:
+                        k_cur = f_mask.shape[1]
+                        off_k_b = (~torch.eye(k_cur, device=h.device, dtype=torch.bool)).unsqueeze(0)
+                        valid_rk = (f_mask.unsqueeze(1) & f_mask.unsqueeze(2) & off_k_b).float()
+                        r_w = self.fragment_part_rel_couple(fragment_rel_mat.float()).squeeze(-1) * valid_rk
+                        r_denom = valid_rk.sum(dim=-1, keepdim=True).clamp_min(1.0)
+                        prop_r = torch.bmm(part_P0, r_w / r_denom)
+                        rel_g = 4.0 * torch.tanh(self.fragment_part_rel_gamma.float())
+                        part_logits_2 = part_logits_2 + rel_g * prop_r
+                    part_P = _solve_cap(part_logits_2, n_iter=3)
                     self._last_frag_part = part_P
                     p_row = part_P / part_P.sum(dim=-1, keepdim=True).clamp_min(1e-4)
                     part_v = self.fragment_part_v(masked_ftok)
@@ -684,9 +736,20 @@ class GraphTransformerLayer(nn.Module):
                             (sq_i.unsqueeze(2) + sq_i.unsqueeze(1) - 2.0 * shared).clamp_min(0.0)
                             / (deg_p.unsqueeze(2) + deg_p.unsqueeze(1)).clamp_min(1.0)
                         )
-                        part_e_feat = torch.stack(
+                        raw_part_e = torch.stack(
                             [torch.log1p(shared.clamp_min(0.0)), jacc, inv_co, xor_sep],
                             dim=-1,
+                        )
+                        off_pe = (
+                            node_mask.unsqueeze(1)
+                            & node_mask.unsqueeze(2)
+                            & (~torch.eye(n, device=h.device, dtype=torch.bool).unsqueeze(0))
+                        ).float().unsqueeze(-1)
+                        cnt_pe = off_pe.sum(dim=(1, 2), keepdim=True).clamp_min(1.0)
+                        mu_pe = (raw_part_e * off_pe).sum(dim=(1, 2), keepdim=True) / cnt_pe
+                        var_pe = ((raw_part_e - mu_pe).square() * off_pe).sum(dim=(1, 2), keepdim=True) / cnt_pe
+                        part_e_feat = (
+                            ((raw_part_e - mu_pe) / (var_pe + 1e-4).sqrt()).clamp(-4.0, 4.0) * off_pe
                         ).to(f_pair.dtype)
                         f_pair = f_pair + self.fragment_part_edge_proj(part_e_feat)
                         if (
@@ -702,7 +765,8 @@ class GraphTransformerLayer(nn.Module):
                             self.fragment_per_peak_prior_proj is not None
                             and fragment_per_peak_prior is not None
                         ):
-                            p_w = p_f * inv_cap.unsqueeze(1).sqrt()
+                            size_norm = (n_valid / 15.0).clamp(0.5, 3.0)  # (B, 1, 1) N-invariant HG scaling!
+                            p_w = p_f * (inv_cap.unsqueeze(1) * size_norm).sqrt()
                             co_pair = torch.einsum("bik,bjk->bkij", p_w, p_w)
                             pp_prior = torch.einsum(
                                 "bkij,bkijc->bijc",

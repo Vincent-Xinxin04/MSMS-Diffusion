@@ -148,6 +148,7 @@ fragment_partition_loss_max_t: 0.70
 fragment_partition_jaccard_weight: 1.0
 fragment_guided_self_rollout_prob: 0.0
 fragment_guided_self_rollout_delta: 5
+fragment_guided_chem_vex_ratio: 0.0
 
 # Stage 3: 显式母体空间投影与局部边修正 (RelationalEdgeCorrector)
 guidance: structured  # none | structured

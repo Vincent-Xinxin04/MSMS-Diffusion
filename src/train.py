@@ -1087,7 +1087,8 @@ def compute_losses(
                 b_pred_c = 0.5 * val_pred.sum(dim=-1)
                 bud_per = (b_pred_c - b_tgt_c).square() / n_ha_c
                 if bool(cfg.model.get("fragment_guided_chem_dbe_only", False)):
-                    chem_per = bud_per
+                    vex_ratio = float(cfg.model.get("fragment_guided_chem_vex_ratio", 0.0))
+                    chem_per = bud_per + vex_ratio * ex_per if vex_ratio > 0.0 else bud_per
                 else:
                     chem_per = ex_per + 0.5 * bud_per + 0.3 * deg_per
                 loss_fg_chem = (
@@ -3264,6 +3265,10 @@ def main():
                 or n.endswith(".fragment_edge_gate")
                 or n.endswith(".fragment_film_gate")
                 or n.endswith(".fragment_tri_gate")
+                or n.endswith(".fragment_part_log_tau")
+                or n.endswith(".fragment_part_elem_beta")
+                or n.endswith(".fragment_part_edge_gamma")
+                or n.endswith(".fragment_part_rel_gamma")
             ):
                 fg_gate_params.append(p)
             elif (
