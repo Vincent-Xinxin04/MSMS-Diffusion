@@ -697,9 +697,16 @@ class FEGDiffModel(nn.Module):
                     fragment_triangle_update_enabled=bool(
                         self.cfg.get("fragment_guided_triangle_update_enabled", False)
                     ),
-                    fragment_elem_pair_prior_dim=bond_dim,
+                    fragment_elem_pair_prior_dim=(
+                        0
+                        if bool(self.cfg.get("fragment_partition_attention_enabled", False))
+                        else bond_dim
+                    ),
                     fragment_per_peak_prior_dim=(
                         bond_dim if bool(self.cfg.get("fragment_per_peak_elem_co_membership_enabled", False)) else 0
+                    ),
+                    fragment_partition_attention_enabled=bool(
+                        self.cfg.get("fragment_partition_attention_enabled", False)
                     ),
                     fragment_film_enabled=True,
                 )
@@ -2046,6 +2053,9 @@ class FEGDiffModel(nn.Module):
         frag_global = None
         frag_elem_pair_prior = None
         frag_per_peak_prior = None
+        frag_elem_compat = None
+        frag_atom_cap = None
+        frag_rel_mat = None
         frag_mean_conc = None
         frag_attn_peak_indices = None
         poe_tokens = None
@@ -2070,6 +2080,9 @@ class FEGDiffModel(nn.Module):
                     frag_global,
                     frag_elem_pair_prior,
                     frag_per_peak_prior,
+                    frag_elem_compat,
+                    frag_atom_cap,
+                    frag_rel_mat,
                     frag_mean_conc,
                     frag_attn_peak_indices,
                     poe_tokens,
@@ -2217,6 +2230,24 @@ class FEGDiffModel(nn.Module):
                     else:
                         sub_topo_k = ft_in.new_zeros(ft_in.shape[0], ft_in.shape[1], 18)
                     poe_ft_in = torch.cat([ft_in, sub_topo_k], dim=-1)
+                rel_sel = None
+                rel_src = local.get("local_relations")
+                if rel_src is None:
+                    rel_src = local.get("sparse_relations")
+                if rel_src is not None and rel_src.shape[1] == ek_t.shape[1] and rel_src.shape[2] == ek_t.shape[1]:
+                    if top_idx_f is not None:
+                        r_dim = rel_src.shape[-1]
+                        k_sel = top_idx_f.shape[1]
+                        rel_1 = torch.gather(
+                            rel_src, 1,
+                            top_idx_f[:, :, None, None].expand(-1, -1, rel_src.shape[2], r_dim),
+                        )
+                        rel_sel = torch.gather(
+                            rel_1, 2,
+                            top_idx_f[:, None, :, None].expand(-1, k_sel, -1, r_dim),
+                        )
+                    else:
+                        rel_sel = rel_src
                 if self.fragment_poe_token_proj is not None:
                     poe_tokens = self.fragment_poe_token_proj(poe_ft_in)
                     if clean_pres_gate and pres_gate is not None:
@@ -2224,26 +2255,32 @@ class FEGDiffModel(nn.Module):
                     elif conc_weight_enabled:
                         poe_tokens = poe_tokens * (0.25 + 0.75 * slot_conc).to(poe_tokens.dtype).unsqueeze(-1)
                     if self.fragment_relation_gnn is not None:
-                        rel_src = local.get("local_relations")
-                        if rel_src is None:
-                            rel_src = local.get("sparse_relations")
-                        if rel_src is not None and rel_src.shape[1] == ek_t.shape[1] and rel_src.shape[2] == ek_t.shape[1]:
-                            if top_idx_f is not None:
-                                r_dim = rel_src.shape[-1]
-                                k_sel = top_idx_f.shape[1]
-                                rel_1 = torch.gather(
-                                    rel_src, 1,
-                                    top_idx_f[:, :, None, None].expand(-1, -1, rel_src.shape[2], r_dim),
-                                )
-                                rel_sel = torch.gather(
-                                    rel_1, 2,
-                                    top_idx_f[:, None, :, None].expand(-1, k_sel, -1, r_dim),
-                                )
-                            else:
-                                rel_sel = rel_src
-                        else:
-                            rel_sel = None
                         poe_tokens = self.fragment_relation_gnn(poe_tokens, frag_token_mask, rel_sel)
+                if bool(self.cfg.get("fragment_partition_attention_enabled", False)):
+                    f_counts_sel = (
+                        torch.gather(
+                            f_counts, 1,
+                            top_idx_f.unsqueeze(-1).expand(-1, -1, f_counts.shape[-1]),
+                        )
+                        if top_idx_f is not None
+                        else f_counts
+                    )
+                    n_elem_x = X.shape[-1]
+                    f_elem_k = f_counts_sel[..., :n_elem_x].float().clamp_min(0.0)
+                    parent_elem_cnt = (
+                        X.float() * node_mask.float().unsqueeze(-1)
+                    ).sum(dim=1).clamp_min(1.0)
+                    elem_frac_k = (f_elem_k / parent_elem_cnt.unsqueeze(1)).clamp(0.0, 1.0)
+                    frag_elem_compat = (
+                        torch.einsum("bna,bka->bnk", X.float(), elem_frac_k)
+                        * node_mask.float().unsqueeze(-1)
+                    )
+                    frag_atom_cap = f_elem_k.sum(dim=-1).clamp_min(1.0)
+                    if rel_sel is not None:
+                        frag_rel_mat = rel_sel.float()
+                    else:
+                        k_cur = frag_token_mask.shape[1]
+                        frag_rel_mat = X.new_zeros((X.shape[0], k_cur, k_cur, 5), dtype=torch.float32)
                 mask_f_tok = frag_token_mask.float()
                 frag_mean_conc = (
                     (slot_conc * mask_f_tok).sum(dim=1) / mask_f_tok.sum(dim=1).clamp_min(1.0)
@@ -2362,6 +2399,9 @@ class FEGDiffModel(nn.Module):
                         frag_global,
                         frag_elem_pair_prior,
                         frag_per_peak_prior,
+                        frag_elem_compat,
+                        frag_atom_cap,
+                        frag_rel_mat,
                         frag_mean_conc,
                         frag_attn_peak_indices,
                         poe_tokens,
@@ -2446,7 +2486,11 @@ class FEGDiffModel(nn.Module):
             if self.fragment_guided_sample_gate is not None:
                 keep_fg = keep_fg * self._compute_fg_sample_gate(node_mask, peak_mask_eff, local)
             fg_g_in = poe_global
-            fg_m_in = frag_elem_pair_prior
+            fg_m_in = (
+                None
+                if bool(self.cfg.get("fragment_partition_attention_enabled", False))
+                else frag_elem_pair_prior
+            )
             if (keep_spec < 0.5).any():
                 raw_f_sd = encoded.get("raw_formula")
                 if raw_f_sd is not None:
@@ -2539,6 +2583,9 @@ class FEGDiffModel(nn.Module):
                     fragment_global=fg_g_in,
                     fragment_elem_pair_prior=fg_m_in,
                     fragment_per_peak_prior=frag_per_peak_prior,
+                    fragment_elem_compat=frag_elem_compat,
+                    fragment_atom_cap=frag_atom_cap,
+                    fragment_rel_mat=frag_rel_mat,
                     fragment_scale=keep_fg,
                     return_peak_attn=need_peak_attn,
                     precomputed_extra_features=fg_shared_extra,
@@ -2565,7 +2612,11 @@ class FEGDiffModel(nn.Module):
             if self.fragment_guided_sample_gate is not None:
                 keep_fg = keep_fg * self._compute_fg_sample_gate(node_mask, peak_mask_eff, local)
             fg_g_in = poe_global
-            fg_m_in = frag_elem_pair_prior
+            fg_m_in = (
+                None
+                if bool(self.cfg.get("fragment_partition_attention_enabled", False))
+                else frag_elem_pair_prior
+            )
             if (keep_spec_ev < 0.5).any():
                 raw_f_ev = encoded.get("raw_formula")
                 if raw_f_ev is not None:
@@ -2630,6 +2681,9 @@ class FEGDiffModel(nn.Module):
                         fragment_global=fg_g_in,
                         fragment_elem_pair_prior=fg_m_in,
                         fragment_per_peak_prior=frag_per_peak_prior,
+                        fragment_elem_compat=frag_elem_compat,
+                        fragment_atom_cap=frag_atom_cap,
+                        fragment_rel_mat=frag_rel_mat,
                         fragment_scale=keep_fg,
                         return_peak_attn=False,
                     )
@@ -2671,7 +2725,10 @@ class FEGDiffModel(nn.Module):
                 fg_g_in = poe_global * keep_fg.to(poe_global.dtype).view(-1, 1)
                 fg_m_in = (
                     frag_elem_pair_prior * keep_fg.to(frag_elem_pair_prior.dtype).view(-1, 1, 1, 1)
-                    if frag_elem_pair_prior is not None
+                    if (
+                        frag_elem_pair_prior is not None
+                        and not bool(self.cfg.get("fragment_partition_attention_enabled", False))
+                    )
                     else None
                 )
                 with torch.no_grad():
@@ -2702,6 +2759,9 @@ class FEGDiffModel(nn.Module):
                             fragment_global=fg_g_in,
                             fragment_elem_pair_prior=fg_m_in,
                             fragment_per_peak_prior=frag_per_peak_prior,
+                            fragment_elem_compat=frag_elem_compat,
+                            fragment_atom_cap=frag_atom_cap,
+                            fragment_rel_mat=frag_rel_mat,
                             fragment_scale=keep_fg,
                             return_peak_attn=False,
                             precomputed_extra_features=shared_extra,
@@ -2713,12 +2773,35 @@ class FEGDiffModel(nn.Module):
                 base_logits = ((1.0 - a_fg) * base_logits.float() + a_fg * fg_logits.float()).to(base_logits.dtype)
                 parent_nodes = ((1.0 - a_fg.squeeze(-1)) * parent_nodes.float() + a_fg.squeeze(-1) * fg_nodes.float()).to(parent_nodes.dtype)
         peak_attn_weights = None
+        frag_partition_probs = None
         use_frag_attn_indices = False
         attn_src_model = (
             self.fragment_guided_denoiser
-            if (self.fragment_guided_denoiser is not None and str(self.cfg_train.get("training_stage", "legacy")) == "fragment_guided_train")
+            if (self.fragment_guided_denoiser is not None and (is_fg_train or fg_eval_active))
             else self.backbone
         )
+        need_frag_part = (
+            bool(self.cfg.get("fragment_partition_attention_enabled", False))
+            and not unconditional
+            and (
+                (
+                    self.training
+                    and str(self.cfg_train.get("training_stage", "legacy")) == "fragment_guided_train"
+                    and float(self.cfg.get("fragment_partition_loss_weight", 0.0)) > 0.0
+                )
+                or bool(encoded.get("_return_frag_part", False))
+            )
+        )
+        if hasattr(attn_src_model, "layers"):
+            collected_part = []
+            for layer in attn_src_model.layers:
+                p_part = getattr(layer, "_last_frag_part", None)
+                if need_frag_part and p_part is not None:
+                    collected_part.append(p_part)
+                layer._last_frag_part = None
+            if collected_part:
+                frag_partition_probs = collected_part
+                use_frag_attn_indices = True
         if need_peak_attn and hasattr(attn_src_model, "layers"):
             collected_frag_attn = []
             collected_peak_attn = []
@@ -3001,6 +3084,11 @@ class FEGDiffModel(nn.Module):
             **(
                 {"peak_attn_weights": peak_attn_weights}
                 if peak_attn_weights is not None
+                else {}
+            ),
+            **(
+                {"frag_partition_probs": frag_partition_probs}
+                if frag_partition_probs is not None
                 else {}
             ),
             **(

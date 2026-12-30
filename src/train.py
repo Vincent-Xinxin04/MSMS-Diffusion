@@ -37,7 +37,11 @@ from src.datasets.fegdif_dataset import (
     collate_fegdif_batch,
     prepare_annotation_rank_shards,
 )
-from src.diffusion.diffusion_utils import apply_noise
+from src.diffusion.diffusion_utils import (
+    apply_noise,
+    reverse_posterior_given_clean,
+    sample_edges_from_distribution,
+)
 from src.diffusion.noise_schedule import build_edge_transition
 from src.models.diffusion_model import ABLATION_MODES, CASCADE_MODES, FEGDiffModel
 from src.models.layers import set_lora_only_trainable
@@ -1162,6 +1166,137 @@ def compute_losses(
                     loss_attn_align = sum(a.sum() * 0.0 for a in peak_attn_weights)
             else:
                 loss_attn_align = sum(a.sum() * 0.0 for a in peak_attn_weights)
+        part_loss_w = (
+            float(cfg.model.get("fragment_partition_loss_weight", 0.0))
+            if training_stage == "fragment_guided_train"
+            else 0.0
+        )
+        loss_partition = loss_diffusion * 0.0
+        part_probs_list = out.get("frag_partition_probs")
+        if (
+            part_loss_w > 0.0
+            and part_probs_list
+            and "candidate_mappings" in batch
+        ):
+            p_last = part_probs_list[-1].detach().float()
+            bs_p, n_p, k_sel_p = p_last.shape
+            dev_p = p_last.device
+            frag_peak_idx_p = out.get("frag_attn_peak_indices")
+            part_max_t = float(cfg.model.get("fragment_partition_loss_max_t", 0.70))
+            t_ok_cpu = (
+                (t_normalized.detach().float().cpu() <= part_max_t).tolist()
+                if t_normalized is not None
+                else [True] * bs_p
+            )
+            pm_cpu = batch["peak_mask"].detach().bool().cpu()
+            peak_idx_cpu = (
+                frag_peak_idx_p.detach().long().cpu()
+                if frag_peak_idx_p is not None
+                else None
+            )
+            max_m_cand = 8
+            slot_b_list: list[int] = []
+            slot_k_list: list[int] = []
+            cand_rows: list[list[list[int]]] = []
+            for b_i, sample_peaks in enumerate(batch["candidate_mappings"]):
+                if b_i >= bs_p or not t_ok_cpu[b_i] or not sample_peaks:
+                    continue
+                k_map = (
+                    peak_idx_cpu[b_i].tolist()
+                    if peak_idx_cpu is not None
+                    else list(range(k_sel_p))
+                )
+                n_peaks_b = len(sample_peaks)
+                for k_s, k_orig in enumerate(k_map):
+                    if k_orig < 0 or k_orig >= n_peaks_b or k_orig >= pm_cpu.shape[1]:
+                        continue
+                    if not bool(pm_cpu[b_i, k_orig]):
+                        continue
+                    peak_cands = sample_peaks[k_orig]
+                    if not peak_cands:
+                        continue
+                    seen_sets: set[tuple[int, ...]] = set()
+                    uniq_maps: list[list[int]] = []
+                    for cand in peak_cands:
+                        if not cand:
+                            continue
+                        for mapping in cand:
+                            atoms = tuple(sorted({int(a) for a in mapping if 0 <= int(a) < n_p}))
+                            if not atoms or atoms in seen_sets:
+                                continue
+                            seen_sets.add(atoms)
+                            uniq_maps.append(list(atoms))
+                            if len(uniq_maps) >= max_m_cand:
+                                break
+                        if len(uniq_maps) >= max_m_cand:
+                            break
+                    if uniq_maps:
+                        slot_b_list.append(b_i)
+                        slot_k_list.append(k_s)
+                        cand_rows.append(uniq_maps)
+            if slot_b_list:
+                n_slots = len(slot_b_list)
+                cand_masks_cpu = torch.zeros((n_slots, max_m_cand, n_p), dtype=torch.float32)
+                cand_valid_cpu = torch.zeros((n_slots, max_m_cand), dtype=torch.bool)
+                for s_i, maps_s in enumerate(cand_rows):
+                    for m_i, atoms_m in enumerate(maps_s):
+                        cand_masks_cpu[s_i, m_i, atoms_m] = 1.0
+                        cand_valid_cpu[s_i, m_i] = True
+                slot_b_t = torch.tensor(slot_b_list, device=dev_p, dtype=torch.long)
+                slot_k_t = torch.tensor(slot_k_list, device=dev_p, dtype=torch.long)
+                cand_masks = cand_masks_cpu.to(device=dev_p)
+                cand_valid = cand_valid_cpu.to(device=dev_p)
+                nm_slots = batch["node_mask"][slot_b_t].float()  # (S, N)
+                nm_denom = nm_slots.sum(dim=-1).clamp_min(1.0)  # (S,)
+                p_ref = p_last[slot_b_t, :, slot_k_t].clamp(1e-5, 1.0 - 1e-5)  # (S, N)
+                bce_m = -(
+                    cand_masks * p_ref.unsqueeze(1).log()
+                    + (1.0 - cand_masks) * (1.0 - p_ref.unsqueeze(1)).log()
+                )
+                bce_m = (bce_m * nm_slots.unsqueeze(1)).sum(dim=-1) / nm_denom.unsqueeze(1)
+                bce_m = bce_m.masked_fill(~cand_valid, 1e9)
+                best_m = bce_m.argmin(dim=1)  # (S,)
+                y_best = cand_masks[torch.arange(n_slots, device=dev_p), best_m]  # (S, N)
+                # Build molecule-level best-of-M binary partition tensor for Jaccard supervision
+                y_mol = torch.zeros((bs_p, n_p, k_sel_p), device=dev_p, dtype=torch.float32)
+                ann_slot_mask = torch.zeros((bs_p, k_sel_p), device=dev_p, dtype=torch.float32)
+                y_mol[slot_b_t, :, slot_k_t] = y_best
+                ann_slot_mask[slot_b_t, slot_k_t] = 1.0
+                shared_t = torch.einsum("bik,bjk->bij", y_mol, y_mol)
+                deg_t = y_mol.sum(dim=-1)
+                union_t = (deg_t.unsqueeze(2) + deg_t.unsqueeze(1) - shared_t).clamp_min(1e-4)
+                jacc_t = shared_t / union_t
+                off_p = (~torch.eye(n_p, device=dev_p, dtype=torch.bool)).unsqueeze(0)
+                nm_b = batch["node_mask"].bool()
+                mol_has_2p = (ann_slot_mask.sum(dim=-1) >= 1.5).view(bs_p, 1, 1)
+                pair_cov = (deg_t.unsqueeze(2) + deg_t.unsqueeze(1)) > 0.5
+                jacc_pair_mask = (
+                    nm_b.unsqueeze(1) & nm_b.unsqueeze(2) & off_p & mol_has_2p & pair_cov
+                ).float()
+                jacc_pair_denom = jacc_pair_mask.sum().clamp_min(1.0)
+                jacc_w = float(cfg.model.get("fragment_partition_jaccard_weight", 1.0))
+                layer_part_losses = []
+                for p_l in part_probs_list:
+                    p_lf = p_l.float()
+                    p_s = p_lf[slot_b_t, :, slot_k_t].clamp(1e-5, 1.0 - 1e-5)
+                    bce_s = -(y_best * p_s.log() + (1.0 - y_best) * (1.0 - p_s).log())
+                    l_bce_l = ((bce_s * nm_slots).sum(dim=-1) / nm_denom).mean()
+                    if jacc_w > 0.0 and jacc_pair_mask.sum() > 0.5:
+                        p_ann = p_lf * ann_slot_mask.unsqueeze(1)
+                        sh_p = torch.einsum("bik,bjk->bij", p_ann, p_ann)
+                        dg_p = p_ann.sum(dim=-1)
+                        un_p = (dg_p.unsqueeze(2) + dg_p.unsqueeze(1) - sh_p).clamp_min(1e-4)
+                        jacc_p = sh_p / un_p
+                        l_jacc_l = (
+                            F.smooth_l1_loss(jacc_p, jacc_t, beta=0.1, reduction="none")
+                            * jacc_pair_mask
+                        ).sum() / jacc_pair_denom
+                        layer_part_losses.append(l_bce_l + jacc_w * l_jacc_l)
+                    else:
+                        layer_part_losses.append(l_bce_l)
+                loss_partition = torch.stack(layer_part_losses).mean()
+            else:
+                loss_partition = sum(p.sum() * 0.0 for p in part_probs_list)
         fg_struct_w = (
             float(cfg.model.get("fragment_guided_struct_loss_weight", 0.0))
             if training_stage == "fragment_guided_train"
@@ -1242,6 +1377,7 @@ def compute_losses(
             + fg_chem_w * loss_fg_chem
             + base_kl_w * loss_base_kl
             + attn_align_w * loss_attn_align
+            + part_loss_w * loss_partition
             + topo_weight * loss_global_topology
             + ring_reg_weight * loss_ring_reg
             + (
@@ -1361,6 +1497,7 @@ def compute_losses(
         "L_global_topology": loss_global_topology.detach(),
         "L_base_kl": loss_base_kl.detach(),
         "L_attn_align": loss_attn_align.detach(),
+        "L_partition": loss_partition.detach(),
         "L_mapping": out.get("fragment_mapping_loss", loss_diffusion * 0).detach(),
         "L_fragment_peak_presence": out.get(
             "fragment_peak_presence_loss", loss_diffusion * 0
@@ -1833,6 +1970,60 @@ def run_epoch(
             t = t_int.float() / T  # 归一化时间，供模型 PE/λ 使用
             alpha_bar_t = schedule.get_alpha_bar_int(t_int)
             E_t = apply_noise(batch["A"], alpha_bar_t, transition, batch["node_mask"])
+            if training and stage_name == "fragment_guided_train":
+                fg_rollout_p = float(cfg.model.get("fragment_guided_self_rollout_prob", 0.0))
+                if fg_rollout_p > 0.0:
+                    fg_rollout_delta = max(1, int(cfg.model.get("fragment_guided_self_rollout_delta", 5)))
+                    roll_mask = (
+                        (torch.rand(bs, device=device) < fg_rollout_p)
+                        & (t_int >= 20)
+                        & (t_int <= T - fg_rollout_delta)
+                    )
+                    if roll_mask.any():
+                        raw_m = model.module if isinstance(model, DistributedDataParallel) else model
+                        sub_idx = roll_mask.nonzero(as_tuple=True)[0]
+                        sub_x = batch["X"].index_select(0, sub_idx)
+                        sub_a = batch["A"].index_select(0, sub_idx)
+                        sub_s = batch["S"].index_select(0, sub_idx)
+                        sub_pm = batch["peak_mask"].index_select(0, sub_idx)
+                        sub_nm = batch["node_mask"].index_select(0, sub_idx)
+                        sub_cond = {
+                            k: v.index_select(0, sub_idx) if torch.is_tensor(v) else v
+                            for k, v in batch.get("conditions", {}).items()
+                        }
+                        t_sub = t_int.index_select(0, sub_idx)
+                        t_hi = t_sub + fg_rollout_delta
+                        ab_sub = schedule.get_alpha_bar_int(t_sub)
+                        ab_hi = schedule.get_alpha_bar_int(t_hi)
+                        beta_delta = (1.0 - (ab_hi / ab_sub.clamp_min(1e-8))).clamp(1e-6, 0.9999)
+                        use_amp_sub = amp_enabled and not precision_state["force_fp32"]
+                        sub_autocast = (
+                            torch.autocast(device_type="cuda", dtype=amp_dtype)
+                            if use_amp_sub else nullcontext()
+                        )
+                        with torch.no_grad():
+                            e_hi = apply_noise(sub_a, ab_hi, transition, sub_nm)
+                            with sub_autocast:
+                                enc_sub = raw_m.encode_condition(
+                                    sub_x, sub_s, sub_pm, sub_nm, sub_cond,
+                                    skip_fragment_encoder=True,
+                                )
+                                _, _, logits_hi = raw_m.backbone(
+                                    sub_x, e_hi, sub_nm, t_hi.float() / T,
+                                    global_cond=enc_sub["g_S"],
+                                    spectrum_peaks=enc_sub["h_k"],
+                                    spectrum_peak_mask=enc_sub["peak_mask"],
+                                )
+                            p0_hi = F.softmax(logits_hi.float(), dim=-1)
+                            q_delta = transition.get_Qt(beta_delta)
+                            q_sub_bar = transition.get_Qt_bar(ab_sub)
+                            q_hi_bar = transition.get_Qt_bar(ab_hi)
+                            p_prev = reverse_posterior_given_clean(
+                                p0_hi, e_hi, q_delta, q_sub_bar, q_hi_bar
+                            )
+                            e_hat_t = sample_edges_from_distribution(p_prev, sub_nm)
+                        E_t = E_t.clone()
+                        E_t[sub_idx] = e_hat_t.to(dtype=E_t.dtype)
             if training and stage_name == "corrector_train":
                 defect_prob = float(cfg.model.get("corrector_defect_aug_prob", 0.0))
                 if defect_prob > 0.0:
@@ -3086,6 +3277,7 @@ def main():
                 or ".fragment_edge_" in n
                 or ".fragment_per_peak_" in n
                 or ".fragment_co_membership_" in n
+                or ".fragment_part_" in n
                 or ".fragment_film_" in n
                 or ".fragment_tri_" in n
             ):
