@@ -610,8 +610,15 @@ class GraphTransformerLayer(nn.Module):
                 part_cap = None
                 if self.fragment_part_q is not None:
                     # Physics-guided Element-Compatibility + Capacity-Constrained Partitioning:
-                    # Breaks identical-Carbon 0.986 collapse by solving sum_i sigmoid(S_{i,k} + b_k) = cap_k
-                    qp = F.normalize(self.fragment_part_q(h_fnorm).float(), dim=-1)
+                    # Breaks identical-Carbon 0.986 collapse by:
+                    #  1) Subtracting per-molecule node mean from Q before L2-norm (focuses on intra-mol distinction)
+                    #  2) Solving exact capacity constraint sum_i sigmoid(S_{i,k} + b_k) = cap_k
+                    nm_f32 = node_mask.float().unsqueeze(-1)  # (B, N, 1)
+                    pm_f32 = f_mask.float().unsqueeze(1)      # (B, 1, K)
+                    n_valid = nm_f32.sum(dim=1, keepdim=True).clamp_min(1.0)  # (B, 1, 1)
+                    q_raw = self.fragment_part_q(h_fnorm).float()
+                    q_mean = (q_raw * nm_f32).sum(dim=1, keepdim=True) / n_valid
+                    qp = F.normalize(q_raw - q_mean, dim=-1)
                     kp = F.normalize(self.fragment_part_k(masked_ftok).float(), dim=-1)
                     tau = self.fragment_part_log_tau.float().clamp(-1.0, 3.0).exp()
                     part_logits = torch.einsum("bid,bkd->bik", qp, kp) * tau
@@ -619,9 +626,6 @@ class GraphTransformerLayer(nn.Module):
                         elem_beta = F.softplus(self.fragment_part_elem_beta.float())
                         log_compat = torch.log(fragment_elem_compat.float().clamp(0.03, 1.0))
                         part_logits = part_logits + elem_beta * log_compat
-                    nm_f32 = node_mask.float().unsqueeze(-1)  # (B, N, 1)
-                    pm_f32 = f_mask.float().unsqueeze(1)      # (B, 1, K)
-                    n_valid = nm_f32.sum(dim=1, keepdim=True).clamp_min(1.0)  # (B, 1, 1)
                     if fragment_atom_cap is not None:
                         cap_raw = fragment_atom_cap.float().unsqueeze(1)
                     else:
