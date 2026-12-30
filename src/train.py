@@ -2857,8 +2857,12 @@ def main():
             and not any(k.startswith("fragment_guided_denoiser.") for k in warm_state)
         ):
             n_copied = model.copy_init_fragment_guided_from_backbone()
+            n_merged = int(getattr(model, "_last_copy_init_merged_lora", 0))
             if is_main:
-                print(f"[v18] Copy-initialized fragment_guided_denoiser from frozen Stage 1 backbone ({n_copied} tensors)")
+                print(
+                    f"[v18] Copy-initialized fragment_guided_denoiser from frozen Stage 1 backbone "
+                    f"({n_copied} tensors, merged {n_merged} LoRA layers)"
+                )
     if bool(cfg.model.get("freeze_spectrum_encoder", False)):
         if (
             model.encoder_lora_rank > 0

@@ -11,7 +11,7 @@ import torch.nn.functional as F
 from src.models.fragment_relation_encoder import FragmentRelationEncoder, fragment_relation_loss
 from src.models.graph_transformer import FragmentRelationGNN, FragmentResidualDenoiser, GraphTransformer
 from src.models.global_spectrum_encoder import GlobalSpectrumEncoder
-from src.models.layers import apply_lora_to_linear_layers, set_lora_only_trainable
+from src.models.layers import LoRALinear, apply_lora_to_linear_layers, set_lora_only_trainable
 
 
 ABLATION_MODES = (
@@ -846,17 +846,30 @@ class FEGDiffModel(nn.Module):
         return self
 
     def copy_init_fragment_guided_from_backbone(self) -> int:
-        """Copy-initialize v18 fragment_guided_denoiser from frozen Stage 1 backbone."""
+        """Copy-initialize v18 fragment_guided_denoiser from frozen Stage 1 backbone,
+        faithfully merging any Stage 1 backbone LoRALinear weights:
+          W_eff = W_base + (lora_alpha / lora_rank) * (lora_B @ lora_A)
+        so that with zeroed fragment gates, fragment_guided_denoiser reproduces
+        the exact frozen Stage 1 Row 1 logits (max_abs_diff < 1e-5).
+        """
         if self.fragment_guided_denoiser is None:
             return 0
         src_sd = self.backbone.state_dict()
         dst_sd = self.fragment_guided_denoiser.state_dict()
         copied = 0
+        merged_lora = 0
         with torch.no_grad():
             for k, v in src_sd.items():
                 if k in dst_sd and dst_sd[k].shape == v.shape:
                     dst_sd[k].copy_(v)
                     copied += 1
+            for mod_name, mod in self.backbone.named_modules():
+                if isinstance(mod, LoRALinear):
+                    w_key = f"{mod_name}.weight" if mod_name else "weight"
+                    if w_key in dst_sd and dst_sd[w_key].shape == mod.weight.shape:
+                        delta_w = (mod.lora_B.float() @ mod.lora_A.float()) * float(mod.lora_scale)
+                        dst_sd[w_key].copy_((mod.weight.float() + delta_w).to(dst_sd[w_key].dtype))
+                        merged_lora += 1
             gate_init = float(self.cfg.get("fragment_guided_gate_init", 0.05))
             for layer in self.fragment_guided_denoiser.layers:
                 if getattr(layer, "fragment_attention_gate", None) is not None:
@@ -867,6 +880,7 @@ class FEGDiffModel(nn.Module):
                     layer.fragment_tri_gate.fill_(gate_init)
             if getattr(self.fragment_guided_denoiser, "fragment_film_gate", None) is not None:
                 self.fragment_guided_denoiser.fragment_film_gate.fill_(gate_init)
+        self._last_copy_init_merged_lora = merged_lora
         return copied
 
     def encode_condition(
