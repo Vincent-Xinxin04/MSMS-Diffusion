@@ -48,7 +48,7 @@ model:
   # 3) Keeps v37 winners: zero-centered elem_pair_prior + pure two-sided DBE (0.25@t<=0.35) + big_mol_w=1.5 + 15 epochs for full convergence!
   fragment_guided_denoiser_enabled: true
   fragment_guided_residual_mode: true
-  fragment_guided_residual_layers: 2
+  fragment_guided_residual_layers: 4
   fragment_guided_top_layers: 6
   fragment_guided_co_membership_enabled: true
   fragment_guided_co_membership_per_head_enabled: true
@@ -60,8 +60,8 @@ model:
   fragment_guided_spec_drop_prob: 0.0
   fragment_guided_gate_init: 0.01
   fragment_guided_dropout: 0.0
-  fragment_guided_time_gate_min_t: 0.08
-  fragment_guided_time_gate_max_t: 0.55
+  fragment_guided_time_gate_min_t: 0.05
+  fragment_guided_time_gate_max_t: 0.80
   fragment_guided_time_gate_width: 0.04
   fragment_clean_presence_gate_enabled: true
   fragment_presence_gate_threshold: 0.42
@@ -71,10 +71,10 @@ model:
   fragment_guided_frag_edge_focus_weight: 1.0
   fragment_guided_subgraph_loss_weight: 0.0
   fragment_guided_selective_kl_enabled: false
-  fragment_guided_anti_harm_kl_enabled: true
+  fragment_guided_anti_harm_kl_enabled: false
   fragment_guided_anti_harm_kl_threshold: 0.85
   backbone_adapt_big_mol_weight: 1.5
-  backbone_adapt_base_kl_weight: 0.25
+  backbone_adapt_base_kl_weight: 0.0
   backbone_adapt_attn_align_weight: 0.0
   fragment_guided_chem_valid_weight: 0.25
   fragment_guided_chem_valid_max_t: 0.35
