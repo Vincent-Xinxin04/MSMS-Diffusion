@@ -30,7 +30,8 @@ model:
   base_valence_projection: true
   bond_positive_weight: 1.0
 
-  # Match locked Stage 2A s2a_v23 checkpoint architecture (100% frozen!)
+  # Match locked Stage 2A s2a_v26 checkpoint architecture (100% frozen!)
+  # s2a_v26 Test 2A locked: AUC_pp=0.716 (BG 0.722), EvCos=0.540, Sup+/Sup-=6.71x (BG 7.51x), ProjAUC=0.832!
   fragment_peak_adapter_layers: 2
   fragment_peak_adapter_dropout: 0.05
   fragment_peak_input_phys_enabled: true
@@ -70,8 +71,8 @@ model:
   fragment_guided_time_gate_max_t: 0.72
   fragment_guided_time_gate_width: 0.025
   fragment_clean_presence_gate_enabled: true
-  fragment_presence_gate_threshold: 0.22
-  fragment_presence_gate_temp: 0.10
+  fragment_presence_gate_threshold: 0.30
+  fragment_presence_gate_temp: 0.08
   fragment_slot_concentration_weight_enabled: true
   fragment_cross_attn_topk_peaks: 32
   fragment_guided_frag_edge_focus_weight: 1.0
