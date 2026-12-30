@@ -681,6 +681,7 @@ class FragmentResidualDenoiser(nn.Module):
         self.stable_film = bool(stable_film)
         self.in_h_norm = nn.LayerNorm(hidden_dim)
         self.in_e_norm = nn.LayerNorm(hidden_dim)
+        self.in_p_proj = nn.Linear(bond_dim, hidden_dim)
         self.time_mlp = MLP([hidden_dim, hidden_dim * 2, hidden_dim])
         self.cond_mlp = MLP([hidden_dim * 2, hidden_dim * 2, hidden_dim])
         self.layers = nn.ModuleList(
@@ -733,6 +734,7 @@ class FragmentResidualDenoiser(nn.Module):
         node_mask: torch.Tensor,
         t: torch.Tensor,
         adjacency: torch.Tensor,
+        p_s1: torch.Tensor | None = None,
         fragment_tokens: torch.Tensor | None = None,
         fragment_token_mask: torch.Tensor | None = None,
         fragment_global: torch.Tensor | None = None,
@@ -743,6 +745,8 @@ class FragmentResidualDenoiser(nn.Module):
         bs, n, _ = h_s1.shape
         h = self.in_h_norm(h_s1.detach())
         e = self.in_e_norm(e_s1.detach())
+        if p_s1 is not None:
+            e = e + self.in_p_proj(p_s1.detach().to(e.dtype))
         e = 0.5 * (e + e.transpose(1, 2))
 
         t_emb = self.time_mlp(sinusoidal_embedding(t, self.hidden_dim).to(h.dtype))

@@ -2396,10 +2396,12 @@ class FEGDiffModel(nn.Module):
                         fragment_scale=None,
                         return_peak_attn=False,
                     )
+                    p_s1_probs = F.softmax(logits_s1.float(), dim=-1).detach()
                     if need_fg_kl:
-                        fg_ref_probs = F.softmax(logits_s1.float(), dim=-1).detach()
+                        fg_ref_probs = p_s1_probs
                 _, _, delta_logits = self.fragment_guided_denoiser(
                     h_s1, e_s1, node_mask, t, E[..., 1:].sum(-1),
+                    p_s1=p_s1_probs,
                     fragment_tokens=poe_tokens,
                     fragment_token_mask=frag_token_mask,
                     fragment_global=fg_g_in,
@@ -2483,8 +2485,10 @@ class FEGDiffModel(nn.Module):
                         fragment_scale=None,
                         return_peak_attn=False,
                     )
+                    p_s1_probs = F.softmax(logits_s1.float(), dim=-1).detach()
                     _, _, delta_logits = self.fragment_guided_denoiser(
                         h_s1, e_s1, node_mask, t, E[..., 1:].sum(-1),
+                        p_s1=p_s1_probs,
                         fragment_tokens=poe_tokens,
                         fragment_token_mask=frag_token_mask,
                         fragment_global=fg_g_in,
@@ -2551,8 +2555,10 @@ class FEGDiffModel(nn.Module):
                 )
                 with torch.no_grad():
                     if self.fragment_guided_residual_mode:
+                        p_s1_probs = F.softmax(base_logits.float(), dim=-1).detach()
                         _, _, delta_logits = self.fragment_guided_denoiser(
                             parent_nodes, base_edges_s1, node_mask, t, E[..., 1:].sum(-1),
+                            p_s1=p_s1_probs,
                             fragment_tokens=poe_tokens,
                             fragment_token_mask=frag_token_mask,
                             fragment_global=fg_g_in,
