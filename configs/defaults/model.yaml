@@ -112,6 +112,11 @@ projected_edge_presence_loss_scope: annotation_pairs
 # Stage 2B: 纯单路碎片引导去噪器 (FragmentGuidedDenoiser)
 fragment_guided_denoiser_enabled: false
 fragment_guided_co_membership_enabled: false
+fragment_guided_co_membership_per_head_enabled: false
+fragment_guided_triangle_update_enabled: false
+fragment_subgraph_tokenizer_enabled: false
+fragment_guided_sample_gate_enabled: false
+fragment_elem_pair_prior_center: false
 fragment_guided_drop_prob: 0.10
 fragment_guided_spec_drop_prob: 0.0
 fragment_guided_gate_init: 0.20

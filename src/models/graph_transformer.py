@@ -38,6 +38,7 @@ class GraphTransformer(nn.Module):
         fragment_edge_bypass_enabled: bool = False,
         fragment_co_membership_enabled: bool = False,
         fragment_co_membership_per_head_enabled: bool = False,
+        fragment_triangle_update_enabled: bool = False,
         fragment_elem_pair_prior_dim: int = 0,
         fragment_film_enabled: bool = False,
     ):
@@ -63,6 +64,7 @@ class GraphTransformer(nn.Module):
         self.fragment_edge_bypass_enabled = bool(fragment_edge_bypass_enabled)
         self.fragment_co_membership_enabled = bool(fragment_co_membership_enabled)
         self.fragment_co_membership_per_head_enabled = bool(fragment_co_membership_per_head_enabled)
+        self.fragment_triangle_update_enabled = bool(fragment_triangle_update_enabled)
         self.fragment_elem_pair_prior_dim = max(0, int(fragment_elem_pair_prior_dim))
         self.fragment_film_enabled = bool(fragment_film_enabled)
 
@@ -106,6 +108,7 @@ class GraphTransformer(nn.Module):
                     fragment_edge_bypass_enabled=self.fragment_edge_bypass_enabled,
                     fragment_co_membership_enabled=self.fragment_co_membership_enabled,
                     fragment_co_membership_per_head_enabled=self.fragment_co_membership_per_head_enabled,
+                    fragment_triangle_update_enabled=self.fragment_triangle_update_enabled,
                     fragment_elem_pair_prior_dim=self.fragment_elem_pair_prior_dim,
                 )
                 for layer_idx in range(num_layers)
@@ -303,6 +306,7 @@ class GraphTransformerLayer(nn.Module):
                  fragment_edge_bypass_enabled: bool = False,
                  fragment_co_membership_enabled: bool = False,
                  fragment_co_membership_per_head_enabled: bool = False,
+                 fragment_triangle_update_enabled: bool = False,
                  fragment_elem_pair_prior_dim: int = 0):
         super().__init__()
         self.hidden_dim = hidden_dim
@@ -365,6 +369,25 @@ class GraphTransformerLayer(nn.Module):
                     self.fragment_co_membership_per_head_enabled = False
                 self.fragment_edge_out = nn.Linear(edge_mid, hidden_dim)
                 self.fragment_edge_gate = nn.Parameter(torch.zeros(()))
+                if fragment_triangle_update_enabled:
+                    tri_dim = max(32, hidden_dim // 4)
+                    self.fragment_tri_norm = nn.LayerNorm(hidden_dim)
+                    self.fragment_tri_left_proj = nn.Linear(hidden_dim, tri_dim)
+                    self.fragment_tri_left_gate = nn.Linear(hidden_dim, tri_dim)
+                    self.fragment_tri_right_proj = nn.Linear(hidden_dim, tri_dim)
+                    self.fragment_tri_right_gate = nn.Linear(hidden_dim, tri_dim)
+                    self.fragment_tri_out_norm = nn.LayerNorm(tri_dim)
+                    self.fragment_tri_out_proj = nn.Linear(tri_dim, hidden_dim)
+                    self.fragment_tri_gate = nn.Parameter(torch.zeros(()))
+                else:
+                    self.fragment_tri_norm = None
+                    self.fragment_tri_left_proj = None
+                    self.fragment_tri_left_gate = None
+                    self.fragment_tri_right_proj = None
+                    self.fragment_tri_right_gate = None
+                    self.fragment_tri_out_norm = None
+                    self.fragment_tri_out_proj = None
+                    self.register_parameter("fragment_tri_gate", None)
             else:
                 self.fragment_edge_sum = None
                 self.fragment_edge_prod = None
@@ -373,6 +396,14 @@ class GraphTransformerLayer(nn.Module):
                 self.fragment_co_membership_per_head_enabled = False
                 self.fragment_edge_out = None
                 self.register_parameter("fragment_edge_gate", None)
+                self.fragment_tri_norm = None
+                self.fragment_tri_left_proj = None
+                self.fragment_tri_left_gate = None
+                self.fragment_tri_right_proj = None
+                self.fragment_tri_right_gate = None
+                self.fragment_tri_out_norm = None
+                self.fragment_tri_out_proj = None
+                self.register_parameter("fragment_tri_gate", None)
         else:
             self.fragment_norm = None
             self.register_parameter("fragment_attention_gate", None)
@@ -383,6 +414,14 @@ class GraphTransformerLayer(nn.Module):
             self.fragment_co_membership_per_head_enabled = False
             self.fragment_edge_out = None
             self.register_parameter("fragment_edge_gate", None)
+            self.fragment_tri_norm = None
+            self.fragment_tri_left_proj = None
+            self.fragment_tri_left_gate = None
+            self.fragment_tri_right_proj = None
+            self.fragment_tri_right_gate = None
+            self.fragment_tri_out_norm = None
+            self.fragment_tri_out_proj = None
+            self.register_parameter("fragment_tri_gate", None)
         self._last_frag_attn: torch.Tensor | None = None
 
         self.norm1 = nn.LayerNorm(hidden_dim)
@@ -572,6 +611,30 @@ class GraphTransformerLayer(nn.Module):
                         * node_mask.unsqueeze(2).unsqueeze(-1)
                     ).to(fe.dtype)
                     e = e + egate * fe * pair_valid
+                    if self.fragment_tri_out_proj is not None:
+                        off_diag_e = (~torch.eye(n, device=e.device, dtype=torch.bool)).view(1, n, n, 1)
+                        pair_off = pair_valid * off_diag_e.to(e.dtype)
+                        e_tn = self.fragment_tri_norm(e)
+                        a_tri = (
+                            self.fragment_tri_left_proj(e_tn)
+                            * torch.sigmoid(self.fragment_tri_left_gate(e_tn))
+                            * pair_off
+                        )
+                        b_tri = (
+                            self.fragment_tri_right_proj(e_tn)
+                            * torch.sigmoid(self.fragment_tri_right_gate(e_tn))
+                            * pair_off
+                        )
+                        n_valid_sqrt = (
+                            node_mask.float().sum(dim=-1).clamp_min(1.0).sqrt().to(e.dtype).view(bs, 1, 1, 1)
+                        )
+                        tri_raw = torch.einsum("bikc,bjkc->bijc", a_tri, b_tri) / n_valid_sqrt
+                        tri_out = self.fragment_tri_out_proj(self.fragment_tri_out_norm(tri_raw))
+                        tri_out = 0.5 * (tri_out + tri_out.transpose(1, 2))
+                        tgate = torch.tanh(self.fragment_tri_gate)
+                        if fragment_scale is not None:
+                            tgate = tgate * fragment_scale.to(dtype=tri_out.dtype).view(bs, 1, 1, 1)
+                        e = e + tgate * tri_out * pair_valid
         h = self.film(h, cond.unsqueeze(1))
         if self.stable_film:
             h = F.layer_norm(h.float(), (self.hidden_dim,)).to(h.dtype)

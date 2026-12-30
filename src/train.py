@@ -3053,6 +3053,7 @@ def main():
                 n.endswith(".fragment_attention_gate")
                 or n.endswith(".fragment_edge_gate")
                 or n.endswith(".fragment_film_gate")
+                or n.endswith(".fragment_tri_gate")
             ):
                 fg_gate_params.append(p)
             elif (
@@ -3064,6 +3065,7 @@ def main():
                 or ".fragment_edge_" in n
                 or ".fragment_co_membership_" in n
                 or ".fragment_film_" in n
+                or ".fragment_tri_" in n
             ):
                 fg_new_params.append(p)
             elif fg_out_lr > 0.0 and n.startswith("fragment_guided_denoiser.mlp_out_E."):
@@ -3709,6 +3711,10 @@ def main():
             if (epoch + 1) % int(cfg.train.save_interval) == 0 or epoch == num_epochs - 1:
                 ckpt = os.path.join(run_dir, f"checkpoint_epoch{epoch + 1}.pt")
                 _atomic_save(latest_state, ckpt)
+                if model_ema is not None:
+                    with model_ema.apply_to(model):
+                        ema_ep_state = {**latest_state, "model": model.state_dict()}
+                        _atomic_save(ema_ep_state, os.path.join(run_dir, f"ema_epoch{epoch + 1}.pt"))
                 _log_line(log_path, f"检查点已保存: {ckpt}")
         if distributed:
             dist.barrier()

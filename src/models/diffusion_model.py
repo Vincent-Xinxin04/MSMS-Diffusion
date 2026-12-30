@@ -671,13 +671,20 @@ class FEGDiffModel(nn.Module):
                 fragment_co_membership_per_head_enabled=bool(
                     self.cfg.get("fragment_guided_co_membership_per_head_enabled", False)
                 ),
+                fragment_triangle_update_enabled=bool(
+                    self.cfg.get("fragment_guided_triangle_update_enabled", False)
+                ),
                 fragment_elem_pair_prior_dim=bond_dim,
                 fragment_film_enabled=True,
             )
             for parameter in self.fragment_guided_denoiser.mlp_out_X.parameters():
                 parameter.requires_grad_(False)
+            self.fragment_subgraph_tokenizer_enabled = bool(
+                self.cfg.get("fragment_subgraph_tokenizer_enabled", False)
+            )
+            poe_in_dim = hidden + 23 + 6 + 5 + (18 if self.fragment_subgraph_tokenizer_enabled else 0)
             self.fragment_poe_token_proj = nn.Sequential(
-                nn.Linear(hidden + 23 + 6 + 5, hidden),
+                nn.Linear(poe_in_dim, hidden),
                 nn.GELU(),
                 nn.LayerNorm(hidden),
                 nn.Linear(hidden, hidden),
@@ -700,6 +707,7 @@ class FEGDiffModel(nn.Module):
                 self.fragment_guided_sample_gate = None
         else:
             self.fragment_guided_denoiser = None
+            self.fragment_subgraph_tokenizer_enabled = False
             self.fragment_poe_token_proj = None
             self.fragment_poe_global_proj = None
             self.fragment_guided_sample_gate = None
@@ -2083,8 +2091,77 @@ class FEGDiffModel(nn.Module):
                         frag_tokens = frag_tokens * pres_gate.to(frag_tokens.dtype).unsqueeze(-1)
                     elif conc_weight_enabled:
                         frag_tokens = frag_tokens * (0.25 + 0.75 * slot_conc).to(frag_tokens.dtype).unsqueeze(-1)
+                poe_ft_in = ft_in
+                if (
+                    self.fragment_poe_token_proj is not None
+                    and getattr(self, "fragment_subgraph_tokenizer_enabled", False)
+                ):
+                    la_tok_raw = local.get("local_atom_probs", local.get("local_atom_type"))
+                    if "local_bond" in local and la_tok_raw is not None and "local_active" in local:
+                        lb_t = local["local_bond"]
+                        la_t = la_tok_raw
+                        lact_t = local["local_active"]
+                        ch_t = choice_w
+                        if top_idx_f is not None:
+                            lb_t = torch.gather(lb_t, 1, top_idx_f[:, :, None, None, None, None].expand(-1, -1, lb_t.shape[2], lb_t.shape[3], lb_t.shape[4], lb_t.shape[5]))
+                            la_t = torch.gather(la_t, 1, top_idx_f[:, :, None, None, None].expand(-1, -1, la_t.shape[2], la_t.shape[3], la_t.shape[4]))
+                            lact_t = torch.gather(lact_t, 1, top_idx_f[:, :, None, None].expand(-1, -1, lact_t.shape[2], lact_t.shape[3]))
+                            ch_t = torch.gather(ch_t, 1, top_idx_f[:, :, None].expand(-1, -1, ch_t.shape[2]))
+                        b_t, k_t, s_t, l_t, a_t = la_t.shape
+                        m_t = b_t * k_t * s_t
+                        act_tf = lact_t.float().reshape(m_t, l_t)
+                        off_lt = (~torch.eye(l_t, device=lb_t.device, dtype=torch.bool)).float().unsqueeze(0)
+                        p_act_t = (act_tf.unsqueeze(-1) * act_tf.unsqueeze(-2)) * off_lt
+                        lb_tf = lb_t.float().reshape(m_t, l_t, l_t, lb_t.shape[-1]) * p_act_t.unsqueeze(-1)
+                        a_loc = lb_tf[..., 1:].sum(dim=-1)
+                        a_loc = 0.5 * (a_loc + a_loc.transpose(1, 2))
+                        deg_t = a_loc.sum(dim=-1)
+                        a2_t = torch.bmm(a_loc, a_loc)
+                        a3_t = torch.bmm(a2_t, a_loc)
+                        a4_t = torch.bmm(a3_t, a_loc)
+                        a5_t = torch.bmm(a4_t, a_loc)
+                        d3_t = torch.diagonal(a3_t, dim1=1, dim2=2).clamp_min(0.0)
+                        d4_t = (torch.diagonal(a4_t, dim1=1, dim2=2) - deg_t * (2.0 * deg_t - 1.0)).clamp_min(0.0)
+                        d5_t = (torch.diagonal(a5_t, dim1=1, dim2=2) - 5.0 * d3_t * (2.0 * deg_t - 2.0).clamp_min(0.0)).clamp_min(0.0)
+                        r3_t = (torch.log1p(d3_t.sum(dim=-1) / 6.0) / 3.0).clamp(0.0, 2.0)
+                        r4_t = (torch.log1p(d4_t.sum(dim=-1) / 8.0) / 3.0).clamp(0.0, 2.0)
+                        r5_t = (torch.log1p(d5_t.sum(dim=-1) / 10.0) / 3.0).clamp(0.0, 2.0)
+                        r6_t = (torch.log1p((a3_t * a3_t).sum(dim=(1, 2)).clamp_min(0.0) / 12.0) / 6.0).clamp(0.0, 2.0)
+                        n_act_t = act_tf.sum(dim=-1)
+                        n_bnd_t = 0.5 * a_loc.sum(dim=(1, 2))
+                        b_den_t = n_bnd_t.clamp_min(1.0)
+                        f_nact = (n_act_t / float(max(l_t, 1))).clamp(0.0, 2.0)
+                        f_nbnd = (n_bnd_t / float(max(l_t, 1))).clamp(0.0, 2.0)
+                        f_erng = ((n_bnd_t - n_act_t + 1.0).clamp_min(0.0) / n_act_t.clamp_min(1.0)).clamp(0.0, 2.0)
+                        f_sng = (0.5 * lb_tf[..., 1].sum(dim=(1, 2)) / b_den_t).clamp(0.0, 1.0)
+                        f_dbl = (0.5 * lb_tf[..., 2].sum(dim=(1, 2)) / b_den_t).clamp(0.0, 1.0)
+                        f_trp = ((0.5 * lb_tf[..., 3].sum(dim=(1, 2)) / b_den_t).clamp(0.0, 1.0)) if lb_tf.shape[-1] > 3 else torch.zeros_like(f_dbl)
+                        f_unsat = (f_dbl + f_trp).clamp(0.0, 1.0)
+                        f_mdeg = ((deg_t.sum(dim=-1) / n_act_t.clamp_min(1.0)) / 4.0).clamp(0.0, 2.0)
+                        f_xdeg = (deg_t.max(dim=-1).values / 4.0).clamp(0.0, 2.0)
+                        f_brch = (((deg_t >= 2.5).float() * act_tf).sum(dim=-1) / n_act_t.clamp_min(1.0)).clamp(0.0, 1.0)
+                        la_tf = la_t.float().reshape(m_t, l_t, a_t) * act_tf.unsqueeze(-1)
+                        sim_uv = torch.bmm(la_tf, la_tf.transpose(1, 2)).clamp(0.0, 1.0)
+                        f_homo_b = (0.5 * (a_loc * sim_uv).sum(dim=(1, 2)) / b_den_t).clamp(0.0, 1.0)
+                        f_het_b = (0.5 * (a_loc * (1.0 - sim_uv)).sum(dim=(1, 2)) / b_den_t).clamp(0.0, 1.0)
+                        f_homo_d = (0.5 * (lb_tf[..., 2] * sim_uv).sum(dim=(1, 2)) / b_den_t).clamp(0.0, 1.0)
+                        f_het_d = (0.5 * (lb_tf[..., 2] * (1.0 - sim_uv)).sum(dim=(1, 2)) / b_den_t).clamp(0.0, 1.0)
+                        sub_topo_ks = torch.stack(
+                            [
+                                f_nact, f_nbnd, f_erng,
+                                f_sng, f_dbl, f_trp, f_unsat,
+                                r3_t, r4_t, r5_t, r6_t,
+                                f_mdeg, f_xdeg, f_brch,
+                                f_homo_b, f_het_b, f_homo_d, f_het_d,
+                            ],
+                            dim=-1,
+                        ).view(b_t, k_t, s_t, 18)
+                        sub_topo_k = (ch_t.float().unsqueeze(-1) * sub_topo_ks).sum(dim=2).to(ft_in.dtype)
+                    else:
+                        sub_topo_k = ft_in.new_zeros(ft_in.shape[0], ft_in.shape[1], 18)
+                    poe_ft_in = torch.cat([ft_in, sub_topo_k], dim=-1)
                 if self.fragment_poe_token_proj is not None:
-                    poe_tokens = self.fragment_poe_token_proj(ft_in)
+                    poe_tokens = self.fragment_poe_token_proj(poe_ft_in)
                     if clean_pres_gate and pres_gate is not None:
                         poe_tokens = poe_tokens * pres_gate.to(poe_tokens.dtype).unsqueeze(-1)
                     elif conc_weight_enabled:
