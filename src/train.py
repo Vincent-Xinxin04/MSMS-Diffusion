@@ -3564,7 +3564,25 @@ def main():
                 f"已加载冻结 Base KL 参照模型: {base_ref_ckpt_cfg} (kl_weight={base_kl_w_cfg})",
             )
 
+    fg_spec_drop_base = float(cfg.model.get("fragment_guided_spec_drop_prob", 0.0))
+    fg_spec_drop_anneal_ratio = float(cfg.model.get("fragment_guided_spec_drop_anneal_ratio", 0.0))
     for epoch in range(start_epoch, num_epochs):
+        if (
+            training_stage == "fragment_guided_train"
+            and fg_spec_drop_base > 0.0
+            and fg_spec_drop_anneal_ratio > 0.0
+        ):
+            stage_ep_idx = epoch - start_epoch
+            stage_ep_tot = max(1, num_epochs - start_epoch)
+            cur_sd = (
+                fg_spec_drop_base
+                if stage_ep_idx < int(round(stage_ep_tot * fg_spec_drop_anneal_ratio))
+                else 0.0
+            )
+            cfg.model["fragment_guided_spec_drop_prob"] = cur_sd
+            model.cfg["fragment_guided_spec_drop_prob"] = cur_sd
+            if is_main:
+                _log_line(log_path, f"[Curriculum] epoch {epoch + 1}/{num_epochs}: spec_drop_prob={cur_sd:.2f}")
         if train_sampler is not None:
             train_sampler.set_epoch(epoch)
         train_ds.set_epoch(epoch)

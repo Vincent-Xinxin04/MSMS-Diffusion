@@ -621,9 +621,11 @@ class GraphTransformerLayer(nn.Module):
                             # P_frag[i,j] = sum_k (A_{i,k} * A_{j,k}) * M_k[X_i, X_j]
                             attn_m = attn_clean.mean(dim=1) if attn_clean.ndim == 4 else attn_clean
                             co_pair = torch.einsum("bik,bjk->bkij", attn_m, attn_m)
-                            pp_prior = (
-                                co_pair.unsqueeze(-1) * fragment_per_peak_prior.to(co_pair.dtype)
-                            ).sum(dim=1)
+                            pp_prior = torch.einsum(
+                                "bkij,bkijc->bijc",
+                                co_pair,
+                                fragment_per_peak_prior.to(co_pair.dtype),
+                            )
                             f_pair = f_pair + self.fragment_per_peak_prior_proj(pp_prior.to(f_pair.dtype))
                     if (
                         self.fragment_edge_prior_proj is not None

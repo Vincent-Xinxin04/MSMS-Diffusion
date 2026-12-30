@@ -45,7 +45,7 @@ model:
   fragment_per_peak_elem_co_membership_enabled: true
   fragment_guided_co_membership_enabled: true
   fragment_guided_co_membership_per_head_enabled: true
-  fragment_guided_triangle_update_enabled: true
+  fragment_guided_triangle_update_enabled: false
   fragment_subgraph_tokenizer_enabled: true
   fragment_guided_sample_gate_enabled: false
   fragment_elem_pair_prior_center: true
