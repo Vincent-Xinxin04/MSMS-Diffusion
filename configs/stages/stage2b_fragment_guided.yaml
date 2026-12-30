@@ -47,8 +47,7 @@ model:
   # 2) Deterministic Anti-Harm KL (0.08 on S1-confident-correct edges p_S1(y)>=0.70): slashes Lost on SM & BG while leaving uncertain/wrong edges 100% free!
   # 3) Keeps v37 winners: zero-centered elem_pair_prior + pure two-sided DBE (0.25@t<=0.35) + big_mol_w=1.5 + 15 epochs for full convergence!
   fragment_guided_denoiser_enabled: true
-  fragment_guided_residual_mode: true
-  fragment_guided_residual_layers: 4
+  fragment_guided_residual_mode: false
   fragment_guided_top_layers: 6
   fragment_guided_co_membership_enabled: true
   fragment_guided_co_membership_per_head_enabled: true
@@ -56,12 +55,12 @@ model:
   fragment_subgraph_tokenizer_enabled: true
   fragment_guided_sample_gate_enabled: true
   fragment_elem_pair_prior_center: true
-  fragment_guided_drop_prob: 0.0
+  fragment_guided_drop_prob: 0.15
   fragment_guided_spec_drop_prob: 0.0
   fragment_guided_gate_init: 0.01
   fragment_guided_dropout: 0.0
-  fragment_guided_time_gate_min_t: 0.05
-  fragment_guided_time_gate_max_t: 0.80
+  fragment_guided_time_gate_min_t: 0.08
+  fragment_guided_time_gate_max_t: 0.55
   fragment_guided_time_gate_width: 0.04
   fragment_clean_presence_gate_enabled: true
   fragment_presence_gate_threshold: 0.42
@@ -85,9 +84,9 @@ train:
   batch_size: 48
   num_epochs: 10
   lr: 2.0e-4
-  fragment_guided_backbone_lr: 5.0e-6
+  fragment_guided_backbone_lr: 1.5e-5
   fragment_guided_top_backbone_lr: 0.0
-  fragment_guided_unfreeze_out_head_lr: 5.0e-6
+  fragment_guided_unfreeze_out_head_lr: 0.0
   fragment_guided_unfreeze_s2a_top_lr: 0.0
   lr_schedule: cosine
   min_lr_ratio: 0.05

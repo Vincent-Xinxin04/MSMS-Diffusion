@@ -3073,8 +3073,11 @@ def main():
                 or ".fragment_tri_" in n
             ):
                 fg_new_params.append(p)
-            elif fg_out_lr > 0.0 and n.startswith("fragment_guided_denoiser.mlp_out_E."):
-                fg_out_params.append(p)
+            elif n.startswith("fragment_guided_denoiser.mlp_out_E."):
+                if fg_out_lr > 0.0:
+                    fg_out_params.append(p)
+                else:
+                    p.requires_grad_(False)
             elif fg_top_bb_lr > 0.0 and n.startswith(fg_top_prefixes):
                 fg_top_bb_params.append(p)
             else:
