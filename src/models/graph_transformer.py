@@ -651,3 +651,132 @@ class GraphTransformerLayer(nn.Module):
         e = e * node_mask.unsqueeze(1).unsqueeze(-1) * node_mask.unsqueeze(2).unsqueeze(-1)
 
         return h, e
+
+
+class FragmentResidualDenoiser(nn.Module):
+    """Zero-overfit-tax Stage 2B Residual Denoiser operating strictly on frozen Stage 1
+    representations (h_S1, e_S1) and Stage 2A fragment subgraph tokens.
+
+    Mathematical guarantee:
+      logits_S2(E_t, F) = logits_S1(E_t) + fragment_scale * delta_out_E(e_res)
+    When fragment_scale == 0 (empty fragments or t outside [min_t, max_t]),
+    delta_logits == 0.000000 identically, so S2(empty) - S1 == 0.000000 forever!
+    """
+
+    def __init__(
+        self,
+        num_layers: int,
+        hidden_dim: int,
+        num_heads: int,
+        bond_dim: int,
+        dropout: float = 0.0,
+        stable_film: bool = True,
+        fragment_co_membership_enabled: bool = True,
+        fragment_co_membership_per_head_enabled: bool = True,
+        fragment_triangle_update_enabled: bool = True,
+        fragment_elem_pair_prior_dim: int = 0,
+    ):
+        super().__init__()
+        self.hidden_dim = hidden_dim
+        self.stable_film = bool(stable_film)
+        self.in_h_norm = nn.LayerNorm(hidden_dim)
+        self.in_e_norm = nn.LayerNorm(hidden_dim)
+        self.time_mlp = MLP([hidden_dim, hidden_dim * 2, hidden_dim])
+        self.cond_mlp = MLP([hidden_dim * 2, hidden_dim * 2, hidden_dim])
+        self.layers = nn.ModuleList(
+            [
+                GraphTransformerLayer(
+                    hidden_dim=hidden_dim,
+                    num_heads=num_heads,
+                    dropout=dropout,
+                    cond_dim=hidden_dim,
+                    backbone="hybrid",
+                    stable_film=stable_film,
+                    spectrum_peak_cross_attention=False,
+                    spectrum_peak_presence_bias_enabled=False,
+                    fragment_cross_attention_enabled=True,
+                    fragment_edge_bypass_enabled=True,
+                    fragment_co_membership_enabled=fragment_co_membership_enabled,
+                    fragment_co_membership_per_head_enabled=fragment_co_membership_per_head_enabled,
+                    fragment_triangle_update_enabled=fragment_triangle_update_enabled,
+                    fragment_elem_pair_prior_dim=fragment_elem_pair_prior_dim,
+                )
+                for _ in range(max(1, int(num_layers)))
+            ]
+        )
+        # Non-zero internal gates + co-membership weights so Step-1 gradients flow cleanly
+        # while ONLY the final residual logit projection is zero-initialized.
+        for layer in self.layers:
+            if layer.fragment_attention_gate is not None:
+                nn.init.constant_(layer.fragment_attention_gate, 0.5)
+            if layer.fragment_edge_gate is not None:
+                nn.init.constant_(layer.fragment_edge_gate, 0.5)
+            if layer.fragment_tri_gate is not None:
+                nn.init.constant_(layer.fragment_tri_gate, 0.5)
+            if layer.fragment_co_membership_proj is not None:
+                nn.init.normal_(layer.fragment_co_membership_proj.weight, std=0.02)
+                nn.init.zeros_(layer.fragment_co_membership_proj.bias)
+
+        self.delta_out_E = nn.Sequential(
+            nn.LayerNorm(hidden_dim),
+            nn.Linear(hidden_dim, hidden_dim),
+            nn.GELU(),
+            nn.Linear(hidden_dim, bond_dim),
+        )
+        nn.init.zeros_(self.delta_out_E[-1].weight)
+        nn.init.zeros_(self.delta_out_E[-1].bias)
+
+    def forward(
+        self,
+        h_s1: torch.Tensor,
+        e_s1: torch.Tensor,
+        node_mask: torch.Tensor,
+        t: torch.Tensor,
+        adjacency: torch.Tensor,
+        fragment_tokens: torch.Tensor | None = None,
+        fragment_token_mask: torch.Tensor | None = None,
+        fragment_global: torch.Tensor | None = None,
+        fragment_elem_pair_prior: torch.Tensor | None = None,
+        fragment_scale: torch.Tensor | None = None,
+        return_peak_attn: bool = False,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        bs, n, _ = h_s1.shape
+        h = self.in_h_norm(h_s1.detach())
+        e = self.in_e_norm(e_s1.detach())
+        e = 0.5 * (e + e.transpose(1, 2))
+
+        t_emb = self.time_mlp(sinusoidal_embedding(t, self.hidden_dim).to(h.dtype))
+        fg = (
+            fragment_global.to(h.dtype)
+            if fragment_global is not None
+            else torch.zeros_like(t_emb)
+        )
+        cond = self.cond_mlp(torch.cat([t_emb, fg], dim=-1))
+        if self.stable_film:
+            cond = F.layer_norm(cond.float(), (self.hidden_dim,)).to(cond.dtype)
+
+        for layer in self.layers:
+            h, e = layer(
+                h, e, node_mask, cond, adjacency,
+                spectrum_peaks=None,
+                spectrum_peak_mask=None,
+                spectrum_peak_presence=None,
+                fragment_tokens=fragment_tokens,
+                fragment_token_mask=fragment_token_mask,
+                fragment_elem_pair_prior=fragment_elem_pair_prior,
+                fragment_scale=fragment_scale,
+                return_peak_attn=return_peak_attn,
+            )
+
+        delta_e = self.delta_out_E(e)
+        delta_e = 0.5 * (delta_e + delta_e.transpose(1, 2))
+        off_diag = (~torch.eye(n, device=e.device, dtype=torch.bool)).view(1, n, n, 1)
+        pair_valid = (
+            node_mask.unsqueeze(1).unsqueeze(-1)
+            & node_mask.unsqueeze(2).unsqueeze(-1)
+            & off_diag
+        ).to(delta_e.dtype)
+        if fragment_scale is not None:
+            pair_valid = pair_valid * fragment_scale.to(delta_e.dtype).view(bs, 1, 1, 1)
+        delta_e = delta_e * pair_valid
+        return h, e, delta_e

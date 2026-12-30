@@ -9,7 +9,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from src.models.fragment_relation_encoder import FragmentRelationEncoder, fragment_relation_loss
-from src.models.graph_transformer import GraphTransformer
+from src.models.graph_transformer import FragmentResidualDenoiser, GraphTransformer
 from src.models.global_spectrum_encoder import GlobalSpectrumEncoder
 from src.models.layers import apply_lora_to_linear_layers, set_lora_only_trainable
 
@@ -638,47 +638,70 @@ class FEGDiffModel(nn.Module):
         self.fragment_guided_denoiser_enabled = bool(
             self.cfg.get("fragment_guided_denoiser_enabled", False)
         )
+        self.fragment_guided_residual_mode = bool(
+            self.cfg.get("fragment_guided_residual_mode", False)
+        )
         if self.fragment_guided_denoiser_enabled:
             fg_layers = int(self.cfg.num_layers)
             fg_dropout = float(self.cfg.get("fragment_guided_dropout", self.cfg.dropout))
-            self.fragment_guided_denoiser = GraphTransformer(
-                num_layers=fg_layers,
-                input_dims={"X": atom_dim, "E": bond_dim},
-                hidden_dim=hidden,
-                num_heads=int(self.cfg.num_heads),
-                output_dims={"X": atom_dim, "E": bond_dim},
-                dropout=fg_dropout,
-                use_global_cond=True,
-                backbone=str(self.cfg.get("backbone", "hybrid")),
-                edge_input_residual=bool(self.cfg.get("edge_input_residual", False)),
-                stable_film=bool(self.cfg.get("stable_film", False)),
-                spectrum_peak_cross_attention=bool(
-                    self.cfg.get("spectrum_peak_cross_attention", False)
-                ),
-                spectrum_peak_presence_bias_enabled=bool(
-                    self.cfg.get("spectrum_peak_presence_bias_enabled", False)
-                ),
-                extra_graph_features_enabled=bool(
-                    self.cfg.get("extra_graph_features_enabled", False)
-                ),
-                fragment_cross_attn_top_layers=int(
-                    self.cfg.get("fragment_guided_top_layers", fg_layers)
-                ),
-                fragment_edge_bypass_enabled=True,
-                fragment_co_membership_enabled=bool(
-                    self.cfg.get("fragment_guided_co_membership_enabled", False)
-                ),
-                fragment_co_membership_per_head_enabled=bool(
-                    self.cfg.get("fragment_guided_co_membership_per_head_enabled", False)
-                ),
-                fragment_triangle_update_enabled=bool(
-                    self.cfg.get("fragment_guided_triangle_update_enabled", False)
-                ),
-                fragment_elem_pair_prior_dim=bond_dim,
-                fragment_film_enabled=True,
-            )
-            for parameter in self.fragment_guided_denoiser.mlp_out_X.parameters():
-                parameter.requires_grad_(False)
+            if self.fragment_guided_residual_mode:
+                self.fragment_guided_denoiser = FragmentResidualDenoiser(
+                    num_layers=int(self.cfg.get("fragment_guided_residual_layers", 2)),
+                    hidden_dim=hidden,
+                    num_heads=int(self.cfg.num_heads),
+                    bond_dim=bond_dim,
+                    dropout=fg_dropout,
+                    stable_film=bool(self.cfg.get("stable_film", False)),
+                    fragment_co_membership_enabled=bool(
+                        self.cfg.get("fragment_guided_co_membership_enabled", False)
+                    ),
+                    fragment_co_membership_per_head_enabled=bool(
+                        self.cfg.get("fragment_guided_co_membership_per_head_enabled", False)
+                    ),
+                    fragment_triangle_update_enabled=bool(
+                        self.cfg.get("fragment_guided_triangle_update_enabled", False)
+                    ),
+                    fragment_elem_pair_prior_dim=bond_dim,
+                )
+            else:
+                self.fragment_guided_denoiser = GraphTransformer(
+                    num_layers=fg_layers,
+                    input_dims={"X": atom_dim, "E": bond_dim},
+                    hidden_dim=hidden,
+                    num_heads=int(self.cfg.num_heads),
+                    output_dims={"X": atom_dim, "E": bond_dim},
+                    dropout=fg_dropout,
+                    use_global_cond=True,
+                    backbone=str(self.cfg.get("backbone", "hybrid")),
+                    edge_input_residual=bool(self.cfg.get("edge_input_residual", False)),
+                    stable_film=bool(self.cfg.get("stable_film", False)),
+                    spectrum_peak_cross_attention=bool(
+                        self.cfg.get("spectrum_peak_cross_attention", False)
+                    ),
+                    spectrum_peak_presence_bias_enabled=bool(
+                        self.cfg.get("spectrum_peak_presence_bias_enabled", False)
+                    ),
+                    extra_graph_features_enabled=bool(
+                        self.cfg.get("extra_graph_features_enabled", False)
+                    ),
+                    fragment_cross_attn_top_layers=int(
+                        self.cfg.get("fragment_guided_top_layers", fg_layers)
+                    ),
+                    fragment_edge_bypass_enabled=True,
+                    fragment_co_membership_enabled=bool(
+                        self.cfg.get("fragment_guided_co_membership_enabled", False)
+                    ),
+                    fragment_co_membership_per_head_enabled=bool(
+                        self.cfg.get("fragment_guided_co_membership_per_head_enabled", False)
+                    ),
+                    fragment_triangle_update_enabled=bool(
+                        self.cfg.get("fragment_guided_triangle_update_enabled", False)
+                    ),
+                    fragment_elem_pair_prior_dim=bond_dim,
+                    fragment_film_enabled=True,
+                )
+                for parameter in self.fragment_guided_denoiser.mlp_out_X.parameters():
+                    parameter.requires_grad_(False)
             self.fragment_subgraph_tokenizer_enabled = bool(
                 self.cfg.get("fragment_subgraph_tokenizer_enabled", False)
             )
@@ -2358,14 +2381,9 @@ class FEGDiffModel(nn.Module):
                 self.training
                 and float(self.cfg.get("backbone_adapt_base_kl_weight", 0.0)) > 0.0
             )
-            fg_shared_extra = (
-                self.backbone._compute_extra_graph_features(E, node_mask)
-                if (need_fg_kl and self.backbone.extra_graph_features_enabled)
-                else None
-            )
-            if need_fg_kl:
+            if self.fragment_guided_residual_mode:
                 with torch.no_grad():
-                    _, _, ref_lg_s1 = self.backbone(
+                    h_s1, e_s1, logits_s1 = self.backbone(
                         X, E, node_mask, t,
                         global_cond=global_cond,
                         spectrum_peaks=spectrum_peaks,
@@ -2377,23 +2395,57 @@ class FEGDiffModel(nn.Module):
                         fragment_elem_pair_prior=None,
                         fragment_scale=None,
                         return_peak_attn=False,
-                        precomputed_extra_features=fg_shared_extra,
                     )
-                    fg_ref_probs = F.softmax(ref_lg_s1.float(), dim=-1).detach()
-            parent_nodes, _, base_logits = self.fragment_guided_denoiser(
-                X, E, node_mask, t,
-                global_cond=g_spec_in,
-                spectrum_peaks=s_peaks_in,
-                spectrum_peak_mask=peak_mask_eff,
-                spectrum_peak_presence=peak_pres_full,
-                fragment_tokens=poe_tokens,
-                fragment_token_mask=frag_token_mask,
-                fragment_global=fg_g_in,
-                fragment_elem_pair_prior=fg_m_in,
-                fragment_scale=keep_fg,
-                return_peak_attn=need_peak_attn,
-                precomputed_extra_features=fg_shared_extra,
-            )
+                    if need_fg_kl:
+                        fg_ref_probs = F.softmax(logits_s1.float(), dim=-1).detach()
+                _, _, delta_logits = self.fragment_guided_denoiser(
+                    h_s1, e_s1, node_mask, t, E[..., 1:].sum(-1),
+                    fragment_tokens=poe_tokens,
+                    fragment_token_mask=frag_token_mask,
+                    fragment_global=fg_g_in,
+                    fragment_elem_pair_prior=fg_m_in,
+                    fragment_scale=keep_fg,
+                    return_peak_attn=need_peak_attn,
+                )
+                parent_nodes = h_s1
+                base_logits = logits_s1 + delta_logits.to(logits_s1.dtype)
+            else:
+                fg_shared_extra = (
+                    self.backbone._compute_extra_graph_features(E, node_mask)
+                    if (need_fg_kl and self.backbone.extra_graph_features_enabled)
+                    else None
+                )
+                if need_fg_kl:
+                    with torch.no_grad():
+                        _, _, ref_lg_s1 = self.backbone(
+                            X, E, node_mask, t,
+                            global_cond=global_cond,
+                            spectrum_peaks=spectrum_peaks,
+                            spectrum_peak_mask=peak_mask_eff,
+                            spectrum_peak_presence=peak_pres_full,
+                            fragment_tokens=None,
+                            fragment_token_mask=None,
+                            fragment_global=None,
+                            fragment_elem_pair_prior=None,
+                            fragment_scale=None,
+                            return_peak_attn=False,
+                            precomputed_extra_features=fg_shared_extra,
+                        )
+                        fg_ref_probs = F.softmax(ref_lg_s1.float(), dim=-1).detach()
+                parent_nodes, _, base_logits = self.fragment_guided_denoiser(
+                    X, E, node_mask, t,
+                    global_cond=g_spec_in,
+                    spectrum_peaks=s_peaks_in,
+                    spectrum_peak_mask=peak_mask_eff,
+                    spectrum_peak_presence=peak_pres_full,
+                    fragment_tokens=poe_tokens,
+                    fragment_token_mask=frag_token_mask,
+                    fragment_global=fg_g_in,
+                    fragment_elem_pair_prior=fg_m_in,
+                    fragment_scale=keep_fg,
+                    return_peak_attn=need_peak_attn,
+                    precomputed_extra_features=fg_shared_extra,
+                )
         elif fg_eval_active and fg_alpha_vec is None and eff_fg_alpha >= 0.999:
             # Pure Stage 2B forward (single pass, same speed as Stage 1)
             keep_fg = (
@@ -2417,26 +2469,52 @@ class FEGDiffModel(nn.Module):
                 else None
             )
             with torch.no_grad():
-                parent_nodes, _, base_logits = self.fragment_guided_denoiser(
-                    X, E, node_mask, t,
-                    global_cond=global_cond,
-                    spectrum_peaks=spectrum_peaks,
-                    spectrum_peak_mask=peak_mask_eff,
-                    spectrum_peak_presence=peak_pres_full,
-                    fragment_tokens=poe_tokens,
-                    fragment_token_mask=frag_token_mask,
-                    fragment_global=fg_g_in,
-                    fragment_elem_pair_prior=fg_m_in,
-                    fragment_scale=keep_fg,
-                    return_peak_attn=False,
-                )
+                if self.fragment_guided_residual_mode:
+                    h_s1, e_s1, logits_s1 = self.backbone(
+                        X, E, node_mask, t,
+                        global_cond=global_cond,
+                        spectrum_peaks=spectrum_peaks,
+                        spectrum_peak_mask=peak_mask_eff,
+                        spectrum_peak_presence=peak_pres_full,
+                        fragment_tokens=None,
+                        fragment_token_mask=None,
+                        fragment_global=None,
+                        fragment_elem_pair_prior=None,
+                        fragment_scale=None,
+                        return_peak_attn=False,
+                    )
+                    _, _, delta_logits = self.fragment_guided_denoiser(
+                        h_s1, e_s1, node_mask, t, E[..., 1:].sum(-1),
+                        fragment_tokens=poe_tokens,
+                        fragment_token_mask=frag_token_mask,
+                        fragment_global=fg_g_in,
+                        fragment_elem_pair_prior=fg_m_in,
+                        fragment_scale=keep_fg,
+                        return_peak_attn=False,
+                    )
+                    parent_nodes = h_s1
+                    base_logits = logits_s1 + delta_logits.to(logits_s1.dtype)
+                else:
+                    parent_nodes, _, base_logits = self.fragment_guided_denoiser(
+                        X, E, node_mask, t,
+                        global_cond=global_cond,
+                        spectrum_peaks=spectrum_peaks,
+                        spectrum_peak_mask=peak_mask_eff,
+                        spectrum_peak_presence=peak_pres_full,
+                        fragment_tokens=poe_tokens,
+                        fragment_token_mask=frag_token_mask,
+                        fragment_global=fg_g_in,
+                        fragment_elem_pair_prior=fg_m_in,
+                        fragment_scale=keep_fg,
+                        return_peak_attn=False,
+                    )
         else:
             shared_extra = (
                 self.backbone._compute_extra_graph_features(E, node_mask)
                 if (fg_eval_active and self.backbone.extra_graph_features_enabled)
                 else None
             )
-            parent_nodes, _, base_logits = self.backbone(
+            parent_nodes, base_edges_s1, base_logits = self.backbone(
                     X, E, node_mask, t,
                     global_cond=global_cond,
                     spectrum_peaks=spectrum_peaks,
@@ -2463,6 +2541,8 @@ class FEGDiffModel(nn.Module):
                     keep_fg = keep_fg * torch.sigmoid((t.float() - fg_min_t) / fg_t_width)
                 if fg_max_t < 1.0:
                     keep_fg = keep_fg * torch.sigmoid((fg_max_t - t.float()) / fg_t_width)
+                if self.fragment_guided_sample_gate is not None:
+                    keep_fg = keep_fg * self._compute_fg_sample_gate(node_mask, peak_mask_eff, local)
                 fg_g_in = poe_global * keep_fg.to(poe_global.dtype).view(-1, 1)
                 fg_m_in = (
                     frag_elem_pair_prior * keep_fg.to(frag_elem_pair_prior.dtype).view(-1, 1, 1, 1)
@@ -2470,20 +2550,33 @@ class FEGDiffModel(nn.Module):
                     else None
                 )
                 with torch.no_grad():
-                    fg_nodes, _, fg_logits = self.fragment_guided_denoiser(
-                        X, E, node_mask, t,
-                        global_cond=global_cond,
-                        spectrum_peaks=spectrum_peaks,
-                        spectrum_peak_mask=peak_mask_eff,
-                        spectrum_peak_presence=peak_pres_full,
-                        fragment_tokens=poe_tokens,
-                        fragment_token_mask=frag_token_mask,
-                        fragment_global=fg_g_in,
-                        fragment_elem_pair_prior=fg_m_in,
-                        fragment_scale=keep_fg,
-                        return_peak_attn=False,
-                        precomputed_extra_features=shared_extra,
-                    )
+                    if self.fragment_guided_residual_mode:
+                        _, _, delta_logits = self.fragment_guided_denoiser(
+                            parent_nodes, base_edges_s1, node_mask, t, E[..., 1:].sum(-1),
+                            fragment_tokens=poe_tokens,
+                            fragment_token_mask=frag_token_mask,
+                            fragment_global=fg_g_in,
+                            fragment_elem_pair_prior=fg_m_in,
+                            fragment_scale=keep_fg,
+                            return_peak_attn=False,
+                        )
+                        fg_nodes = parent_nodes
+                        fg_logits = base_logits + delta_logits.to(base_logits.dtype)
+                    else:
+                        fg_nodes, _, fg_logits = self.fragment_guided_denoiser(
+                            X, E, node_mask, t,
+                            global_cond=global_cond,
+                            spectrum_peaks=spectrum_peaks,
+                            spectrum_peak_mask=peak_mask_eff,
+                            spectrum_peak_presence=peak_pres_full,
+                            fragment_tokens=poe_tokens,
+                            fragment_token_mask=frag_token_mask,
+                            fragment_global=fg_g_in,
+                            fragment_elem_pair_prior=fg_m_in,
+                            fragment_scale=keep_fg,
+                            return_peak_attn=False,
+                            precomputed_extra_features=shared_extra,
+                        )
                 if fg_alpha_vec is not None and fg_alpha_vec.shape[0] == X.shape[0]:
                     a_fg = fg_alpha_vec.to(device=X.device, dtype=torch.float32).view(-1, 1, 1, 1)
                 else:

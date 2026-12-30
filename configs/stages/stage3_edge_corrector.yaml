@@ -39,6 +39,8 @@ model:
   structure_align_beta_init: 0.2
   fragment_local_bond_chunk: 32
   fragment_guided_denoiser_enabled: true
+  fragment_guided_residual_mode: true
+  fragment_guided_residual_layers: 2
   fragment_guided_top_layers: 6
   fragment_guided_co_membership_enabled: true
   fragment_guided_co_membership_per_head_enabled: true

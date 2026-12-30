@@ -2852,6 +2852,7 @@ def main():
         _load_initial_model_state(model, warm_state, ignore_prefixes=tuple(warm_ignore_list))
         if (
             bool(cfg.model.get("fragment_guided_denoiser_enabled", False))
+            and not bool(cfg.model.get("fragment_guided_residual_mode", False))
             and not any(k.startswith("fragment_guided_denoiser.") for k in warm_state)
         ):
             n_copied = model.copy_init_fragment_guided_from_backbone()
@@ -2980,10 +2981,13 @@ def main():
             raise ValueError("fragment_guided_train 要求 model.fragment_guided_denoiser_enabled=true")
         model.requires_grad_(False)
         model.fragment_guided_denoiser.requires_grad_(True)
-        for parameter in model.fragment_guided_denoiser.mlp_out_X.parameters():
-            parameter.requires_grad_(False)
+        if hasattr(model.fragment_guided_denoiser, "mlp_out_X"):
+            for parameter in model.fragment_guided_denoiser.mlp_out_X.parameters():
+                parameter.requires_grad_(False)
         model.fragment_poe_token_proj.requires_grad_(True)
         model.fragment_poe_global_proj.requires_grad_(True)
+        if getattr(model, "fragment_guided_sample_gate", None) is not None:
+            model.fragment_guided_sample_gate.requires_grad_(True)
     else:
         if getattr(model, "fragment_guided_denoiser", None) is not None:
             model.fragment_guided_denoiser.requires_grad_(False)
@@ -3057,7 +3061,8 @@ def main():
             ):
                 fg_gate_params.append(p)
             elif (
-                n.startswith("fragment_poe_token_proj.")
+                bool(cfg.model.get("fragment_guided_residual_mode", False))
+                or n.startswith("fragment_poe_token_proj.")
                 or n.startswith("fragment_poe_global_proj.")
                 or n.startswith("fragment_guided_sample_gate.")
                 or ".fragment_cross_attention." in n
