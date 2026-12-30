@@ -3086,7 +3086,13 @@ def main():
         if fg_new_params:
             optimizer_params.append({"params": fg_new_params})
         if fg_gate_params:
-            optimizer_params.append({"params": fg_gate_params, "weight_decay": 0.0})
+            gate_lr = base_lr * 10.0
+            optimizer_params.append({
+                "params": fg_gate_params,
+                "lr": gate_lr,
+                "lr_scale": 10.0,
+                "weight_decay": 0.0,
+            })
         if fg_out_params:
             optimizer_params.append({
                 "params": fg_out_params,
