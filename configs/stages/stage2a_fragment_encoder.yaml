@@ -1,9 +1,9 @@
-# Stage 2A (v25, Warm-start from s2a_v23/ema_best.pt, 4 epochs):
+# Stage 2A (v26, Clean From-Scratch 10 epochs from Stage 1 Row 1):
 # Empirically driven by Test 2A (s2a_v24 vs s2a_v23):
-#   1) Unblinding peak intensity inside FragmentRelationEncoder ALONE jumped s2a_v23 AUC_all64(pp) from 0.57 -> 0.683!
-#   2) Evidence decorrelation (0.08) + size-aware formula (1.0, scale=0.5) cleanly improved EvCos (0.69->0.60) & HG AtmMAE (3.45->3.20).
-#   3) PU hard zero-masking (pu_enabled=true) caused an intensity shortcut (UnStr pp=0.89 > Pos=0.45), hurting AUC & ProjAUC -> DISABLED.
-# Warm-starting 4 epochs from s2a_v23 adapts phys_proj/pp/formula/evidence to unblinded true [0,1] intensities while preserving 10-ep mapping/bond mastery!
+#   1) Unblinding peak intensity inside FragmentRelationEncoder ALONE jumped AUC_all64(pp) from 0.57 -> 0.683!
+#   2) Evidence decorrelation (0.08) + size-aware formula (1.0, scale=0.5) cleanly improved EvCos & HG AtmMAE.
+#   3) PU hard zero-masking (pu_enabled=true) caused an intensity shortcut (UnStr pp=0.89 > Pos=0.45) -> DISABLED.
+# Clean 10-epoch from-scratch training from Epoch 1 guarantees zero legacy blinded-intensity inertia & clean paper reproducibility.
 defaults:
   - dataset: dataset
   - general: general
@@ -63,13 +63,13 @@ model:
 train:
   training_stage: fragment_pretrain
   batch_size: 48
-  num_epochs: 4
-  lr: 1.5e-4
+  num_epochs: 10
+  lr: 2.5e-4
   lr_schedule: cosine
   min_lr_ratio: 0.05
   ema_decay: 0.995
   ddp_find_unused_parameters: false
-  warmup_steps: 80
+  warmup_steps: 150
   weight_decay: 0.001
   grad_clip: 1.0
   save_interval: 2
