@@ -88,9 +88,9 @@ model:
   fragment_partition_loss_weight: 0.05
   fragment_partition_loss_max_t: 0.70
   fragment_partition_jaccard_weight: 1.5
-  fragment_guided_self_rollout_prob: 0.35
+  fragment_guided_self_rollout_prob: 0.25
   fragment_guided_self_rollout_steps: 3
-  fragment_guided_self_rollout_delta: 15
+  fragment_guided_self_rollout_delta: 8
   fragment_guided_self_rollout_max_t: 280
   fragment_guided_chem_valid_weight: 0.015
   fragment_guided_chem_valid_max_t: 0.40
