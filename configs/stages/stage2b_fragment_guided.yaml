@@ -59,7 +59,7 @@ model:
   fragment_guided_sample_gate_enabled: false
   fragment_elem_pair_prior_center: true
   fragment_guided_drop_prob: 0.0
-  fragment_guided_spec_drop_prob: 0.50
+  fragment_guided_spec_drop_prob: 0.0
   fragment_guided_gate_init: 0.05
   fragment_guided_dropout: 0.0
   fragment_guided_time_gate_min_t: 0.08
@@ -79,15 +79,15 @@ model:
   backbone_adapt_base_kl_weight: 0.0
   backbone_adapt_attn_align_weight: 0.02
   backbone_adapt_attn_align_max_t: 0.55
-  fragment_guided_chem_valid_weight: 0.0
+  fragment_guided_chem_valid_weight: 0.15
   fragment_guided_chem_valid_max_t: 0.35
-  fragment_guided_chem_dbe_only: true
+  fragment_guided_chem_dbe_only: false
 
 train:
   training_stage: fragment_guided_train
   batch_size: 48
-  num_epochs: 8
-  lr: 2.0e-4
+  num_epochs: 4
+  lr: 1.0e-4
   fragment_guided_backbone_lr: 0.0
   fragment_guided_top_backbone_lr: 0.0
   fragment_guided_unfreeze_out_head_lr: 0.0
@@ -96,9 +96,9 @@ train:
   min_lr_ratio: 0.05
   ema_decay: 0.995
   ddp_find_unused_parameters: false
-  warmup_steps: 150
+  warmup_steps: 50
   weight_decay: 0.001
   grad_clip: 1.0
-  save_interval: 2
+  save_interval: 1
   amp: true
   amp_dtype: bfloat16
