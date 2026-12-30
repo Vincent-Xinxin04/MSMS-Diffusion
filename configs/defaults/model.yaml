@@ -143,6 +143,7 @@ backbone_adapt_big_mol_weight: 1.0
 backbone_adapt_mid_t_prob: 0.0
 backbone_adapt_fragment_weight: 0.0
 fragment_partition_attention_enabled: false
+fragment_guided_edge_bypass_enabled: true
 fragment_partition_loss_weight: 0.0
 fragment_partition_loss_max_t: 0.70
 fragment_partition_jaccard_weight: 1.0

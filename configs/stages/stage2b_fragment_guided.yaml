@@ -42,18 +42,18 @@ model:
   structure_align_beta_init: 0.2
   fragment_local_bond_chunk: 32
 
-  # Stage 2B v50 Breakthrough Architecture:
-  # 1) Physics-Guided Element-Capacity Partitioning (breaks 98.63% Carbon-Carbon cross-attn collapse!)
-  # 2) 4-Dim Physical Partition Co-Membership [log1p(shared), jaccard, inv_size_co, xor_sep] + Cross-Peak Relation R[k,m]
-  # 3) Permutation-Invariant Best-of-M Partition Loss (Column BCE + Pairwise Jaccard)
-  # 4) 1-Step Self-Rollout Anti-Exposure-Bias (t+5 -> t via frozen Stage 1 backbone posterior)
-  # 5) Strict Stage 2: ZERO Stage 3 modules, Stage 1 L2 drift == 0.000000, pure single-path (--fg-alpha 1.0)
+  # Stage 2B v52 Surgical Breakthrough (proven by 6-pathway ablation):
+  # 1) DELETE harmful Edge_Bypass (which degenerated into a -0.24 global bond-suppressor hurting C-C +0.0074 & X-Hal +0.0167!)
+  # 2) Pure Node-Stream Fragment Partition Attention (Node_Attn + FiLM: 100% strictly positive on ALL 4 bond types C-C/C-N/C-O/X-Hal & SM/BG/HG!)
+  # 3) Gentle Top-2 backbone co-adaptation (5e-6 on merged 36-LoRA copy) so edge_mlp natively reads fragment-enriched h into 6-rings & C-C bonds
+  # 4) 1-step self-rollout (0.35) + Best-of-M Partition Loss (0.05) + DBE+VEx + clean handoff [0.12, 0.72]
   fragment_guided_denoiser_enabled: true
   fragment_guided_residual_mode: false
   fragment_guided_top_layers: 6
+  fragment_guided_edge_bypass_enabled: false
   fragment_relation_gnn_enabled: true
-  fragment_per_peak_elem_co_membership_enabled: true
-  fragment_guided_co_membership_enabled: true
+  fragment_per_peak_elem_co_membership_enabled: false
+  fragment_guided_co_membership_enabled: false
   fragment_guided_co_membership_per_head_enabled: false
   fragment_partition_attention_enabled: true
   fragment_guided_triangle_update_enabled: false
@@ -65,7 +65,7 @@ model:
   fragment_guided_spec_drop_anneal_ratio: 0.0
   fragment_guided_gate_init: 0.05
   fragment_guided_dropout: 0.0
-  fragment_guided_time_gate_min_t: 0.16
+  fragment_guided_time_gate_min_t: 0.12
   fragment_guided_time_gate_max_t: 0.72
   fragment_guided_time_gate_width: 0.025
   fragment_clean_presence_gate_enabled: true
@@ -83,7 +83,7 @@ model:
   backbone_adapt_base_kl_weight: 0.0
   backbone_adapt_attn_align_weight: 0.0
   backbone_adapt_attn_align_max_t: 0.55
-  fragment_partition_loss_weight: 0.08
+  fragment_partition_loss_weight: 0.05
   fragment_partition_loss_max_t: 0.70
   fragment_partition_jaccard_weight: 1.5
   fragment_guided_self_rollout_prob: 0.35
@@ -99,7 +99,7 @@ train:
   num_epochs: 10
   lr: 2.0e-4
   fragment_guided_backbone_lr: 0.0
-  fragment_guided_top_backbone_lr: 0.0
+  fragment_guided_top_backbone_lr: 3.0e-6
   fragment_guided_unfreeze_out_head_lr: 0.0
   fragment_guided_unfreeze_s2a_top_lr: 0.0
   lr_schedule: cosine

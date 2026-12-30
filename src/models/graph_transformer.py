@@ -496,8 +496,12 @@ class GraphTransformerLayer(nn.Module):
             self.fragment_part_elem_beta = nn.Parameter(torch.tensor(0.8))
             self.fragment_part_edge_gamma = nn.Parameter(torch.tensor(0.5))
             self.fragment_part_rel_gamma = nn.Parameter(torch.tensor(0.3))
-            self.fragment_part_edge_proj = nn.Linear(4, edge_mid_p)
-            self.fragment_part_rel_proj = nn.Linear(5, edge_mid_p)
+            if fragment_edge_bypass_enabled:
+                self.fragment_part_edge_proj = nn.Linear(4, edge_mid_p)
+                self.fragment_part_rel_proj = nn.Linear(5, edge_mid_p)
+            else:
+                self.fragment_part_edge_proj = None
+                self.fragment_part_rel_proj = None
         else:
             self.fragment_part_q = None
             self.fragment_part_k = None
