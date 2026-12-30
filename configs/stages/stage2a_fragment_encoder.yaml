@@ -1,9 +1,9 @@
-# Stage 2A (v24, Fresh from Stage 1 Row 1): Root-Cause Fixed Peak Intensity + PU Supervision + Evidence Decorrelation + Size-Aware Formula
-# Fixes all 6-link backtrace Stage 2A root causes:
-#   1) Per-spectrum peak intensity normalization inside FragmentRelationEncoder (unblinds 79% of spectra with <=64 peaks; ZERO Stage 1 input shift!)
-#   2) PU graded negative weighting (low=0.05, high=0.12, precursor/isotope >= M-2.5 kept strict negative) removes gradient tug-of-war on unannotated real fragments
-#   3) Evidence decorrelation regularizer (0.05, hinge > 0.25) breaks EvCos=0.70 redundancy collapse
-#   4) Size-aware formula supervision (weight=1.0, size_scale=0.5) targets HG AtmMAE (3.82 -> <2.5)
+# Stage 2A (v25, Warm-start from s2a_v23/ema_best.pt, 4 epochs):
+# Empirically driven by Test 2A (s2a_v24 vs s2a_v23):
+#   1) Unblinding peak intensity inside FragmentRelationEncoder ALONE jumped s2a_v23 AUC_all64(pp) from 0.57 -> 0.683!
+#   2) Evidence decorrelation (0.08) + size-aware formula (1.0, scale=0.5) cleanly improved EvCos (0.69->0.60) & HG AtmMAE (3.45->3.20).
+#   3) PU hard zero-masking (pu_enabled=true) caused an intensity shortcut (UnStr pp=0.89 > Pos=0.45), hurting AUC & ProjAUC -> DISABLED.
+# Warm-starting 4 epochs from s2a_v23 adapts phys_proj/pp/formula/evidence to unblinded true [0,1] intensities while preserving 10-ep mapping/bond mastery!
 defaults:
   - dataset: dataset
   - general: general
@@ -36,10 +36,10 @@ model:
   fragment_peak_presence_loss_weight: 2.0
   fragment_peak_presence_positive_weight: 0.30
   fragment_peak_presence_label_smoothing: 0.02
-  fragment_peak_presence_pu_enabled: true
+  fragment_peak_presence_pu_enabled: false
   fragment_peak_presence_pu_low: 0.05
   fragment_peak_presence_pu_high: 0.12
-  fragment_evidence_decorr_weight: 0.05
+  fragment_evidence_decorr_weight: 0.08
   fragment_formula_loss_weight: 1.0
   fragment_formula_size_scale: 0.5
   fragment_confidence_negative_weight: 0.50
@@ -63,13 +63,13 @@ model:
 train:
   training_stage: fragment_pretrain
   batch_size: 48
-  num_epochs: 10
-  lr: 2.5e-4
+  num_epochs: 4
+  lr: 1.5e-4
   lr_schedule: cosine
   min_lr_ratio: 0.05
   ema_decay: 0.995
   ddp_find_unused_parameters: false
-  warmup_steps: 150
+  warmup_steps: 80
   weight_decay: 0.001
   grad_clip: 1.0
   save_interval: 2
