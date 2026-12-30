@@ -516,7 +516,12 @@ class FragmentRelationEncoder(nn.Module):
         count: int,
     ) -> torch.Tensor:
         mz_raw = raw_peaks[:, :count, 0].float()
-        inten_p = raw_peaks[:, :count, 1].float().clamp(0.0, 1.0)
+        # Per-spectrum max-intensity normalization recovers exact [0, 1] relative
+        # intensity even when select_peaks() divided by a low-m/z noise peak
+        # (~79% of spectra with <=64 peaks), without modifying frozen Stage 1 inputs.
+        inten_raw = raw_peaks[:, :count, 1].float().clamp_min(0.0)
+        inten_max = (inten_raw * peak_mask.float()).amax(dim=1, keepdim=True).clamp_min(1e-6)
+        inten_p = (inten_raw / inten_max).clamp(0.0, 1.0)
         inten_sum = (inten_p * peak_mask.float()).sum(dim=1, keepdim=True).clamp_min(1e-6)
         if parent_formula_counts is not None:
             parent_mass = (
@@ -633,7 +638,9 @@ class FragmentRelationEncoder(nn.Module):
                 )
             elif self.peak_presence_phys_proj is not None and raw_peaks is not None:
                 mz_p = (raw_peaks[:, :count, 0].float() / 500.0).clamp(0.0, 4.0)
-                inten_p = raw_peaks[:, :count, 1].float().clamp(0.0, 1.0)
+                inten_raw = raw_peaks[:, :count, 1].float().clamp_min(0.0)
+                inten_max = (inten_raw * full_peak_mask.float()).amax(dim=1, keepdim=True).clamp_min(1e-6)
+                inten_p = (inten_raw / inten_max).clamp(0.0, 1.0)
                 inten_sum = (inten_p * full_peak_mask.float()).sum(dim=1, keepdim=True).clamp_min(1e-6)
                 phys_feats = torch.stack(
                     [
@@ -2516,6 +2523,7 @@ def fragment_relation_loss(
         bool(vectorize_relation_targets) and not relation_consistency_enabled
     )
     formula_weight = float(cfg.get("fragment_formula_loss_weight", 0.25))
+    formula_size_scale = float(cfg.get("fragment_formula_size_scale", 0.0))
     mass_weight = float(cfg.get("fragment_mass_loss_weight", 0.0))
     local_active_count_weight = float(
         cfg.get("fragment_local_active_count_loss_weight", 0.0)
@@ -2773,6 +2781,9 @@ def fragment_relation_loss(
                     formula_targets[:, None, :].expand_as(formula_pred),
                     reduction="none",
                 ).mean(-1) * formula_valid[:, None]
+                if formula_size_scale > 0.0:
+                    size_mult = 1.0 + formula_size_scale * min(max((float(n) - 15.0) / 15.0, 0.0), 1.5)
+                    formula_loss = formula_loss * size_mult
                 active_count_loss = formula_loss.new_zeros(formula_loss.shape)
                 if local_active_count_weight > 0:
                     pred_active_sum = prediction["local_active"][b].index_select(
@@ -3011,24 +3022,59 @@ def fragment_relation_loss(
                     -(t_pos * presence.log() + (1.0 - t_pos) * torch.log1p(-presence))[positive].mean()
                     if positive.any() else zero
                 )
-                negative_loss = (
-                    -((1.0 - t_neg) * torch.log1p(-presence) + t_neg * presence.log())[negative].mean()
-                    if negative.any() else zero
-                )
-                if positive.any() and negative.any():
+                pu_enabled = bool(cfg.get("fragment_peak_presence_pu_enabled", False))
+                neg_w = None
+                if pu_enabled and negative.any() and "S" in batch and batch["S"] is not None:
+                    pu_low = float(cfg.get("fragment_peak_presence_pu_low", 0.05))
+                    pu_high = float(cfg.get("fragment_peak_presence_pu_high", 0.12))
+                    s_b = batch["S"][b, :max_peaks_b].to(presence.device)
+                    mz_b = s_b[:, 0].float()
+                    inten_raw_b = s_b[:, 1].float().clamp_min(0.0)
+                    inten_max_b = (inten_raw_b * peak_mask.float()).max().clamp_min(1e-6)
+                    rel_inten_b = (inten_raw_b / inten_max_b).clamp(0.0, 1.0)
+                    conds_b = batch.get("conditions")
+                    pfc_batch = conds_b.get("formula_counts") if isinstance(conds_b, dict) else None
+                    if pfc_batch is not None:
+                        parent_mass_b = (
+                            pfc_batch[b].float().to(presence.device)
+                            * module.formula_element_masses.to(presence.device)
+                        ).sum().clamp_min(10.0)
+                    else:
+                        parent_mass_b = mz_b.max().clamp_min(10.0)
+                    w_inten = ((pu_high - rel_inten_b) / max(pu_high - pu_low, 1e-6)).clamp(0.0, 1.0)
+                    # Precursor/isotope/adduct peaks (>= parent_mass - 2.5) stay strict negatives.
+                    w_pu = torch.where(mz_b >= (parent_mass_b - 2.5), torch.ones_like(w_inten), w_inten)
+                    neg_w = w_pu * negative.float()
+                    has_neg = bool((neg_w.sum() > 1e-6).item())
+                else:
+                    has_neg = bool(negative.any().item())
+                if has_neg:
+                    neg_bce_all = -((1.0 - t_neg) * torch.log1p(-presence) + t_neg * presence.log())
+                    if neg_w is not None:
+                        negative_loss = (neg_bce_all * neg_w).sum() / neg_w.sum().clamp_min(1e-6)
+                    else:
+                        negative_loss = neg_bce_all[negative].mean()
+                else:
+                    negative_loss = zero
+                if positive.any() and has_neg:
                     per_sample = (
                         peak_presence_positive_weight * positive_loss
                         + (1 - peak_presence_positive_weight) * negative_loss
                     )
-                elif positive.any() or negative.any():
+                elif positive.any() or has_neg:
                     per_sample = positive_loss + negative_loss
                 else:
                     per_sample = zero
                 peak_presence_terms.append(per_sample)
-                if confidence_negative_weight > 0 and negative.any():
+                if confidence_negative_weight > 0 and has_neg:
                     full_conf_neg = prediction.get("full_confidence", prediction["confidence"])[b].float().clamp(1e-6, 1 - 1e-6)
                     conf_neg_bce = -((1.0 - t_neg) * torch.log1p(-full_conf_neg) + t_neg * full_conf_neg.log())
-                    confidence_neg_terms.append(conf_neg_bce[negative].mean())
+                    if neg_w is not None:
+                        confidence_neg_terms.append(
+                            (conf_neg_bce.mean(dim=-1) * neg_w).sum() / neg_w.sum().clamp_min(1e-6)
+                        )
+                    else:
+                        confidence_neg_terms.append(conf_neg_bce[negative].mean())
 
             projection_coverage_by_sample.append(
                 _mapping_pair_coverage(
@@ -3639,6 +3685,23 @@ def fragment_relation_loss(
                 (violation.mean(dim=-1) * r_mask).sum() / r_mask.sum().clamp_min(1.0)
             )
 
+    decorr_weight = float(cfg.get("fragment_evidence_decorr_weight", 0.0))
+    decorr_loss = zero
+    if compute_local and decorr_weight > 0.0 and "evidence" in prediction:
+        ev = prediction["evidence"].float()
+        if ev.ndim == 3 and ev.shape[1] > 1:
+            ev_sq = (ev * ev).sum(dim=-1)
+            ev_valid = (ev_sq > 1e-8) & prediction["peak_mask"].bool()
+            ev_norm = torch.sqrt(ev_sq.clamp_min(1e-8))
+            ev_unit = ev / ev_norm.unsqueeze(-1)
+            cos_mat = torch.bmm(ev_unit, ev_unit.transpose(1, 2))
+            off_k = ~torch.eye(ev.shape[1], device=ev.device, dtype=torch.bool).unsqueeze(0)
+            pair_valid = ev_valid[:, :, None] & ev_valid[:, None, :] & off_k
+            if pair_valid.any():
+                decorr_loss = (
+                    F.relu(cos_mat - 0.25).square() * pair_valid.float()
+                ).sum() / pair_valid.float().sum().clamp_min(1.0)
+
     confidence_neg_loss = (
         torch.stack(confidence_neg_terms).mean() if confidence_neg_terms else zero
     )
@@ -3649,6 +3712,7 @@ def fragment_relation_loss(
         + peak_presence_weight * peak_presence_loss
         + float(cfg.get("fragment_relation_loss_weight", 0.2)) * relation_loss
         + tree_mono_weight * tree_mono_loss
+        + decorr_weight * decorr_loss
     )
     projection_total = (
         projection_presence_weight * projection_presence_loss

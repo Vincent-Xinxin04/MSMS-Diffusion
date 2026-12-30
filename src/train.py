@@ -1974,11 +1974,17 @@ def run_epoch(
             if training and stage_name == "fragment_guided_train":
                 fg_rollout_p = float(cfg.model.get("fragment_guided_self_rollout_prob", 0.0))
                 if fg_rollout_p > 0.0:
+                    fg_rollout_steps = max(1, int(cfg.model.get("fragment_guided_self_rollout_steps", 1)))
                     fg_rollout_delta = max(1, int(cfg.model.get("fragment_guided_self_rollout_delta", 5)))
+                    fg_rollout_max_t_cfg = int(cfg.model.get("fragment_guided_self_rollout_max_t", 0))
+                    max_valid_t = T - fg_rollout_steps * fg_rollout_delta
+                    if fg_rollout_max_t_cfg > 0:
+                        max_valid_t = min(max_valid_t, fg_rollout_max_t_cfg)
+                    min_valid_t = 30 if fg_rollout_steps > 1 else 20
                     roll_mask = (
                         (torch.rand(bs, device=device) < fg_rollout_p)
-                        & (t_int >= 20)
-                        & (t_int <= T - fg_rollout_delta)
+                        & (t_int >= min_valid_t)
+                        & (t_int <= max_valid_t)
                     )
                     if roll_mask.any():
                         raw_m = model.module if isinstance(model, DistributedDataParallel) else model
@@ -1993,36 +1999,42 @@ def run_epoch(
                             for k, v in batch.get("conditions", {}).items()
                         }
                         t_sub = t_int.index_select(0, sub_idx)
-                        t_hi = t_sub + fg_rollout_delta
-                        ab_sub = schedule.get_alpha_bar_int(t_sub)
-                        ab_hi = schedule.get_alpha_bar_int(t_hi)
-                        beta_delta = (1.0 - (ab_hi / ab_sub.clamp_min(1e-8))).clamp(1e-6, 0.9999)
+                        t_cur = t_sub + fg_rollout_steps * fg_rollout_delta
+                        ab_cur = schedule.get_alpha_bar_int(t_cur)
                         use_amp_sub = amp_enabled and not precision_state["force_fp32"]
                         sub_autocast = (
                             torch.autocast(device_type="cuda", dtype=amp_dtype)
                             if use_amp_sub else nullcontext()
                         )
                         with torch.no_grad():
-                            e_hi = apply_noise(sub_a, ab_hi, transition, sub_nm)
+                            e_cur = apply_noise(sub_a, ab_cur, transition, sub_nm)
                             with sub_autocast:
                                 enc_sub = raw_m.encode_condition(
                                     sub_x, sub_s, sub_pm, sub_nm, sub_cond,
                                     skip_fragment_encoder=True,
                                 )
-                                _, _, logits_hi = raw_m.backbone(
-                                    sub_x, e_hi, sub_nm, t_hi.float() / T,
-                                    global_cond=enc_sub["g_S"],
-                                    spectrum_peaks=enc_sub["h_k"],
-                                    spectrum_peak_mask=enc_sub["peak_mask"],
+                            for _step_i in range(fg_rollout_steps):
+                                t_nxt = t_cur - fg_rollout_delta
+                                ab_nxt = schedule.get_alpha_bar_int(t_nxt)
+                                beta_step = (1.0 - (ab_cur / ab_nxt.clamp_min(1e-8))).clamp(1e-6, 0.9999)
+                                with sub_autocast:
+                                    _, _, logits_cur = raw_m.backbone(
+                                        sub_x, e_cur, sub_nm, t_cur.float() / T,
+                                        global_cond=enc_sub["g_S"],
+                                        spectrum_peaks=enc_sub["h_k"],
+                                        spectrum_peak_mask=enc_sub["peak_mask"],
+                                    )
+                                p0_cur = F.softmax(logits_cur.float(), dim=-1)
+                                q_step = transition.get_Qt(beta_step)
+                                q_nxt_bar = transition.get_Qt_bar(ab_nxt)
+                                q_cur_bar = transition.get_Qt_bar(ab_cur)
+                                p_prev = reverse_posterior_given_clean(
+                                    p0_cur, e_cur, q_step, q_nxt_bar, q_cur_bar
                                 )
-                            p0_hi = F.softmax(logits_hi.float(), dim=-1)
-                            q_delta = transition.get_Qt(beta_delta)
-                            q_sub_bar = transition.get_Qt_bar(ab_sub)
-                            q_hi_bar = transition.get_Qt_bar(ab_hi)
-                            p_prev = reverse_posterior_given_clean(
-                                p0_hi, e_hi, q_delta, q_sub_bar, q_hi_bar
-                            )
-                            e_hat_t = sample_edges_from_distribution(p_prev, sub_nm)
+                                e_cur = sample_edges_from_distribution(p_prev, sub_nm)
+                                t_cur = t_nxt
+                                ab_cur = ab_nxt
+                            e_hat_t = e_cur
                         E_t = E_t.clone()
                         E_t[sub_idx] = e_hat_t.to(dtype=E_t.dtype)
             if training and stage_name == "corrector_train":

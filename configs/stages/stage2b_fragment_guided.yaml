@@ -42,11 +42,12 @@ model:
   structure_align_beta_init: 0.2
   fragment_local_bond_chunk: 32
 
-  # Stage 2B v52 Surgical Breakthrough (proven by 6-pathway ablation):
-  # 1) DELETE harmful Edge_Bypass (which degenerated into a -0.24 global bond-suppressor hurting C-C +0.0074 & X-Hal +0.0167!)
-  # 2) Pure Node-Stream Fragment Partition Attention (Node_Attn + FiLM: 100% strictly positive on ALL 4 bond types C-C/C-N/C-O/X-Hal & SM/BG/HG!)
-  # 3) Gentle Top-2 backbone co-adaptation (5e-6 on merged 36-LoRA copy) so edge_mlp natively reads fragment-enriched h into 6-rings & C-C bonds
-  # 4) 1-step self-rollout (0.35) + Best-of-M Partition Loss (0.05) + DBE+VEx + clean handoff [0.12, 0.72]
+  # Stage 2B v53 Surgical Breakthrough (proven by 6-link root-cause backtrace):
+  # 1) DELETE harmful Edge_Bypass (blanket bond-suppressor hurting C-C +0.0074 & X-Hal +0.0167!)
+  # 2) Pure Node-Stream Fragment Partition Attention (Node_Attn + FiLM: 100% strictly positive on ALL 4 bond types & SM/BG/HG!)
+  # 3) Built on s2a_v24 (unblinded 79% peak intensities + PU negative supervision + decorrelated evidence)
+  # 4) Multi-step self-rollout (steps=3, delta=15, t in [30, 280], prob=0.35) exposing real r7+ giant-ring errors for dismantling
+  # 5) Gentle Top-2 backbone co-adaptation (3e-6) + Best-of-M Partition Loss (0.05) + DBE+VEx + clean handoff [0.12, 0.72]
   fragment_guided_denoiser_enabled: true
   fragment_guided_residual_mode: false
   fragment_guided_top_layers: 6
@@ -87,7 +88,9 @@ model:
   fragment_partition_loss_max_t: 0.70
   fragment_partition_jaccard_weight: 1.5
   fragment_guided_self_rollout_prob: 0.35
-  fragment_guided_self_rollout_delta: 5
+  fragment_guided_self_rollout_steps: 3
+  fragment_guided_self_rollout_delta: 15
+  fragment_guided_self_rollout_max_t: 280
   fragment_guided_chem_valid_weight: 0.015
   fragment_guided_chem_valid_max_t: 0.40
   fragment_guided_chem_dbe_only: true

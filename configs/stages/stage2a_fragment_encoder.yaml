@@ -1,9 +1,9 @@
-# Stage 2A (v22, Fresh from Stage 1 Row 1): Calibrated Prior + Balanced Regularization + All-Pairs Neg Projection
-# Fixes all curve-proven bugs:
-#   1) Calibrated peak_presence_positive_weight=0.30 (matches ~30% true peak prior; prevents 2.5x noise inflation)
-#   2) Sweet-spot anti-overfitting: peak_adapter dropout=0.05, wd=0.001, label_smoothing=0.02, pp_w=2.0, conf_neg_w=0.50
-#   3) fragment_sparse_neg_peaks=8 + projected_edge_presence_loss_scope=all_pairs (aligns TR/VA projection & cuts FPs)
-#   4) Entry 9-d relative-mass + parent-formula conditioning BEFORE peak_adapter
+# Stage 2A (v24, Fresh from Stage 1 Row 1): Root-Cause Fixed Peak Intensity + PU Supervision + Evidence Decorrelation + Size-Aware Formula
+# Fixes all 6-link backtrace Stage 2A root causes:
+#   1) Per-spectrum peak intensity normalization inside FragmentRelationEncoder (unblinds 79% of spectra with <=64 peaks; ZERO Stage 1 input shift!)
+#   2) PU graded negative weighting (low=0.05, high=0.12, precursor/isotope >= M-2.5 kept strict negative) removes gradient tug-of-war on unannotated real fragments
+#   3) Evidence decorrelation regularizer (0.05, hinge > 0.25) breaks EvCos=0.70 redundancy collapse
+#   4) Size-aware formula supervision (weight=1.0, size_scale=0.5) targets HG AtmMAE (3.82 -> <2.5)
 defaults:
   - dataset: dataset
   - general: general
@@ -36,6 +36,12 @@ model:
   fragment_peak_presence_loss_weight: 2.0
   fragment_peak_presence_positive_weight: 0.30
   fragment_peak_presence_label_smoothing: 0.02
+  fragment_peak_presence_pu_enabled: true
+  fragment_peak_presence_pu_low: 0.05
+  fragment_peak_presence_pu_high: 0.12
+  fragment_evidence_decorr_weight: 0.05
+  fragment_formula_loss_weight: 1.0
+  fragment_formula_size_scale: 0.5
   fragment_confidence_negative_weight: 0.50
   fragment_peak_relation_presence_residual_enabled: true
   structure_aware_projection_enabled: true
@@ -57,7 +63,7 @@ model:
 train:
   training_stage: fragment_pretrain
   batch_size: 48
-  num_epochs: 8
+  num_epochs: 10
   lr: 2.5e-4
   lr_schedule: cosine
   min_lr_ratio: 0.05

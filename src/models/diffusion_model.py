@@ -992,11 +992,32 @@ class FEGDiffModel(nn.Module):
                             if pi not in pos_set
                         ]
                         if neg_cands:
+                            inten_row = S[sample_index, :peaks, 1].detach().float().clamp_min(0.0).cpu()
+                            if bool(self.cfg.get("fragment_peak_presence_pu_enabled", False)):
+                                pu_high_s = float(self.cfg.get("fragment_peak_presence_pu_high", 0.12))
+                                max_i_s = float(inten_row[:max(1, min(valid_k, peaks))].max().item())
+                                rel_i_s = inten_row / max(max_i_s, 1e-6)
+                                mz_row_s = S[sample_index, :peaks, 0].detach().float().cpu()
+                                pfc_s = conditions.get("formula_counts") if isinstance(conditions, dict) else None
+                                if pfc_s is not None and self.fragment_relation_encoder is not None:
+                                    pmass_s = float(
+                                        (
+                                            pfc_s[sample_index].detach().float().cpu()
+                                            * self.fragment_relation_encoder.formula_element_masses.detach().cpu()
+                                        ).sum().item()
+                                    )
+                                else:
+                                    pmass_s = float(mz_row_s[:max(1, min(valid_k, peaks))].max().item())
+                                pu_neg_cands = [
+                                    pi for pi in neg_cands
+                                    if float(rel_i_s[pi]) <= pu_high_s or float(mz_row_s[pi]) >= pmass_s - 2.5
+                                ]
+                                if pu_neg_cands:
+                                    neg_cands = pu_neg_cands
                             if len(neg_cands) <= sparse_neg_peaks:
                                 row.extend(neg_cands)
                             else:
                                 # Half highest-intensity hard negatives + half random unannotated peaks
-                                inten_row = S[sample_index, :peaks, 1].detach().float().cpu()
                                 neg_sorted = sorted(
                                     neg_cands, key=lambda pi: float(inten_row[pi]), reverse=True
                                 )
