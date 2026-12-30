@@ -597,9 +597,10 @@ class GraphTransformerLayer(nn.Module):
                                 * (~empty_f).view(bs, 1, 1, 1)
                                 * f_mask.view(bs, 1, 1, -1)
                             )
+                            attn_l2 = attn_clean / attn_clean.float().norm(dim=-1, keepdim=True).clamp_min(1e-6).to(attn_clean.dtype)
                             fk_h = fk_edge.view(bs, fk_edge.shape[1], self.num_heads, -1)
                             co_edge = torch.einsum(
-                                "bhik,bhjk,bkhd->bijhd", attn_clean, attn_clean, fk_h
+                                "bhik,bhjk,bkhd->bijhd", attn_l2, attn_l2, fk_h
                             ).reshape(bs, n, n, fk_edge.shape[-1])
                         else:
                             attn_clean = (
@@ -607,16 +608,18 @@ class GraphTransformerLayer(nn.Module):
                                 * (~empty_f).view(bs, 1, 1)
                                 * f_mask.unsqueeze(1)
                             )
-                            co_edge = torch.einsum("bik,bjk,bkd->bijd", attn_clean, attn_clean, fk_edge)
+                            attn_l2 = attn_clean / attn_clean.float().norm(dim=-1, keepdim=True).clamp_min(1e-6).to(attn_clean.dtype)
+                            co_edge = torch.einsum("bik,bjk,bkd->bijd", attn_l2, attn_l2, fk_edge)
                         f_pair = f_pair + co_edge.to(f_pair.dtype)
                         if (
                             self.fragment_per_peak_prior_proj is not None
                             and fragment_per_peak_prior is not None
                         ):
-                            # Per-peak element-pair bond prior weighted by atom co-membership:
-                            # P_frag[i,j] = sum_k (A_{i,k} * A_{j,k}) * M_k[X_i, X_j]
+                            # Per-peak element-pair bond prior weighted by L2-normalized atom co-membership:
+                            # P_frag[i,j] = sum_k (A_hat_{i,k} * A_hat_{j,k}) * M_k[X_i, X_j], invariant to peak count K
                             attn_m = attn_clean.mean(dim=1) if attn_clean.ndim == 4 else attn_clean
-                            co_pair = torch.einsum("bik,bjk->bkij", attn_m, attn_m)
+                            attn_m_l2 = attn_m / attn_m.float().norm(dim=-1, keepdim=True).clamp_min(1e-6).to(attn_m.dtype)
+                            co_pair = torch.einsum("bik,bjk->bkij", attn_m_l2, attn_m_l2)
                             pp_prior = torch.einsum(
                                 "bkij,bkijc->bijc",
                                 co_pair,

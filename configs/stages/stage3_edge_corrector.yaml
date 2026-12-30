@@ -54,10 +54,10 @@ model:
   fragment_guided_time_gate_max_t: 0.65
   fragment_guided_time_gate_width: 0.04
   fragment_clean_presence_gate_enabled: true
-  fragment_presence_gate_threshold: 0.42
-  fragment_presence_gate_temp: 0.08
+  fragment_presence_gate_threshold: 0.22
+  fragment_presence_gate_temp: 0.10
   fragment_slot_concentration_weight_enabled: true
-  fragment_cross_attn_topk_peaks: 24
+  fragment_cross_attn_topk_peaks: 32
 
   # Stage 3: Chain directly onto frozen Row 2 single-path distribution (train + val)
   corrector_fg_alpha: 1.0

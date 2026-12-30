@@ -2244,8 +2244,6 @@ class FEGDiffModel(nn.Module):
                         else:
                             rel_sel = None
                         poe_tokens = self.fragment_relation_gnn(poe_tokens, frag_token_mask, rel_sel)
-                        if clean_pres_gate and pres_gate is not None:
-                            poe_tokens = poe_tokens * pres_gate.to(poe_tokens.dtype).unsqueeze(-1)
                 mask_f_tok = frag_token_mask.float()
                 frag_mean_conc = (
                     (slot_conc * mask_f_tok).sum(dim=1) / mask_f_tok.sum(dim=1).clamp_min(1.0)
