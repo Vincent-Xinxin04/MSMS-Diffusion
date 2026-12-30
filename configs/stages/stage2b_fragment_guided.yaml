@@ -78,9 +78,9 @@ model:
   fragment_guided_anti_harm_kl_threshold: 0.85
   backbone_adapt_big_mol_weight: 1.0
   backbone_adapt_base_kl_weight: 0.0
-  backbone_adapt_attn_align_weight: 0.02
+  backbone_adapt_attn_align_weight: 0.005
   backbone_adapt_attn_align_max_t: 0.55
-  fragment_guided_chem_valid_weight: 0.20
+  fragment_guided_chem_valid_weight: 0.10
   fragment_guided_chem_valid_max_t: 0.35
   fragment_guided_chem_dbe_only: true
 

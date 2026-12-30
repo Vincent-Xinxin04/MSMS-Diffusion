@@ -875,7 +875,7 @@ class FEGDiffModel(nn.Module):
                 if getattr(layer, "fragment_attention_gate", None) is not None:
                     layer.fragment_attention_gate.fill_(gate_init)
                 if getattr(layer, "fragment_edge_gate", None) is not None:
-                    layer.fragment_edge_gate.fill_(gate_init)
+                    layer.fragment_edge_gate.fill_(min(0.20, 2.0 * gate_init))
                 if getattr(layer, "fragment_tri_gate", None) is not None:
                     layer.fragment_tri_gate.fill_(gate_init)
             if getattr(self.fragment_guided_denoiser, "fragment_film_gate", None) is not None:
@@ -1086,6 +1086,7 @@ class FEGDiffModel(nn.Module):
             "g_S": g_s,
             "peak_mask": peak_mask,
             "fragment_local": fragment_graph,
+            "raw_formula": raw_formula,
             "parent_formula_counts": (
                 conditions.get("formula_counts") if conditions is not None else None
             ),
@@ -2446,13 +2447,27 @@ class FEGDiffModel(nn.Module):
                 keep_fg = keep_fg * torch.sigmoid((fg_max_t - t.float()) / fg_t_width)
             if self.fragment_guided_sample_gate is not None:
                 keep_fg = keep_fg * self._compute_fg_sample_gate(node_mask, peak_mask_eff, local)
-            fg_g_in = poe_global * keep_fg.to(poe_global.dtype).view(-1, 1)
-            fg_m_in = (
-                frag_elem_pair_prior * keep_fg.to(frag_elem_pair_prior.dtype).view(-1, 1, 1, 1)
-                if frag_elem_pair_prior is not None
-                else None
-            )
-            g_spec_in = global_cond * keep_spec.to(global_cond.dtype).view(-1, 1)
+            fg_g_in = poe_global
+            fg_m_in = frag_elem_pair_prior
+            if (keep_spec < 0.5).any():
+                raw_f_sd = encoded.get("raw_formula")
+                if raw_f_sd is not None:
+                    with torch.no_grad():
+                        z_s = torch.zeros(
+                            (X.shape[0], peak_mask_eff.shape[1], 2),
+                            device=X.device,
+                            dtype=global_cond.dtype,
+                        )
+                        z_pm = torch.zeros_like(peak_mask_eff)
+                        _, g_formula_only = self.global_spectrum_encoder(z_s, z_pm, raw_f_sd)
+                    ks_v = keep_spec.to(global_cond.dtype).view(-1, 1)
+                    g_spec_in = ks_v * global_cond + (1.0 - ks_v) * g_formula_only.to(global_cond.dtype)
+                else:
+                    g_spec_in = global_cond * keep_spec.to(global_cond.dtype).view(-1, 1)
+                peak_mask_spec_in = peak_mask_eff & (keep_spec.view(-1, 1) > 0.5)
+            else:
+                g_spec_in = global_cond
+                peak_mask_spec_in = peak_mask_eff
             s_peaks_in = (
                 spectrum_peaks * keep_spec.to(spectrum_peaks.dtype).view(-1, 1, 1)
                 if spectrum_peaks is not None
@@ -2519,7 +2534,7 @@ class FEGDiffModel(nn.Module):
                     X, E, node_mask, t,
                     global_cond=g_spec_in,
                     spectrum_peaks=s_peaks_in,
-                    spectrum_peak_mask=peak_mask_eff,
+                    spectrum_peak_mask=peak_mask_spec_in,
                     spectrum_peak_presence=peak_pres_full,
                     fragment_tokens=poe_tokens,
                     fragment_token_mask=frag_token_mask,
@@ -2551,13 +2566,27 @@ class FEGDiffModel(nn.Module):
                 keep_fg = keep_fg * torch.sigmoid((fg_max_t - t.float()) / fg_t_width)
             if self.fragment_guided_sample_gate is not None:
                 keep_fg = keep_fg * self._compute_fg_sample_gate(node_mask, peak_mask_eff, local)
-            fg_g_in = poe_global * keep_fg.to(poe_global.dtype).view(-1, 1)
-            fg_m_in = (
-                frag_elem_pair_prior * keep_fg.to(frag_elem_pair_prior.dtype).view(-1, 1, 1, 1)
-                if frag_elem_pair_prior is not None
-                else None
-            )
-            g_spec_ev = global_cond * keep_spec_ev.to(global_cond.dtype).view(-1, 1)
+            fg_g_in = poe_global
+            fg_m_in = frag_elem_pair_prior
+            if (keep_spec_ev < 0.5).any():
+                raw_f_ev = encoded.get("raw_formula")
+                if raw_f_ev is not None:
+                    with torch.no_grad():
+                        z_s_ev = torch.zeros(
+                            (X.shape[0], peak_mask_eff.shape[1], 2),
+                            device=X.device,
+                            dtype=global_cond.dtype,
+                        )
+                        z_pm_ev = torch.zeros_like(peak_mask_eff)
+                        _, g_formula_ev = self.global_spectrum_encoder(z_s_ev, z_pm_ev, raw_f_ev)
+                    ks_ev = keep_spec_ev.to(global_cond.dtype).view(-1, 1)
+                    g_spec_ev = ks_ev * global_cond + (1.0 - ks_ev) * g_formula_ev.to(global_cond.dtype)
+                else:
+                    g_spec_ev = global_cond * keep_spec_ev.to(global_cond.dtype).view(-1, 1)
+                peak_mask_spec_ev = peak_mask_eff & (keep_spec_ev.view(-1, 1) > 0.5)
+            else:
+                g_spec_ev = global_cond
+                peak_mask_spec_ev = peak_mask_eff
             s_peaks_ev = (
                 spectrum_peaks * keep_spec_ev.to(spectrum_peaks.dtype).view(-1, 1, 1)
                 if spectrum_peaks is not None
@@ -2569,7 +2598,7 @@ class FEGDiffModel(nn.Module):
                         X, E, node_mask, t,
                         global_cond=g_spec_ev,
                         spectrum_peaks=s_peaks_ev,
-                        spectrum_peak_mask=peak_mask_eff,
+                        spectrum_peak_mask=peak_mask_spec_ev,
                         spectrum_peak_presence=peak_pres_full,
                         fragment_tokens=None,
                         fragment_token_mask=None,
@@ -2596,7 +2625,7 @@ class FEGDiffModel(nn.Module):
                         X, E, node_mask, t,
                         global_cond=g_spec_ev,
                         spectrum_peaks=s_peaks_ev,
-                        spectrum_peak_mask=peak_mask_eff,
+                        spectrum_peak_mask=peak_mask_spec_ev,
                         spectrum_peak_presence=peak_pres_full,
                         fragment_tokens=poe_tokens,
                         fragment_token_mask=frag_token_mask,

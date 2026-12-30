@@ -1081,7 +1081,7 @@ def compute_losses(
                 # Exact total bond-order target directly from clean_edges (handles N/S/P/charged accurately!)
                 b_tgt_c = 0.5 * ((clean_edges.float() * orders_c).sum(-1) * sym_pm_c).sum(dim=(1, 2))
                 b_pred_c = 0.5 * val_pred.sum(dim=-1)
-                bud_per = ((b_pred_c - b_tgt_c) / n_ha_c).square()
+                bud_per = (b_pred_c - b_tgt_c).square() / n_ha_c
                 if bool(cfg.model.get("fragment_guided_chem_dbe_only", False)):
                     chem_per = bud_per
                 else:
@@ -1145,6 +1145,9 @@ def compute_losses(
                     )
                 if sup_atom_mask.any():
                     target_p = target_m / row_sum.clamp_min(1.0)
+                    target_ent = -(
+                        target_p * target_p.clamp_min(1e-8).log()
+                    ).sum(dim=-1)
                     sup_f = sup_atom_mask.float()
                     sup_denom = sup_f.sum().clamp_min(1.0)
                     layer_losses = []
@@ -1152,7 +1155,8 @@ def compute_losses(
                         ce_l = -(
                             target_p * attn_l.float().clamp_min(1e-6).log()
                         ).sum(dim=-1)
-                        layer_losses.append((ce_l * sup_f).sum() / sup_denom)
+                        kl_l = (ce_l - target_ent).clamp_min(0.0)
+                        layer_losses.append((kl_l * sup_f).sum() / sup_denom)
                     loss_attn_align = torch.stack(layer_losses).mean()
                 else:
                     loss_attn_align = sum(a.sum() * 0.0 for a in peak_attn_weights)
@@ -2879,6 +2883,8 @@ def main():
         model.edge_corrector.requires_grad_(False)
         if model.edge_corrector_relational is not None:
             model.edge_corrector_relational.requires_grad_(False)
+        if getattr(model, "correction_trust_gate", None) is not None:
+            model.correction_trust_gate.requires_grad_(False)
         if (
             model.fragment_backbone_adapter is not None
             and training_stage != "backbone_adapt"

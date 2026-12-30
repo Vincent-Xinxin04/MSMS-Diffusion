@@ -364,14 +364,10 @@ class GraphTransformerLayer(nn.Module):
                 )
                 if fragment_per_peak_prior_dim > 0:
                     self.fragment_per_peak_prior_proj = nn.Linear(fragment_per_peak_prior_dim, edge_mid)
-                    nn.init.normal_(self.fragment_per_peak_prior_proj.weight, std=0.02)
-                    nn.init.zeros_(self.fragment_per_peak_prior_proj.bias)
                 else:
                     self.fragment_per_peak_prior_proj = None
                 if fragment_co_membership_enabled:
                     self.fragment_co_membership_proj = nn.Linear(hidden_dim, edge_mid)
-                    nn.init.normal_(self.fragment_co_membership_proj.weight, std=0.02)
-                    nn.init.zeros_(self.fragment_co_membership_proj.bias)
                     self.fragment_co_membership_per_head_enabled = (
                         bool(fragment_co_membership_per_head_enabled)
                         and (edge_mid % num_heads == 0)
@@ -380,9 +376,9 @@ class GraphTransformerLayer(nn.Module):
                     self.fragment_co_membership_proj = None
                     self.fragment_co_membership_per_head_enabled = False
                 self.fragment_edge_out = nn.Linear(edge_mid, hidden_dim)
-                nn.init.normal_(self.fragment_edge_out.weight, std=0.02)
+                nn.init.normal_(self.fragment_edge_out.weight, std=0.05)
                 nn.init.zeros_(self.fragment_edge_out.bias)
-                self.fragment_edge_gate = nn.Parameter(torch.full((), 0.05))
+                self.fragment_edge_gate = nn.Parameter(torch.full((), 0.10))
                 if fragment_triangle_update_enabled:
                     tri_dim = max(32, hidden_dim // 4)
                     self.fragment_tri_norm = nn.LayerNorm(hidden_dim)
