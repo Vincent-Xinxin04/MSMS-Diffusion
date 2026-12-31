@@ -2677,7 +2677,7 @@ class FEGDiffModel(nn.Module):
                         def _sel_sc(t_obj):
                             return t_obj.index_select(0, sc_idx) if t_obj is not None else None
                         with torch.no_grad():
-                            _, _, sc_lg1 = self.fragment_guided_denoiser(
+                            sc_h1, _, sc_lg1 = self.fragment_guided_denoiser(
                                 _sel_sc(X),
                                 _sel_sc(self_cond_prev_E),
                                 _sel_sc(node_mask),
@@ -2703,7 +2703,11 @@ class FEGDiffModel(nn.Module):
                                 parent_formula_counts=_sel_sc(pfc_sc),
                                 atom_max_valence=self.max_valence,
                             )
-                            sc_p_sub = F.softmax(sc_lg1.float(), dim=-1).detach()
+                            sc_p_sub = self._correct_edge_distribution(
+                                sc_lg1, sc_h1, _sel_sc(node_mask), _sel_sc(self_cond_prev_t),
+                                {"parent_atom_types": _sel_sc(X)},
+                                bypass_correction=True,
+                            )[1].detach()
                         sc_probs_in = E.new_zeros(E.shape, dtype=torch.float32)
                         sc_probs_in.index_copy_(0, sc_idx, sc_p_sub)
                         sc_active_in = self_cond_mask.float()
@@ -2832,7 +2836,7 @@ class FEGDiffModel(nn.Module):
                         sc_idx_e = self_cond_mask.nonzero(as_tuple=True)[0]
                         def _sel_ev(t_obj):
                             return t_obj.index_select(0, sc_idx_e) if t_obj is not None else None
-                        _, _, sc_lg_e = self.fragment_guided_denoiser(
+                        sc_he, _, sc_lg_e = self.fragment_guided_denoiser(
                             _sel_ev(X),
                             _sel_ev(self_cond_prev_E),
                             _sel_ev(node_mask),
@@ -2859,7 +2863,15 @@ class FEGDiffModel(nn.Module):
                             atom_max_valence=self.max_valence,
                         )
                         sc_p_ev = E.new_zeros(E.shape, dtype=torch.float32)
-                        sc_p_ev.index_copy_(0, sc_idx_e, F.softmax(sc_lg_e.float(), dim=-1).detach())
+                        sc_p_ev.index_copy_(
+                            0,
+                            sc_idx_e,
+                            self._correct_edge_distribution(
+                                sc_lg_e, sc_he, _sel_ev(node_mask), _sel_ev(self_cond_prev_t),
+                                {"parent_atom_types": _sel_ev(X)},
+                                bypass_correction=True,
+                            )[1].detach(),
+                        )
                         sc_a_ev = self_cond_mask.float()
                     parent_nodes, _, base_logits = self.fragment_guided_denoiser(
                         X, E, node_mask, t,
