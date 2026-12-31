@@ -2078,6 +2078,7 @@ class FEGDiffModel(nn.Module):
         frag_token_mask = None
         frag_token_conf = None
         frag_global = None
+        poe_global_conf = None
         frag_elem_pair_prior = None
         frag_per_peak_prior = None
         frag_elem_compat = None
@@ -2115,6 +2116,7 @@ class FEGDiffModel(nn.Module):
                     frag_attn_peak_indices,
                     poe_tokens,
                     poe_global,
+                    poe_global_conf,
                 ) = frag_tok_cache
             else:
                 ek_t = local["evidence"]
@@ -2427,10 +2429,10 @@ class FEGDiffModel(nn.Module):
                 if poe_tokens is not None and self.fragment_poe_global_proj is not None:
                     if conf_gated_attn:
                         w_sum_g = pool_w.sum(dim=1, keepdim=True)
-                        mol_conf_g = w_sum_g / (w_sum_g + 1.0)
+                        poe_global_conf = (w_sum_g / (w_sum_g + 1.0)).squeeze(-1)
                         poe_pool = (poe_tokens.float() * pool_w.unsqueeze(-1)).sum(dim=1) / (w_sum_g + 1.0)
                     else:
-                        mol_conf_g = None
+                        poe_global_conf = None
                         poe_pool = (poe_tokens.float() * pool_w.unsqueeze(-1)).sum(dim=1) / pool_denom
                     if frag_struct_stats is None:
                         st_f = poe_pool.new_zeros(poe_pool.shape[0], 8)
@@ -2439,8 +2441,8 @@ class FEGDiffModel(nn.Module):
                     poe_global = self.fragment_poe_global_proj(
                         torch.cat([poe_pool, st_f], dim=-1).to(poe_tokens.dtype)
                     )
-                    if mol_conf_g is not None:
-                        poe_global = poe_global * mol_conf_g.to(poe_global.dtype)
+                    if poe_global_conf is not None:
+                        poe_global = poe_global * poe_global_conf.to(poe_global.dtype).unsqueeze(-1)
                 if not self.training:
                     encoded["_eval_frag_tok_cache"] = (
                         frag_tokens,
@@ -2456,6 +2458,7 @@ class FEGDiffModel(nn.Module):
                         frag_attn_peak_indices,
                         poe_tokens,
                         poe_global,
+                        poe_global_conf,
                     )
         need_peak_attn = (
             self.training
@@ -2632,6 +2635,7 @@ class FEGDiffModel(nn.Module):
                     fragment_token_mask=frag_token_mask,
                     fragment_token_conf=frag_token_conf,
                     fragment_global=fg_g_in,
+                    fragment_global_conf=poe_global_conf,
                     fragment_elem_pair_prior=fg_m_in,
                     fragment_per_peak_prior=frag_per_peak_prior,
                     fragment_elem_compat=frag_elem_compat,
@@ -2731,6 +2735,7 @@ class FEGDiffModel(nn.Module):
                         fragment_token_mask=frag_token_mask,
                         fragment_token_conf=frag_token_conf,
                         fragment_global=fg_g_in,
+                        fragment_global_conf=poe_global_conf,
                         fragment_elem_pair_prior=fg_m_in,
                         fragment_per_peak_prior=frag_per_peak_prior,
                         fragment_elem_compat=frag_elem_compat,

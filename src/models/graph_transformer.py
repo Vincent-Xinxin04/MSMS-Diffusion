@@ -212,6 +212,7 @@ class GraphTransformer(nn.Module):
         fragment_token_mask: torch.Tensor | None = None,
         fragment_token_conf: torch.Tensor | None = None,
         fragment_global: torch.Tensor | None = None,
+        fragment_global_conf: torch.Tensor | None = None,
         fragment_elem_pair_prior: torch.Tensor | None = None,
         fragment_per_peak_prior: torch.Tensor | None = None,
         fragment_elem_compat: torch.Tensor | None = None,
@@ -262,6 +263,8 @@ class GraphTransformer(nn.Module):
             film_gate = torch.tanh(self.fragment_film_gate)
             if fragment_scale is not None:
                 film_gate = film_gate * fragment_scale.to(dtype=cond.dtype).view(-1, 1)
+            if fragment_global_conf is not None:
+                film_gate = film_gate * fragment_global_conf.to(dtype=cond.dtype).view(-1, 1)
             cond = cond + film_gate * film_delta
         if self.stable_film:
             cond = F.layer_norm(cond.float(), (self.hidden_dim,)).to(cond.dtype)
@@ -1065,6 +1068,7 @@ class FragmentResidualDenoiser(nn.Module):
         fragment_token_mask: torch.Tensor | None = None,
         fragment_token_conf: torch.Tensor | None = None,
         fragment_global: torch.Tensor | None = None,
+        fragment_global_conf: torch.Tensor | None = None,
         fragment_elem_pair_prior: torch.Tensor | None = None,
         fragment_per_peak_prior: torch.Tensor | None = None,
         fragment_elem_compat: torch.Tensor | None = None,
