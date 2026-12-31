@@ -1858,6 +1858,7 @@ def run_epoch(
     python_profile_steps: int = 0,
     python_profile_summary_path: str | None = None,
     base_ref_model: nn.Module | None = None,
+    grad_accum_steps: int = 1,
 ):
     """Run one epoch with concise output and globally reduced loss summaries."""
     if max_batches is not None:
@@ -1869,6 +1870,9 @@ def run_epoch(
     sums: dict[str, torch.Tensor] = {}
     sample_count = 0
     batch_count = 0
+    update_count = 0
+    accum_counter = 0
+    grad_accum_steps = max(1, int(grad_accum_steps))
     fp32_retries = 0
     fp32_batches = 0
     if precision_state is None:
@@ -1930,7 +1934,7 @@ def run_epoch(
         os.replace(tmp, path)
 
     def process_batch(batch):
-        nonlocal sample_count, batch_count, fp32_retries, fp32_batches
+        nonlocal sample_count, batch_count, update_count, accum_counter, fp32_retries, fp32_batches
         with profile_region("batch_to_device"):
             batch = {
                 key: value.to(device, non_blocking=True) if torch.is_tensor(value) else value
@@ -1944,7 +1948,8 @@ def run_epoch(
                     batch["node_mask"], batch.get("num_atoms")
                 )
                 batch = apply_permutation(batch, permutation, new_to_old)
-                optimizer.zero_grad(set_to_none=True)
+                if accum_counter == 0:
+                    optimizer.zero_grad(set_to_none=True)
 
             bs = batch["X"].shape[0]
             T = int(cfg.model.timesteps)
@@ -2145,97 +2150,153 @@ def run_epoch(
                     raise RuntimeError(
                         "DIAG_AUTOGRAD_TOTAL completed; optimizer update intentionally skipped"
                     )
-                for attempt in range(2 if use_amp else 1):
-                    if attempt:
-                        optimizer.zero_grad(set_to_none=True)
-                        loss, losses = forward_loss(False)
-                    with profile_region("backward"):
-                        loss.backward()
-                    with profile_region("gradient_check_and_clip"):
-                        named_grads = [
-                            (name, param.grad) for name, param in model.named_parameters()
-                            if param.grad is not None
-                        ]
-                        if not named_grads:
-                            raise RuntimeError("当前训练批次没有任何可训练参数梯度")
-                        # DDP has reduced gradients by this point, so every active
-                        # rank makes the same retry decision and cannot deadlock.
-                        flat_grad = torch.cat([
-                            grad.detach().reshape(-1) for _, grad in named_grads
-                        ])
-                        gradients_finite = torch.isfinite(flat_grad).all()
-                        # Keep the same FP64 norm and finite checks, but combine
-                        # their scalar results so CUDA synchronizes only once.
-                        grad_norm = torch.linalg.vector_norm(flat_grad.double(), ord=2)
-                        checks_passed = torch.stack((
-                            torch.isfinite(loss.detach()),
-                            gradients_finite,
-                            torch.isfinite(grad_norm),
-                        )).all().item()
-                        if checks_passed:
-                            clip_scale = (max_grad_norm / (grad_norm + 1e-6)).clamp(max=1.0)
-                            for _, grad in named_grads:
-                                grad.mul_(clip_scale.to(dtype=grad.dtype))
-                            if warmup_steps or lr_schedule == "cosine":
-                                lr = learning_rate_for_step(
-                                    float(cfg.train.lr), global_step_start + batch_count + 1,
-                                    warmup_steps,
-                                    total_steps=total_lr_steps,
-                                    schedule=lr_schedule,
-                                    min_lr_ratio=min_lr_ratio,
-                                )
-                                for group in optimizer.param_groups:
-                                    group["lr"] = lr * float(group.get("lr_scale", 1.0))
-                    if checks_passed:
-                        with profile_region("optimizer_step"):
-                            optimizer.step()
-                            if ema is not None:
-                                ema.update(model)
-                        break
-                    if attempt == 0 and use_amp:
-                        fp32_retries += 1
-                        precision_state["bf16_failure_count"] += 1
-                        if rank == 0:
-                            bad_names = [
-                                name for name, grad in named_grads
-                                if not torch.isfinite(grad).all().item()
-                            ]
-                            tqdm.write(
-                                f"batch={initial_batch + batch_count + 1}: BF16 梯度异常，"
-                                f"L_diff={losses['L_diff'].item():.4g}, "
-                                f"L_relation={losses['L_relation'].item():.4g}, "
-                                f"异常参数={bad_names[:5]}；"
-                                "保持同一加噪样本并以 FP32 重算本批；尚未更新参数"
-                            )
-                        if precision_state["bf16_failure_count"] >= 2:
-                            precision_state["force_fp32"] = True
-                            if rank == 0:
-                                tqdm.write(
-                                    "本次训练已出现两次 BF16 梯度异常；后续批次改用 FP32，"
-                                    "切换状态随检查点保存"
-                                )
-                        continue
-                    bad_names = [
-                        name for name, grad in named_grads
-                        if not torch.isfinite(grad).all().item()
-                    ]
-                    loss_details = {
-                        key: value.item() for key, value in losses.items()
-                        if key in ("L_diff", "L_relation", "L_total")
-                    }
-                    try:
-                        diagnose_nonfinite_backward(model, batch, E_t, t, cfg, rank)
-                    except Exception as diagnostic_error:
-                        print(
-                            f"[rank{rank}] 非有限梯度诊断自身失败: {diagnostic_error!r}",
-                            flush=True,
-                        )
-                    precision = "FP32 重算后" if use_amp else "FP32 训练时"
-                    raise FloatingPointError(
-                        f"batch={initial_batch + batch_count + 1}, rank={rank}: "
-                        f"{precision}仍有非有限损失或梯度；参数={bad_names[:30]}, "
-                        f"losses={loss_details}"
+                if grad_accum_steps > 1:
+                    should_step = (accum_counter + 1) >= grad_accum_steps
+                    sync_ctx = (
+                        model.no_sync()
+                        if (distributed and isinstance(model, DistributedDataParallel) and not should_step)
+                        else nullcontext()
                     )
+                    with sync_ctx:
+                        with profile_region("backward"):
+                            (loss / float(grad_accum_steps)).backward()
+                    accum_counter += 1
+                    if should_step:
+                        with profile_region("gradient_check_and_clip"):
+                            named_grads = [
+                                (name, param.grad) for name, param in model.named_parameters()
+                                if param.grad is not None
+                            ]
+                            if not named_grads:
+                                raise RuntimeError("当前训练批次没有任何可训练参数梯度")
+                            flat_grad = torch.cat([
+                                grad.detach().reshape(-1) for _, grad in named_grads
+                            ])
+                            gradients_finite = torch.isfinite(flat_grad).all()
+                            grad_norm = torch.linalg.vector_norm(flat_grad.double(), ord=2)
+                            checks_passed = torch.stack((
+                                torch.isfinite(loss.detach()),
+                                gradients_finite,
+                                torch.isfinite(grad_norm),
+                            )).all().item()
+                            if not checks_passed:
+                                optimizer.zero_grad(set_to_none=True)
+                                accum_counter = 0
+                                fp32_retries += 1
+                            else:
+                                clip_scale = (max_grad_norm / (grad_norm + 1e-6)).clamp(max=1.0)
+                                for _, grad in named_grads:
+                                    grad.mul_(clip_scale.to(dtype=grad.dtype))
+                                if warmup_steps or lr_schedule == "cosine":
+                                    lr = learning_rate_for_step(
+                                        float(cfg.train.lr), global_step_start + update_count + 1,
+                                        warmup_steps,
+                                        total_steps=total_lr_steps,
+                                        schedule=lr_schedule,
+                                        min_lr_ratio=min_lr_ratio,
+                                    )
+                                    for group in optimizer.param_groups:
+                                        group["lr"] = lr * float(group.get("lr_scale", 1.0))
+                        if checks_passed:
+                            with profile_region("optimizer_step"):
+                                optimizer.step()
+                                if ema is not None:
+                                    ema.update(model)
+                            update_count += 1
+                            accum_counter = 0
+                else:
+                    for attempt in range(2 if use_amp else 1):
+                        if attempt:
+                            optimizer.zero_grad(set_to_none=True)
+                            loss, losses = forward_loss(False)
+                        with profile_region("backward"):
+                            loss.backward()
+                        with profile_region("gradient_check_and_clip"):
+                            named_grads = [
+                                (name, param.grad) for name, param in model.named_parameters()
+                                if param.grad is not None
+                            ]
+                            if not named_grads:
+                                raise RuntimeError("当前训练批次没有任何可训练参数梯度")
+                            # DDP has reduced gradients by this point, so every active
+                            # rank makes the same retry decision and cannot deadlock.
+                            flat_grad = torch.cat([
+                                grad.detach().reshape(-1) for _, grad in named_grads
+                            ])
+                            gradients_finite = torch.isfinite(flat_grad).all()
+                            # Keep the same FP64 norm and finite checks, but combine
+                            # their scalar results so CUDA synchronizes only once.
+                            grad_norm = torch.linalg.vector_norm(flat_grad.double(), ord=2)
+                            checks_passed = torch.stack((
+                                torch.isfinite(loss.detach()),
+                                gradients_finite,
+                                torch.isfinite(grad_norm),
+                            )).all().item()
+                            if checks_passed:
+                                clip_scale = (max_grad_norm / (grad_norm + 1e-6)).clamp(max=1.0)
+                                for _, grad in named_grads:
+                                    grad.mul_(clip_scale.to(dtype=grad.dtype))
+                                if warmup_steps or lr_schedule == "cosine":
+                                    lr = learning_rate_for_step(
+                                        float(cfg.train.lr), global_step_start + update_count + 1,
+                                        warmup_steps,
+                                        total_steps=total_lr_steps,
+                                        schedule=lr_schedule,
+                                        min_lr_ratio=min_lr_ratio,
+                                    )
+                                    for group in optimizer.param_groups:
+                                        group["lr"] = lr * float(group.get("lr_scale", 1.0))
+                        if checks_passed:
+                            with profile_region("optimizer_step"):
+                                optimizer.step()
+                                if ema is not None:
+                                    ema.update(model)
+                            update_count += 1
+                            break
+                        if attempt == 0 and use_amp:
+                            fp32_retries += 1
+                            precision_state["bf16_failure_count"] += 1
+                            if rank == 0:
+                                bad_names = [
+                                    name for name, grad in named_grads
+                                    if not torch.isfinite(grad).all().item()
+                                ]
+                                tqdm.write(
+                                    f"batch={initial_batch + batch_count + 1}: BF16 梯度异常，"
+                                    f"L_diff={losses['L_diff'].item():.4g}, "
+                                    f"L_relation={losses['L_relation'].item():.4g}, "
+                                    f"异常参数={bad_names[:5]}；"
+                                    "保持同一加噪样本并以 FP32 重算本批；尚未更新参数"
+                                )
+                            if precision_state["bf16_failure_count"] >= 2:
+                                precision_state["force_fp32"] = True
+                                if rank == 0:
+                                    tqdm.write(
+                                        "本次训练已出现两次 BF16 梯度异常；后续批次改用 FP32，"
+                                        "切换状态随检查点保存"
+                                    )
+                            continue
+                        bad_names = [
+                            name for name, grad in named_grads
+                            if not torch.isfinite(grad).all().item()
+                        ]
+                        loss_details = {
+                            key: value.item() for key, value in losses.items()
+                            if key in ("L_diff", "L_relation", "L_total")
+                        }
+                        try:
+                            diagnose_nonfinite_backward(model, batch, E_t, t, cfg, rank)
+                        except Exception as diagnostic_error:
+                            print(
+                                f"[rank{rank}] 非有限梯度诊断自身失败: {diagnostic_error!r}",
+                                flush=True,
+                            )
+                        precision = "FP32 重算后" if use_amp else "FP32 训练时"
+                        raise FloatingPointError(
+                            f"batch={initial_batch + batch_count + 1}, rank={rank}: "
+                            f"{precision}仍有非有限损失或梯度；参数={bad_names[:30]}, "
+                            f"losses={loss_details}"
+                        )
 
         for k, v in losses.items():
             value = v * bs
@@ -2312,6 +2373,37 @@ def run_epoch(
                 profile_active = False
                 write_profile_summary()
             batch_index += 1
+        if training and grad_accum_steps > 1 and accum_counter > 0:
+            named_grads = [
+                (name, param.grad) for name, param in model.named_parameters()
+                if param.grad is not None
+            ]
+            if named_grads:
+                rescale = float(grad_accum_steps) / float(accum_counter)
+                for _, grad in named_grads:
+                    grad.mul_(rescale)
+                flat_grad = torch.cat([grad.detach().reshape(-1) for _, grad in named_grads])
+                grad_norm = torch.linalg.vector_norm(flat_grad.double(), ord=2)
+                if torch.isfinite(flat_grad).all().item() and torch.isfinite(grad_norm).item():
+                    clip_scale = (max_grad_norm / (grad_norm + 1e-6)).clamp(max=1.0)
+                    for _, grad in named_grads:
+                        grad.mul_(clip_scale.to(dtype=grad.dtype))
+                    if warmup_steps or lr_schedule == "cosine":
+                        lr = learning_rate_for_step(
+                            float(cfg.train.lr), global_step_start + update_count + 1,
+                            warmup_steps,
+                            total_steps=total_lr_steps,
+                            schedule=lr_schedule,
+                            min_lr_ratio=min_lr_ratio,
+                        )
+                        for group in optimizer.param_groups:
+                            group["lr"] = lr * float(group.get("lr_scale", 1.0))
+                    optimizer.step()
+                    if ema is not None:
+                        ema.update(model)
+                    update_count += 1
+            optimizer.zero_grad(set_to_none=True)
+            accum_counter = 0
     if profile_active:
         profile_active = False
         write_profile_summary()
@@ -2402,8 +2494,10 @@ def run_epoch(
     if distributed:
         dist.all_reduce(summary, op=dist.ReduceOp.SUM)
     batch_summary = torch.tensor(float(batch_count), dtype=torch.float64, device=device)
+    update_summary = torch.tensor(float(update_count), dtype=torch.float64, device=device)
     if distributed:
         dist.all_reduce(batch_summary, op=dist.ReduceOp.MAX)
+        dist.all_reduce(update_summary, op=dist.ReduceOp.MAX)
     total_samples = float(summary[-1].item())
     denominator = max(total_samples, 1.0)
     result = {key: float(summary[index].item()) / denominator for index, key in enumerate(keys)}
@@ -2411,6 +2505,7 @@ def run_epoch(
         raise ValueError("数据集中没有有效谱图和母体结构，无法训练或评估")
     result["n_samples"] = total_samples
     result["n_batches"] = int(batch_summary.item())
+    result["n_updates"] = int(update_summary.item()) if training else int(batch_summary.item())
     result["samples_per_second"] = total_samples / max(time.perf_counter() - started, 1e-6)
     result["peak_memory_gb"] = torch.cuda.max_memory_allocated(device) / 2**30 if device.type == "cuda" else 0
     result["fp32_retries"] = fp32_retries
@@ -2559,6 +2654,10 @@ def main():
     parser.add_argument("--seed", type=int, default=None, help="覆盖配置随机种子，便于重复消融")
     parser.add_argument("--epochs", type=int, default=None, help="覆盖训练轮数，便于小规模试跑")
     parser.add_argument("--batch-size", type=int, default=None, help="覆盖每张 GPU 的 batch size")
+    parser.add_argument(
+        "--grad-accum-steps", type=int, default=1,
+        help="梯度累积步数（单卡设 2 与双卡 batch_size=48 保持全局 96 动力学完全一致）",
+    )
     parser.add_argument(
         "--checkpoint-every-steps", type=int, default=None,
         help="训练中每隔多少个 batch 保存一次可续训检查点",
@@ -3274,6 +3373,7 @@ def main():
                 continue
             if (
                 n.endswith(".fragment_attention_gate")
+                or n.endswith(".fragment_attn_bias_gate")
                 or n.endswith(".fragment_edge_gate")
                 or n.endswith(".fragment_film_gate")
                 or n.endswith(".fragment_tri_gate")
@@ -3742,11 +3842,16 @@ def main():
     planned_batches = min(train_progress_total, args.max_train_batches) if (
         train_progress_total is not None and args.max_train_batches is not None
     ) else train_progress_total or args.max_train_batches
+    grad_accum_steps = max(1, int(args.grad_accum_steps))
+    planned_updates_per_epoch = (
+        (planned_batches + grad_accum_steps - 1) // grad_accum_steps
+        if planned_batches else None
+    )
     remaining_epochs = max(1, num_epochs - start_epoch)
     warmup_steps = min(
         requested_warmup,
-        max(1, round(planned_batches * remaining_epochs * 0.05)),
-    ) if planned_batches else requested_warmup
+        max(1, round(planned_updates_per_epoch * remaining_epochs * 0.05)),
+    ) if planned_updates_per_epoch else requested_warmup
     if args.resume and "lr_policy" not in resume_state:
         # Old checkpoints were trained at a fixed learning rate. Keep their
         # continuation behavior; fresh runs use the configured warmup.
@@ -3755,7 +3860,7 @@ def main():
         warmup_steps = int(resume_state["lr_policy"]["warmup_steps"])
     lr_schedule = str(cfg.train.get("lr_schedule", "constant")).lower()
     min_lr_ratio = float(cfg.train.get("min_lr_ratio", 0.05))
-    total_lr_steps = int(planned_batches * remaining_epochs) if planned_batches else 0
+    total_lr_steps = int(planned_updates_per_epoch * remaining_epochs) if planned_updates_per_epoch else 0
     if warm_start_payload is not None and lr_schedule == "cosine":
         # Cosine decay on a new stage should span this stage's steps [0, total_lr_steps].
         lr_step = 0
@@ -3764,7 +3869,8 @@ def main():
             log_path,
             f"学习率: base={float(cfg.train.lr):g}, schedule={lr_schedule}, "
             f"warmup_updates={warmup_steps}, total_updates={total_lr_steps}, "
-            f"ema_decay={ema_decay}",
+            f"ema_decay={ema_decay}, grad_accum={grad_accum_steps}, "
+            f"effective_batch={world_size * batch_size * grad_accum_steps}",
         )
     base_ref_model = None
     base_kl_w_cfg = float(cfg.model.get("backbone_adapt_base_kl_weight", 0.0))
@@ -3863,9 +3969,10 @@ def main():
                 os.path.join(run_dir, f"python_profile_rank{rank}.json")
                 if args.python_profile_steps > 0 else None
             ),
+            grad_accum_steps=grad_accum_steps,
         )
-        global_step += int(train_losses["n_batches"])
-        lr_step += int(train_losses["n_batches"])
+        global_step += int(train_losses["n_updates"])
+        lr_step += int(train_losses["n_updates"])
         resume_batch_in_epoch = 0
         val_losses = {}
         if val_loader is not None:

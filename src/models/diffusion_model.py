@@ -713,6 +713,9 @@ class FEGDiffModel(nn.Module):
                     fragment_partition_pure_only=bool(
                         self.cfg.get("fragment_partition_pure_only", False)
                     ),
+                    fragment_part_attn_bias_enabled=bool(
+                        self.cfg.get("fragment_part_attn_bias_enabled", False)
+                    ),
                     fragment_film_enabled=True,
                 )
                 for parameter in self.fragment_guided_denoiser.mlp_out_X.parameters():
@@ -2429,11 +2432,10 @@ class FEGDiffModel(nn.Module):
                 if poe_tokens is not None and self.fragment_poe_global_proj is not None:
                     if conf_gated_attn:
                         w_sum_g = pool_w.sum(dim=1, keepdim=True)
-                        poe_global_conf = (w_sum_g / (w_sum_g + 1.0)).squeeze(-1)
-                        poe_pool = (poe_tokens.float() * pool_w.unsqueeze(-1)).sum(dim=1) / (w_sum_g + 1.0)
+                        poe_global_conf = (w_sum_g / (w_sum_g + 0.25)).squeeze(-1)
                     else:
                         poe_global_conf = None
-                        poe_pool = (poe_tokens.float() * pool_w.unsqueeze(-1)).sum(dim=1) / pool_denom
+                    poe_pool = (poe_tokens.float() * pool_w.unsqueeze(-1)).sum(dim=1) / pool_denom
                     if frag_struct_stats is None:
                         st_f = poe_pool.new_zeros(poe_pool.shape[0], 8)
                     else:
@@ -2441,8 +2443,6 @@ class FEGDiffModel(nn.Module):
                     poe_global = self.fragment_poe_global_proj(
                         torch.cat([poe_pool, st_f], dim=-1).to(poe_tokens.dtype)
                     )
-                    if poe_global_conf is not None:
-                        poe_global = poe_global * poe_global_conf.to(poe_global.dtype).unsqueeze(-1)
                 if not self.training:
                     encoded["_eval_frag_tok_cache"] = (
                         frag_tokens,

@@ -48,6 +48,7 @@ model:
   fragment_guided_co_membership_per_head_enabled: false
   fragment_partition_attention_enabled: true
   fragment_partition_pure_only: true
+  fragment_part_attn_bias_enabled: true
   fragment_confidence_gated_attention_enabled: true
   fragment_guided_triangle_update_enabled: false
   fragment_subgraph_tokenizer_enabled: true
