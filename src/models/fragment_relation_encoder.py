@@ -3201,7 +3201,8 @@ def fragment_relation_loss(
                         is_nl = ((loss_da_pos.unsqueeze(-1) - module.nl_cal_masses.to(presence.device).view(1, -1)).abs().amin(dim=-1) < 0.18)
                         nl_boost = float(nl_pos_weight / max(peak_presence_positive_weight, 1e-4))
                         w_pos = torch.where(is_nl, torch.full_like(pos_bce_all, nl_boost), torch.ones_like(pos_bce_all)) * positive.float()
-                        positive_loss = (pos_bce_all * w_pos).sum() / w_pos.sum().clamp_min(1e-6)
+                        # Divide by positive count (NOT w_pos.sum()) so NL peaks genuinely get nl_pos_weight vs negative_loss!
+                        positive_loss = (pos_bce_all * w_pos).sum() / positive.float().sum().clamp_min(1.0)
                     else:
                         positive_loss = pos_bce_all[positive].mean()
                 else:
@@ -3937,6 +3938,7 @@ def fragment_relation_loss(
         "component_formula": component_losses["formula"],
         "component_mass": component_losses["mass"],
         "component_boundary": component_losses["boundary"],
+        "component_blueprint": blueprint_loss.detach(),
         "supervised_spectra": torch.tensor(
             float(supervised_spectrum_count), dtype=torch.float32,
             device=zero.device,
