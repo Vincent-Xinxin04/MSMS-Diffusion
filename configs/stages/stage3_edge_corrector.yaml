@@ -51,8 +51,10 @@ model:
   fragment_part_attn_bias_enabled: true
   fragment_guided_self_cond_enabled: true
   fragment_guided_self_cond_prob: 0.50
-  fragment_guided_lora_rank: 16
-  fragment_guided_lora_alpha: 16.0
+  fragment_guided_lora_rank: 8
+  fragment_guided_lora_alpha: 8.0
+  fragment_guided_lora_protect_film: true
+  fragment_guided_lora_include_spec_attn: true
   fragment_confidence_gated_attention_enabled: true
   fragment_guided_triangle_update_enabled: false
   fragment_subgraph_tokenizer_enabled: true

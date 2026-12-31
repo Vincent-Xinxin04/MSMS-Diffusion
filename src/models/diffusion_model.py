@@ -733,17 +733,21 @@ class FEGDiffModel(nn.Module):
                     )
                 )
                 if self.fragment_guided_lora_rank > 0:
+                    fg_lora_targets = [
+                        "qkv", "out", "edge_bias",
+                        "local.net.0", "local.net.2",
+                        "edge_mlp.net.0", "edge_mlp.net.2",
+                        "mlp_out_E.net.0", "mlp_out_E.net.2",
+                    ]
+                    if not bool(self.cfg.get("fragment_guided_lora_protect_film", False)):
+                        fg_lora_targets.extend(["film.scale", "film.shift"])
+                    if bool(self.cfg.get("fragment_guided_lora_include_spec_attn", False)):
+                        fg_lora_targets.append("spectrum_cross_attention.out_proj")
                     apply_lora_to_linear_layers(
                         self.fragment_guided_denoiser,
                         rank=self.fragment_guided_lora_rank,
                         alpha=self.fragment_guided_lora_alpha,
-                        target_suffixes=(
-                            "qkv", "out", "edge_bias",
-                            "local.net.0", "local.net.2",
-                            "edge_mlp.net.0", "edge_mlp.net.2",
-                            "film.scale", "film.shift",
-                            "mlp_out_E.net.0", "mlp_out_E.net.2",
-                        ),
+                        target_suffixes=tuple(fg_lora_targets),
                     )
             self.fragment_guided_self_cond_enabled = bool(
                 self.cfg.get("fragment_guided_self_cond_enabled", False)
