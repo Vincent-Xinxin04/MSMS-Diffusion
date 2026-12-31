@@ -524,13 +524,16 @@ def sample_molecules(
         step_seq, desc=progress_desc, unit="step", position=1,
         leave=False, dynamic_ncols=True, disable=not show_progress,
     )
+    prev_clean = None
     for step_pos, t_int in enumerate(timesteps):
         t = all_t_norm[step_pos].expand(bs)
         t_norm = t_int / T
+        encoded["_self_cond_probs"] = prev_clean
         out = model.denoise(
             X, E, node_mask, t, encoded, fragment_override=fragment_override
         )
         p_clean = out["guided_probs"]
+        prev_clean = p_clean.detach()
 
         Qt = precomp_Qt[step_pos].unsqueeze(0).expand(bs, -1, -1)
         Qsb = precomp_Qsb[step_pos].unsqueeze(0).expand(bs, -1, -1)
@@ -556,6 +559,8 @@ def sample_molecules(
             trace_callback(t_int, E, out, next_E)
         E = next_E
 
+    encoded["_last_self_cond_probs"] = prev_clean
+    encoded.pop("_self_cond_probs", None)
     return E
 
 
@@ -1280,10 +1285,12 @@ def main():
                     device=common_rng.device,
                     generator=common_rng,
                 )
+            encoded["_self_cond_probs"] = encoded.pop("_last_self_cond_probs", None)
             final = model.denoise(
                 x, edges, nm, torch.zeros(x.shape[0], device=device), encoded,
                 fragment_override=oracle_fragment,
             )
+            encoded.pop("_self_cond_probs", None)
             final_probs = _apply_bond_presence_logit_bias(
                 final["guided_probs"].float(), args.bond_presence_logit_bias
             )

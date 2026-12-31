@@ -2097,6 +2097,37 @@ def run_epoch(
                         E_t[sub_idx] = e_hat_0
                         t[sub_idx] = 0.0
 
+            sc_prev_E = None
+            sc_prev_t = None
+            sc_mask = None
+            if (
+                bool(cfg.model.get("fragment_guided_self_cond_enabled", False))
+                and stage_name in ("fragment_guided_train", "corrector_train")
+            ):
+                sc_prob = (
+                    float(cfg.model.get("fragment_guided_self_cond_prob", 0.5))
+                    if training
+                    else 1.0
+                )
+                if sc_prob > 0.0:
+                    sc_mask = (torch.rand(bs, device=device) < sc_prob) & (t_int < T)
+                    if training and bs >= 2 and (t_int < T).any():
+                        valid_sc = (t_int < T).nonzero(as_tuple=True)[0]
+                        sc_mask[valid_sc[0]] = True
+                        if valid_sc.numel() >= 2:
+                            sc_mask[valid_sc[-1]] = False
+                    if sc_mask.any():
+                        t_prev_int = (t_int + 1).clamp_max(T)
+                        sc_prev_t = t_prev_int.float() / T
+                        beta_next = schedule.get_beta_int(t_prev_int)
+                        Qt_next = transition.get_Qt(beta_next)
+                        p_next = torch.einsum(
+                            "bijd,bde->bije", E_t.float(), Qt_next.float()
+                        )
+                        sc_prev_E = sample_edges_from_distribution(
+                            p_next, batch["node_mask"]
+                        ).to(dtype=E_t.dtype)
+
         def forward_loss(use_amp: bool):
             autocast = (
                 torch.autocast(device_type="cuda", dtype=amp_dtype)
@@ -2109,6 +2140,9 @@ def run_epoch(
                         peak_mask=batch["peak_mask"], node_mask=batch["node_mask"],
                         t=t, conditions=batch.get("conditions"),
                         supervision=batch if training or "candidate_mappings" in batch else None,
+                        self_cond_prev_E=sc_prev_E,
+                        self_cond_prev_t=sc_prev_t,
+                        self_cond_mask=sc_mask,
                     )
                 if training and base_ref_model is not None:
                     with torch.no_grad():
@@ -3345,6 +3379,7 @@ def main():
         fg_out_lr = float(cfg.train.get("fragment_guided_unfreeze_out_head_lr", 0.0))
         fg_s2a_lr = float(cfg.train.get("fragment_guided_unfreeze_s2a_top_lr", 0.0))
         fg_top_bb_lr = float(cfg.train.get("fragment_guided_top_backbone_lr", 0.0))
+        fg_lora_lr = float(cfg.train.get("fragment_guided_lora_lr", 1.5e-4))
         fg_num_layers = int(cfg.model.num_layers)
         fg_top_k = int(cfg.model.get("fragment_guided_top_layers", fg_num_layers))
         fg_top_prefixes = tuple(
@@ -3360,6 +3395,7 @@ def main():
         )
         fg_gate_params = []
         fg_new_params = []
+        fg_lora_params = []
         fg_out_params = []
         fg_s2a_params = []
         fg_top_bb_params = []
@@ -3371,7 +3407,14 @@ def main():
                 continue
             if not p.requires_grad:
                 continue
-            if (
+            if n.startswith("fragment_guided_denoiser.") and (
+                n.endswith(".lora_A") or n.endswith(".lora_B")
+            ):
+                if fg_lora_lr > 0.0:
+                    fg_lora_params.append(p)
+                else:
+                    p.requires_grad_(False)
+            elif (
                 n.endswith(".fragment_attention_gate")
                 or n.endswith(".fragment_attn_bias_gate")
                 or n.endswith(".fragment_edge_gate")
@@ -3389,6 +3432,9 @@ def main():
                 or n.startswith("fragment_poe_global_proj.")
                 or n.startswith("fragment_relation_gnn.")
                 or n.startswith("fragment_guided_sample_gate.")
+                or ".sc_edge_proj." in n
+                or ".sc_node_proj." in n
+                or ".sc_global_proj." in n
                 or ".fragment_cross_attention." in n
                 or ".fragment_norm." in n
                 or ".fragment_edge_" in n
@@ -3411,6 +3457,13 @@ def main():
         optimizer_params = []
         if fg_new_params:
             optimizer_params.append({"params": fg_new_params})
+        if fg_lora_params:
+            optimizer_params.append({
+                "params": fg_lora_params,
+                "lr": fg_lora_lr,
+                "lr_scale": fg_lora_lr / base_lr,
+                "weight_decay": 0.01,
+            })
         if fg_gate_params:
             gate_lr = base_lr * 10.0
             optimizer_params.append({
@@ -3450,7 +3503,8 @@ def main():
                 })
         if rank == 0:
             print(
-                f"FragmentGuided 差分学习率: new_frag={base_lr:.1e} ({len(fg_new_params)}t) | "
+                f"FragmentGuided 差分学习率: new_frag+sc={base_lr:.1e} ({len(fg_new_params)}t) | "
+                f"lora={fg_lora_lr:.1e} wd=0.01 ({len(fg_lora_params)}t) | "
                 f"gates={base_lr * 10.0:.1e} wd=0 ({len(fg_gate_params)}t) | "
                 f"out_E={fg_out_lr:.1e} ({len(fg_out_params)}t) | "
                 f"s2a_top={fg_s2a_lr:.1e} ({len(fg_s2a_params)}t) | "

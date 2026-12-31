@@ -131,11 +131,13 @@ def apply_lora_to_linear_layers(
             continue
         parent_name, _, attr_name = full_name.rpartition(".")
         parent = root.get_submodule(parent_name) if parent_name else root
+        eff_rank = max(1, min(int(rank), int(module.in_features), int(module.out_features)))
+        eff_alpha = float(alpha) * (float(eff_rank) / float(rank))
         wrapped = LoRALinear(
             module.in_features,
             module.out_features,
-            rank=rank,
-            alpha=alpha,
+            rank=eff_rank,
+            alpha=eff_alpha,
             bias=module.bias is not None,
             device=module.weight.device,
             dtype=module.weight.dtype,

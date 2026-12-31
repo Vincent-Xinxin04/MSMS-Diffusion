@@ -45,6 +45,7 @@ class GraphTransformer(nn.Module):
         fragment_partition_attention_enabled: bool = False,
         fragment_partition_pure_only: bool = False,
         fragment_part_attn_bias_enabled: bool = False,
+        self_cond_enabled: bool = False,
     ):
         """
         :param input_dims: {"X": dx, "E": de}
@@ -75,11 +76,30 @@ class GraphTransformer(nn.Module):
         self.fragment_partition_attention_enabled = bool(fragment_partition_attention_enabled)
         self.fragment_partition_pure_only = bool(fragment_partition_pure_only)
         self.fragment_part_attn_bias_enabled = bool(fragment_part_attn_bias_enabled)
+        self.self_cond_enabled = bool(self_cond_enabled)
 
         x_in_dim = input_dims["X"] + (self.EXTRA_X_DIM if self.extra_graph_features_enabled else 0)
         e_in_dim = input_dims["E"] + (self.EXTRA_E_DIM if self.extra_graph_features_enabled else 0)
         self.mlp_in_X = MLP([x_in_dim, hidden_dim, hidden_dim])
         self.mlp_in_E = MLP([e_in_dim, hidden_dim, hidden_dim])
+
+        if self.self_cond_enabled:
+            # Zero-initialized residual adapters for Self-Conditioning (prev_E0_probs)
+            # + differentiable Formula-DBE & per-atom valence-slack features.
+            # Exact Step-0 identity with Stage 1 (delta_e = delta_h = delta_cond = 0).
+            self.sc_edge_proj = nn.Linear(int(input_dims["E"]) + 2, hidden_dim)
+            self.sc_node_proj = nn.Linear(7, hidden_dim)
+            self.sc_global_proj = nn.Linear(6, hidden_dim)
+            nn.init.zeros_(self.sc_edge_proj.weight)
+            nn.init.zeros_(self.sc_edge_proj.bias)
+            nn.init.zeros_(self.sc_node_proj.weight)
+            nn.init.zeros_(self.sc_node_proj.bias)
+            nn.init.zeros_(self.sc_global_proj.weight)
+            nn.init.zeros_(self.sc_global_proj.bias)
+        else:
+            self.sc_edge_proj = None
+            self.sc_node_proj = None
+            self.sc_global_proj = None
 
         self.time_mlp = MLP([hidden_dim, hidden_dim * 2, hidden_dim])
         cond_dim = (hidden_dim * 2 if use_global_cond else hidden_dim) + (
@@ -225,6 +245,10 @@ class GraphTransformer(nn.Module):
         return_peak_attn: bool = False,
         compute_edge_logits: bool = True,
         precomputed_extra_features: tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None = None,
+        self_cond_probs: torch.Tensor | None = None,
+        self_cond_active: torch.Tensor | None = None,
+        parent_formula_counts: torch.Tensor | None = None,
+        atom_max_valence: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
         """
         :param X: (bs, n, dx)
@@ -261,6 +285,96 @@ class GraphTransformer(nn.Module):
             cond_parts.append(y_ex.to(t_emb.dtype))
         cond_in = torch.cat(cond_parts, dim=-1) if len(cond_parts) > 1 else cond_parts[0]
         cond = self.global_mlp(cond_in)  # (bs, d)
+
+        if self.self_cond_enabled and self.sc_edge_proj is not None:
+            bs_sc, n_sc, _, de_sc = E.shape
+            dev_sc = E.device
+            nm_sc = node_mask.float()
+            off_sc = ~torch.eye(n_sc, device=dev_sc, dtype=torch.bool).unsqueeze(0)
+            pm_sc = (node_mask[:, :, None] & node_mask[:, None, :] & off_sc).float()
+            orders_sc = torch.tensor(
+                [0.0, 1.0, 2.0, 3.0, 1.5][:de_sc], device=dev_sc, dtype=torch.float32
+            )
+            if self_cond_probs is not None:
+                sc_act = (
+                    self_cond_active.float().clamp(0.0, 1.0)
+                    if self_cond_active is not None
+                    else torch.ones(bs_sc, device=dev_sc, dtype=torch.float32)
+                )
+                sc_p = 0.5 * (self_cond_probs.float() + self_cond_probs.float().transpose(1, 2))
+                sc_p = sc_p * pm_sc.unsqueeze(-1) * sc_act.view(bs_sc, 1, 1, 1)
+            else:
+                sc_act = torch.zeros(bs_sc, device=dev_sc, dtype=torch.float32)
+                sc_p = E.new_zeros((bs_sc, n_sc, n_sc, de_sc), dtype=torch.float32)
+            sc_bo = (sc_p * orders_sc.view(1, 1, 1, de_sc)).sum(dim=-1) * pm_sc
+            cur_bo = (E.float() * orders_sc.view(1, 1, 1, de_sc)).sum(dim=-1) * pm_sc
+            if atom_max_valence is not None:
+                v_vec = atom_max_valence.to(device=dev_sc, dtype=torch.float32)[: X.shape[-1]]
+            else:
+                v_vec = torch.tensor(
+                    [4.0, 3.0, 2.0, 1.0, 5.0, 6.0, 1.0, 1.0, 1.0][: X.shape[-1]],
+                    device=dev_sc,
+                    dtype=torch.float32,
+                )
+            v_max_i = (X.float() * v_vec.view(1, 1, -1)).sum(dim=-1) * nm_sc
+            soft_deg = ((1.0 - sc_p[..., 0]) * pm_sc * sc_act.view(bs_sc, 1, 1)).sum(dim=-1)
+            soft_val = sc_bo.sum(dim=-1)
+            cur_val = cur_bo.sum(dim=-1)
+            sc_p_safe = sc_p.clamp_min(1e-8)
+            sc_ent_e = -(sc_p * sc_p_safe.log()).sum(dim=-1) * pm_sc * sc_act.view(bs_sc, 1, 1)
+            n_atoms_sc = nm_sc.sum(dim=-1).clamp_min(1.0)
+            sc_ent_n = sc_ent_e.sum(dim=-1) / (n_atoms_sc - 1.0).clamp_min(1.0).unsqueeze(-1)
+
+            sc_e_feat = torch.cat(
+                [
+                    sc_p,
+                    (sc_bo / 3.0).unsqueeze(-1),
+                    (sc_act.view(bs_sc, 1, 1) * pm_sc).unsqueeze(-1),
+                ],
+                dim=-1,
+            ) * pm_sc.unsqueeze(-1)
+            e = self._symmetrize(
+                e + self.sc_edge_proj(sc_e_feat.to(e.dtype)) * pm_sc.to(e.dtype).unsqueeze(-1)
+            )
+
+            sc_n_feat = torch.stack(
+                [
+                    (soft_deg / 4.0).clamp(0.0, 2.5),
+                    (soft_val / 4.0).clamp(0.0, 2.5),
+                    (((v_max_i - soft_val) / 4.0) * sc_act.view(bs_sc, 1)).clamp(-2.5, 2.5),
+                    (cur_val / 4.0).clamp(0.0, 2.5),
+                    ((v_max_i - cur_val) / 4.0).clamp(-2.5, 2.5),
+                    sc_ent_n.clamp(0.0, 2.0),
+                    sc_act.view(bs_sc, 1).expand(-1, n_sc),
+                ],
+                dim=-1,
+            ) * nm_sc.unsqueeze(-1)
+            h = h + self.sc_node_proj(sc_n_feat.to(h.dtype)) * nm_sc.to(h.dtype).unsqueeze(-1)
+
+            if parent_formula_counts is not None and parent_formula_counts.shape[-1] >= 1:
+                h_tgt = parent_formula_counts[:, -1].float().clamp_min(0.0)
+                has_f = 1.0
+                b_tgt = (0.5 * (v_max_i.sum(dim=-1) - h_tgt)).clamp_min(0.0)
+                dbe_tgt = (b_tgt - n_atoms_sc + 1.0).clamp(-2.0, 25.0)
+            else:
+                has_f = 0.0
+                b_tgt = torch.zeros(bs_sc, device=dev_sc, dtype=torch.float32)
+                dbe_tgt = torch.zeros(bs_sc, device=dev_sc, dtype=torch.float32)
+            cur_b = 0.5 * cur_val.sum(dim=-1)
+            soft_b = 0.5 * soft_val.sum(dim=-1)
+            soft_bonds = 0.5 * soft_deg.sum(dim=-1)
+            sc_g_feat = torch.stack(
+                [
+                    (dbe_tgt / 10.0) * has_f,
+                    (b_tgt / 40.0) * has_f,
+                    (((b_tgt - cur_b) / 10.0) * has_f).clamp(-4.0, 4.0),
+                    (((b_tgt - soft_b) / 10.0) * has_f * sc_act).clamp(-4.0, 4.0),
+                    (((soft_bonds - (n_atoms_sc - 1.0)) / 10.0) * sc_act).clamp(-4.0, 4.0),
+                    sc_act,
+                ],
+                dim=-1,
+            )
+            cond = cond + self.sc_global_proj(sc_g_feat.to(cond.dtype))
         if self.fragment_film_proj is not None and fragment_global is not None:
             film_delta = self.fragment_film_proj(fragment_global.to(cond.dtype))
             film_gate = torch.tanh(self.fragment_film_gate)
@@ -523,11 +637,11 @@ class GraphTransformerLayer(nn.Module):
                 self.fragment_part_edge_proj = None
                 self.fragment_part_rel_proj = None
             if fragment_part_attn_bias_enabled:
-                # Zero-bias projection of 9-dim pairwise fragment co-membership &
+                # Zero-bias projection of normalized 9-dim pairwise fragment co-membership &
                 # cross-peak relation features directly into graph self-attention bias:
-                # routes C-C / ring attention on Stage 1's frozen manifold with ZERO bond-suppressor risk!
+                # routes C-C / ring attention on Stage 1's frozen value manifold with ZERO bond-suppressor risk!
                 self.fragment_part_attn_bias_proj = nn.Linear(9, num_heads, bias=False)
-                nn.init.normal_(self.fragment_part_attn_bias_proj.weight, std=0.02)
+                nn.init.normal_(self.fragment_part_attn_bias_proj.weight, std=0.15)
                 self.fragment_attn_bias_gate = nn.Parameter(torch.full((), 0.05))
             else:
                 self.fragment_part_attn_bias_proj = None
@@ -691,7 +805,10 @@ class GraphTransformerLayer(nn.Module):
                     ],
                     dim=-1,
                 ) * valid_e_pre
-                b_raw = self.fragment_part_attn_bias_proj(pair_feat_9.to(h.dtype))  # (B, N, N, num_heads)
+                # Parameter-free LN + active-pair mask: O(1) immediate gradient AND exact 0.0 on dead spectra!
+                has_pair_pre = (pair_feat_9.abs().sum(dim=-1, keepdim=True) > 1e-6).float() * valid_e_pre
+                pair_feat_norm = F.layer_norm(pair_feat_9.float(), (9,)) * has_pair_pre
+                b_raw = self.fragment_part_attn_bias_proj(pair_feat_norm.to(h.dtype))  # (B, N, N, num_heads)
                 b_gate = torch.tanh(self.fragment_attn_bias_gate).to(b_raw.dtype)
                 if fragment_scale is not None:
                     b_gate = b_gate * fragment_scale.to(b_raw.dtype).view(bs, 1, 1, 1)

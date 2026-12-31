@@ -716,10 +716,38 @@ class FEGDiffModel(nn.Module):
                     fragment_part_attn_bias_enabled=bool(
                         self.cfg.get("fragment_part_attn_bias_enabled", False)
                     ),
+                    self_cond_enabled=bool(
+                        self.cfg.get("fragment_guided_self_cond_enabled", False)
+                    ),
                     fragment_film_enabled=True,
                 )
                 for parameter in self.fragment_guided_denoiser.mlp_out_X.parameters():
                     parameter.requires_grad_(False)
+                self.fragment_guided_lora_rank = int(
+                    self.cfg.get("fragment_guided_lora_rank", 0)
+                )
+                self.fragment_guided_lora_alpha = float(
+                    self.cfg.get(
+                        "fragment_guided_lora_alpha",
+                        max(float(self.fragment_guided_lora_rank), 1.0),
+                    )
+                )
+                if self.fragment_guided_lora_rank > 0:
+                    apply_lora_to_linear_layers(
+                        self.fragment_guided_denoiser,
+                        rank=self.fragment_guided_lora_rank,
+                        alpha=self.fragment_guided_lora_alpha,
+                        target_suffixes=(
+                            "qkv", "out", "edge_bias",
+                            "local.net.0", "local.net.2",
+                            "edge_mlp.net.0", "edge_mlp.net.2",
+                            "film.scale", "film.shift",
+                            "mlp_out_E.net.0", "mlp_out_E.net.2",
+                        ),
+                    )
+            self.fragment_guided_self_cond_enabled = bool(
+                self.cfg.get("fragment_guided_self_cond_enabled", False)
+            )
             self.fragment_relation_gnn = (
                 FragmentRelationGNN(
                     hidden_dim=hidden,
@@ -759,6 +787,9 @@ class FEGDiffModel(nn.Module):
                 self.fragment_guided_sample_gate = None
         else:
             self.fragment_guided_denoiser = None
+            self.fragment_guided_self_cond_enabled = False
+            self.fragment_guided_lora_rank = 0
+            self.fragment_guided_lora_alpha = 1.0
             self.fragment_relation_gnn = None
             self.fragment_subgraph_tokenizer_enabled = False
             self.fragment_poe_token_proj = None
@@ -875,6 +906,8 @@ class FEGDiffModel(nn.Module):
         merged_lora = 0
         with torch.no_grad():
             for k, v in src_sd.items():
+                if k.endswith(".lora_A") or k.endswith(".lora_B"):
+                    continue
                 if k in dst_sd and dst_sd[k].shape == v.shape:
                     dst_sd[k].copy_(v)
                     copied += 1
@@ -889,6 +922,8 @@ class FEGDiffModel(nn.Module):
             for layer in self.fragment_guided_denoiser.layers:
                 if getattr(layer, "fragment_attention_gate", None) is not None:
                     layer.fragment_attention_gate.fill_(gate_init)
+                if getattr(layer, "fragment_attn_bias_gate", None) is not None:
+                    layer.fragment_attn_bias_gate.fill_(gate_init)
                 if getattr(layer, "fragment_edge_gate", None) is not None:
                     layer.fragment_edge_gate.fill_(min(0.20, 2.0 * gate_init))
                 if getattr(layer, "fragment_tri_gate", None) is not None:
@@ -1913,6 +1948,9 @@ class FEGDiffModel(nn.Module):
         encoded: dict[str, torch.Tensor],
         fragment_override: dict[str, torch.Tensor] | None = None,
         unconditional: bool = False,
+        self_cond_prev_E: torch.Tensor | None = None,
+        self_cond_prev_t: torch.Tensor | None = None,
+        self_cond_mask: torch.Tensor | None = None,
     ) -> dict[str, torch.Tensor]:
         """Project fragment evidence and correct edges; optional validation oracle override."""
         local = encoded["fragment_local"]
@@ -2625,6 +2663,53 @@ class FEGDiffModel(nn.Module):
                             precomputed_extra_features=fg_shared_extra,
                         )
                         fg_ref_probs = F.softmax(ref_lg_s1.float(), dim=-1).detach()
+                sc_probs_in = None
+                sc_active_in = None
+                pfc_sc = encoded.get("parent_formula_counts")
+                if self.fragment_guided_self_cond_enabled:
+                    if (
+                        self_cond_prev_E is not None
+                        and self_cond_prev_t is not None
+                        and self_cond_mask is not None
+                        and self_cond_mask.any()
+                    ):
+                        sc_idx = self_cond_mask.nonzero(as_tuple=True)[0]
+                        def _sel_sc(t_obj):
+                            return t_obj.index_select(0, sc_idx) if t_obj is not None else None
+                        with torch.no_grad():
+                            _, _, sc_lg1 = self.fragment_guided_denoiser(
+                                _sel_sc(X),
+                                _sel_sc(self_cond_prev_E),
+                                _sel_sc(node_mask),
+                                _sel_sc(self_cond_prev_t),
+                                global_cond=_sel_sc(g_spec_in),
+                                spectrum_peaks=_sel_sc(s_peaks_in),
+                                spectrum_peak_mask=_sel_sc(peak_mask_spec_in),
+                                spectrum_peak_presence=_sel_sc(peak_pres_full),
+                                fragment_tokens=_sel_sc(poe_tokens),
+                                fragment_token_mask=_sel_sc(frag_token_mask),
+                                fragment_token_conf=_sel_sc(frag_token_conf),
+                                fragment_global=_sel_sc(fg_g_in),
+                                fragment_global_conf=_sel_sc(poe_global_conf),
+                                fragment_elem_pair_prior=_sel_sc(fg_m_in),
+                                fragment_per_peak_prior=_sel_sc(frag_per_peak_prior),
+                                fragment_elem_compat=_sel_sc(frag_elem_compat),
+                                fragment_atom_cap=_sel_sc(frag_atom_cap),
+                                fragment_rel_mat=_sel_sc(frag_rel_mat),
+                                fragment_scale=_sel_sc(keep_fg),
+                                return_peak_attn=False,
+                                self_cond_probs=None,
+                                self_cond_active=None,
+                                parent_formula_counts=_sel_sc(pfc_sc),
+                                atom_max_valence=self.max_valence,
+                            )
+                            sc_p_sub = F.softmax(sc_lg1.float(), dim=-1).detach()
+                        sc_probs_in = E.new_zeros(E.shape, dtype=torch.float32)
+                        sc_probs_in.index_copy_(0, sc_idx, sc_p_sub)
+                        sc_active_in = self_cond_mask.float()
+                    elif encoded.get("_self_cond_probs") is not None:
+                        sc_probs_in = encoded["_self_cond_probs"]
+                        sc_active_in = torch.ones(X.shape[0], device=X.device, dtype=torch.float32)
                 parent_nodes, _, base_logits = self.fragment_guided_denoiser(
                     X, E, node_mask, t,
                     global_cond=g_spec_in,
@@ -2644,6 +2729,10 @@ class FEGDiffModel(nn.Module):
                     fragment_scale=keep_fg,
                     return_peak_attn=need_peak_attn,
                     precomputed_extra_features=fg_shared_extra,
+                    self_cond_probs=sc_probs_in,
+                    self_cond_active=sc_active_in,
+                    parent_formula_counts=pfc_sc,
+                    atom_max_valence=self.max_valence,
                 )
         elif fg_eval_active and fg_alpha_vec is None and eff_fg_alpha >= 0.999:
             # Pure Stage 2B forward (single pass, same speed as Stage 1)
@@ -2725,6 +2814,53 @@ class FEGDiffModel(nn.Module):
                     parent_nodes = h_s1
                     base_logits = logits_s1 + delta_logits.to(logits_s1.dtype)
                 else:
+                    pfc_ev = encoded.get("parent_formula_counts")
+                    sc_p_ev = encoded.get("_self_cond_probs") if self.fragment_guided_self_cond_enabled else None
+                    sc_a_ev = (
+                        torch.ones(X.shape[0], device=X.device, dtype=torch.float32)
+                        if sc_p_ev is not None
+                        else None
+                    )
+                    if (
+                        sc_p_ev is None
+                        and self.fragment_guided_self_cond_enabled
+                        and self_cond_prev_E is not None
+                        and self_cond_prev_t is not None
+                        and self_cond_mask is not None
+                        and self_cond_mask.any()
+                    ):
+                        sc_idx_e = self_cond_mask.nonzero(as_tuple=True)[0]
+                        def _sel_ev(t_obj):
+                            return t_obj.index_select(0, sc_idx_e) if t_obj is not None else None
+                        _, _, sc_lg_e = self.fragment_guided_denoiser(
+                            _sel_ev(X),
+                            _sel_ev(self_cond_prev_E),
+                            _sel_ev(node_mask),
+                            _sel_ev(self_cond_prev_t),
+                            global_cond=_sel_ev(g_spec_ev),
+                            spectrum_peaks=_sel_ev(s_peaks_ev),
+                            spectrum_peak_mask=_sel_ev(peak_mask_spec_ev),
+                            spectrum_peak_presence=_sel_ev(peak_pres_full),
+                            fragment_tokens=_sel_ev(poe_tokens),
+                            fragment_token_mask=_sel_ev(frag_token_mask),
+                            fragment_token_conf=_sel_ev(frag_token_conf),
+                            fragment_global=_sel_ev(fg_g_in),
+                            fragment_global_conf=_sel_ev(poe_global_conf),
+                            fragment_elem_pair_prior=_sel_ev(fg_m_in),
+                            fragment_per_peak_prior=_sel_ev(frag_per_peak_prior),
+                            fragment_elem_compat=_sel_ev(frag_elem_compat),
+                            fragment_atom_cap=_sel_ev(frag_atom_cap),
+                            fragment_rel_mat=_sel_ev(frag_rel_mat),
+                            fragment_scale=_sel_ev(keep_fg),
+                            return_peak_attn=False,
+                            self_cond_probs=None,
+                            self_cond_active=None,
+                            parent_formula_counts=_sel_ev(pfc_ev),
+                            atom_max_valence=self.max_valence,
+                        )
+                        sc_p_ev = E.new_zeros(E.shape, dtype=torch.float32)
+                        sc_p_ev.index_copy_(0, sc_idx_e, F.softmax(sc_lg_e.float(), dim=-1).detach())
+                        sc_a_ev = self_cond_mask.float()
                     parent_nodes, _, base_logits = self.fragment_guided_denoiser(
                         X, E, node_mask, t,
                         global_cond=g_spec_ev,
@@ -2743,6 +2879,10 @@ class FEGDiffModel(nn.Module):
                         fragment_rel_mat=frag_rel_mat,
                         fragment_scale=keep_fg,
                         return_peak_attn=False,
+                        self_cond_probs=sc_p_ev,
+                        self_cond_active=sc_a_ev,
+                        parent_formula_counts=pfc_ev,
+                        atom_max_valence=self.max_valence,
                     )
         else:
             shared_extra = (
@@ -2805,6 +2945,12 @@ class FEGDiffModel(nn.Module):
                         fg_nodes = parent_nodes
                         fg_logits = base_logits + delta_logits.to(base_logits.dtype)
                     else:
+                        sc_p_bl = encoded.get("_self_cond_probs") if self.fragment_guided_self_cond_enabled else None
+                        sc_a_bl = (
+                            torch.ones(X.shape[0], device=X.device, dtype=torch.float32)
+                            if sc_p_bl is not None
+                            else None
+                        )
                         fg_nodes, _, fg_logits = self.fragment_guided_denoiser(
                             X, E, node_mask, t,
                             global_cond=global_cond,
@@ -2815,6 +2961,7 @@ class FEGDiffModel(nn.Module):
                             fragment_token_mask=frag_token_mask,
                             fragment_token_conf=frag_token_conf,
                             fragment_global=fg_g_in,
+                            fragment_global_conf=poe_global_conf,
                             fragment_elem_pair_prior=fg_m_in,
                             fragment_per_peak_prior=frag_per_peak_prior,
                             fragment_elem_compat=frag_elem_compat,
@@ -2823,6 +2970,10 @@ class FEGDiffModel(nn.Module):
                             fragment_scale=keep_fg,
                             return_peak_attn=False,
                             precomputed_extra_features=shared_extra,
+                            self_cond_probs=sc_p_bl,
+                            self_cond_active=sc_a_bl,
+                            parent_formula_counts=encoded.get("parent_formula_counts"),
+                            atom_max_valence=self.max_valence,
                         )
                 if fg_alpha_vec is not None and fg_alpha_vec.shape[0] == X.shape[0]:
                     a_fg = fg_alpha_vec.to(device=X.device, dtype=torch.float32).view(-1, 1, 1, 1)
@@ -3166,6 +3317,9 @@ class FEGDiffModel(nn.Module):
         t: torch.Tensor,
         conditions: dict | None = None,
         supervision: dict | None = None,
+        self_cond_prev_E: torch.Tensor | None = None,
+        self_cond_prev_t: torch.Tensor | None = None,
+        self_cond_mask: torch.Tensor | None = None,
     ) -> dict[str, torch.Tensor]:
         """Training forward with label-only fragment supervision."""
         training_stage = str(self.cfg_train.get("training_stage", "legacy"))
@@ -3294,7 +3448,12 @@ class FEGDiffModel(nn.Module):
             out["h_k"] = encoded["h_k"]
             return out
 
-        out = self.denoise(X, E, node_mask, t, encoded)
+        out = self.denoise(
+            X, E, node_mask, t, encoded,
+            self_cond_prev_E=self_cond_prev_E,
+            self_cond_prev_t=self_cond_prev_t,
+            self_cond_mask=self_cond_mask,
+        )
         relation_loss = out["base_logits"].sum() * 0.0
         skip_backbone_adapt_frag_loss = (
             training_stage in ("backbone_adapt", "fragment_guided_train")
