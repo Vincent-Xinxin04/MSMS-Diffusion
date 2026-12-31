@@ -2635,9 +2635,12 @@ class FEGDiffModel(nn.Module):
                 keep_fg = keep_fg * self._compute_fg_sample_gate(node_mask, peak_mask_eff, local)
             fg_g_in = poe_global
             fg_m_in = (
-                None
-                if bool(self.cfg.get("fragment_partition_attention_enabled", False))
-                else frag_elem_pair_prior
+                frag_elem_pair_prior
+                if (
+                    bool(self.cfg.get("fragment_elem_pair_prior_enabled", False))
+                    or not bool(self.cfg.get("fragment_partition_attention_enabled", False))
+                )
+                else None
             )
             if (keep_spec < 0.5).any():
                 raw_f_sd = encoded.get("raw_formula")
@@ -2839,9 +2842,12 @@ class FEGDiffModel(nn.Module):
                 keep_fg = keep_fg * self._compute_fg_sample_gate(node_mask, peak_mask_eff, local)
             fg_g_in = poe_global
             fg_m_in = (
-                None
-                if bool(self.cfg.get("fragment_partition_attention_enabled", False))
-                else frag_elem_pair_prior
+                frag_elem_pair_prior
+                if (
+                    bool(self.cfg.get("fragment_elem_pair_prior_enabled", False))
+                    or not bool(self.cfg.get("fragment_partition_attention_enabled", False))
+                )
+                else None
             )
             if (keep_spec_ev < 0.5).any():
                 raw_f_ev = encoded.get("raw_formula")
@@ -3019,7 +3025,10 @@ class FEGDiffModel(nn.Module):
                     frag_elem_pair_prior * keep_fg.to(frag_elem_pair_prior.dtype).view(-1, 1, 1, 1)
                     if (
                         frag_elem_pair_prior is not None
-                        and not bool(self.cfg.get("fragment_partition_attention_enabled", False))
+                        and (
+                            bool(self.cfg.get("fragment_elem_pair_prior_enabled", False))
+                            or not bool(self.cfg.get("fragment_partition_attention_enabled", False))
+                        )
                     )
                     else None
                 )
