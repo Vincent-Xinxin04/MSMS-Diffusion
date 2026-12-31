@@ -168,8 +168,10 @@ class GraphTransformer(nn.Module):
 
     @staticmethod
     def _compute_extra_graph_features(
-        E: torch.Tensor, node_mask: torch.Tensor
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        E: torch.Tensor,
+        node_mask: torch.Tensor,
+        return_exact_ring: bool = False,
+    ):
         """Pure-GPU DiGress/DiffMS-style structural & cycle-closure features (<0.1ms):
         - X_extra (7d): [deg/4, val/4, r3_node/2, r4_node/2, r5_node/2, r6_node/2, has_double]
         - E_extra (4d): log1p([A^2, A^3, A^4, A^5]) / 3.0 (exact 3/4/5/6-ring closure signals!)
@@ -234,7 +236,29 @@ class GraphTransformer(nn.Module):
             ],
             dim=-1,
         )
-        return x_extra.to(dtype), e_extra.to(dtype), y_extra.to(dtype)
+        if not return_exact_ring:
+            return x_extra.to(dtype), e_extra.to(dtype), y_extra.to(dtype)
+        # Reuse already-computed a3/d3/d4/d5/rings (ZERO extra bmm calls!)
+        p3_off_r = (a3 - (deg[:, :, None] + deg[:, None, :] - 1.0) * a_sym).clamp_min(0.0) * pair_mask
+        c6_node_r = (0.5 * (p3_off_r * (p3_off_r - 1.0).clamp_min(0.0)).sum(dim=-1)).clamp(0.0, 12.0) * nm_f
+        c6_exact_r = (c6_node_r.sum(dim=-1) / 6.0).clamp(0.0, 20.0)
+        r7p_est_r = (rings - n_r3 - n_r4 - n_r5 - c6_exact_r).clamp(0.0, 20.0)
+        ring_n_feat = torch.stack(
+            [
+                (torch.log1p(c6_node_r) / 3.0).clamp(0.0, 2.0),
+                (c6_node_r > 0.5).float(),
+            ],
+            dim=-1,
+        ) * nm_f.unsqueeze(-1)
+        ring_g_feat = torch.stack(
+            [
+                (c6_exact_r / 4.0).clamp(0.0, 2.5),
+                (r7p_est_r / 2.0).clamp(0.0, 2.5),
+                ((c6_exact_r - r7p_est_r) / 4.0).clamp(-2.5, 2.5),
+            ],
+            dim=-1,
+        )
+        return x_extra.to(dtype), e_extra.to(dtype), y_extra.to(dtype), ring_n_feat, ring_g_feat
 
     def forward(
         self,
@@ -275,9 +299,15 @@ class GraphTransformer(nn.Module):
         :param spectrum_peak_mask: (bs, k) 有效谱峰掩码
         :return: (h_i, h_ij, edge_logits)
         """
+        ring_n_cached = None
+        ring_g_cached = None
         if self.extra_graph_features_enabled:
             if precomputed_extra_features is not None:
                 x_ex, e_ex, y_ex = precomputed_extra_features
+            elif self.exact_ring_features_enabled and self.sc_ring_node_proj is not None:
+                x_ex, e_ex, y_ex, ring_n_cached, ring_g_cached = self._compute_extra_graph_features(
+                    E, node_mask, return_exact_ring=True
+                )
             else:
                 x_ex, e_ex, y_ex = self._compute_extra_graph_features(E, node_mask)
             h = self.mlp_in_X(torch.cat([X, x_ex], dim=-1))  # (bs, n, d)
@@ -391,45 +421,15 @@ class GraphTransformer(nn.Module):
             )
             cond = cond + self.sc_global_proj(sc_g_feat.to(cond.dtype))
         if self.exact_ring_features_enabled and self.sc_ring_node_proj is not None:
-            bs_r, n_r, _, _ = E.shape
-            dev_r = E.device
             nm_r = node_mask.float()
-            off_r = ~torch.eye(n_r, device=dev_r, dtype=torch.bool).unsqueeze(0)
-            pm_r = (node_mask[:, :, None] & node_mask[:, None, :] & off_r).float()
-            a_r = E[..., 1:].sum(dim=-1).float().clamp(0.0, 1.0) * pm_r
-            a_r = 0.5 * (a_r + a_r.transpose(1, 2))
-            deg_r = a_r.sum(dim=-1)
-            a2_r = torch.bmm(a_r, a_r)
-            a3_r = torch.bmm(a2_r, a_r)
-            a4_r = torch.bmm(a3_r, a_r)
-            a5_r = torch.bmm(a4_r, a_r)
-            d3_r = torch.diagonal(a3_r, dim1=1, dim2=2).clamp_min(0.0)
-            d4_r = (torch.diagonal(a4_r, dim1=1, dim2=2) - deg_r * (2.0 * deg_r - 1.0)).clamp_min(0.0)
-            d5_r = (torch.diagonal(a5_r, dim1=1, dim2=2) - 5.0 * d3_r * (2.0 * deg_r - 2.0).clamp_min(0.0)).clamp_min(0.0)
-            n_atoms_r = nm_r.sum(dim=-1).clamp_min(1.0)
-            rings_r = (0.5 * a_r.sum(dim=(1, 2)) - n_atoms_r + 1.0).clamp_min(0.0)
-            p3_off_r = (a3_r - (deg_r[:, :, None] + deg_r[:, None, :] - 1.0) * a_r).clamp_min(0.0) * pm_r
-            c6_node_r = (0.5 * (p3_off_r * (p3_off_r - 1.0).clamp_min(0.0)).sum(dim=-1)).clamp(0.0, 12.0) * nm_r
-            c6_exact_r = (c6_node_r.sum(dim=-1) / 6.0).clamp(0.0, 20.0)
-            r7p_est_r = (
-                rings_r - d3_r.sum(dim=-1) / 6.0 - d4_r.sum(dim=-1) / 8.0 - d5_r.sum(dim=-1) / 10.0 - c6_exact_r
-            ).clamp(0.0, 20.0)
-            ring_n_feat = torch.stack(
-                [
-                    (torch.log1p(c6_node_r) / 3.0).clamp(0.0, 2.0),
-                    (c6_node_r > 0.5).float(),
-                ],
-                dim=-1,
-            ) * nm_r.unsqueeze(-1)
+            if ring_n_cached is not None and ring_g_cached is not None:
+                ring_n_feat = ring_n_cached
+                ring_g_feat = ring_g_cached
+            else:
+                _, _, _, ring_n_feat, ring_g_feat = self._compute_extra_graph_features(
+                    E, node_mask, return_exact_ring=True
+                )
             h = h + self.sc_ring_node_proj(ring_n_feat.to(h.dtype)) * nm_r.to(h.dtype).unsqueeze(-1)
-            ring_g_feat = torch.stack(
-                [
-                    (c6_exact_r / 4.0).clamp(0.0, 2.5),
-                    (r7p_est_r / 2.0).clamp(0.0, 2.5),
-                    ((c6_exact_r - r7p_est_r) / 4.0).clamp(-2.5, 2.5),
-                ],
-                dim=-1,
-            )
             cond = cond + self.sc_ring_global_proj(ring_g_feat.to(cond.dtype))
         if self.fragment_film_proj is not None and fragment_global is not None:
             film_delta = self.fragment_film_proj(fragment_global.to(cond.dtype))
