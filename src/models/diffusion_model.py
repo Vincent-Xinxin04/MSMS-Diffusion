@@ -2676,7 +2676,21 @@ class FEGDiffModel(nn.Module):
                         sc_idx = self_cond_mask.nonzero(as_tuple=True)[0]
                         def _sel_sc(t_obj):
                             return t_obj.index_select(0, sc_idx) if t_obj is not None else None
-                        with torch.no_grad():
+                        ac_enabled = torch.is_autocast_enabled()
+                        ac_dtype = (
+                            torch.get_autocast_gpu_dtype()
+                            if X.device.type == "cuda"
+                            else torch.bfloat16
+                        )
+                        with (
+                            torch.no_grad(),
+                            torch.amp.autocast(
+                                device_type=X.device.type,
+                                enabled=ac_enabled,
+                                dtype=ac_dtype,
+                                cache_enabled=False,
+                            ),
+                        ):
                             sc_h1, _, sc_lg1 = self.fragment_guided_denoiser(
                                 _sel_sc(X),
                                 _sel_sc(self_cond_prev_E),
@@ -2708,6 +2722,8 @@ class FEGDiffModel(nn.Module):
                                 {"parent_atom_types": _sel_sc(X)},
                                 bypass_correction=True,
                             )[1].detach()
+                        if ac_enabled:
+                            torch.clear_autocast_cache()
                         sc_probs_in = E.new_zeros(E.shape, dtype=torch.float32)
                         sc_probs_in.index_copy_(0, sc_idx, sc_p_sub)
                         sc_active_in = self_cond_mask.float()
