@@ -479,6 +479,8 @@ def sample_molecules(
     sampling_steps: int = 0,
     dense_low_t: int = 0,
     sc_max_t: float = 1.0,
+    sc_min_t: float = 0.0,
+    fg_cfg_scale: float = 0.0,
 ) -> torch.Tensor:
     """反向采样；固定谱图/碎片表征在整条链中只编码一次。"""
     bs, n, _ = X.shape
@@ -530,11 +532,23 @@ def sample_molecules(
     for step_pos, t_int in enumerate(timesteps):
         t = all_t_norm[step_pos].expand(bs)
         t_norm = t_int / T
-        encoded["_self_cond_probs"] = prev_clean if (sc_max_t > 0.0 and t_norm <= sc_max_t) else None
+        sc_on = (sc_max_t > 0.0) and (sc_min_t <= t_norm <= sc_max_t)
+        encoded["_self_cond_probs"] = prev_clean if sc_on else None
         out = model.denoise(
             X, E, node_mask, t, encoded, fragment_override=fragment_override
         )
         p_clean = out["guided_probs"]
+        if fg_cfg_scale > 0.0 and 0.16 <= t_norm <= 0.85:
+            encoded["_fg_drop_spectrum"] = True
+            encoded["_fg_drop_fragment"] = True
+            out_u = model.denoise(
+                X, E, node_mask, t, encoded, fragment_override=fragment_override
+            )
+            encoded.pop("_fg_drop_spectrum", None)
+            encoded.pop("_fg_drop_fragment", None)
+            lp_c = p_clean.float().clamp_min(1e-7).log()
+            lp_u = out_u["guided_probs"].float().clamp_min(1e-7).log()
+            p_clean = torch.softmax(lp_c + float(fg_cfg_scale) * (lp_c - lp_u), dim=-1).to(p_clean.dtype)
         prev_clean = p_clean.detach() if sc_max_t > 0.0 else None
 
         Qt = precomp_Qt[step_pos].unsqueeze(0).expand(bs, -1, -1)
@@ -872,6 +886,14 @@ def main():
         help="Stage 2B 自条件启用的最大归一化时间步（1.0=全程启用；0.0=纯无自条件；0.35=仅低噪段启用以消除高噪自条件滚雪球）",
     )
     parser.add_argument(
+        "--sc-min-t", type=float, default=0.0,
+        help="Stage 2B 自条件启用的最小归一化时间步（例如 0.16 在低噪收尾段关闭自条件防过早锁死错误环）",
+    )
+    parser.add_argument(
+        "--fg-cfg-scale", type=float, default=0.0,
+        help="Stage 2B 零训练纯神经无分类器谱图+碎片引导系数 gamma（利用 spec_drop 训练的无条件分子式分支放大质谱似然）",
+    )
+    parser.add_argument(
         "--sampling-steps", type=int, default=0,
         help="反向扩散采样总步数（0 表示完整 T=500 步；设为 125/255 可用精确闭式跨步后验提速）",
     )
@@ -1061,6 +1083,10 @@ def main():
         run_signature.update(shard_index=args.shard_index, num_shards=args.num_shards)
     if args.sc_max_t < 1.0:
         run_signature["sc_max_t"] = float(args.sc_max_t)
+    if args.sc_min_t > 0.0:
+        run_signature["sc_min_t"] = float(args.sc_min_t)
+    if args.fg_cfg_scale > 0.0:
+        run_signature["fg_cfg_scale"] = float(args.fg_cfg_scale)
     if args.save_graphs:
         run_signature["save_graphs"] = True
     if trace_steps:
@@ -1289,6 +1315,8 @@ def main():
                 sampling_steps=args.sampling_steps,
                 dense_low_t=args.dense_low_t,
                 sc_max_t=float(args.sc_max_t),
+                sc_min_t=float(args.sc_min_t),
+                fg_cfg_scale=float(args.fg_cfg_scale),
             )
             final_attempt_uniforms_cpu = None
             if common_rng is not None:
@@ -1299,7 +1327,7 @@ def main():
                 )
             encoded["_self_cond_probs"] = (
                 encoded.pop("_last_self_cond_probs", None)
-                if float(args.sc_max_t) > 0.0
+                if (float(args.sc_max_t) > 0.0 and float(args.sc_min_t) == 0.0)
                 else None
             )
             final = model.denoise(
