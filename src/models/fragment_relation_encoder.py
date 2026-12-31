@@ -466,8 +466,6 @@ class FragmentRelationEncoder(nn.Module):
         raw_peaks: torch.Tensor | None = None,
     ):
         batch, count, hidden = peaks.shape
-        orig_batch = batch
-        orig_parent_formula_counts = parent_formula_counts
         left = peaks[:, :, None, :].expand(-1, -1, count, -1)
         right = peaks[:, None, :, :].expand(-1, count, -1, -1)
         raw = self.relation_head(torch.cat([left, right, left * right, (left - right).abs()], -1))
