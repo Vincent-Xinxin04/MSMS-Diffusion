@@ -43,6 +43,7 @@ class GraphTransformer(nn.Module):
         fragment_per_peak_prior_dim: int = 0,
         fragment_film_enabled: bool = False,
         fragment_partition_attention_enabled: bool = False,
+        fragment_partition_pure_only: bool = False,
     ):
         """
         :param input_dims: {"X": dx, "E": de}
@@ -71,6 +72,7 @@ class GraphTransformer(nn.Module):
         self.fragment_per_peak_prior_dim = max(0, int(fragment_per_peak_prior_dim))
         self.fragment_film_enabled = bool(fragment_film_enabled)
         self.fragment_partition_attention_enabled = bool(fragment_partition_attention_enabled)
+        self.fragment_partition_pure_only = bool(fragment_partition_pure_only)
 
         x_in_dim = input_dims["X"] + (self.EXTRA_X_DIM if self.extra_graph_features_enabled else 0)
         e_in_dim = input_dims["E"] + (self.EXTRA_E_DIM if self.extra_graph_features_enabled else 0)
@@ -116,6 +118,7 @@ class GraphTransformer(nn.Module):
                     fragment_elem_pair_prior_dim=self.fragment_elem_pair_prior_dim,
                     fragment_per_peak_prior_dim=self.fragment_per_peak_prior_dim,
                     fragment_partition_attention_enabled=self.fragment_partition_attention_enabled,
+                    fragment_partition_pure_only=self.fragment_partition_pure_only,
                 )
                 for layer_idx in range(num_layers)
             ]
@@ -207,6 +210,7 @@ class GraphTransformer(nn.Module):
         spectrum_peak_presence: torch.Tensor | None = None,
         fragment_tokens: torch.Tensor | None = None,
         fragment_token_mask: torch.Tensor | None = None,
+        fragment_token_conf: torch.Tensor | None = None,
         fragment_global: torch.Tensor | None = None,
         fragment_elem_pair_prior: torch.Tensor | None = None,
         fragment_per_peak_prior: torch.Tensor | None = None,
@@ -300,6 +304,7 @@ class GraphTransformer(nn.Module):
                 spectrum_peak_presence=spectrum_peak_presence,
                 fragment_tokens=fragment_tokens,
                 fragment_token_mask=fragment_token_mask,
+                fragment_token_conf=fragment_token_conf,
                 fragment_elem_pair_prior=fragment_elem_pair_prior,
                 fragment_per_peak_prior=fragment_per_peak_prior,
                 fragment_elem_compat=fragment_elem_compat,
@@ -349,7 +354,8 @@ class GraphTransformerLayer(nn.Module):
                  fragment_triangle_update_enabled: bool = False,
                  fragment_elem_pair_prior_dim: int = 0,
                  fragment_per_peak_prior_dim: int = 0,
-                 fragment_partition_attention_enabled: bool = False):
+                 fragment_partition_attention_enabled: bool = False,
+                 fragment_partition_pure_only: bool = False):
         super().__init__()
         self.hidden_dim = hidden_dim
         self.num_heads = num_heads
@@ -381,13 +387,20 @@ class GraphTransformerLayer(nn.Module):
             self.register_parameter("spectrum_peak_attention_gate", None)
             self.register_parameter("spectrum_peak_presence_bias_scale", None)
         self._last_peak_attn: torch.Tensor | None = None
+        self.fragment_branch_enabled = bool(fragment_cross_attention_enabled)
+        self.fragment_partition_pure_only = (
+            bool(fragment_partition_pure_only)
+            and bool(fragment_partition_attention_enabled)
+            and self.fragment_branch_enabled
+        )
         self.fragment_cross_attention = (
             nn.MultiheadAttention(
                 hidden_dim, num_heads, dropout=dropout, batch_first=True
             )
-            if fragment_cross_attention_enabled else None
+            if (self.fragment_branch_enabled and not self.fragment_partition_pure_only)
+            else None
         )
-        if self.fragment_cross_attention is not None:
+        if self.fragment_branch_enabled:
             self.fragment_norm = nn.LayerNorm(hidden_dim)
             self.fragment_attention_gate = nn.Parameter(torch.full((), 0.05))
             if fragment_edge_bypass_enabled:
@@ -473,7 +486,7 @@ class GraphTransformerLayer(nn.Module):
             self.register_parameter("fragment_tri_gate", None)
         self.fragment_partition_attention_enabled = (
             bool(fragment_partition_attention_enabled)
-            and self.fragment_cross_attention is not None
+            and self.fragment_branch_enabled
         )
         if self.fragment_partition_attention_enabled:
             edge_mid_p = max(64, hidden_dim // 2)
@@ -538,6 +551,7 @@ class GraphTransformerLayer(nn.Module):
         spectrum_peak_presence: torch.Tensor | None = None,
         fragment_tokens: torch.Tensor | None = None,
         fragment_token_mask: torch.Tensor | None = None,
+        fragment_token_conf: torch.Tensor | None = None,
         fragment_elem_pair_prior: torch.Tensor | None = None,
         fragment_per_peak_prior: torch.Tensor | None = None,
         fragment_elem_compat: torch.Tensor | None = None,
@@ -636,7 +650,7 @@ class GraphTransformerLayer(nn.Module):
             self._eval_part_cache = None
         if (
             not skip_muted_frag
-            and self.fragment_cross_attention is not None
+            and self.fragment_branch_enabled
             and fragment_tokens is not None
             and fragment_token_mask is not None
         ):
@@ -652,14 +666,17 @@ class GraphTransformerLayer(nn.Module):
                     and (self.fragment_part_q is None)
                 )
                 per_head_co = bool(getattr(self, "fragment_co_membership_per_head_enabled", False))
-                frag_ctx, frag_attn_w = self.fragment_cross_attention(
-                    query=h_fnorm,
-                    key=masked_ftok,
-                    value=masked_ftok,
-                    key_padding_mask=~safe_f_mask,
-                    need_weights=need_frag_w,
-                    average_attn_weights=not per_head_co,
-                )
+                if self.fragment_cross_attention is not None:
+                    frag_ctx, frag_attn_w = self.fragment_cross_attention(
+                        query=h_fnorm,
+                        key=masked_ftok,
+                        value=masked_ftok,
+                        key_padding_mask=~safe_f_mask,
+                        need_weights=need_frag_w,
+                        average_attn_weights=not per_head_co,
+                    )
+                else:
+                    frag_ctx, frag_attn_w = None, None
                 part_P = None
                 part_cap = None
                 cached_fk_edge = None
@@ -676,12 +693,20 @@ class GraphTransformerLayer(nn.Module):
                     q_raw = self.fragment_part_q(h_fnorm).float()
                     q_mean = (q_raw * nm_f32).sum(dim=1, keepdim=True) / n_valid
                     qp = F.normalize(q_raw - q_mean, dim=-1)
+                    conf_k_f32 = (
+                        fragment_token_conf.float().clamp(0.0, 1.0) * f_mask.float()
+                        if fragment_token_conf is not None
+                        else None
+                    )
                     use_ec = (not self.training) and (self._eval_part_cache is not None) and (self._eval_part_cache[0] is fragment_tokens)
                     if use_ec:
                         _, kp_t, part_v, cached_fk_edge, cached_rw_norm, cached_rm_flat, log_compat_cached = self._eval_part_cache
                     else:
                         kp_t = F.normalize(self.fragment_part_k(masked_ftok).float(), dim=-1).transpose(1, 2).contiguous()
                         part_v = self.fragment_part_v(masked_ftok)
+                        if conf_k_f32 is not None:
+                            # Silence part_v linear bias on low-confidence noise peaks!
+                            part_v = part_v * conf_k_f32.to(part_v.dtype).unsqueeze(-1)
                         cached_fk_edge = (
                             self.fragment_co_membership_proj(masked_ftok)
                             if self.fragment_co_membership_proj is not None
@@ -750,14 +775,29 @@ class GraphTransformerLayer(nn.Module):
                     edge_g = 4.0 * torch.tanh(self.fragment_part_edge_gamma.float())
                     part_logits_2 = part_logits + edge_g * prop_e
                     if cached_rw_norm is not None:
-                        prop_r = torch.bmm(part_P0, cached_rw_norm)
+                        p0_for_rel = (
+                            part_P0 * conf_k_f32.unsqueeze(1)
+                            if conf_k_f32 is not None
+                            else part_P0
+                        )
+                        prop_r = torch.bmm(p0_for_rel, cached_rw_norm)
                         rel_g = 4.0 * torch.tanh(self.fragment_part_rel_gamma.float())
                         part_logits_2 = part_logits_2 + rel_g * prop_r
                     part_P = _solve_cap(part_logits_2, n_iter=3)
                     self._last_frag_part = part_P
-                    p_row = part_P / part_P.sum(dim=-1, keepdim=True).clamp_min(1e-4)
+                    if conf_k_f32 is not None:
+                        # Confidence-weighted Bayesian-sink pooling (prior mass 1.0):
+                        # sparse/low-confidence spectra smoothly shrink toward 0 (Stage 1 zero-harm)
+                        # instead of amplifying 1-2 noisy peaks to 100% injection!
+                        p_conf = part_P * conf_k_f32.unsqueeze(1)
+                        p_row = p_conf / (p_conf.sum(dim=-1, keepdim=True) + 1.0)
+                    else:
+                        p_row = part_P / part_P.sum(dim=-1, keepdim=True).clamp_min(1e-4)
                     part_ctx = torch.bmm(p_row.to(part_v.dtype), part_v)
-                    frag_ctx = 0.5 * (frag_ctx * (~empty_f).view(bs, 1, 1) + part_ctx)
+                    if frag_ctx is not None:
+                        frag_ctx = 0.5 * (frag_ctx * (~empty_f).view(bs, 1, 1) + part_ctx)
+                    else:
+                        frag_ctx = part_ctx * (~empty_f).view(bs, 1, 1)
                     if return_peak_attn:
                         self._last_frag_attn = p_row
                 else:
@@ -1023,6 +1063,7 @@ class FragmentResidualDenoiser(nn.Module):
         p_s1: torch.Tensor | None = None,
         fragment_tokens: torch.Tensor | None = None,
         fragment_token_mask: torch.Tensor | None = None,
+        fragment_token_conf: torch.Tensor | None = None,
         fragment_global: torch.Tensor | None = None,
         fragment_elem_pair_prior: torch.Tensor | None = None,
         fragment_per_peak_prior: torch.Tensor | None = None,
@@ -1057,6 +1098,7 @@ class FragmentResidualDenoiser(nn.Module):
                 spectrum_peak_presence=None,
                 fragment_tokens=fragment_tokens,
                 fragment_token_mask=fragment_token_mask,
+                fragment_token_conf=fragment_token_conf,
                 fragment_elem_pair_prior=fragment_elem_pair_prior,
                 fragment_per_peak_prior=fragment_per_peak_prior,
                 fragment_elem_compat=fragment_elem_compat,
@@ -1116,6 +1158,7 @@ class FragmentRelationGNN(nn.Module):
         tokens: torch.Tensor,
         token_mask: torch.Tensor,
         relations: torch.Tensor | None = None,
+        token_conf: torch.Tensor | None = None,
     ) -> torch.Tensor:
         bs, k, d = tokens.shape
         if k == 0:
@@ -1125,6 +1168,13 @@ class FragmentRelationGNN(nn.Module):
         empty = ~safe_mask.any(dim=-1)
         safe_mask[:, 0] |= empty
         valid_keys = safe_mask[:, None, :].expand(-1, k, -1) | torch.eye(k, device=tokens.device, dtype=torch.bool).unsqueeze(0)
+        conf_scale = None
+        key_conf_bias = None
+        if token_conf is not None:
+            conf_f = token_conf.float().clamp(0.0, 1.0)
+            conf_scale = (mask_b.float() * conf_f).to(tokens.dtype).unsqueeze(-1)
+            # Continuous log-confidence key bias prevents dead noise peaks from corrupting true peaks!
+            key_conf_bias = torch.log(conf_f.clamp(1e-3, 1.0)).view(bs, 1, 1, k)
         x = tokens
         for layer in self.layers:
             h = layer["norm1"](x)
@@ -1139,10 +1189,17 @@ class FragmentRelationGNN(nn.Module):
                 else h.new_zeros((bs, k, k, layer["rel_bias"].in_features))
             )
             bias = layer["rel_bias"](rel_in).permute(0, 3, 1, 2)
+            if key_conf_bias is not None:
+                bias = bias + key_conf_bias.to(bias.dtype)
             attn_bias = bias.masked_fill(~valid_keys.unsqueeze(1), float("-inf"))
             out = F.scaled_dot_product_attention(q, k_t, v, attn_mask=attn_bias)
             out = out.transpose(1, 2).reshape(bs, k, d)
             x = x + F.dropout(layer["out"](out), p=self.dropout, training=self.training)
             x = x + F.dropout(layer["ffn"](layer["norm2"](x)), p=self.dropout, training=self.training)
-            x = x * mask_b.to(x.dtype).unsqueeze(-1)
+            if conf_scale is not None:
+                # Re-apply continuous confidence scaling AFTER LayerNorm/FFN so dead noise peaks
+                # NEVER get re-inflated back to unit norm (fixes Bug #11)!
+                x = x * conf_scale
+            else:
+                x = x * mask_b.to(x.dtype).unsqueeze(-1)
         return x

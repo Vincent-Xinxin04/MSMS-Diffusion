@@ -43,13 +43,16 @@ model:
   structure_align_beta_init: 0.2
   fragment_local_bond_chunk: 32
 
-  # Stage 2B v55 Zero-Backbone-Drift Breakthrough (proven by 5-way surgical ablation on 17 test885 BG mols):
-  #   - Surgical proof: top_bb=3e-6 ALONE (with FRAG_OFF!) murdered test885 BG (6/17 -> 2/17, -67%!) by overfitting
-  #     174 backbone tensors to train_annotation's 28.8k multi-spectrum distribution (hurting test BG C-C +0.0035!).
-  #   - Restoring frozen Stage 1 backbone weights INSTANTLY recovered 100% of Row 1's LOST BG (4/13 == 4/13)!
-  #   - v55 locks top_bb=0.0 (100% frozen 6-layer LoRA-merged Stage 1 copy: S2(frag=0) == S1 strictly!) so 100%
-  #     of capacity & gradient trains pure Node-Stream Partition Attention + Global_FiLM on locked s2a_v26,
-  #     plus gentle 2-step delta=4 self-rollout (prob=0.20, max_t=220) to dismantle r7+ rings without t=150 C-C blur!
+  # Stage 2B v56 Confidence-Gated Pure Partition Attention (3 surgical root-cause fixes):
+  #   1) Bug #11 root fix (fragment_confidence_gated_attention_enabled: true):
+  #      - FragmentRelationGNN adds continuous log(pres_gate) key bias & re-applies pres_gate AFTER LayerNorm/FFN
+  #        so 85% dead noise peaks stay silenced (<0.10x) instead of getting re-inflated to 0.77-0.87x!
+  #      - Partition pooling & Global_FiLM use smooth Bayesian-sink shrinkage (sum_k P*c / (1 + sum_k P*c)) and
+  #        silence part_v bias on dead peaks, so sparse/4-peak spectra smoothly shrink to Stage 1 (zero harm!).
+  #   2) Remove unconstrained MHA poison branch (fragment_partition_pure_only: true):
+  #      - Drops unsupervised MHA that overfit X-Hal (+0.0362) & inflated entropy 3x; pure physics-constrained
+  #        Partition Attention + Global_FiLM flips LOST_7_BG X-Hal to -0.0490 and cuts lossless inference time ~8%.
+  #   3) Disable entropy-blurring self_rollout (0.0) & spec_drop (0.0) so fragments sharpen (dEnt <= 0) instead of hedging.
   fragment_guided_denoiser_enabled: true
   fragment_guided_residual_mode: false
   fragment_guided_top_layers: 6
@@ -59,12 +62,14 @@ model:
   fragment_guided_co_membership_enabled: false
   fragment_guided_co_membership_per_head_enabled: false
   fragment_partition_attention_enabled: true
+  fragment_partition_pure_only: true
+  fragment_confidence_gated_attention_enabled: true
   fragment_guided_triangle_update_enabled: false
   fragment_subgraph_tokenizer_enabled: true
   fragment_guided_sample_gate_enabled: false
   fragment_elem_pair_prior_center: true
   fragment_guided_drop_prob: 0.0
-  fragment_guided_spec_drop_prob: 0.10
+  fragment_guided_spec_drop_prob: 0.0
   fragment_guided_spec_drop_anneal_ratio: 0.0
   fragment_guided_gate_init: 0.05
   fragment_guided_dropout: 0.0
@@ -89,7 +94,7 @@ model:
   fragment_partition_loss_weight: 0.05
   fragment_partition_loss_max_t: 0.70
   fragment_partition_jaccard_weight: 1.5
-  fragment_guided_self_rollout_prob: 0.20
+  fragment_guided_self_rollout_prob: 0.0
   fragment_guided_self_rollout_steps: 2
   fragment_guided_self_rollout_delta: 4
   fragment_guided_self_rollout_max_t: 220

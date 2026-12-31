@@ -710,6 +710,9 @@ class FEGDiffModel(nn.Module):
                     fragment_partition_attention_enabled=bool(
                         self.cfg.get("fragment_partition_attention_enabled", False)
                     ),
+                    fragment_partition_pure_only=bool(
+                        self.cfg.get("fragment_partition_pure_only", False)
+                    ),
                     fragment_film_enabled=True,
                 )
                 for parameter in self.fragment_guided_denoiser.mlp_out_X.parameters():
@@ -2073,6 +2076,7 @@ class FEGDiffModel(nn.Module):
                     peak_pres_full = peak_pres_full.detach()
         frag_tokens = None
         frag_token_mask = None
+        frag_token_conf = None
         frag_global = None
         frag_elem_pair_prior = None
         frag_per_peak_prior = None
@@ -2100,6 +2104,7 @@ class FEGDiffModel(nn.Module):
                 (
                     frag_tokens,
                     frag_token_mask,
+                    frag_token_conf,
                     frag_global,
                     frag_elem_pair_prior,
                     frag_per_peak_prior,
@@ -2271,6 +2276,14 @@ class FEGDiffModel(nn.Module):
                         )
                     else:
                         rel_sel = rel_src
+                conf_gated_attn = bool(
+                    self.cfg.get("fragment_confidence_gated_attention_enabled", False)
+                )
+                if conf_gated_attn:
+                    if clean_pres_gate and pres_gate is not None:
+                        frag_token_conf = pres_gate
+                    else:
+                        frag_token_conf = slot_conc
                 if self.fragment_poe_token_proj is not None:
                     poe_tokens = self.fragment_poe_token_proj(poe_ft_in)
                     if clean_pres_gate and pres_gate is not None:
@@ -2278,7 +2291,12 @@ class FEGDiffModel(nn.Module):
                     elif conc_weight_enabled:
                         poe_tokens = poe_tokens * (0.25 + 0.75 * slot_conc).to(poe_tokens.dtype).unsqueeze(-1)
                     if self.fragment_relation_gnn is not None:
-                        poe_tokens = self.fragment_relation_gnn(poe_tokens, frag_token_mask, rel_sel)
+                        poe_tokens = self.fragment_relation_gnn(
+                            poe_tokens,
+                            frag_token_mask,
+                            rel_sel,
+                            token_conf=frag_token_conf,
+                        )
                 if bool(self.cfg.get("fragment_partition_attention_enabled", False)):
                     f_counts_sel = (
                         torch.gather(
@@ -2407,7 +2425,13 @@ class FEGDiffModel(nn.Module):
                     if self.fragment_film_stat_proj is not None and frag_struct_stats is not None:
                         frag_global = frag_global + self.fragment_film_stat_proj(frag_struct_stats)
                 if poe_tokens is not None and self.fragment_poe_global_proj is not None:
-                    poe_pool = (poe_tokens.float() * pool_w.unsqueeze(-1)).sum(dim=1) / pool_denom
+                    if conf_gated_attn:
+                        w_sum_g = pool_w.sum(dim=1, keepdim=True)
+                        mol_conf_g = w_sum_g / (w_sum_g + 1.0)
+                        poe_pool = (poe_tokens.float() * pool_w.unsqueeze(-1)).sum(dim=1) / (w_sum_g + 1.0)
+                    else:
+                        mol_conf_g = None
+                        poe_pool = (poe_tokens.float() * pool_w.unsqueeze(-1)).sum(dim=1) / pool_denom
                     if frag_struct_stats is None:
                         st_f = poe_pool.new_zeros(poe_pool.shape[0], 8)
                     else:
@@ -2415,10 +2439,13 @@ class FEGDiffModel(nn.Module):
                     poe_global = self.fragment_poe_global_proj(
                         torch.cat([poe_pool, st_f], dim=-1).to(poe_tokens.dtype)
                     )
+                    if mol_conf_g is not None:
+                        poe_global = poe_global * mol_conf_g.to(poe_global.dtype)
                 if not self.training:
                     encoded["_eval_frag_tok_cache"] = (
                         frag_tokens,
                         frag_token_mask,
+                        frag_token_conf,
                         frag_global,
                         frag_elem_pair_prior,
                         frag_per_peak_prior,
@@ -2603,6 +2630,7 @@ class FEGDiffModel(nn.Module):
                     spectrum_peak_presence=peak_pres_full,
                     fragment_tokens=poe_tokens,
                     fragment_token_mask=frag_token_mask,
+                    fragment_token_conf=frag_token_conf,
                     fragment_global=fg_g_in,
                     fragment_elem_pair_prior=fg_m_in,
                     fragment_per_peak_prior=frag_per_peak_prior,
@@ -2701,6 +2729,7 @@ class FEGDiffModel(nn.Module):
                         spectrum_peak_presence=peak_pres_full,
                         fragment_tokens=poe_tokens,
                         fragment_token_mask=frag_token_mask,
+                        fragment_token_conf=frag_token_conf,
                         fragment_global=fg_g_in,
                         fragment_elem_pair_prior=fg_m_in,
                         fragment_per_peak_prior=frag_per_peak_prior,
@@ -2779,6 +2808,7 @@ class FEGDiffModel(nn.Module):
                             spectrum_peak_presence=peak_pres_full,
                             fragment_tokens=poe_tokens,
                             fragment_token_mask=frag_token_mask,
+                            fragment_token_conf=frag_token_conf,
                             fragment_global=fg_g_in,
                             fragment_elem_pair_prior=fg_m_in,
                             fragment_per_peak_prior=frag_per_peak_prior,
