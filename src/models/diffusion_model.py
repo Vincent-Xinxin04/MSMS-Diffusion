@@ -719,6 +719,9 @@ class FEGDiffModel(nn.Module):
                     self_cond_enabled=bool(
                         self.cfg.get("fragment_guided_self_cond_enabled", False)
                     ),
+                    exact_ring_features_enabled=bool(
+                        self.cfg.get("fragment_guided_exact_ring_enabled", False)
+                    ),
                     fragment_film_enabled=True,
                 )
                 for parameter in self.fragment_guided_denoiser.mlp_out_X.parameters():
@@ -952,6 +955,26 @@ class FEGDiffModel(nn.Module):
         conditions = conditions or {}
         raw_formula = conditions.get("raw_formula", S.new_zeros(batch, 120))
         h_k, g_s = self.global_spectrum_encoder(S, peak_mask, raw_formula)
+        h_k_out, g_s_out, peak_mask_out = h_k, g_s, peak_mask
+        peak_drop_p = float(self.cfg.get("fragment_guided_peak_drop_prob", 0.0))
+        if (
+            self.training
+            and peak_drop_p > 0.0
+            and str(self.cfg_train.get("training_stage", "legacy")) == "fragment_guided_train"
+        ):
+            # Random per-peak dropout for frozen Stage 1 global_spectrum_encoder ONLY:
+            # breaks Stage 1's 55-epoch exact training-spectrum memorization WITHOUT ever
+            # dropping the whole spectrum (preserves 100% MS/MS discrimination) while
+            # letting Stage 2A fragment_relation_encoder see 100% full (h_k, S, peak_mask)!
+            valid_pm = peak_mask.bool()
+            keep_pk = (torch.rand_like(peak_mask.float()) >= peak_drop_p) & valid_pm
+            too_few = keep_pk.sum(dim=1) < valid_pm.sum(dim=1).clamp_max(2)
+            if too_few.any():
+                keep_pk = torch.where(too_few.unsqueeze(1), valid_pm, keep_pk)
+            S_gse = S * keep_pk.to(S.dtype).unsqueeze(-1)
+            with torch.no_grad():
+                h_k_out, g_s_out = self.global_spectrum_encoder(S_gse, keep_pk, raw_formula)
+            peak_mask_out = keep_pk
         if self.ablation in ("global_only", "cascade_masked") or skip_fragment_encoder:
             # Baselines and explicit oracle diagnostics must not decode local graphs.
             fragment_graph = {
@@ -1157,9 +1180,9 @@ class FEGDiffModel(nn.Module):
                     raw_peaks=S,
                 )
         return {
-            "h_k": h_k,
-            "g_S": g_s,
-            "peak_mask": peak_mask,
+            "h_k": h_k_out,
+            "g_S": g_s_out,
+            "peak_mask": peak_mask_out,
             "fragment_local": fragment_graph,
             "raw_formula": raw_formula,
             "parent_formula_counts": (

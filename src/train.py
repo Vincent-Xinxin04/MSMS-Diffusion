@@ -3435,6 +3435,8 @@ def main():
                 or ".sc_edge_proj." in n
                 or ".sc_node_proj." in n
                 or ".sc_global_proj." in n
+                or ".sc_ring_node_proj." in n
+                or ".sc_ring_global_proj." in n
                 or ".fragment_cross_attention." in n
                 or ".fragment_norm." in n
                 or ".fragment_edge_" in n

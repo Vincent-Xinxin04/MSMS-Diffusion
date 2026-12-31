@@ -46,6 +46,7 @@ class GraphTransformer(nn.Module):
         fragment_partition_pure_only: bool = False,
         fragment_part_attn_bias_enabled: bool = False,
         self_cond_enabled: bool = False,
+        exact_ring_features_enabled: bool = False,
     ):
         """
         :param input_dims: {"X": dx, "E": de}
@@ -77,6 +78,7 @@ class GraphTransformer(nn.Module):
         self.fragment_partition_pure_only = bool(fragment_partition_pure_only)
         self.fragment_part_attn_bias_enabled = bool(fragment_part_attn_bias_enabled)
         self.self_cond_enabled = bool(self_cond_enabled)
+        self.exact_ring_features_enabled = bool(exact_ring_features_enabled)
 
         x_in_dim = input_dims["X"] + (self.EXTRA_X_DIM if self.extra_graph_features_enabled else 0)
         e_in_dim = input_dims["E"] + (self.EXTRA_E_DIM if self.extra_graph_features_enabled else 0)
@@ -100,6 +102,19 @@ class GraphTransformer(nn.Module):
             self.sc_edge_proj = None
             self.sc_node_proj = None
             self.sc_global_proj = None
+
+        if self.exact_ring_features_enabled:
+            # Zero-initialized residual adapters for exact non-backtracking 6-ring (c6)
+            # vs 7+-membered macrocycle (r7+) topological features (fixes OLD_nr6 blindness).
+            self.sc_ring_node_proj = nn.Linear(2, hidden_dim)
+            self.sc_ring_global_proj = nn.Linear(3, hidden_dim)
+            nn.init.zeros_(self.sc_ring_node_proj.weight)
+            nn.init.zeros_(self.sc_ring_node_proj.bias)
+            nn.init.zeros_(self.sc_ring_global_proj.weight)
+            nn.init.zeros_(self.sc_ring_global_proj.bias)
+        else:
+            self.sc_ring_node_proj = None
+            self.sc_ring_global_proj = None
 
         self.time_mlp = MLP([hidden_dim, hidden_dim * 2, hidden_dim])
         cond_dim = (hidden_dim * 2 if use_global_cond else hidden_dim) + (
@@ -375,6 +390,47 @@ class GraphTransformer(nn.Module):
                 dim=-1,
             )
             cond = cond + self.sc_global_proj(sc_g_feat.to(cond.dtype))
+        if self.exact_ring_features_enabled and self.sc_ring_node_proj is not None:
+            bs_r, n_r, _, _ = E.shape
+            dev_r = E.device
+            nm_r = node_mask.float()
+            off_r = ~torch.eye(n_r, device=dev_r, dtype=torch.bool).unsqueeze(0)
+            pm_r = (node_mask[:, :, None] & node_mask[:, None, :] & off_r).float()
+            a_r = E[..., 1:].sum(dim=-1).float().clamp(0.0, 1.0) * pm_r
+            a_r = 0.5 * (a_r + a_r.transpose(1, 2))
+            deg_r = a_r.sum(dim=-1)
+            a2_r = torch.bmm(a_r, a_r)
+            a3_r = torch.bmm(a2_r, a_r)
+            a4_r = torch.bmm(a3_r, a_r)
+            a5_r = torch.bmm(a4_r, a_r)
+            d3_r = torch.diagonal(a3_r, dim1=1, dim2=2).clamp_min(0.0)
+            d4_r = (torch.diagonal(a4_r, dim1=1, dim2=2) - deg_r * (2.0 * deg_r - 1.0)).clamp_min(0.0)
+            d5_r = (torch.diagonal(a5_r, dim1=1, dim2=2) - 5.0 * d3_r * (2.0 * deg_r - 2.0).clamp_min(0.0)).clamp_min(0.0)
+            n_atoms_r = nm_r.sum(dim=-1).clamp_min(1.0)
+            rings_r = (0.5 * a_r.sum(dim=(1, 2)) - n_atoms_r + 1.0).clamp_min(0.0)
+            p3_off_r = (a3_r - (deg_r[:, :, None] + deg_r[:, None, :] - 1.0) * a_r).clamp_min(0.0) * pm_r
+            c6_node_r = (0.5 * (p3_off_r * (p3_off_r - 1.0).clamp_min(0.0)).sum(dim=-1)).clamp(0.0, 12.0) * nm_r
+            c6_exact_r = (c6_node_r.sum(dim=-1) / 6.0).clamp(0.0, 20.0)
+            r7p_est_r = (
+                rings_r - d3_r.sum(dim=-1) / 6.0 - d4_r.sum(dim=-1) / 8.0 - d5_r.sum(dim=-1) / 10.0 - c6_exact_r
+            ).clamp(0.0, 20.0)
+            ring_n_feat = torch.stack(
+                [
+                    (torch.log1p(c6_node_r) / 3.0).clamp(0.0, 2.0),
+                    (c6_node_r > 0.5).float(),
+                ],
+                dim=-1,
+            ) * nm_r.unsqueeze(-1)
+            h = h + self.sc_ring_node_proj(ring_n_feat.to(h.dtype)) * nm_r.to(h.dtype).unsqueeze(-1)
+            ring_g_feat = torch.stack(
+                [
+                    (c6_exact_r / 4.0).clamp(0.0, 2.5),
+                    (r7p_est_r / 2.0).clamp(0.0, 2.5),
+                    ((c6_exact_r - r7p_est_r) / 4.0).clamp(-2.5, 2.5),
+                ],
+                dim=-1,
+            )
+            cond = cond + self.sc_ring_global_proj(ring_g_feat.to(cond.dtype))
         if self.fragment_film_proj is not None and fragment_global is not None:
             film_delta = self.fragment_film_proj(fragment_global.to(cond.dtype))
             film_gate = torch.tanh(self.fragment_film_gate)
