@@ -478,6 +478,7 @@ def sample_molecules(
     mid_temp_max_t: float = 0.8,
     sampling_steps: int = 0,
     dense_low_t: int = 0,
+    sc_max_t: float = 1.0,
 ) -> torch.Tensor:
     """反向采样；固定谱图/碎片表征在整条链中只编码一次。"""
     bs, n, _ = X.shape
@@ -529,12 +530,12 @@ def sample_molecules(
     for step_pos, t_int in enumerate(timesteps):
         t = all_t_norm[step_pos].expand(bs)
         t_norm = t_int / T
-        encoded["_self_cond_probs"] = prev_clean
+        encoded["_self_cond_probs"] = prev_clean if (sc_max_t > 0.0 and t_norm <= sc_max_t) else None
         out = model.denoise(
             X, E, node_mask, t, encoded, fragment_override=fragment_override
         )
         p_clean = out["guided_probs"]
-        prev_clean = p_clean.detach()
+        prev_clean = p_clean.detach() if sc_max_t > 0.0 else None
 
         Qt = precomp_Qt[step_pos].unsqueeze(0).expand(bs, -1, -1)
         Qsb = precomp_Qsb[step_pos].unsqueeze(0).expand(bs, -1, -1)
@@ -867,6 +868,10 @@ def main():
         help="Stage 2B 零碎片对照消融开关（强制置空 Stage 2A 碎片证据）",
     )
     parser.add_argument(
+        "--sc-max-t", type=float, default=1.0,
+        help="Stage 2B 自条件启用的最大归一化时间步（1.0=全程启用；0.0=纯无自条件；0.35=仅低噪段启用以消除高噪自条件滚雪球）",
+    )
+    parser.add_argument(
         "--sampling-steps", type=int, default=0,
         help="反向扩散采样总步数（0 表示完整 T=500 步；设为 125/255 可用精确闭式跨步后验提速）",
     )
@@ -1054,6 +1059,8 @@ def main():
         run_signature["spectrum_donor_file"] = _file_signature(args.spectrum_donor_file)
     if args.num_shards > 1:
         run_signature.update(shard_index=args.shard_index, num_shards=args.num_shards)
+    if args.sc_max_t < 1.0:
+        run_signature["sc_max_t"] = float(args.sc_max_t)
     if args.save_graphs:
         run_signature["save_graphs"] = True
     if trace_steps:
@@ -1281,6 +1288,7 @@ def main():
                 mid_temp_max_t=args.mid_temp_max_t,
                 sampling_steps=args.sampling_steps,
                 dense_low_t=args.dense_low_t,
+                sc_max_t=float(args.sc_max_t),
             )
             final_attempt_uniforms_cpu = None
             if common_rng is not None:
@@ -1289,7 +1297,11 @@ def main():
                     device=common_rng.device,
                     generator=common_rng,
                 )
-            encoded["_self_cond_probs"] = encoded.pop("_last_self_cond_probs", None)
+            encoded["_self_cond_probs"] = (
+                encoded.pop("_last_self_cond_probs", None)
+                if float(args.sc_max_t) > 0.0
+                else None
+            )
             final = model.denoise(
                 x, edges, nm, torch.zeros(x.shape[0], device=device), encoded,
                 fragment_override=oracle_fragment,
