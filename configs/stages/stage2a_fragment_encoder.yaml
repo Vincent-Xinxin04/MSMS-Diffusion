@@ -14,6 +14,7 @@ defaults:
 dataset:
   num_bond_types: 4
   kekulize_aromatic_bonds: true
+  retain_unannotated: true
 
 model:
   ablation: cascade_supervised
