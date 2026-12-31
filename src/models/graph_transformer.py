@@ -710,7 +710,14 @@ class GraphTransformerLayer(nn.Module):
         valid_keys = node_mask[:, None, :].expand(-1, n, -1)
         valid_keys = valid_keys | torch.eye(n, device=h.device, dtype=torch.bool)
         attn_bias = bias.masked_fill(~valid_keys.unsqueeze(1), float("-inf"))
-        h_out = F.scaled_dot_product_attention(q, k, v, attn_mask=attn_bias)  # (bs,h,n,d_h)
+        if attn_bias.requires_grad:
+            # Explicit matmul SDPA avoids PyTorch 2.5 CUTLASS strideH alignment crash
+            # when attn_bias carries gradients on arbitrary (odd) molecule sizes N<=60.
+            attn_scores = torch.matmul(q, k.transpose(-2, -1)) * (self.head_dim ** -0.5) + attn_bias.to(q.dtype)
+            attn_probs = F.softmax(attn_scores.float(), dim=-1).to(v.dtype)
+            h_out = torch.matmul(attn_probs, v)
+        else:
+            h_out = F.scaled_dot_product_attention(q, k, v, attn_mask=attn_bias)  # (bs,h,n,d_h)
         h_out = h_out.transpose(1, 2).reshape(bs, n, d)
         h_out = self.out(h_out)
         h_out = local_out if self.backbone == "mpnn" else h_out + local_out
@@ -1318,7 +1325,12 @@ class FragmentRelationGNN(nn.Module):
             if key_conf_bias is not None:
                 bias = bias + key_conf_bias.to(bias.dtype)
             attn_bias = bias.masked_fill(~valid_keys.unsqueeze(1), float("-inf"))
-            out = F.scaled_dot_product_attention(q, k_t, v, attn_mask=attn_bias)
+            if attn_bias.requires_grad:
+                gnn_scores = torch.matmul(q, k_t.transpose(-2, -1)) * (self.head_dim ** -0.5) + attn_bias.to(q.dtype)
+                gnn_probs = F.softmax(gnn_scores.float(), dim=-1).to(v.dtype)
+                out = torch.matmul(gnn_probs, v)
+            else:
+                out = F.scaled_dot_product_attention(q, k_t, v, attn_mask=attn_bias)
             out = out.transpose(1, 2).reshape(bs, k, d)
             x = x + F.dropout(layer["out"](out), p=self.dropout, training=self.training)
             x = x + F.dropout(layer["ffn"](layer["norm2"](x)), p=self.dropout, training=self.training)
