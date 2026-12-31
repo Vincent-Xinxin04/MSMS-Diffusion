@@ -466,6 +466,8 @@ class FragmentRelationEncoder(nn.Module):
         raw_peaks: torch.Tensor | None = None,
     ):
         batch, count, hidden = peaks.shape
+        orig_batch = batch
+        orig_parent_formula_counts = parent_formula_counts
         left = peaks[:, :, None, :].expand(-1, -1, count, -1)
         right = peaks[:, None, :, :].expand(-1, count, -1, -1)
         raw = self.relation_head(torch.cat([left, right, left * right, (left - right).abs()], -1))
@@ -683,6 +685,8 @@ class FragmentRelationEncoder(nn.Module):
         raw_peaks: torch.Tensor | None = None,
     ) -> dict[str, torch.Tensor]:
         batch, count, hidden = peaks.shape
+        orig_batch = batch
+        orig_parent_formula_counts = parent_formula_counts
         n = parent_atom_types.shape[1]
         if peak_mask is None:
             peak_mask = torch.ones(batch, count, dtype=torch.bool, device=peaks.device)
@@ -1114,8 +1118,8 @@ class FragmentRelationEncoder(nn.Module):
                 attn_w.unsqueeze(1).to(full_relational_peaks.dtype),
                 full_relational_peaks,
             ).squeeze(1).float()
-            if parent_formula_counts is not None:
-                pfc_f = parent_formula_counts.float().to(peaks.device)
+            if orig_parent_formula_counts is not None:
+                pfc_f = orig_parent_formula_counts.float().to(peaks.device)
                 f_log = torch.log1p(pfc_f.clamp_min(0.0))
                 idx_c = FORMULA_ELEMENTS.index("C")
                 idx_n = FORMULA_ELEMENTS.index("N")
@@ -1124,22 +1128,22 @@ class FragmentRelationEncoder(nn.Module):
                 dbe = ((2.0 * pfc_f[:, idx_c] + 2.0 + pfc_f[:, idx_n] - pfc_f[:, idx_h] - hal_sum) * 0.5).clamp(-2.0, 40.0) / 10.0
                 parent_mass_bp = (pfc_f * self.formula_element_masses.to(peaks.device)).sum(dim=-1, keepdim=True).clamp_min(10.0)
             else:
-                f_log = peaks.new_zeros((batch, len(FORMULA_ELEMENTS)), dtype=torch.float32)
-                dbe = peaks.new_zeros((batch,), dtype=torch.float32)
+                f_log = peaks.new_zeros((orig_batch, len(FORMULA_ELEMENTS)), dtype=torch.float32)
+                dbe = peaks.new_zeros((orig_batch,), dtype=torch.float32)
                 parent_mass_bp = (
                     raw_peaks[:, :full_peak_mask.shape[1], 0].float().max(dim=1, keepdim=True).values.clamp_min(10.0)
                     if raw_peaks is not None
-                    else peaks.new_full((batch, 1), 200.0, dtype=torch.float32)
+                    else peaks.new_full((orig_batch, 1), 200.0, dtype=torch.float32)
                 )
             if raw_peaks is not None:
                 mz_bp = raw_peaks[:, :full_peak_mask.shape[1], 0].float()
-                loss_da = (parent_mass_bp + 1.0078) - mz_bp  # (B, K)
+                loss_da = (parent_mass_bp + 1.0078) - mz_bp  # (orig_B, K)
                 nl_kern = torch.exp(
                     -0.5 * ((loss_da.unsqueeze(-1) - self.nl_cal_masses.to(peaks.device).view(1, 1, -1)) / 0.15).square()
-                )  # (B, K, 10)
+                )  # (orig_B, K, 10)
                 nl_probs = (nl_kern * (bp_pres * bp_mask.float()).unsqueeze(-1)).amax(dim=1).clamp(0.0, 1.0)
             else:
-                nl_probs = peaks.new_zeros((batch, 10), dtype=torch.float32)
+                nl_probs = peaks.new_zeros((orig_batch, 10), dtype=torch.float32)
             bp_in = torch.cat([pooled_peaks, f_log, dbe.unsqueeze(-1), nl_probs], dim=-1).to(self.blueprint_head[0].weight.dtype)
             bp_embed = self.blueprint_head(bp_in)
             bp_pred = self.blueprint_pred(bp_embed)
