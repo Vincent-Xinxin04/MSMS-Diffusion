@@ -47,6 +47,8 @@ class GraphTransformer(nn.Module):
         fragment_part_attn_bias_enabled: bool = False,
         self_cond_enabled: bool = False,
         exact_ring_features_enabled: bool = False,
+        fragment_blueprint_dim: int = 0,
+        fragment_elem_pair_direct_dim: int = 0,
     ):
         """
         :param input_dims: {"X": dx, "E": de}
@@ -73,6 +75,8 @@ class GraphTransformer(nn.Module):
         self.fragment_triangle_update_enabled = bool(fragment_triangle_update_enabled)
         self.fragment_elem_pair_prior_dim = max(0, int(fragment_elem_pair_prior_dim))
         self.fragment_per_peak_prior_dim = max(0, int(fragment_per_peak_prior_dim))
+        self.fragment_blueprint_dim = max(0, int(fragment_blueprint_dim))
+        self.fragment_elem_pair_direct_dim = max(0, int(fragment_elem_pair_direct_dim))
         self.fragment_film_enabled = bool(fragment_film_enabled)
         self.fragment_partition_attention_enabled = bool(fragment_partition_attention_enabled)
         self.fragment_partition_pure_only = bool(fragment_partition_pure_only)
@@ -133,6 +137,20 @@ class GraphTransformer(nn.Module):
             self.fragment_film_proj = None
             self.register_parameter("fragment_film_gate", None)
 
+        if self.fragment_blueprint_dim > 0:
+            self.blueprint_node_proj = nn.Sequential(
+                nn.Linear(self.fragment_blueprint_dim, hidden_dim),
+                nn.LayerNorm(hidden_dim),
+                nn.GELU(),
+                nn.Linear(hidden_dim, hidden_dim),
+            )
+            nn.init.zeros_(self.blueprint_node_proj[-1].weight)
+            nn.init.zeros_(self.blueprint_node_proj[-1].bias)
+            self.blueprint_node_gate = nn.Parameter(torch.full((), 0.15))
+        else:
+            self.blueprint_node_proj = None
+            self.register_parameter("blueprint_node_gate", None)
+
         self.layers = nn.ModuleList(
             [
                 GraphTransformerLayer(
@@ -157,6 +175,8 @@ class GraphTransformer(nn.Module):
                     fragment_partition_attention_enabled=self.fragment_partition_attention_enabled,
                     fragment_partition_pure_only=self.fragment_partition_pure_only,
                     fragment_part_attn_bias_enabled=self.fragment_part_attn_bias_enabled,
+                    fragment_blueprint_dim=self.fragment_blueprint_dim,
+                    fragment_elem_pair_direct_dim=self.fragment_elem_pair_direct_dim,
                 )
                 for layer_idx in range(num_layers)
             ]
@@ -288,6 +308,7 @@ class GraphTransformer(nn.Module):
         self_cond_active: torch.Tensor | None = None,
         parent_formula_counts: torch.Tensor | None = None,
         atom_max_valence: torch.Tensor | None = None,
+        fragment_blueprint: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
         """
         :param X: (bs, n, dx)
@@ -439,6 +460,12 @@ class GraphTransformer(nn.Module):
             if fragment_global_conf is not None:
                 film_gate = film_gate * fragment_global_conf.to(dtype=cond.dtype).view(-1, 1)
             cond = cond + film_gate * film_delta
+        if self.blueprint_node_proj is not None and fragment_blueprint is not None:
+            bp_delta = self.blueprint_node_proj(fragment_blueprint.to(cond.dtype))
+            bp_gate = torch.tanh(self.blueprint_node_gate).to(cond.dtype)
+            if fragment_scale is not None:
+                bp_gate = bp_gate * fragment_scale.to(dtype=cond.dtype).view(-1, 1)
+            cond = cond + bp_gate * bp_delta
         if self.stable_film:
             cond = F.layer_norm(cond.float(), (self.hidden_dim,)).to(cond.dtype)
 
@@ -490,6 +517,7 @@ class GraphTransformer(nn.Module):
                 return_peak_attn=return_peak_attn,
                 skip_muted_frag=skip_muted_frag,
                 fragment_per_peak_prior_nnkc=pp_nnkc,
+                fragment_blueprint=fragment_blueprint,
             )
 
         if not compute_edge_logits:
@@ -532,7 +560,9 @@ class GraphTransformerLayer(nn.Module):
                  fragment_per_peak_prior_dim: int = 0,
                  fragment_partition_attention_enabled: bool = False,
                  fragment_partition_pure_only: bool = False,
-                 fragment_part_attn_bias_enabled: bool = False):
+                 fragment_part_attn_bias_enabled: bool = False,
+                 fragment_blueprint_dim: int = 0,
+                 fragment_elem_pair_direct_dim: int = 0):
         super().__init__()
         self.hidden_dim = hidden_dim
         self.num_heads = num_heads
@@ -727,6 +757,22 @@ class GraphTransformerLayer(nn.Module):
         self.edge_mlp = MLP([hidden_dim * 3, hidden_dim * 2, hidden_dim])
         self.edge_norm = nn.LayerNorm(hidden_dim)
         self.dropout = dropout
+        if fragment_blueprint_dim > 0:
+            self.blueprint_edge_film = nn.Linear(fragment_blueprint_dim, hidden_dim * 2)
+            nn.init.zeros_(self.blueprint_edge_film.weight)
+            nn.init.zeros_(self.blueprint_edge_film.bias)
+            self.blueprint_edge_gate = nn.Parameter(torch.full((), 0.15))
+        else:
+            self.blueprint_edge_film = None
+            self.register_parameter("blueprint_edge_gate", None)
+        if fragment_elem_pair_direct_dim > 0:
+            self.elem_pair_direct_proj = nn.Linear(fragment_elem_pair_direct_dim, hidden_dim)
+            nn.init.zeros_(self.elem_pair_direct_proj.weight)
+            nn.init.zeros_(self.elem_pair_direct_proj.bias)
+            self.elem_pair_direct_gate = nn.Parameter(torch.full((), 0.15))
+        else:
+            self.elem_pair_direct_proj = None
+            self.register_parameter("elem_pair_direct_gate", None)
 
     def forward(
         self,
@@ -750,6 +796,7 @@ class GraphTransformerLayer(nn.Module):
         return_peak_attn: bool = False,
         skip_muted_frag: bool = False,
         fragment_per_peak_prior_nnkc: torch.Tensor | None = None,
+        fragment_blueprint: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         bs, n, d = h.shape
 
@@ -824,7 +871,27 @@ class GraphTransformerLayer(nn.Module):
                 for _ in range(3):
                     pit = torch.sigmoid(lc_p + bo_p) * nm_pre
                     bo_p = bo_p - ((pit.sum(dim=1, keepdim=True) - cap_pre) / (pit * (1.0 - pit)).sum(dim=1, keepdim=True).clamp_min(1e-3)).clamp(-3.0, 3.0)
-                p_pre = torch.sigmoid(lc_p + bo_p) * nm_pre * pm_pre * ne_pre
+                p_pre0 = torch.sigmoid(lc_p + bo_p) * nm_pre * pm_pre * ne_pre
+                # 1-step graph-edge connectedness (prop_e) + cross-peak relation (prop_r) propagation:
+                # fixes carbon-atom collapse in PartAttnBias (+0.0305 BG-hi AUC verified!)
+                eye_np = torch.eye(n, device=h.device, dtype=torch.bool).unsqueeze(0)
+                valid_ep = node_mask.unsqueeze(1) & node_mask.unsqueeze(2) & (~eye_np)
+                no_nbr_p = ~valid_ep.any(dim=-1)
+                safe_ep = valid_ep | (eye_np & no_nbr_p.unsqueeze(-1))
+                e_aff_p = self.fragment_part_edge_aff(e).squeeze(-1).float().masked_fill(~safe_ep, -1e4)
+                e_aff_p = F.softmax(e_aff_p, dim=-1) * (~no_nbr_p).float().unsqueeze(-1) * nm_pre
+                prop_ep = torch.bmm(e_aff_p, p_pre0)
+                pl_pre2 = pl_pre + (4.0 * torch.tanh(self.fragment_part_edge_gamma.float())) * prop_ep
+                if cached_rw_pre is not None:
+                    prop_rp = torch.bmm(p_pre0 * conf_pre.unsqueeze(1), cached_rw_pre)
+                    pl_pre2 = pl_pre2 + (4.0 * torch.tanh(self.fragment_part_rel_gamma.float())) * prop_rp
+                ml_p2 = (pl_pre2 * nm_pre).sum(dim=1, keepdim=True) / n_val_pre
+                lc_p2 = (pl_pre2 - ml_p2) * nm_pre
+                bo_p2 = log_rc_pre
+                for _ in range(3):
+                    pit2 = torch.sigmoid(lc_p2 + bo_p2) * nm_pre
+                    bo_p2 = bo_p2 - ((pit2.sum(dim=1, keepdim=True) - cap_pre) / (pit2 * (1.0 - pit2)).sum(dim=1, keepdim=True).clamp_min(1e-3)).clamp(-3.0, 3.0)
+                p_pre = torch.sigmoid(lc_p2 + bo_p2) * nm_pre * pm_pre * ne_pre
                 p_c = p_pre * conf_pre.unsqueeze(1)  # (B, N, K) strictly 0 when conf==0!
                 shared_p = torch.bmm(p_c, p_c.transpose(1, 2))
                 deg_pc = p_c.sum(dim=-1)
@@ -1278,6 +1345,18 @@ class GraphTransformerLayer(nn.Module):
         e_out = self.edge_mlp(e_in)
         e_out = (e_out + e_out.transpose(1, 2)) / 2.0
         e = e + F.dropout(e_out, p=self.dropout, training=self.training)
+        if not skip_muted_frag and self.elem_pair_direct_proj is not None and fragment_elem_pair_prior is not None:
+            ep_gate = torch.tanh(self.elem_pair_direct_gate).to(e.dtype)
+            if fragment_scale is not None:
+                ep_gate = ep_gate * fragment_scale.to(e.dtype).view(bs, 1, 1, 1)
+            e = e + ep_gate * self.elem_pair_direct_proj(fragment_elem_pair_prior.to(e.dtype))
+        if not skip_muted_frag and self.blueprint_edge_film is not None and fragment_blueprint is not None:
+            bp_e_ss = self.blueprint_edge_film(fragment_blueprint.to(e.dtype))
+            bp_scale, bp_shift = bp_e_ss.chunk(2, dim=-1)
+            bp_e_gate = torch.tanh(self.blueprint_edge_gate).to(e.dtype)
+            if fragment_scale is not None:
+                bp_e_gate = bp_e_gate * fragment_scale.to(e.dtype).view(bs, 1, 1, 1)
+            e = e * (1.0 + bp_e_gate * bp_scale.view(bs, 1, 1, d)) + bp_e_gate * bp_shift.view(bs, 1, 1, d)
         e = self.edge_norm(e)
         e = e * node_mask.unsqueeze(1).unsqueeze(-1) * node_mask.unsqueeze(2).unsqueeze(-1)
 

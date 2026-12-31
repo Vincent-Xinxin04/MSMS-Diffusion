@@ -725,6 +725,16 @@ class FEGDiffModel(nn.Module):
                     exact_ring_features_enabled=bool(
                         self.cfg.get("fragment_guided_exact_ring_enabled", False)
                     ),
+                    fragment_blueprint_dim=(
+                        hidden + 22
+                        if bool(self.cfg.get("fragment_blueprint_film_enabled", False))
+                        else 0
+                    ),
+                    fragment_elem_pair_direct_dim=(
+                        bond_dim
+                        if bool(self.cfg.get("fragment_elem_pair_prior_enabled", False))
+                        else 0
+                    ),
                     fragment_film_enabled=True,
                 )
                 for parameter in self.fragment_guided_denoiser.mlp_out_X.parameters():
@@ -2159,6 +2169,7 @@ class FEGDiffModel(nn.Module):
         frag_attn_peak_indices = None
         poe_tokens = None
         poe_global = None
+        frag_blueprint = None
         if (
             (self.fragment_token_proj is not None or self.fragment_guided_denoiser is not None)
             and not unconditional
@@ -2188,6 +2199,7 @@ class FEGDiffModel(nn.Module):
                     poe_tokens,
                     poe_global,
                     poe_global_conf,
+                    frag_blueprint,
                 ) = frag_tok_cache
             else:
                 ek_t = local["evidence"]
@@ -2511,6 +2523,20 @@ class FEGDiffModel(nn.Module):
                     poe_global = self.fragment_poe_global_proj(
                         torch.cat([poe_pool, st_f], dim=-1).to(poe_tokens.dtype)
                     )
+                if (
+                    bool(self.cfg.get("fragment_blueprint_film_enabled", False))
+                    and "global_blueprint_embed" in local
+                    and "global_blueprint_pred" in local
+                    and "neutral_loss_probs" in local
+                ):
+                    frag_blueprint = torch.cat(
+                        [
+                            local["global_blueprint_embed"].float(),
+                            local["global_blueprint_pred"].float(),
+                            local["neutral_loss_probs"].float(),
+                        ],
+                        dim=-1,
+                    ).detach().to(poe_tokens.dtype if poe_tokens is not None else X.dtype)
                 if not self.training:
                     encoded["_eval_frag_tok_cache"] = (
                         frag_tokens,
@@ -2527,6 +2553,7 @@ class FEGDiffModel(nn.Module):
                         poe_tokens,
                         poe_global,
                         poe_global_conf,
+                        frag_blueprint,
                     )
         need_peak_attn = (
             self.training
@@ -2746,6 +2773,7 @@ class FEGDiffModel(nn.Module):
                                 self_cond_active=None,
                                 parent_formula_counts=_sel_sc(pfc_sc),
                                 atom_max_valence=self.max_valence,
+                                fragment_blueprint=_sel_sc(frag_blueprint),
                             )
                             sc_p_sub = self._correct_edge_distribution(
                                 sc_lg1, sc_h1, _sel_sc(node_mask), _sel_sc(self_cond_prev_t),
@@ -2760,6 +2788,9 @@ class FEGDiffModel(nn.Module):
                     elif encoded.get("_self_cond_probs") is not None:
                         sc_probs_in = encoded["_self_cond_probs"]
                         sc_active_in = torch.ones(X.shape[0], device=X.device, dtype=torch.float32)
+                    sc_max_t_cfg = float(self.cfg.get("fragment_guided_self_cond_max_t", 1.0))
+                    if sc_active_in is not None and sc_max_t_cfg < 1.0:
+                        sc_active_in = sc_active_in * (t.float() <= sc_max_t_cfg).float()
                 parent_nodes, _, base_logits = self.fragment_guided_denoiser(
                     X, E, node_mask, t,
                     global_cond=g_spec_in,
@@ -2783,6 +2814,7 @@ class FEGDiffModel(nn.Module):
                     self_cond_active=sc_active_in,
                     parent_formula_counts=pfc_sc,
                     atom_max_valence=self.max_valence,
+                    fragment_blueprint=frag_blueprint,
                 )
         elif fg_eval_active and fg_alpha_vec is None and eff_fg_alpha >= 0.999:
             # Pure Stage 2B forward (single pass, same speed as Stage 1)
@@ -2907,6 +2939,7 @@ class FEGDiffModel(nn.Module):
                             self_cond_active=None,
                             parent_formula_counts=_sel_ev(pfc_ev),
                             atom_max_valence=self.max_valence,
+                            fragment_blueprint=_sel_ev(frag_blueprint),
                         )
                         sc_p_ev = E.new_zeros(E.shape, dtype=torch.float32)
                         sc_p_ev.index_copy_(
@@ -2919,6 +2952,9 @@ class FEGDiffModel(nn.Module):
                             )[1].detach(),
                         )
                         sc_a_ev = self_cond_mask.float()
+                    sc_max_t_ev = float(self.cfg.get("fragment_guided_self_cond_max_t", 1.0))
+                    if sc_a_ev is not None and sc_max_t_ev < 1.0:
+                        sc_a_ev = sc_a_ev * (t.float() <= sc_max_t_ev).float()
                     parent_nodes, _, base_logits = self.fragment_guided_denoiser(
                         X, E, node_mask, t,
                         global_cond=g_spec_ev,
@@ -2941,6 +2977,7 @@ class FEGDiffModel(nn.Module):
                         self_cond_active=sc_a_ev,
                         parent_formula_counts=pfc_ev,
                         atom_max_valence=self.max_valence,
+                        fragment_blueprint=frag_blueprint,
                     )
         else:
             shared_extra = (
@@ -3009,6 +3046,9 @@ class FEGDiffModel(nn.Module):
                             if sc_p_bl is not None
                             else None
                         )
+                        sc_max_t_bl = float(self.cfg.get("fragment_guided_self_cond_max_t", 1.0))
+                        if sc_a_bl is not None and sc_max_t_bl < 1.0:
+                            sc_a_bl = sc_a_bl * (t.float() <= sc_max_t_bl).float()
                         fg_nodes, _, fg_logits = self.fragment_guided_denoiser(
                             X, E, node_mask, t,
                             global_cond=global_cond,
@@ -3032,6 +3072,7 @@ class FEGDiffModel(nn.Module):
                             self_cond_active=sc_a_bl,
                             parent_formula_counts=encoded.get("parent_formula_counts"),
                             atom_max_valence=self.max_valence,
+                            fragment_blueprint=frag_blueprint,
                         )
                 if fg_alpha_vec is not None and fg_alpha_vec.shape[0] == X.shape[0]:
                     a_fg = fg_alpha_vec.to(device=X.device, dtype=torch.float32).view(-1, 1, 1, 1)

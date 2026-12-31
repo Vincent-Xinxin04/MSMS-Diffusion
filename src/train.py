@@ -992,6 +992,15 @@ def compute_losses(
                 eff_w_mask.new_ones(eff_w_mask.shape),
             )
             eff_w_mask = eff_w_mask * frag_pair_boost
+        hard_ent_w = (
+            float(cfg.model.get("fragment_guided_hard_edge_entropy_weight", 0.0))
+            if training_stage == "fragment_guided_train"
+            else 0.0
+        )
+        if hard_ent_w > 0.0 and "base_logits" in out:
+            p_ent_fg = F.softmax(out["base_logits"].detach().float(), dim=-1).clamp_min(EPS)
+            norm_ent_fg = -(p_ent_fg * p_ent_fg.log()).sum(dim=-1) / math.log(max(p_ent_fg.shape[-1], 2))
+            eff_w_mask = eff_w_mask * (1.0 + hard_ent_w * norm_ent_fg)
         base_diff_loss = (
             (base_nll * eff_w_mask).sum() / eff_w_mask.sum().clamp(min=1)
         ) + out.get("parameter_anchor", loss_diffusion * 0)
@@ -1371,11 +1380,43 @@ def compute_losses(
                 + F.smooth_l1_loss(p_m4 / denom_m, e_m4 / denom_m, reduction="none")
             ).mean(dim=-1)
             loss_fg_struct = ((l_tot_s + l_bt_s + l_ep_s + l_env_s) * w_t_s).mean()
+        fg_r7_w = (
+            float(cfg.model.get("fragment_guided_r7_penalty_weight", 0.0))
+            if training_stage == "fragment_guided_train"
+            else 0.0
+        )
+        loss_fg_r7 = loss_diffusion * 0.0
+        if fg_r7_w > 0.0 and "base_logits" in out:
+            r7_max_t = float(cfg.model.get("fragment_guided_r7_penalty_max_t", 0.40))
+            if t_normalized is not None:
+                t_r7 = t_normalized.to(device=out["base_logits"].device).float()
+                w_r7_t = ((r7_max_t - t_r7) / max(r7_max_t, 1e-4)).clamp(0.0, 1.0)
+            else:
+                w_r7_t = out["base_logits"].new_ones((out["base_logits"].shape[0],), dtype=torch.float32)
+            if (w_r7_t > 0.0).any():
+                from src.models.graph_transformer import GraphTransformer as _GT_R7
+                p0_r7 = F.softmax(out["base_logits"].float(), dim=-1)
+                e0_r7 = (
+                    F.one_hot(clean_edges.long(), num_classes=p0_r7.shape[-1]).float()
+                    if clean_edges.ndim == 3
+                    else clean_edges.float()
+                )
+                _, _, _, _, rg_pred = _GT_R7._compute_extra_graph_features(
+                    p0_r7, batch["node_mask"], return_exact_ring=True
+                )
+                with torch.no_grad():
+                    _, _, _, _, rg_gt = _GT_R7._compute_extra_graph_features(
+                        e0_r7, batch["node_mask"], return_exact_ring=True
+                    )
+                # ring_g_feat[:, 1] is exact differentiable r7+ / 2.0; penalize excess only!
+                r7_exc = F.relu(rg_pred[:, 1] - rg_gt[:, 1]).square()
+                loss_fg_r7 = (r7_exc * w_r7_t).sum() / w_r7_t.sum().clamp_min(1.0)
         total = (
             base_diff_loss
             + fg_struct_w * loss_fg_struct
             + frag_sub_w * loss_fg_subgraph
             + fg_chem_w * loss_fg_chem
+            + fg_r7_w * loss_fg_r7
             + base_kl_w * loss_base_kl
             + attn_align_w * loss_attn_align
             + part_loss_w * loss_partition
@@ -3424,6 +3465,9 @@ def main():
                 or n.endswith(".fragment_part_elem_beta")
                 or n.endswith(".fragment_part_edge_gamma")
                 or n.endswith(".fragment_part_rel_gamma")
+                or n.endswith(".blueprint_node_gate")
+                or n.endswith(".blueprint_edge_gate")
+                or n.endswith(".elem_pair_direct_gate")
             ):
                 fg_gate_params.append(p)
             elif (
@@ -3437,6 +3481,9 @@ def main():
                 or ".sc_global_proj." in n
                 or ".sc_ring_node_proj." in n
                 or ".sc_ring_global_proj." in n
+                or ".blueprint_node_proj." in n
+                or ".blueprint_edge_film." in n
+                or ".elem_pair_direct_proj." in n
                 or ".fragment_cross_attention." in n
                 or ".fragment_norm." in n
                 or ".fragment_edge_" in n

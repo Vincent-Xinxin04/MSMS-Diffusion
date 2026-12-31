@@ -42,6 +42,9 @@ model:
   structure_aware_projection_enabled: true
   structure_align_beta_init: 0.2
   fragment_local_bond_chunk: 32
+  fragment_global_blueprint_enabled: true
+  fragment_blueprint_film_enabled: true
+  fragment_elem_pair_prior_enabled: true
 
   # Stage 2B v56 Confidence-Gated Pure Partition Attention (3 surgical root-cause fixes):
   #   1) Bug #11 root fix (fragment_confidence_gated_attention_enabled: true):
@@ -66,8 +69,9 @@ model:
   fragment_part_attn_bias_enabled: true
   fragment_guided_self_cond_enabled: true
   fragment_guided_self_cond_prob: 0.50
+  fragment_guided_self_cond_max_t: 0.40
   fragment_guided_exact_ring_enabled: true
-  fragment_guided_lora_rank: 0
+  fragment_guided_lora_rank: 8
   fragment_guided_lora_alpha: 16.0
   fragment_guided_lora_protect_film: true
   fragment_guided_lora_include_spec_attn: false
@@ -111,6 +115,9 @@ model:
   fragment_guided_chem_valid_max_t: 0.40
   fragment_guided_chem_dbe_only: true
   fragment_guided_chem_vex_ratio: 2.0
+  fragment_guided_hard_edge_entropy_weight: 1.5
+  fragment_guided_r7_penalty_weight: 0.15
+  fragment_guided_r7_penalty_max_t: 0.40
 
 train:
   training_stage: fragment_guided_train
@@ -119,7 +126,7 @@ train:
   lr: 2.5e-4
   fragment_guided_backbone_lr: 0.0
   fragment_guided_top_backbone_lr: 0.0
-  fragment_guided_lora_lr: 1.5e-4
+  fragment_guided_lora_lr: 8.0e-5
   fragment_guided_unfreeze_out_head_lr: 0.0
   fragment_guided_unfreeze_s2a_top_lr: 0.0
   lr_schedule: cosine
