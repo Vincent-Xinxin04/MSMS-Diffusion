@@ -160,3 +160,28 @@ def set_lora_only_trainable(root: nn.Module) -> int:
             param.requires_grad_(True)
             trainable += param.numel()
     return trainable
+
+
+def merge_lora_layers_inplace(root: nn.Module) -> int:
+    """Losslessly fold LoRALinear adapters into plain nn.Linear for fast eval/inference."""
+    merged = 0
+    for full_name, module in list(root.named_modules()):
+        if not isinstance(module, LoRALinear):
+            continue
+        parent_name, _, attr_name = full_name.rpartition(".")
+        parent = root.get_submodule(parent_name) if parent_name else root
+        linear = nn.Linear(
+            module.in_features,
+            module.out_features,
+            bias=module.bias is not None,
+            device=module.weight.device,
+            dtype=module.weight.dtype,
+        )
+        with torch.no_grad():
+            delta = (module.lora_B.float() @ module.lora_A.float()) * float(module.lora_scale)
+            linear.weight.copy_((module.weight.float() + delta).to(dtype=module.weight.dtype))
+            if module.bias is not None and linear.bias is not None:
+                linear.bias.copy_(module.bias)
+        setattr(parent, attr_name, linear)
+        merged += 1
+    return merged

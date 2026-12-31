@@ -51,6 +51,7 @@ from src.datasets.fegdif_dataset import (
 )
 from src.datasets.spectra_dataset import select_peaks
 from src.models.diffusion_model import ABLATION_MODES, CASCADE_MODES, FEGDiffModel
+from src.models.layers import merge_lora_layers_inplace
 from src.audit.oracle_fragment import build_oracle_fragment
 from src.utils import (
     training_run_name, experiment_signature, get_device, get_sampling_defaults,
@@ -1080,6 +1081,9 @@ def main():
             str(cfg.model.noise_schedule), int(cfg.model.timesteps), e_marginals
         )
         model.eval()
+        merged_lora = merge_lora_layers_inplace(model)
+        if merged_lora > 0:
+            print(f"[sample] Losslessly merged {merged_lora} LoRALinear layers for inference.")
     results, sampled_smiles, formula_matches = [], [], []
     ranked_groups, raw_candidate_groups, references, target_formulas = [], [], [], []
     decode_failure_counts = Counter()
