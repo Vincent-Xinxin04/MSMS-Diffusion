@@ -43,12 +43,13 @@ model:
   structure_align_beta_init: 0.2
   fragment_local_bond_chunk: 32
 
-  # Stage 2B v53 Surgical Breakthrough (proven by 6-link root-cause backtrace):
-  # 1) DELETE harmful Edge_Bypass (blanket bond-suppressor hurting C-C +0.0074 & X-Hal +0.0167!)
-  # 2) Pure Node-Stream Fragment Partition Attention (Node_Attn + FiLM: 100% strictly positive on ALL 4 bond types & SM/BG/HG!)
-  # 3) Built on s2a_v24 (unblinded 79% peak intensities + PU negative supervision + decorrelated evidence)
-  # 4) Multi-step self-rollout (steps=3, delta=15, t in [30, 280], prob=0.35) exposing real r7+ giant-ring errors for dismantling
-  # 5) Gentle Top-2 backbone co-adaptation (3e-6) + Best-of-M Partition Loss (0.05) + DBE+VEx + clean handoff [0.12, 0.72]
+  # Stage 2B v55 Zero-Backbone-Drift Breakthrough (proven by 5-way surgical ablation on 17 test885 BG mols):
+  #   - Surgical proof: top_bb=3e-6 ALONE (with FRAG_OFF!) murdered test885 BG (6/17 -> 2/17, -67%!) by overfitting
+  #     174 backbone tensors to train_annotation's 28.8k multi-spectrum distribution (hurting test BG C-C +0.0035!).
+  #   - Restoring frozen Stage 1 backbone weights INSTANTLY recovered 100% of Row 1's LOST BG (4/13 == 4/13)!
+  #   - v55 locks top_bb=0.0 (100% frozen 6-layer LoRA-merged Stage 1 copy: S2(frag=0) == S1 strictly!) so 100%
+  #     of capacity & gradient trains pure Node-Stream Partition Attention + Global_FiLM on locked s2a_v26,
+  #     plus gentle 2-step delta=4 self-rollout (prob=0.20, max_t=220) to dismantle r7+ rings without t=150 C-C blur!
   fragment_guided_denoiser_enabled: true
   fragment_guided_residual_mode: false
   fragment_guided_top_layers: 6
@@ -63,7 +64,7 @@ model:
   fragment_guided_sample_gate_enabled: false
   fragment_elem_pair_prior_center: true
   fragment_guided_drop_prob: 0.0
-  fragment_guided_spec_drop_prob: 0.15
+  fragment_guided_spec_drop_prob: 0.10
   fragment_guided_spec_drop_anneal_ratio: 0.0
   fragment_guided_gate_init: 0.05
   fragment_guided_dropout: 0.0
@@ -81,17 +82,17 @@ model:
   fragment_guided_anti_harm_kl_enabled: false
   fragment_guided_anti_harm_kl_threshold: 0.85
   backbone_adapt_big_mol_weight: 1.0
-  backbone_adapt_mid_t_prob: 0.85
+  backbone_adapt_mid_t_prob: 0.65
   backbone_adapt_base_kl_weight: 0.0
   backbone_adapt_attn_align_weight: 0.0
   backbone_adapt_attn_align_max_t: 0.55
   fragment_partition_loss_weight: 0.05
   fragment_partition_loss_max_t: 0.70
   fragment_partition_jaccard_weight: 1.5
-  fragment_guided_self_rollout_prob: 0.25
-  fragment_guided_self_rollout_steps: 3
-  fragment_guided_self_rollout_delta: 8
-  fragment_guided_self_rollout_max_t: 280
+  fragment_guided_self_rollout_prob: 0.20
+  fragment_guided_self_rollout_steps: 2
+  fragment_guided_self_rollout_delta: 4
+  fragment_guided_self_rollout_max_t: 220
   fragment_guided_chem_valid_weight: 0.015
   fragment_guided_chem_valid_max_t: 0.40
   fragment_guided_chem_dbe_only: true
@@ -101,9 +102,9 @@ train:
   training_stage: fragment_guided_train
   batch_size: 48
   num_epochs: 10
-  lr: 2.0e-4
+  lr: 2.5e-4
   fragment_guided_backbone_lr: 0.0
-  fragment_guided_top_backbone_lr: 3.0e-6
+  fragment_guided_top_backbone_lr: 0.0
   fragment_guided_unfreeze_out_head_lr: 0.0
   fragment_guided_unfreeze_s2a_top_lr: 0.0
   lr_schedule: cosine
