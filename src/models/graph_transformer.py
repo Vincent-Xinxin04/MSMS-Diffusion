@@ -144,9 +144,9 @@ class GraphTransformer(nn.Module):
                 nn.GELU(),
                 nn.Linear(hidden_dim, hidden_dim),
             )
-            nn.init.zeros_(self.blueprint_node_proj[-1].weight)
+            nn.init.normal_(self.blueprint_node_proj[-1].weight, std=0.02)
             nn.init.zeros_(self.blueprint_node_proj[-1].bias)
-            self.blueprint_node_gate = nn.Parameter(torch.full((), 0.15))
+            self.blueprint_node_gate = nn.Parameter(torch.full((), 0.05))
         else:
             self.blueprint_node_proj = None
             self.register_parameter("blueprint_node_gate", None)
