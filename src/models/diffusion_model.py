@@ -548,6 +548,9 @@ class FEGDiffModel(nn.Module):
             tree_consistent_projection_enabled=bool(
                 self.cfg.get("tree_consistent_projection_enabled", False)
             ),
+            global_blueprint_enabled=bool(
+                self.cfg.get("fragment_global_blueprint_enabled", False)
+            ),
             confidence_temperature=float(self.cfg.get("confidence_temperature", 1.0)),
             atom_types=self.atom_types,
         )

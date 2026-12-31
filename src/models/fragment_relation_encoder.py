@@ -79,6 +79,95 @@ def parse_fragment_formula(value):
     return _parse_fragment_formula_str(value)
 
 
+def _compute_molecular_blueprint_targets(
+    X: torch.Tensor,
+    A: torch.Tensor,
+    node_mask: torch.Tensor,
+    atom_types: tuple[str, ...] | list[str] | None = None,
+) -> torch.Tensor:
+    """Compute exact 12-dim molecular blueprint targets in log1p(count) space:
+      [0] num_rings      [1] r5 (5-rings)   [2] r6 (6-rings)   [3] r7p (7+ rings)
+      [4] num_bridged    [5] num_arom_rings [6] num_C=O        [7] num_C-O/-OH
+      [8] num_C-N/C=N    [9] num_C=C        [10] num_triple    [11] num_branch_C (deg>=3)
+    Computed strictly from training ground-truth graphs (X, A); never used at inference.
+    """
+    from rdkit import Chem
+
+    atypes = tuple(atom_types) if atom_types is not None else FORMULA_ATOM_TYPES
+    idx_c = atypes.index("C") if "C" in atypes else 0
+    idx_n = atypes.index("N") if "N" in atypes else 1
+    idx_o = atypes.index("O") if "O" in atypes else 2
+
+    bs = X.shape[0]
+    x_cls = X.detach().argmax(dim=-1).cpu().numpy()
+    a_cls = A.detach().argmax(dim=-1).cpu().numpy()
+    n_cnts = node_mask.detach().bool().sum(dim=-1).cpu().tolist()
+
+    bond_map = {
+        1: Chem.BondType.SINGLE,
+        2: Chem.BondType.DOUBLE,
+        3: Chem.BondType.TRIPLE,
+    }
+    targets = np.zeros((bs, 12), dtype=np.float32)
+    for b in range(bs):
+        n = int(n_cnts[b])
+        if n <= 0:
+            continue
+        xc = x_cls[b, :n]
+        ac = a_cls[b, :n, :n]
+        # Bond-type & branching counts (exact)
+        deg = (ac > 0).sum(axis=1)
+        n_branch_c = int(((xc == idx_c) & (deg >= 3)).sum())
+        iu, ju = np.triu_indices(n, k=1)
+        bt = ac[iu, ju]
+        xi, xj = xc[iu], xc[ju]
+        is_co = ((xi == idx_c) & (xj == idx_o)) | ((xi == idx_o) & (xj == idx_c))
+        is_cn = ((xi == idx_c) & (xj == idx_n)) | ((xi == idx_n) & (xj == idx_c))
+        is_cc = (xi == idx_c) & (xj == idx_c)
+        n_co_dbl = int((is_co & (bt == 2)).sum())
+        n_co_sng = int((is_co & (bt == 1)).sum())
+        n_cn = int((is_cn & (bt > 0)).sum())
+        n_cc_dbl = int((is_cc & (bt == 2)).sum())
+        n_triple = int((bt == 3).sum())
+
+        # Exact ring topology & aromatic rings via RDKit RWMol
+        n_rings = max(0, int((bt > 0).sum()) - n + 1)
+        r5 = r6 = r7p = n_brg = n_arom = 0
+        try:
+            rw = Chem.RWMol()
+            for a_i in range(n):
+                sym = atypes[int(xc[a_i])] if int(xc[a_i]) < len(atypes) else "C"
+                if sym == "D":
+                    sym = "H"
+                rw.AddAtom(Chem.Atom(sym))
+            nz = np.nonzero(bt > 0)[0]
+            for idx_e in nz:
+                btype = bond_map.get(int(bt[idx_e]))
+                if btype is not None:
+                    rw.AddBond(int(iu[idx_e]), int(ju[idx_e]), btype)
+            mol = rw.GetMol()
+            Chem.FastFindRings(mol)
+            ri = mol.GetRingInfo()
+            ar = ri.AtomRings()
+            n_rings = len(ar)
+            r5 = sum(1 for r in ar if len(r) == 5)
+            r6 = sum(1 for r in ar if len(r) == 6)
+            r7p = sum(1 for r in ar if len(r) >= 7)
+            n_brg = sum(1 for a_i in range(n) if ri.NumAtomRings(a_i) >= 2)
+            try:
+                Chem.SanitizeMol(mol, sanitizeOps=Chem.SanitizeFlags.SANITIZE_SETAROMATICITY)
+                n_arom = sum(1 for r in ar if all(mol.GetAtomWithIdx(a_i).GetIsAromatic() for a_i in r))
+            except Exception:
+                n_arom = 0
+        except Exception:
+            pass
+        targets[b] = [
+            n_rings, r5, r6, r7p, n_brg, n_arom,
+            n_co_dbl, n_co_sng, n_cn, n_cc_dbl, n_triple, n_branch_c,
+        ]
+    return torch.log1p(torch.from_numpy(targets).clamp_min(0.0))
+
+
 class FragmentRelationEncoder(nn.Module):
     """Predict a few local fragment graphs per peak and relate peaks sparsely.
 
@@ -131,6 +220,7 @@ class FragmentRelationEncoder(nn.Module):
         physical_mass_relation_enabled: bool = False,
         peak_presence_phys_v2_enabled: bool = False,
         tree_consistent_projection_enabled: bool = False,
+        global_blueprint_enabled: bool = False,
     ):
         super().__init__()
         if confidence_temperature <= 0 or not math.isfinite(confidence_temperature):
@@ -343,6 +433,31 @@ class FragmentRelationEncoder(nn.Module):
             nn.init.zeros_(self.dustbin_head.weight)
             nn.init.zeros_(self.dustbin_head.bias)
         self.register_buffer("upper_local_j", torch.triu_indices(self.local_nodes, self.local_nodes, offset=1)[1])
+        # 10 diagnostic neutral-loss masses (Da): CH3, NH3, H2O, CO, CH2O, CH3OH, HCl, C2H2O, CO2, HCOOH
+        self.register_buffer(
+            "nl_cal_masses",
+            torch.tensor(
+                [15.0235, 17.0265, 18.0106, 27.9949, 30.0106, 32.0262, 35.9767, 42.0106, 43.9898, 46.0055],
+                dtype=torch.float32,
+            ),
+        )
+        self.global_blueprint_enabled = bool(global_blueprint_enabled)
+        if self.global_blueprint_enabled:
+            self.blueprint_pool_attn = nn.Linear(hidden_dim + 1, 1)
+            bp_in_dim = hidden_dim + len(FORMULA_ELEMENTS) + 1 + 10
+            self.blueprint_head = nn.Sequential(
+                nn.Linear(bp_in_dim, hidden_dim),
+                nn.LayerNorm(hidden_dim),
+                nn.GELU(),
+                nn.Linear(hidden_dim, hidden_dim),
+                nn.LayerNorm(hidden_dim),
+                nn.GELU(),
+            )
+            self.blueprint_pred = nn.Linear(hidden_dim, 12)
+        else:
+            self.blueprint_pool_attn = None
+            self.blueprint_head = None
+            self.blueprint_pred = None
 
     def _relation_graph(
         self,
@@ -979,6 +1094,58 @@ class FragmentRelationEncoder(nn.Module):
             result["full_peak_presence_all"] = full_peak_presence
         elif sparse_batch_index is None:
             result["local_relations"] = full_sparse_relations
+        if self.global_blueprint_enabled and self.blueprint_head is not None:
+            # 100% Stage-1-independent molecular blueprint from (parent formula + raw peaks + relational peaks)
+            bp_mask = full_peak_mask.bool()
+            bp_pres = (
+                full_peak_presence.float()
+                if full_peak_presence is not None
+                else bp_mask.float()
+            )
+            attn_in = torch.cat(
+                [full_relational_peaks.float(), bp_pres.unsqueeze(-1)], dim=-1
+            ).to(self.blueprint_pool_attn.weight.dtype)
+            attn_logits = self.blueprint_pool_attn(attn_in).squeeze(-1).float()
+            attn_logits = attn_logits + torch.log(bp_pres.clamp(1e-3, 1.0))
+            attn_logits = attn_logits.masked_fill(~bp_mask, -1e4)
+            has_any_pk = bp_mask.any(dim=-1, keepdim=True)
+            attn_w = F.softmax(attn_logits, dim=-1) * bp_mask.float() * has_any_pk.float()
+            pooled_peaks = torch.bmm(
+                attn_w.unsqueeze(1).to(full_relational_peaks.dtype),
+                full_relational_peaks,
+            ).squeeze(1).float()
+            if parent_formula_counts is not None:
+                pfc_f = parent_formula_counts.float().to(peaks.device)
+                f_log = torch.log1p(pfc_f.clamp_min(0.0))
+                idx_c = FORMULA_ELEMENTS.index("C")
+                idx_n = FORMULA_ELEMENTS.index("N")
+                idx_h = FORMULA_ELEMENTS.index("H")
+                hal_sum = sum(pfc_f[:, FORMULA_ELEMENTS.index(el)] for el in ("F", "Cl", "Br", "I") if el in FORMULA_ELEMENTS)
+                dbe = ((2.0 * pfc_f[:, idx_c] + 2.0 + pfc_f[:, idx_n] - pfc_f[:, idx_h] - hal_sum) * 0.5).clamp(-2.0, 40.0) / 10.0
+                parent_mass_bp = (pfc_f * self.formula_element_masses.to(peaks.device)).sum(dim=-1, keepdim=True).clamp_min(10.0)
+            else:
+                f_log = peaks.new_zeros((batch, len(FORMULA_ELEMENTS)), dtype=torch.float32)
+                dbe = peaks.new_zeros((batch,), dtype=torch.float32)
+                parent_mass_bp = (
+                    raw_peaks[:, :full_peak_mask.shape[1], 0].float().max(dim=1, keepdim=True).values.clamp_min(10.0)
+                    if raw_peaks is not None
+                    else peaks.new_full((batch, 1), 200.0, dtype=torch.float32)
+                )
+            if raw_peaks is not None:
+                mz_bp = raw_peaks[:, :full_peak_mask.shape[1], 0].float()
+                loss_da = (parent_mass_bp + 1.0078) - mz_bp  # (B, K)
+                nl_kern = torch.exp(
+                    -0.5 * ((loss_da.unsqueeze(-1) - self.nl_cal_masses.to(peaks.device).view(1, 1, -1)) / 0.15).square()
+                )  # (B, K, 10)
+                nl_probs = (nl_kern * (bp_pres * bp_mask.float()).unsqueeze(-1)).amax(dim=1).clamp(0.0, 1.0)
+            else:
+                nl_probs = peaks.new_zeros((batch, 10), dtype=torch.float32)
+            bp_in = torch.cat([pooled_peaks, f_log, dbe.unsqueeze(-1), nl_probs], dim=-1).to(self.blueprint_head[0].weight.dtype)
+            bp_embed = self.blueprint_head(bp_in)
+            bp_pred = self.blueprint_pred(bp_embed)
+            result["global_blueprint_embed"] = bp_embed
+            result["global_blueprint_pred"] = bp_pred
+            result["neutral_loss_probs"] = nl_probs
         return result
 
     @staticmethod
@@ -3018,10 +3185,27 @@ def fragment_relation_loss(
                 pp_ls = float(cfg.get("fragment_peak_presence_label_smoothing", 0.0)) if module.training else 0.0
                 t_pos = 1.0 - pp_ls
                 t_neg = pp_ls
-                positive_loss = (
-                    -(t_pos * presence.log() + (1.0 - t_pos) * torch.log1p(-presence))[positive].mean()
-                    if positive.any() else zero
-                )
+                nl_pos_weight = float(cfg.get("fragment_peak_presence_nl_pos_weight", 0.0))
+                if positive.any():
+                    pos_bce_all = -(t_pos * presence.log() + (1.0 - t_pos) * torch.log1p(-presence))
+                    if nl_pos_weight > peak_presence_positive_weight and "S" in batch and batch["S"] is not None:
+                        s_b_pos = batch["S"][b, :max_peaks_b].to(presence.device)
+                        mz_b_pos = s_b_pos[:, 0].float()
+                        conds_bp = batch.get("conditions")
+                        pfc_bp = conds_bp.get("formula_counts") if isinstance(conds_bp, dict) else None
+                        if pfc_bp is not None:
+                            pmass_bp = (pfc_bp[b].float().to(presence.device) * module.formula_element_masses.to(presence.device)).sum().clamp_min(10.0)
+                        else:
+                            pmass_bp = mz_b_pos.max().clamp_min(10.0)
+                        loss_da_pos = (pmass_bp + 1.0078) - mz_b_pos
+                        is_nl = ((loss_da_pos.unsqueeze(-1) - module.nl_cal_masses.to(presence.device).view(1, -1)).abs().amin(dim=-1) < 0.18)
+                        nl_boost = float(nl_pos_weight / max(peak_presence_positive_weight, 1e-4))
+                        w_pos = torch.where(is_nl, torch.full_like(pos_bce_all, nl_boost), torch.ones_like(pos_bce_all)) * positive.float()
+                        positive_loss = (pos_bce_all * w_pos).sum() / w_pos.sum().clamp_min(1e-6)
+                    else:
+                        positive_loss = pos_bce_all[positive].mean()
+                else:
+                    positive_loss = zero
                 pu_enabled = bool(cfg.get("fragment_peak_presence_pu_enabled", False))
                 neg_w = None
                 if pu_enabled and negative.any() and "S" in batch and batch["S"] is not None:
@@ -3702,6 +3886,21 @@ def fragment_relation_loss(
                     F.relu(cos_mat - 0.25).square() * pair_valid.float()
                 ).sum() / pair_valid.float().sum().clamp_min(1.0)
 
+    blueprint_loss_w = float(cfg.get("fragment_global_blueprint_loss_weight", 0.0))
+    blueprint_loss = zero
+    if (
+        compute_local
+        and blueprint_loss_w > 0.0
+        and "global_blueprint_pred" in prediction
+        and "X" in batch
+        and "A" in batch
+    ):
+        bp_pred = prediction["global_blueprint_pred"].float()
+        bp_tgt = _compute_molecular_blueprint_targets(
+            batch["X"], batch["A"], batch["node_mask"], getattr(module, "atom_types", None)
+        ).to(device=bp_pred.device, dtype=torch.float32)
+        blueprint_loss = F.smooth_l1_loss(bp_pred, bp_tgt, beta=0.2)
+
     confidence_neg_loss = (
         torch.stack(confidence_neg_terms).mean() if confidence_neg_terms else zero
     )
@@ -3713,6 +3912,7 @@ def fragment_relation_loss(
         + float(cfg.get("fragment_relation_loss_weight", 0.2)) * relation_loss
         + tree_mono_weight * tree_mono_loss
         + decorr_weight * decorr_loss
+        + blueprint_loss_w * blueprint_loss
     )
     projection_total = (
         projection_presence_weight * projection_presence_loss
