@@ -3227,6 +3227,7 @@ def main():
                     "fragment_guided_denoiser.",
                     "fragment_poe_global_proj.",
                     "fragment_poe_token_proj.",
+                    "fragment_port_bond_proj.",
                 ]
             )
         if training_stage == "corrector_train":
