@@ -3152,6 +3152,71 @@ class FEGDiffModel(nn.Module):
                     a_fg = torch.full((X.shape[0], 1, 1, 1), eff_fg_alpha, device=X.device, dtype=torch.float32)
                 base_logits = ((1.0 - a_fg) * base_logits.float() + a_fg * fg_logits.float()).to(base_logits.dtype)
                 parent_nodes = ((1.0 - a_fg.squeeze(-1)) * parent_nodes.float() + a_fg.squeeze(-1) * fg_nodes.float()).to(parent_nodes.dtype)
+        bp_eg_scale = float(self.cfg.get("blueprint_energy_guidance_scale", 0.0))
+        if (
+            (not self.training)
+            and (not unconditional)
+            and bp_eg_scale > 0.0
+            and isinstance(encoded.get("fragment_local"), dict)
+            and "global_blueprint_pred" in encoded["fragment_local"]
+        ):
+            t_min_eg = float(self.cfg.get("blueprint_energy_guidance_min_t", 0.15))
+            t_max_eg = float(self.cfg.get("blueprint_energy_guidance_max_t", 0.72))
+            t_mask = ((t.float() >= t_min_eg) & (t.float() <= t_max_eg)).to(dtype=torch.float32)
+            if float(t_mask.max().item()) > 0.0:
+                bp_pred = encoded["fragment_local"]["global_blueprint_pred"].float()
+                tgt = torch.expm1(bp_pred.clamp(min=0.0, max=4.0))
+                bs_eg, n_eg, _, de_eg = base_logits.shape
+                p0_eg = F.softmax(base_logits.float(), dim=-1)
+                nm_eg = node_mask.bool()
+                eye_eg = torch.eye(n_eg, device=base_logits.device, dtype=torch.bool).unsqueeze(0)
+                pair_m = nm_eg.unsqueeze(1) & nm_eg.unsqueeze(2) & (~eye_eg)
+                pair_mf = pair_m.to(dtype=torch.float32)
+                xc_eg = X.argmax(dim=-1)
+                atypes_eg = self.atom_types
+                idx_c = atypes_eg.index("C") if "C" in atypes_eg else 0
+                idx_n = atypes_eg.index("N") if "N" in atypes_eg else 1
+                idx_o = atypes_eg.index("O") if "O" in atypes_eg else 2
+                is_c = xc_eg == idx_c
+                is_n = xc_eg == idx_n
+                is_o = xc_eg == idx_o
+                m_co = (((is_c.unsqueeze(2) & is_o.unsqueeze(1)) | (is_o.unsqueeze(2) & is_c.unsqueeze(1))) & pair_m).float()
+                m_cn = (((is_c.unsqueeze(2) & is_n.unsqueeze(1)) | (is_n.unsqueeze(2) & is_c.unsqueeze(1))) & pair_m).float()
+                m_cc = ((is_c.unsqueeze(2) & is_c.unsqueeze(1)) & pair_m).float()
+
+                p_bond = p0_eg[..., 1:].sum(dim=-1)
+                n_atoms_eg = nm_eg.float().sum(dim=-1).clamp(min=1.0)
+                pred_rings = 0.5 * (p_bond * pair_mf).sum(dim=(1, 2)) - n_atoms_eg + 1.0
+                pred_co2 = 0.5 * (p0_eg[..., 2] * m_co).sum(dim=(1, 2))
+                pred_co1 = 0.5 * (p0_eg[..., 1] * m_co).sum(dim=(1, 2))
+                pred_cn = 0.5 * (p_bond * m_cn).sum(dim=(1, 2))
+                pred_cc2 = 0.5 * (p0_eg[..., 2] * m_cc).sum(dim=(1, 2))
+                pred_trp = 0.5 * (p0_eg[..., 3] * pair_mf).sum(dim=(1, 2))
+
+                dz_r = float(self.cfg.get("blueprint_energy_guidance_dz_ring", 0.45))
+                dz_f = float(self.cfg.get("blueprint_energy_guidance_dz_fg", 0.35))
+                w_ring = float(self.cfg.get("blueprint_energy_guidance_ring_weight", 0.5))
+                def _dz(err, dz):
+                    return (torch.sign(err) * F.relu(err.abs() - dz)).clamp(-1.5, 1.5)
+
+                g_ring = _dz(tgt[:, 0] - pred_rings, dz_r) * w_ring * t_mask
+                g_co2 = _dz(tgt[:, 6] - pred_co2, dz_f) * t_mask
+                g_co1 = _dz(tgt[:, 7] - pred_co1, dz_f) * t_mask
+                g_cn = _dz(tgt[:, 8] - pred_cn, dz_f) * t_mask
+                g_cc2 = _dz(tgt[:, 9] - pred_cc2, dz_f) * t_mask
+                g_trp = _dz(tgt[:, 10] - pred_trp, dz_f) * t_mask
+
+                delta_eg = torch.zeros_like(base_logits, dtype=torch.float32)
+                # Exact softmax-Jacobian weighted guidance: only moves uncertain edges p*(1-p)
+                j_bond = (4.0 * p_bond * (1.0 - p_bond)) * pair_mf
+                delta_eg[..., 0] = delta_eg[..., 0] - g_ring.view(bs_eg, 1, 1) * j_bond
+                delta_eg[..., 2] = delta_eg[..., 2] + g_co2.view(bs_eg, 1, 1) * (4.0 * p0_eg[..., 2] * (1.0 - p0_eg[..., 2])) * m_co
+                delta_eg[..., 1] = delta_eg[..., 1] + g_co1.view(bs_eg, 1, 1) * (4.0 * p0_eg[..., 1] * (1.0 - p0_eg[..., 1])) * m_co
+                j_cn = (4.0 * p_bond * (1.0 - p_bond)) * m_cn
+                delta_eg[..., 0] = delta_eg[..., 0] - g_cn.view(bs_eg, 1, 1) * j_cn
+                delta_eg[..., 2] = delta_eg[..., 2] + g_cc2.view(bs_eg, 1, 1) * (4.0 * p0_eg[..., 2] * (1.0 - p0_eg[..., 2])) * m_cc
+                delta_eg[..., 3] = delta_eg[..., 3] + g_trp.view(bs_eg, 1, 1) * (4.0 * p0_eg[..., 3] * (1.0 - p0_eg[..., 3])) * pair_mf
+                base_logits = (base_logits.float() + bp_eg_scale * delta_eg).to(base_logits.dtype)
         peak_attn_weights = None
         frag_partition_probs = None
         use_frag_attn_indices = False
