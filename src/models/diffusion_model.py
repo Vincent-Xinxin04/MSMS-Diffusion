@@ -2600,6 +2600,9 @@ class FEGDiffModel(nn.Module):
                         ],
                         dim=-1,
                     ).detach().to(poe_tokens.dtype if poe_tokens is not None else X.dtype)
+                    bp_drop = float(self.cfg.get("fragment_blueprint_dropout", 0.0))
+                    if self.training and bp_drop > 0.0:
+                        frag_blueprint = F.dropout(frag_blueprint, p=bp_drop, training=True)
                 if not self.training:
                     encoded["_eval_frag_tok_cache"] = (
                         frag_tokens,
@@ -2882,7 +2885,7 @@ class FEGDiffModel(nn.Module):
                     atom_max_valence=self.max_valence,
                     fragment_blueprint=frag_blueprint,
                 )
-        elif fg_eval_active and fg_alpha_vec is None and eff_fg_alpha >= 0.999:
+        elif fg_eval_active and fg_alpha_vec is None and abs(eff_fg_alpha - 1.0) <= 1e-3:
             # Pure Stage 2B forward (single pass, same speed as Stage 1)
             keep_fg = (
                 torch.zeros(X.shape[0], device=X.device, dtype=torch.float32)
