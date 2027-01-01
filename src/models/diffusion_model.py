@@ -736,6 +736,9 @@ class FEGDiffModel(nn.Module):
                     fragment_blueprint_edge_gate_max=float(
                         self.cfg.get("fragment_blueprint_edge_gate_max", 0.0)
                     ),
+                    fragment_blueprint_edge_norm_enabled=bool(
+                        self.cfg.get("fragment_blueprint_edge_norm_enabled", False)
+                    ),
                     fragment_elem_pair_direct_dim=(
                         bond_dim
                         if bool(self.cfg.get("fragment_elem_pair_prior_enabled", False))

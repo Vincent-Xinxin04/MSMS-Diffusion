@@ -44,7 +44,8 @@ model:
   fragment_local_bond_chunk: 32
   fragment_global_blueprint_enabled: true
   fragment_blueprint_film_enabled: true
-  fragment_blueprint_edge_gate_max: 0.03
+  fragment_blueprint_edge_gate_max: 0.025
+  fragment_blueprint_edge_norm_enabled: true
   fragment_elem_pair_prior_enabled: false
 
   # Stage 2B v68 (BG-Safe Pure Blueprint FiLM, proven by 10-way zero-training real Pool-100 ablation):
@@ -119,7 +120,7 @@ model:
 train:
   training_stage: fragment_guided_train
   batch_size: 48
-  num_epochs: 18
+  num_epochs: 16
   lr: 3.0e-4
   fragment_guided_backbone_lr: 0.0
   fragment_guided_top_backbone_lr: 0.0
