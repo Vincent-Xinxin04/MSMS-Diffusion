@@ -3217,6 +3217,18 @@ def main():
             raise ValueError("初始化检查点的键类别先验与当前训练不一致")
         warm_state = dict(warm_start_payload["model"])
         warm_ignore_list: list[str] = []
+        if (
+            training_stage == "fragment_guided_train"
+            and bool(cfg.model.get("fragment_guided_residual_mode", False))
+            and not any(k.startswith("fragment_guided_denoiser.") for k in warm_state)
+        ):
+            warm_ignore_list.extend(
+                [
+                    "fragment_guided_denoiser.",
+                    "fragment_poe_global_proj.",
+                    "fragment_poe_token_proj.",
+                ]
+            )
         if training_stage == "corrector_train":
             if (
                 model.edge_corrector_relational is not None

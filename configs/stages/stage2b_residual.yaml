@@ -23,6 +23,24 @@ model:
   freeze_spectrum_encoder: true
   freeze_fragment_relation_encoder: true
   freeze_edge_corrector: true
+  guidance: none
+  spectrum_peak_cross_attention: true
+  extra_graph_features_enabled: true
+  stable_film: true
+  base_valence_projection: true
+  bond_positive_weight: 1.0
+
+  # Match locked Stage 2A s2a_v27 checkpoint architecture (100% frozen!)
+  fragment_peak_adapter_layers: 2
+  fragment_peak_adapter_dropout: 0.05
+  fragment_peak_input_phys_enabled: true
+  fragment_peak_presence_formula_conditioning_enabled: true
+  fragment_physical_mass_relation_enabled: true
+  fragment_peak_presence_phys_v2_enabled: true
+  fragment_peak_relation_presence_residual_enabled: true
+  structure_aware_projection_enabled: true
+  structure_align_beta_init: 0.2
+  fragment_local_bond_chunk: 32
 
   fragment_relation_enabled: true
   fragment_top_k_peaks: 16
