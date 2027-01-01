@@ -668,6 +668,9 @@ class FEGDiffModel(nn.Module):
                     uncertainty_gate_thresh=float(
                         self.cfg.get("fragment_guided_uncertainty_gate_thresh", 0.0)
                     ),
+                    fragment_bridge_port_enabled=bool(
+                        self.cfg.get("fragment_guided_bridge_port_enabled", False)
+                    ),
                 )
             else:
                 self.fragment_guided_denoiser = GraphTransformer(
@@ -803,6 +806,14 @@ class FEGDiffModel(nn.Module):
                 nn.LayerNorm(hidden),
                 nn.Linear(hidden, hidden),
             )
+            self.fragment_port_bond_proj = (
+                nn.Linear(7, hidden)
+                if bool(self.cfg.get("fragment_guided_port_bond_summary_enabled", False))
+                else None
+            )
+            if self.fragment_port_bond_proj is not None:
+                nn.init.normal_(self.fragment_port_bond_proj.weight, std=0.02)
+                nn.init.zeros_(self.fragment_port_bond_proj.bias)
             self.fragment_poe_global_proj = nn.Sequential(
                 nn.Linear(hidden + 8, hidden),
                 nn.GELU(),
@@ -2437,6 +2448,31 @@ class FEGDiffModel(nn.Module):
                         frag_token_conf = slot_conc
                 if self.fragment_poe_token_proj is not None:
                     poe_tokens = self.fragment_poe_token_proj(poe_ft_in)
+                    if (
+                        getattr(self, "fragment_port_bond_proj", None) is not None
+                        and "local_boundary" in fragment_graph
+                        and "local_active" in fragment_graph
+                        and "local_bond" in fragment_graph
+                    ):
+                        # Summarize Stage 2A 32-node local_boundary (ports) + local_bond (bond types) per peak
+                        ch_w = fragment_graph["choice"].float()  # (B, K, S)
+                        la = fragment_graph["local_active"].float()  # (B, K, S, 32)
+                        lb = fragment_graph["local_boundary"].float()  # (B, K, S, 32)
+                        lbn = fragment_graph["local_bond"].float()  # (B, K, S, 32, 32, 5)
+                        if top_idx_f is not None:
+                            ch_w = torch.gather(ch_w, 1, top_idx_f.unsqueeze(-1).expand(-1, -1, ch_w.shape[-1]))
+                            la = torch.gather(la, 1, top_idx_f[:, :, None, None].expand(-1, -1, la.shape[2], la.shape[3]))
+                            lb = torch.gather(lb, 1, top_idx_f[:, :, None, None].expand(-1, -1, lb.shape[2], lb.shape[3]))
+                            lbn = torch.gather(lbn, 1, top_idx_f[:, :, None, None, None, None].expand(-1, -1, lbn.shape[2], lbn.shape[3], lbn.shape[4], lbn.shape[5]))
+                        la_sum = la.sum(dim=-1).clamp_min(1e-4)  # (B, K, S)
+                        b_dens_s = (lb * la).sum(dim=-1) / la_sum
+                        b_max_s = (lb * la).amax(dim=-1)
+                        a_size_s = la.sum(dim=-1) / max(1.0, float(la.shape[-1]))
+                        pair_act = la.unsqueeze(-1) * la.unsqueeze(-2)  # (B, K, S, 32, 32)
+                        bond_w = (lbn[..., 1:] * pair_act.unsqueeze(-1)).sum(dim=(3, 4)) / pair_act.sum(dim=(3, 4)).clamp_min(1e-4).unsqueeze(-1)  # (B, K, S, 4)
+                        slot_feat = torch.cat([b_dens_s.unsqueeze(-1), b_max_s.unsqueeze(-1), a_size_s.unsqueeze(-1), bond_w], dim=-1)  # (B, K, S, 7)
+                        peak_summary = (slot_feat * ch_w.unsqueeze(-1)).sum(dim=2).to(poe_tokens.dtype)
+                        poe_tokens = poe_tokens + self.fragment_port_bond_proj(peak_summary)
                     if clean_pres_gate and pres_gate is not None:
                         poe_tokens = poe_tokens * pres_gate.to(poe_tokens.dtype).unsqueeze(-1)
                     elif conc_weight_enabled:

@@ -570,7 +570,8 @@ class GraphTransformerLayer(nn.Module):
                  fragment_blueprint_dim: int = 0,
                  fragment_blueprint_edge_gate_max: float = 0.0,
                  fragment_blueprint_edge_norm_enabled: bool = False,
-                 fragment_elem_pair_direct_dim: int = 0):
+                 fragment_elem_pair_direct_dim: int = 0,
+                 fragment_bridge_port_enabled: bool = False):
         super().__init__()
         self.hidden_dim = hidden_dim
         self.num_heads = num_heads
@@ -636,9 +637,16 @@ class GraphTransformerLayer(nn.Module):
                         bool(fragment_co_membership_per_head_enabled)
                         and (edge_mid % num_heads == 0)
                     )
+                    if fragment_bridge_port_enabled:
+                        self.fragment_bridge_proj = nn.Linear(hidden_dim, edge_mid)
+                        nn.init.normal_(self.fragment_bridge_proj.weight, std=0.02)
+                        nn.init.zeros_(self.fragment_bridge_proj.bias)
+                    else:
+                        self.fragment_bridge_proj = None
                 else:
                     self.fragment_co_membership_proj = None
                     self.fragment_co_membership_per_head_enabled = False
+                    self.fragment_bridge_proj = None
                 self.fragment_edge_out = nn.Linear(edge_mid, hidden_dim)
                 nn.init.normal_(self.fragment_edge_out.weight, std=0.05)
                 nn.init.zeros_(self.fragment_edge_out.bias)
@@ -1294,6 +1302,17 @@ class GraphTransformerLayer(nn.Module):
                             attn_l2 = attn_clean / attn_clean.float().norm(dim=-1, keepdim=True).clamp_min(1e-6).to(attn_clean.dtype)
                             co_edge = torch.einsum("bik,bjk,bkd->bijd", attn_l2, attn_l2, fk_edge)
                         f_pair = f_pair + co_edge.to(f_pair.dtype)
+                        if getattr(self, "fragment_bridge_proj", None) is not None:
+                            # Cross-fragment cleavage-port / bridge signal: atom i in peak k, atom j outside peak k
+                            attn_m_br = attn_l2.mean(dim=1) if attn_l2.ndim == 4 else attn_l2
+                            fk_br = self.fragment_bridge_proj(masked_ftok)
+                            br_ij = torch.einsum(
+                                "bik,bjk,bkd->bijd",
+                                attn_m_br,
+                                (1.0 - attn_m_br).clamp_min(0.0),
+                                fk_br,
+                            )
+                            f_pair = f_pair + 0.5 * (br_ij + br_ij.transpose(1, 2)).to(f_pair.dtype)
                         if (
                             self.fragment_per_peak_prior_proj is not None
                             and fragment_per_peak_prior is not None
@@ -1407,6 +1426,7 @@ class FragmentResidualDenoiser(nn.Module):
         fragment_triangle_update_enabled: bool = True,
         fragment_elem_pair_prior_dim: int = 0,
         uncertainty_gate_thresh: float = 0.0,
+        fragment_bridge_port_enabled: bool = False,
     ):
         super().__init__()
         self.hidden_dim = hidden_dim
@@ -1434,6 +1454,7 @@ class FragmentResidualDenoiser(nn.Module):
                     fragment_co_membership_per_head_enabled=fragment_co_membership_per_head_enabled,
                     fragment_triangle_update_enabled=fragment_triangle_update_enabled,
                     fragment_elem_pair_prior_dim=fragment_elem_pair_prior_dim,
+                    fragment_bridge_port_enabled=fragment_bridge_port_enabled,
                 )
                 for _ in range(max(1, int(num_layers)))
             ]
