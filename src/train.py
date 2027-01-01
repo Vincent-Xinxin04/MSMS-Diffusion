@@ -1539,7 +1539,7 @@ def compute_losses(
         "L_global_topology": loss_global_topology.detach(),
         "L_base_kl": loss_base_kl.detach(),
         "L_attn_align": loss_attn_align.detach(),
-        "L_partition": loss_partition.detach(),
+        "L_partition": (loss_partition.detach() if "loss_partition" in locals() else loss_diffusion * 0),
         "L_mapping": out.get("fragment_mapping_loss", loss_diffusion * 0).detach(),
         "L_fragment_peak_presence": out.get(
             "fragment_peak_presence_loss", loss_diffusion * 0
