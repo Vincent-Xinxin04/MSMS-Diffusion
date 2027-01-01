@@ -2691,12 +2691,31 @@ class FEGDiffModel(nn.Module):
                 keep_fg = torch.ones(X.shape[0], device=X.device, dtype=torch.float32)
                 keep_spec = torch.ones(X.shape[0], device=X.device, dtype=torch.float32)
             fg_min_t = float(self.cfg.get("fragment_guided_time_gate_min_t", 0.0))
+            fg_bg_min_t = float(self.cfg.get("fragment_guided_bg_min_t", 0.0))
+            if fg_bg_min_t > fg_min_t:
+                n_ha_ev = node_mask.sum(dim=-1)
+                is_bg_ev = (n_ha_ev >= 15) & (n_ha_ev <= 24)
+                fg_min_t_vec = torch.where(
+                    is_bg_ev,
+                    t.float().new_full((X.shape[0],), fg_bg_min_t),
+                    t.float().new_full((X.shape[0],), fg_min_t),
+                )
+            else:
+                fg_min_t_vec = None
             fg_max_t = float(self.cfg.get("fragment_guided_time_gate_max_t", 1.0))
             fg_t_width = max(1e-3, float(self.cfg.get("fragment_guided_time_gate_width", 0.03)))
-            if fg_min_t > 0.0:
+            if fg_min_t_vec is not None:
+                keep_fg = keep_fg * torch.sigmoid((t.float() - fg_min_t_vec) / fg_t_width)
+            elif fg_min_t > 0.0:
                 keep_fg = keep_fg * torch.sigmoid((t.float() - fg_min_t) / fg_t_width)
             if fg_max_t < 1.0:
                 keep_fg = keep_fg * torch.sigmoid((fg_max_t - t.float()) / fg_t_width)
+            if bool(self.cfg.get("fragment_guided_multi_regime_eval", False)) and X.shape[0] >= 4:
+                half_b = X.shape[0] // 2
+                cons_scale = float(self.cfg.get("fragment_guided_multi_regime_cons_scale", 0.30))
+                regime_vec = torch.ones(X.shape[0], device=X.device, dtype=torch.float32)
+                regime_vec[half_b:] = cons_scale
+                keep_fg = keep_fg * regime_vec
             if self.fragment_guided_sample_gate is not None:
                 keep_fg = keep_fg * self._compute_fg_sample_gate(node_mask, peak_mask_eff, local)
             fg_g_in = poe_global
@@ -2898,12 +2917,31 @@ class FEGDiffModel(nn.Module):
                 else torch.ones(X.shape[0], device=X.device, dtype=torch.float32)
             )
             fg_min_t = float(self.cfg.get("fragment_guided_time_gate_min_t", 0.0))
+            fg_bg_min_t = float(self.cfg.get("fragment_guided_bg_min_t", 0.0))
+            if fg_bg_min_t > fg_min_t:
+                n_ha_ev = node_mask.sum(dim=-1)
+                is_bg_ev = (n_ha_ev >= 15) & (n_ha_ev <= 24)
+                fg_min_t_vec = torch.where(
+                    is_bg_ev,
+                    t.float().new_full((X.shape[0],), fg_bg_min_t),
+                    t.float().new_full((X.shape[0],), fg_min_t),
+                )
+            else:
+                fg_min_t_vec = None
             fg_max_t = float(self.cfg.get("fragment_guided_time_gate_max_t", 1.0))
             fg_t_width = max(1e-3, float(self.cfg.get("fragment_guided_time_gate_width", 0.03)))
-            if fg_min_t > 0.0:
+            if fg_min_t_vec is not None:
+                keep_fg = keep_fg * torch.sigmoid((t.float() - fg_min_t_vec) / fg_t_width)
+            elif fg_min_t > 0.0:
                 keep_fg = keep_fg * torch.sigmoid((t.float() - fg_min_t) / fg_t_width)
             if fg_max_t < 1.0:
                 keep_fg = keep_fg * torch.sigmoid((fg_max_t - t.float()) / fg_t_width)
+            if bool(self.cfg.get("fragment_guided_multi_regime_eval", False)) and X.shape[0] >= 4:
+                half_b = X.shape[0] // 2
+                cons_scale = float(self.cfg.get("fragment_guided_multi_regime_cons_scale", 0.30))
+                regime_vec = torch.ones(X.shape[0], device=X.device, dtype=torch.float32)
+                regime_vec[half_b:] = cons_scale
+                keep_fg = keep_fg * regime_vec
             if self.fragment_guided_sample_gate is not None:
                 keep_fg = keep_fg * self._compute_fg_sample_gate(node_mask, peak_mask_eff, local)
             fg_g_in = poe_global
