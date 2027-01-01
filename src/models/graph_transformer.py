@@ -48,6 +48,7 @@ class GraphTransformer(nn.Module):
         self_cond_enabled: bool = False,
         exact_ring_features_enabled: bool = False,
         fragment_blueprint_dim: int = 0,
+        fragment_blueprint_edge_gate_max: float = 0.0,
         fragment_elem_pair_direct_dim: int = 0,
     ):
         """
@@ -76,6 +77,7 @@ class GraphTransformer(nn.Module):
         self.fragment_elem_pair_prior_dim = max(0, int(fragment_elem_pair_prior_dim))
         self.fragment_per_peak_prior_dim = max(0, int(fragment_per_peak_prior_dim))
         self.fragment_blueprint_dim = max(0, int(fragment_blueprint_dim))
+        self.fragment_blueprint_edge_gate_max = max(0.0, float(fragment_blueprint_edge_gate_max))
         self.fragment_elem_pair_direct_dim = max(0, int(fragment_elem_pair_direct_dim))
         self.fragment_film_enabled = bool(fragment_film_enabled)
         self.fragment_partition_attention_enabled = bool(fragment_partition_attention_enabled)
@@ -176,6 +178,7 @@ class GraphTransformer(nn.Module):
                     fragment_partition_pure_only=self.fragment_partition_pure_only,
                     fragment_part_attn_bias_enabled=self.fragment_part_attn_bias_enabled,
                     fragment_blueprint_dim=self.fragment_blueprint_dim,
+                    fragment_blueprint_edge_gate_max=self.fragment_blueprint_edge_gate_max,
                     fragment_elem_pair_direct_dim=self.fragment_elem_pair_direct_dim,
                 )
                 for layer_idx in range(num_layers)
@@ -562,6 +565,7 @@ class GraphTransformerLayer(nn.Module):
                  fragment_partition_pure_only: bool = False,
                  fragment_part_attn_bias_enabled: bool = False,
                  fragment_blueprint_dim: int = 0,
+                 fragment_blueprint_edge_gate_max: float = 0.0,
                  fragment_elem_pair_direct_dim: int = 0):
         super().__init__()
         self.hidden_dim = hidden_dim
@@ -757,11 +761,13 @@ class GraphTransformerLayer(nn.Module):
         self.edge_mlp = MLP([hidden_dim * 3, hidden_dim * 2, hidden_dim])
         self.edge_norm = nn.LayerNorm(hidden_dim)
         self.dropout = dropout
+        self.blueprint_edge_gate_max = max(0.0, float(fragment_blueprint_edge_gate_max))
         if fragment_blueprint_dim > 0:
             self.blueprint_edge_film = nn.Linear(fragment_blueprint_dim, hidden_dim * 2)
             nn.init.zeros_(self.blueprint_edge_film.weight)
             nn.init.zeros_(self.blueprint_edge_film.bias)
-            self.blueprint_edge_gate = nn.Parameter(torch.full((), 0.15))
+            init_bp_e = 0.5 if self.blueprint_edge_gate_max > 0.0 else 0.15
+            self.blueprint_edge_gate = nn.Parameter(torch.full((), init_bp_e))
         else:
             self.blueprint_edge_film = None
             self.register_parameter("blueprint_edge_gate", None)
@@ -1354,6 +1360,8 @@ class GraphTransformerLayer(nn.Module):
             bp_e_ss = self.blueprint_edge_film(fragment_blueprint.to(e.dtype))
             bp_scale, bp_shift = bp_e_ss.chunk(2, dim=-1)
             bp_e_gate = torch.tanh(self.blueprint_edge_gate).to(e.dtype)
+            if self.blueprint_edge_gate_max > 0.0:
+                bp_e_gate = bp_e_gate * self.blueprint_edge_gate_max
             if fragment_scale is not None:
                 bp_e_gate = bp_e_gate * fragment_scale.to(e.dtype).view(bs, 1, 1, 1)
             e = e * (1.0 + bp_e_gate * bp_scale.view(bs, 1, 1, d)) + bp_e_gate * bp_shift.view(bs, 1, 1, d)

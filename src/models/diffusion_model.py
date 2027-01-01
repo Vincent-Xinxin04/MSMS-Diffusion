@@ -703,9 +703,12 @@ class FEGDiffModel(nn.Module):
                         self.cfg.get("fragment_guided_triangle_update_enabled", False)
                     ),
                     fragment_elem_pair_prior_dim=(
-                        0
-                        if bool(self.cfg.get("fragment_partition_attention_enabled", False))
-                        else bond_dim
+                        bond_dim
+                        if (
+                            not bool(self.cfg.get("fragment_partition_attention_enabled", False))
+                            and bool(self.cfg.get("fragment_elem_pair_prior_enabled", False))
+                        )
+                        else 0
                     ),
                     fragment_per_peak_prior_dim=(
                         bond_dim if bool(self.cfg.get("fragment_per_peak_elem_co_membership_enabled", False)) else 0
@@ -730,12 +733,17 @@ class FEGDiffModel(nn.Module):
                         if bool(self.cfg.get("fragment_blueprint_film_enabled", False))
                         else 0
                     ),
+                    fragment_blueprint_edge_gate_max=float(
+                        self.cfg.get("fragment_blueprint_edge_gate_max", 0.0)
+                    ),
                     fragment_elem_pair_direct_dim=(
                         bond_dim
                         if bool(self.cfg.get("fragment_elem_pair_prior_enabled", False))
                         else 0
                     ),
-                    fragment_film_enabled=True,
+                    fragment_film_enabled=bool(
+                        self.cfg.get("fragment_guided_film_enabled", True)
+                    ),
                 )
                 for parameter in self.fragment_guided_denoiser.mlp_out_X.parameters():
                     parameter.requires_grad_(False)
