@@ -27,7 +27,7 @@ model:
   cascade_valence_projection: true
   bond_positive_weight: 1.0
 
-  # Match locked Stage 2A (s2a_v23) + Stage 2B (s2b_v29) frozen architecture
+  # Match locked Stage 2A (s2a_v27) + Stage 2B (Row 2) frozen architecture
   fragment_peak_adapter_layers: 2
   fragment_peak_adapter_dropout: 0.05
   fragment_peak_input_phys_enabled: true
@@ -38,6 +38,9 @@ model:
   structure_aware_projection_enabled: true
   structure_align_beta_init: 0.2
   fragment_local_bond_chunk: 32
+  fragment_global_blueprint_enabled: true
+  fragment_blueprint_film_enabled: true
+  fragment_elem_pair_prior_enabled: true
   fragment_guided_denoiser_enabled: true
   fragment_guided_residual_mode: false
   fragment_guided_top_layers: 6
@@ -51,8 +54,9 @@ model:
   fragment_part_attn_bias_enabled: true
   fragment_guided_self_cond_enabled: true
   fragment_guided_self_cond_prob: 0.50
+  fragment_guided_self_cond_max_t: 0.40
   fragment_guided_exact_ring_enabled: true
-  fragment_guided_lora_rank: 0
+  fragment_guided_lora_rank: 8
   fragment_guided_lora_alpha: 16.0
   fragment_guided_lora_protect_film: true
   fragment_guided_lora_include_spec_attn: false
@@ -73,9 +77,9 @@ model:
 
   # Stage 3: Chain directly onto frozen Row 2 single-path distribution (train + val)
   corrector_fg_alpha: 1.0
-  corrector_train_max_t: 150
+  corrector_train_max_t: 250
   correction_low_noise_window_enabled: true
-  correction_cutoff_t: 0.30
+  correction_cutoff_t: 0.50
   correction_cutoff_width: 0.04
   lambda0: 1.0
   gamma: 1.0
@@ -87,7 +91,7 @@ model:
   fragment_positive_bond_weight: 0.0
   projection_stage3_loss_weight: 0.05
 
-  # Bridge-protected 9-dim chem-state + confident-edge anchor + anti-harm + realistic defect training
+  # Bridge-protected 9-dim chem-state + confident-edge anchor + blueprint-conflict trust gate + realistic defect training
   edge_corrector_relational_enabled: true
   edge_corrector_tri_rank: 32
   corrector_chem_state_enabled: true
@@ -95,13 +99,14 @@ model:
   correction_trust_gate_enabled: true
   correction_trust_gate_peak_count_feature_enabled: true
   correction_trust_gate_size_coverage_enabled: true
+  correction_trust_gate_blueprint_conflict_enabled: true
   correction_confident_edge_anchor: true
   correction_confident_edge_threshold: 0.90
   correction_confident_edge_floor: 0.15
   correction_error_focus_weight: 0.35
   correction_no_harm_weight: 0.25
   correction_chem_valid_loss_weight: 0.20
-  corrector_neural_repair_prob: 0.30
+  corrector_neural_repair_prob: 0.50
 
 train:
   training_stage: corrector_train
@@ -115,6 +120,6 @@ train:
   warmup_steps: 150
   weight_decay: 0.0001
   grad_clip: 1.0
-  save_interval: 5
+  save_interval: 2
   amp: true
   amp_dtype: bfloat16

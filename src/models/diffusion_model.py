@@ -846,6 +846,9 @@ class FEGDiffModel(nn.Module):
         self.correction_trust_gate_size_coverage_enabled = bool(
             self.cfg.get("correction_trust_gate_size_coverage_enabled", False)
         )
+        self.correction_trust_gate_blueprint_conflict_enabled = bool(
+            self.cfg.get("correction_trust_gate_blueprint_conflict_enabled", False)
+        )
         if self.correction_trust_gate_enabled:
             # Per-edge trust uses mapping, local-bond, candidate-margin, and
             # cross-peak consistency features. Cumulative support is excluded.
@@ -853,12 +856,16 @@ class FEGDiffModel(nn.Module):
             # repeated independent peak support without changing the residual MLP.
             # The optional size/coverage features let the gate attenuate unsupported
             # regions on large molecules (HA >= 19) where fragment ambiguity is high.
+            # The optional blueprint-conflict features feed echo-free Stage 2A
+            # ring/FG discrepancy ONLY into the scalar trust gate (never altering
+            # the explicit map_to_parent edge correction direction).
             # A zero final layer makes the multiplier exactly one at initialization,
             # so loading a trained cascade starts with identical correction logits.
             trust_feature_dim = (
                 12
                 + int(self.correction_trust_gate_peak_count_feature_enabled)
                 + 2 * int(self.correction_trust_gate_size_coverage_enabled)
+                + 3 * int(self.correction_trust_gate_blueprint_conflict_enabled)
             )
             self.correction_trust_gate = nn.Sequential(
                 nn.Linear(trust_feature_dim, 64), nn.GELU(), nn.LayerNorm(64),
@@ -1636,6 +1643,51 @@ class FEGDiffModel(nn.Module):
                 endpoint_cov_feat = 0.5 * (membership.unsqueeze(2) + membership.unsqueeze(1))
                 gate_feature_values.append(mol_size_feat)
                 gate_feature_values.append(endpoint_cov_feat)
+            if self.correction_trust_gate_blueprint_conflict_enabled:
+                bp_pred = fragment.get("global_blueprint_pred")
+                if bp_pred is not None and bp_pred.shape[-1] >= 10:
+                    bp_f = bp_pred.detach().float()
+                    eye_bp = torch.eye(n, device=base_probs.device, dtype=torch.bool).unsqueeze(0)
+                    pair_bp = (node_mask.unsqueeze(2) & node_mask.unsqueeze(1) & (~eye_bp)).float()
+                    p_bond_bp = (1.0 - base_probs[..., 0].float()).clamp(0.0, 1.0) * pair_bp
+                    draft_rings = (
+                        0.5 * p_bond_bp.sum(dim=(-1, -2)) - node_mask.float().sum(dim=-1) + 1.0
+                    ).clamp_min(0.0)
+                    bp_ring_diff = (
+                        (torch.log1p(draft_rings) - bp_f[:, 0]) / 2.0
+                    ).clamp(-1.5, 1.5).view(batch, 1, 1).expand(-1, n, n)
+                    atypes_bp = self.atom_types
+                    idx_c = atypes_bp.index("C") if "C" in atypes_bp else 0
+                    idx_n = atypes_bp.index("N") if "N" in atypes_bp else 1
+                    idx_o = atypes_bp.index("O") if "O" in atypes_bp else 2
+                    pat_bp = fragment["parent_atom_types"].float()
+                    is_c = pat_bp[..., idx_c]
+                    is_n = pat_bp[..., idx_n]
+                    is_o = pat_bp[..., idx_o]
+                    co_pair = (is_c[:, :, None] * is_o[:, None, :] + is_o[:, :, None] * is_c[:, None, :]) * pair_bp
+                    cn_pair = (is_c[:, :, None] * is_n[:, None, :] + is_n[:, :, None] * is_c[:, None, :]) * pair_bp
+                    cc_pair = (is_c[:, :, None] * is_c[:, None, :]) * pair_bp
+                    d_co_dbl = torch.log1p((0.5 * (co_pair * base_probs[..., 2].float()).sum(dim=(-1, -2))).clamp_min(0.0))
+                    d_co_sng = torch.log1p((0.5 * (co_pair * base_probs[..., 1].float()).sum(dim=(-1, -2))).clamp_min(0.0))
+                    d_cn = torch.log1p((0.5 * (cn_pair * p_bond_bp).sum(dim=(-1, -2))).clamp_min(0.0))
+                    d_cc_dbl = torch.log1p((0.5 * (cc_pair * base_probs[..., 2].float()).sum(dim=(-1, -2))).clamp_min(0.0))
+                    err_co_dbl = (d_co_dbl - bp_f[:, 6]).abs()
+                    err_co_sng = (d_co_sng - bp_f[:, 7]).abs()
+                    err_cn = (d_cn - bp_f[:, 8]).abs()
+                    err_cc_dbl = (d_cc_dbl - bp_f[:, 9]).abs()
+                    bp_fg_mismatch = (
+                        (err_co_dbl + err_co_sng + err_cn + err_cc_dbl) / 4.0
+                    ).clamp(0.0, 1.5).view(batch, 1, 1).expand(-1, n, n)
+                    edge_bp_fg_conflict = (
+                        co_pair * (0.5 * (err_co_dbl + err_co_sng)).view(batch, 1, 1)
+                        + cn_pair * err_cn.view(batch, 1, 1)
+                        + cc_pair * err_cc_dbl.view(batch, 1, 1)
+                    ).clamp(0.0, 1.5)
+                else:
+                    bp_ring_diff = base_probs.new_zeros(batch, n, n)
+                    bp_fg_mismatch = base_probs.new_zeros(batch, n, n)
+                    edge_bp_fg_conflict = base_probs.new_zeros(batch, n, n)
+                gate_feature_values.extend([bp_ring_diff, bp_fg_mismatch, edge_bp_fg_conflict])
             gate_features = torch.stack(gate_feature_values, dim=-1)
             gate_logits = self.correction_trust_gate(gate_features).squeeze(-1)
             gate_logits = 0.5 * (gate_logits + gate_logits.transpose(1, 2))
