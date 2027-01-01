@@ -807,7 +807,7 @@ class FEGDiffModel(nn.Module):
                 nn.Linear(hidden, hidden),
             )
             self.fragment_port_bond_proj = (
-                nn.Linear(7, hidden)
+                nn.Linear(3 + max(1, bond_dim - 1), hidden)
                 if bool(self.cfg.get("fragment_guided_port_bond_summary_enabled", False))
                 else None
             )
