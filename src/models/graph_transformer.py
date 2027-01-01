@@ -1406,10 +1406,12 @@ class FragmentResidualDenoiser(nn.Module):
         fragment_co_membership_per_head_enabled: bool = True,
         fragment_triangle_update_enabled: bool = True,
         fragment_elem_pair_prior_dim: int = 0,
+        uncertainty_gate_thresh: float = 0.0,
     ):
         super().__init__()
         self.hidden_dim = hidden_dim
         self.stable_film = bool(stable_film)
+        self.uncertainty_gate_thresh = max(0.0, min(0.95, float(uncertainty_gate_thresh)))
         self.in_h_norm = nn.LayerNorm(hidden_dim)
         self.in_e_norm = nn.LayerNorm(hidden_dim)
         self.in_p_proj = nn.Linear(bond_dim, hidden_dim)
@@ -1525,6 +1527,13 @@ class FragmentResidualDenoiser(nn.Module):
         if fragment_scale is not None:
             pair_valid = pair_valid * fragment_scale.to(delta_e.dtype).view(bs, 1, 1, 1)
         delta_e = delta_e * pair_valid
+        if self.uncertainty_gate_thresh > 0.0 and p_s1 is not None:
+            # Stage 1 edge-entropy uncertainty gate: zero perturbation on confident Stage 1 edges,
+            # open fragment residual where Stage 1 is uncertain (e.g. competing BG/SM isomers).
+            p_clamped = p_s1.detach().float().clamp_min(1e-8)
+            ent = -(p_clamped * p_clamped.log()).sum(dim=-1) / math.log(max(2, p_clamped.shape[-1]))
+            u_gate = ((ent - self.uncertainty_gate_thresh) / max(1e-4, 1.0 - self.uncertainty_gate_thresh)).clamp(0.0, 1.0)
+            delta_e = delta_e * u_gate.unsqueeze(-1).to(delta_e.dtype)
         return h, e, delta_e
 
 

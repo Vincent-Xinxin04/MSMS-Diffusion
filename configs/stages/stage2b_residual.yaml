@@ -1,0 +1,85 @@
+# Stage 2B v72 (Clean Retrain from Stage 1 row1 + Stage 2A s2a_v27):
+# Novel MS/MS-physical design (100% distinct from DiffMS fingerprint pretraining):
+#   1) 100% frozen Stage 1 backbone (0.000000 drift, guaranteed SM/BG baseline preservation)
+#   2) Lightweight 2-layer FragmentResidualDenoiser (zero-initialized delta_out_E)
+#   3) Stage 1 Edge-Entropy Uncertainty Gate (thresh=0.22): 0 perturbation on confident Stage 1 edges,
+#      opens fragment co-membership + Stage 2A global blueprint + relation tokens ONLY on uncertain edges
+#   4) Mid-to-low scaffold time window [0.12, 0.80] + Anti-Harm KL (w=0.50, thresh=0.70)
+defaults:
+  - dataset: dataset
+  - general: general
+  - model: model
+  - train: train
+  - sampling: sampling
+
+dataset:
+  num_bond_types: 4
+  kekulize_aromatic_bonds: true
+
+model:
+  ablation: cascade_supervised
+  freeze_base_diffusion: true
+  freeze_denoiser_lora: true
+  freeze_spectrum_encoder: true
+  freeze_fragment_relation_encoder: true
+  freeze_edge_corrector: true
+
+  fragment_relation_enabled: true
+  fragment_top_k_peaks: 16
+  fragment_peak_token_dim: 128
+  fragment_relation_dim: 5
+  fragment_relation_hidden_dim: 128
+  fragment_relation_num_layers: 2
+  fragment_relation_num_heads: 4
+  fragment_relation_dropout: 0.1
+  fragment_global_blueprint_enabled: true
+  fragment_blueprint_film_enabled: false
+  fragment_blueprint_dropout: 0.15
+  fragment_elem_pair_prior_enabled: false
+
+  # Enable FragmentResidualDenoiser with Edge-Entropy Uncertainty Gate
+  fragment_guided_denoiser_enabled: true
+  fragment_guided_residual_mode: true
+  fragment_guided_residual_layers: 2
+  fragment_guided_uncertainty_gate_thresh: 0.22
+  fragment_guided_co_membership_enabled: true
+  fragment_guided_co_membership_per_head_enabled: true
+  fragment_guided_triangle_update_enabled: false
+  fragment_guided_edge_bypass_enabled: true
+  fragment_per_peak_elem_co_membership_enabled: false
+  fragment_guided_self_cond_enabled: false
+  fragment_guided_exact_ring_enabled: false
+  fragment_guided_lora_rank: 0
+
+  fragment_guided_drop_prob: 0.10
+  fragment_guided_dropout: 0.10
+  fragment_guided_time_gate_min_t: 0.12
+  fragment_guided_time_gate_max_t: 0.80
+  fragment_guided_time_gate_width: 0.04
+
+  fragment_guided_frag_edge_focus_weight: 1.0
+  fragment_guided_anti_harm_kl_enabled: true
+  fragment_guided_anti_harm_kl_threshold: 0.70
+  backbone_adapt_mid_t_prob: 0.30
+  backbone_adapt_base_kl_weight: 0.50
+
+train:
+  training_stage: fragment_guided_train
+  batch_size: 64
+  num_epochs: 18
+  lr: 3.0e-4
+  fragment_guided_backbone_lr: 0.0
+  fragment_guided_top_backbone_lr: 0.0
+  fragment_guided_lora_lr: 0.0
+  fragment_guided_unfreeze_out_head_lr: 0.0
+  fragment_guided_unfreeze_s2a_top_lr: 0.0
+  lr_schedule: cosine
+  min_lr_ratio: 0.05
+  ema_decay: 0.995
+  ddp_find_unused_parameters: false
+  warmup_steps: 100
+  weight_decay: 0.001
+  grad_clip: 1.0
+  save_interval: 2
+  amp: true
+  amp_dtype: bfloat16

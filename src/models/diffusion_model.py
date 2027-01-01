@@ -665,6 +665,9 @@ class FEGDiffModel(nn.Module):
                         self.cfg.get("fragment_guided_triangle_update_enabled", False)
                     ),
                     fragment_elem_pair_prior_dim=bond_dim,
+                    uncertainty_gate_thresh=float(
+                        self.cfg.get("fragment_guided_uncertainty_gate_thresh", 0.0)
+                    ),
                 )
             else:
                 self.fragment_guided_denoiser = GraphTransformer(
