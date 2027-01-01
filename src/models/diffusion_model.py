@@ -2450,15 +2450,15 @@ class FEGDiffModel(nn.Module):
                     poe_tokens = self.fragment_poe_token_proj(poe_ft_in)
                     if (
                         getattr(self, "fragment_port_bond_proj", None) is not None
-                        and "local_boundary" in fragment_graph
-                        and "local_active" in fragment_graph
-                        and "local_bond" in fragment_graph
+                        and "local_boundary" in local
+                        and "local_active" in local
+                        and "local_bond" in local
                     ):
                         # Summarize Stage 2A 32-node local_boundary (ports) + local_bond (bond types) per peak
-                        ch_w = fragment_graph["choice"].float()  # (B, K, S)
-                        la = fragment_graph["local_active"].float()  # (B, K, S, 32)
-                        lb = fragment_graph["local_boundary"].float()  # (B, K, S, 32)
-                        lbn = fragment_graph["local_bond"].float()  # (B, K, S, 32, 32, 5)
+                        ch_w = choice_w.float()  # (B, K, S) normalized slot probabilities
+                        la = local["local_active"].float()  # (B, K, S, 32)
+                        lb = local["local_boundary"].float()  # (B, K, S, 32)
+                        lbn = local["local_bond"].float()  # (B, K, S, 32, 32, 5)
                         if top_idx_f is not None:
                             ch_w = torch.gather(ch_w, 1, top_idx_f.unsqueeze(-1).expand(-1, -1, ch_w.shape[-1]))
                             la = torch.gather(la, 1, top_idx_f[:, :, None, None].expand(-1, -1, la.shape[2], la.shape[3]))
