@@ -3263,6 +3263,7 @@ def main():
                     "fragment_poe_token_proj.",
                     "fragment_port_bond_proj.",
                     "fragment_relation_gnn.",
+                    "fragment_guided_sample_gate.",
                 ]
             )
         if training_stage == "corrector_train":
@@ -3440,6 +3441,11 @@ def main():
             model.fragment_relation_gnn.requires_grad_(True)
         if getattr(model, "fragment_guided_sample_gate", None) is not None:
             model.fragment_guided_sample_gate.requires_grad_(True)
+        if bool(cfg.model.get("fragment_guided_unfreeze_mapping_heads", False)):
+            model.fragment_relation_encoder.local_query.requires_grad_(True)
+            model.fragment_relation_encoder.parent_key.requires_grad_(True)
+            if getattr(model.fragment_relation_encoder, "dustbin_head", None) is not None:
+                model.fragment_relation_encoder.dustbin_head.requires_grad_(True)
     else:
         if getattr(model, "fragment_guided_denoiser", None) is not None:
             model.fragment_guided_denoiser.requires_grad_(False)
@@ -3480,6 +3486,7 @@ def main():
             raise ValueError("train.fragment_guided_backbone_lr 必须在 [0, train.lr] 内（0 表示冻结拷贝主干防过拟合）")
         fg_out_lr = float(cfg.train.get("fragment_guided_unfreeze_out_head_lr", 0.0))
         fg_s2a_lr = float(cfg.train.get("fragment_guided_unfreeze_s2a_top_lr", 0.0))
+        fg_map_lr = float(cfg.train.get("fragment_guided_mapping_lr", 0.0))
         fg_top_bb_lr = float(cfg.train.get("fragment_guided_top_backbone_lr", 0.0))
         fg_lora_lr = float(cfg.train.get("fragment_guided_lora_lr", 1.5e-4))
         fg_num_layers = int(cfg.model.num_layers)
@@ -3500,12 +3507,21 @@ def main():
         fg_lora_params = []
         fg_out_params = []
         fg_s2a_params = []
+        fg_map_params = []
         fg_top_bb_params = []
         fg_bb_params = []
         for n, p in model.named_parameters():
             if fg_s2a_lr > 0.0 and n.startswith(s2a_top_prefixes):
                 p.requires_grad_(True)
                 fg_s2a_params.append(p)
+                continue
+            if fg_map_lr > 0.0 and n.startswith((
+                "fragment_relation_encoder.local_query.",
+                "fragment_relation_encoder.parent_key.",
+                "fragment_relation_encoder.dustbin_head.",
+            )):
+                p.requires_grad_(True)
+                fg_map_params.append(p)
                 continue
             if not p.requires_grad:
                 continue
@@ -3593,6 +3609,12 @@ def main():
                 "params": fg_s2a_params,
                 "lr": fg_s2a_lr,
                 "lr_scale": fg_s2a_lr / base_lr,
+            })
+        if fg_map_params:
+            optimizer_params.append({
+                "params": fg_map_params,
+                "lr": fg_map_lr,
+                "lr_scale": fg_map_lr / base_lr,
             })
         if fg_top_bb_params:
             optimizer_params.append({

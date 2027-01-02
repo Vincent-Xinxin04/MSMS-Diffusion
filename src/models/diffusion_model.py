@@ -2046,7 +2046,6 @@ class FEGDiffModel(nn.Module):
             explicit_positive_correction,
         )
 
-    @torch.no_grad()
     def _project_parent_fragment_topology(
         self,
         local: dict[str, torch.Tensor],
@@ -2057,120 +2056,126 @@ class FEGDiffModel(nn.Module):
         encoded: dict[str, torch.Tensor],
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Project Stage 2A 32-node local fragment subgraphs into parent-space
-        node/edge topology features for Stage 2B conditioning (frozen Stage 2A)."""
-        use_eval_cache = not self.training
-        cached_proj = encoded.get("_eval_fg_proj_cache") if use_eval_cache else None
-        if cached_proj is not None:
-            local_for_proj, peak_evidence_weight = cached_proj
-        else:
-            local_for_proj = local
-            peak_evidence_weight = None
-            proj_topk = int(self.cfg.get("projection_topk_peaks", 20))
-            local_peak_mask = local["peak_mask"].bool()
-            if proj_topk > 0 and local_peak_mask.shape[1] > proj_topk:
-                score = local.get("peak_presence_prob")
-                if score is None:
-                    score = local["confidence"].max(dim=-1).values
-                score = score.float()
-                if "choice" in local:
-                    ch_w = local["choice"].float().exp()
-                    ch_w = ch_w / ch_w.sum(dim=-1, keepdim=True).clamp_min(1e-6)
-                    score = score * (0.5 + 0.5 * ch_w.max(dim=-1).values)
-                score = score.masked_fill(~local_peak_mask, -1e4)
-                top_idx = score.topk(proj_topk, dim=1).indices
-                local_for_proj = self.fragment_relation_encoder.slice_peaks(local, top_idx)
-            min_proj_conf = float(self.cfg.get("projection_min_confidence", 0.25))
-            if min_proj_conf > 0.0:
-                p_conf_proj = local_for_proj.get("peak_presence_prob")
-                if p_conf_proj is None:
-                    p_conf_proj = local_for_proj["confidence"].max(dim=-1).values
-                conf_gate = torch.sigmoid((p_conf_proj.float() - min_proj_conf) / 0.08)
-                peak_evidence_weight = conf_gate * local_for_proj["peak_mask"].to(conf_gate.dtype)
-            if use_eval_cache:
-                fre = self.fragment_relation_encoder
-                cached_local = dict(local_for_proj)
-                cached_local["_cached_local_query"] = fre.local_query(cached_local["local_nodes"])
-                atom_compat = torch.einsum(
-                    "bkjla,bna->bkjln", cached_local["local_atom_probs"], X
-                ).clamp_min(1e-8)
-                cached_local["_cached_atom_compat_log"] = (
-                    fre.mapping_element_compatibility_scale * atom_compat.log()
-                )
-                if fre.structure_align_beta is not None and "local_bond" in cached_local:
-                    lc = cached_local["local_nodes"].shape[3]
-                    off_local = ~torch.eye(lc, device=X.device, dtype=torch.bool)
-                    la_f = cached_local["local_active"].float()
-                    l_adj = (
-                        (1.0 - cached_local["local_bond"][..., 0].float())
-                        * la_f.unsqueeze(-1)
-                        * la_f.unsqueeze(-2)
-                        * off_local
+        node/edge topology features for Stage 2B conditioning."""
+        allow_map_grad = (
+            self.training
+            and bool(self.cfg.get("fragment_guided_unfreeze_mapping_heads", False))
+        )
+        grad_ctx = torch.enable_grad() if allow_map_grad else torch.no_grad()
+        with grad_ctx:
+            use_eval_cache = not self.training
+            cached_proj = encoded.get("_eval_fg_proj_cache") if use_eval_cache else None
+            if cached_proj is not None:
+                local_for_proj, peak_evidence_weight = cached_proj
+            else:
+                local_for_proj = local
+                peak_evidence_weight = None
+                proj_topk = int(self.cfg.get("projection_topk_peaks", 20))
+                local_peak_mask = local["peak_mask"].bool()
+                if proj_topk > 0 and local_peak_mask.shape[1] > proj_topk:
+                    score = local.get("peak_presence_prob")
+                    if score is None:
+                        score = local["confidence"].max(dim=-1).values
+                    score = score.float()
+                    if "choice" in local:
+                        ch_w = local["choice"].float().exp()
+                        ch_w = ch_w / ch_w.sum(dim=-1, keepdim=True).clamp_min(1e-6)
+                        score = score * (0.5 + 0.5 * ch_w.max(dim=-1).values)
+                    score = score.masked_fill(~local_peak_mask, -1e4)
+                    top_idx = score.topk(proj_topk, dim=1).indices
+                    local_for_proj = self.fragment_relation_encoder.slice_peaks(local, top_idx)
+                min_proj_conf = float(self.cfg.get("projection_min_confidence", 0.25))
+                if min_proj_conf > 0.0:
+                    p_conf_proj = local_for_proj.get("peak_presence_prob")
+                    if p_conf_proj is None:
+                        p_conf_proj = local_for_proj["confidence"].max(dim=-1).values
+                    conf_gate = torch.sigmoid((p_conf_proj.float() - min_proj_conf) / 0.08)
+                    peak_evidence_weight = conf_gate * local_for_proj["peak_mask"].to(conf_gate.dtype)
+                if use_eval_cache:
+                    fre = self.fragment_relation_encoder
+                    cached_local = dict(local_for_proj)
+                    cached_local["_cached_local_query"] = fre.local_query(cached_local["local_nodes"])
+                    atom_compat = torch.einsum(
+                        "bkjla,bna->bkjln", cached_local["local_atom_probs"], X
+                    ).clamp_min(1e-8)
+                    cached_local["_cached_atom_compat_log"] = (
+                        fre.mapping_element_compatibility_scale * atom_compat.log()
                     )
-                    cached_local["_cached_local_adj_norm"] = (
-                        l_adj / l_adj.sum(dim=-1, keepdim=True).clamp_min(1.0)
-                    )
-                if fre.mapping_assignment == "partial_sinkhorn":
-                    if fre.dustbin_head is not None:
-                        cached_local["_cached_dustbin"] = (
-                            fre.dustbin_head(cached_local["local_nodes"]).float()
-                            / fre.mapping_temperature
-                            + fre.mapping_unmatched_bias
+                    if fre.structure_align_beta is not None and "local_bond" in cached_local:
+                        lc = cached_local["local_nodes"].shape[3]
+                        off_local = ~torch.eye(lc, device=X.device, dtype=torch.bool)
+                        la_f = cached_local["local_active"].float()
+                        l_adj = (
+                            (1.0 - cached_local["local_bond"][..., 0].float())
+                            * la_f.unsqueeze(-1)
+                            * la_f.unsqueeze(-2)
+                            * off_local
                         )
-                    else:
-                        b_, p_, s_, lc_, _ = cached_local["local_nodes"].shape
-                        cached_local["_cached_dustbin"] = torch.full(
-                            (b_, p_, s_, lc_, 1),
-                            fre.mapping_unmatched_bias,
-                            dtype=torch.float32,
-                            device=X.device,
+                        cached_local["_cached_local_adj_norm"] = (
+                            l_adj / l_adj.sum(dim=-1, keepdim=True).clamp_min(1.0)
                         )
-                local_for_proj = cached_local
-                encoded["_eval_fg_proj_cache"] = (local_for_proj, peak_evidence_weight)
+                    if fre.mapping_assignment == "partial_sinkhorn":
+                        if fre.dustbin_head is not None:
+                            cached_local["_cached_dustbin"] = (
+                                fre.dustbin_head(cached_local["local_nodes"]).float()
+                                / fre.mapping_temperature
+                                + fre.mapping_unmatched_bias
+                            )
+                        else:
+                            b_, p_, s_, lc_, _ = cached_local["local_nodes"].shape
+                            cached_local["_cached_dustbin"] = torch.full(
+                                (b_, p_, s_, lc_, 1),
+                                fre.mapping_unmatched_bias,
+                                dtype=torch.float32,
+                                device=X.device,
+                            )
+                    local_for_proj = cached_local
+                    encoded["_eval_fg_proj_cache"] = (local_for_proj, peak_evidence_weight)
 
-        frag = self.fragment_relation_encoder.map_to_parent(
-            local_for_proj,
-            parent_nodes.detach(),
-            X,
-            node_mask,
-            project_edges=True,
-            peak_evidence_weight=peak_evidence_weight,
-            compute_reliability=False,
-            joint_fragment_mapping=False,
-            parent_edge_probs=(
-                parent_edge_probs.detach().float()
-                if (parent_edge_probs is not None and self.fragment_relation_encoder.structure_align_beta is not None)
-                else None
-            ),
-        )
-        node_ev = frag["node_evidence"].float()
-        if "boundary" in frag:
-            slot_w = (
-                frag["choice"].exp()
-                * frag["confidence"]
-                * frag["peak_mask"].unsqueeze(-1)
+            frag = self.fragment_relation_encoder.map_to_parent(
+                local_for_proj,
+                parent_nodes.detach(),
+                X,
+                node_mask,
+                project_edges=True,
+                peak_evidence_weight=peak_evidence_weight,
+                compute_reliability=False,
+                joint_fragment_mapping=False,
+                parent_edge_probs=(
+                    parent_edge_probs.detach().float()
+                    if (parent_edge_probs is not None and self.fragment_relation_encoder.structure_align_beta is not None)
+                    else None
+                ),
             )
-            if frag.get("peak_evidence_weight") is not None:
-                slot_w = slot_w * frag["peak_evidence_weight"].unsqueeze(-1).to(slot_w.dtype)
-            p_bnd = (frag["boundary"] * slot_w.unsqueeze(-1)).sum((1, 2)).clamp(0, 1).float().unsqueeze(-1)
-        elif "parent_boundary" in frag:
-            p_bnd = frag["parent_boundary"].float()
-            if p_bnd.ndim == 2:
-                p_bnd = p_bnd.unsqueeze(-1)
-        else:
-            p_bnd = node_ev.new_zeros((node_ev.shape[0], node_ev.shape[1], 1))
-        parent_frag_h = torch.cat([node_ev, p_bnd], dim=-1)
-        def _as_4d(t_in: torch.Tensor) -> torch.Tensor:
-            t_f = t_in.float()
-            return t_f.unsqueeze(-1) if t_f.ndim == 3 else t_f
-        parent_frag_e = torch.cat(
-            [
-                frag["edge_evidence"].float(),
-                _as_4d(frag["edge_support"]),
-                _as_4d(frag["edge_negative_support"]),
-                _as_4d(frag["edge_coverage_support"]),
-            ],
-            dim=-1,
-        )
+            node_ev = frag["node_evidence"].float()
+            if "boundary" in frag:
+                slot_w = (
+                    frag["choice"].exp()
+                    * frag["confidence"]
+                    * frag["peak_mask"].unsqueeze(-1)
+                )
+                if frag.get("peak_evidence_weight") is not None:
+                    slot_w = slot_w * frag["peak_evidence_weight"].unsqueeze(-1).to(slot_w.dtype)
+                p_bnd = (frag["boundary"] * slot_w.unsqueeze(-1)).sum((1, 2)).clamp(0, 1).float().unsqueeze(-1)
+            elif "parent_boundary" in frag:
+                p_bnd = frag["parent_boundary"].float()
+                if p_bnd.ndim == 2:
+                    p_bnd = p_bnd.unsqueeze(-1)
+            else:
+                p_bnd = node_ev.new_zeros((node_ev.shape[0], node_ev.shape[1], 1))
+            parent_frag_h = torch.cat([node_ev, p_bnd], dim=-1)
+            def _as_4d(t_in: torch.Tensor) -> torch.Tensor:
+                t_f = t_in.float()
+                return t_f.unsqueeze(-1) if t_f.ndim == 3 else t_f
+            parent_frag_e = torch.cat(
+                [
+                    frag["edge_evidence"].float(),
+                    _as_4d(frag["edge_support"]),
+                    _as_4d(frag["edge_negative_support"]),
+                    _as_4d(frag["edge_coverage_support"]),
+                ],
+                dim=-1,
+            )
         return parent_frag_h, parent_frag_e
 
     def _compute_fg_sample_gate(
