@@ -2145,15 +2145,20 @@ class FEGDiffModel(nn.Module):
         node_ev = frag["node_evidence"].float()
         if "parent_boundary" in frag:
             p_bnd = frag["parent_boundary"].float()
+            if p_bnd.ndim == 2:
+                p_bnd = p_bnd.unsqueeze(-1)
         else:
-            p_bnd = node_ev.new_zeros((node_ev.shape[0], node_ev.shape[1]))
-        parent_frag_h = torch.cat([node_ev, p_bnd.unsqueeze(-1)], dim=-1)
+            p_bnd = node_ev.new_zeros((node_ev.shape[0], node_ev.shape[1], 1))
+        parent_frag_h = torch.cat([node_ev, p_bnd], dim=-1)
+        def _as_4d(t_in: torch.Tensor) -> torch.Tensor:
+            t_f = t_in.float()
+            return t_f.unsqueeze(-1) if t_f.ndim == 3 else t_f
         parent_frag_e = torch.cat(
             [
                 frag["edge_evidence"].float(),
-                frag["edge_support"].float().unsqueeze(-1),
-                frag["edge_negative_support"].float().unsqueeze(-1),
-                frag["edge_coverage_support"].float().unsqueeze(-1),
+                _as_4d(frag["edge_support"]),
+                _as_4d(frag["edge_negative_support"]),
+                _as_4d(frag["edge_coverage_support"]),
             ],
             dim=-1,
         )
