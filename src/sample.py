@@ -481,6 +481,10 @@ def sample_molecules(
     sc_max_t: float = 1.0,
     sc_min_t: float = 0.0,
     fg_cfg_scale: float = 0.0,
+    smc_blueprint_scale: float = 0.0,
+    smc_steps: tuple[int, ...] = (200, 140, 90, 50),
+    smc_ess_ratio: float = 0.60,
+    smc_preserve_frac: float = 0.25,
 ) -> torch.Tensor:
     """反向采样；固定谱图/碎片表征在整条链中只编码一次。"""
     bs, n, _ = X.shape
@@ -529,6 +533,30 @@ def sample_molecules(
         leave=False, dynamic_ncols=True, disable=not show_progress,
     )
     prev_clean = None
+    # Optional Feynman-Kac / Twisted Diffusion Blueprint SMC steering (100% Stage-1-independent)
+    smc_active = (
+        float(smc_blueprint_scale) > 0.0
+        and bs >= 4
+        and isinstance(encoded.get("fragment_local"), dict)
+        and "global_blueprint_pred" in encoded["fragment_local"]
+        and len(smc_steps) > 0
+    )
+    smc_step_set = set(int(s) for s in smc_steps) if smc_active else set()
+    if smc_active:
+        from src.models.fragment_relation_encoder import _compute_molecular_blueprint_targets
+        # Verified high-correlation blueprint weights (zero weight on noisy r5/r7p/bridged/triple):
+        # [num_rings, r5, r6, r7p, bridged, arom_rings, C=O, C-O, C-N, C=C, triple, branch_C]
+        smc_bp_weights = torch.tensor(
+            [1.5, 0.0, 0.8, 0.0, 0.0, 2.0, 0.6, 1.0, 2.0, 2.0, 0.0, 1.2],
+            device=X.device, dtype=torch.float32,
+        )
+        smc_bp_weights = smc_bp_weights / smc_bp_weights.sum()
+        smc_bp_pred = encoded["fragment_local"]["global_blueprint_pred"].detach().float().to(X.device)
+        smc_log_w = torch.zeros(bs, device=X.device, dtype=torch.float32)
+        smc_log_psi_prev = torch.zeros(bs, device=X.device, dtype=torch.float32)
+        smc_n_keep = max(0, min(bs - 2, int(round(bs * float(smc_preserve_frac)))))
+        smc_triu = torch.triu(torch.ones(n, n, device=X.device, dtype=torch.bool), diagonal=1)
+        smc_eye = torch.eye(n, device=X.device, dtype=torch.bool).unsqueeze(0)
     for step_pos, t_int in enumerate(timesteps):
         t = all_t_norm[step_pos].expand(bs)
         t_norm = t_int / T
@@ -574,6 +602,44 @@ def sample_molecules(
         if trace_callback is not None:
             trace_callback(t_int, E, out, next_E)
         E = next_E
+
+        if smc_active and int(t_int) in smc_step_set:
+            # Feynman-Kac particle steering using Stage 2A's 100% Stage-1-independent blueprint
+            e0_cls = p_clean.detach().argmax(dim=-1)
+            e0_sym = torch.where(smc_triu.unsqueeze(0), e0_cls, e0_cls.transpose(1, 2))
+            e0_sym = e0_sym.masked_fill(smc_eye, 0)
+            e0_oh = torch.nn.functional.one_hot(e0_sym, num_classes=p_clean.shape[-1]).float()
+            bp_hat = _compute_molecular_blueprint_targets(
+                X, e0_oh, node_mask, model.atom_types
+            ).to(X.device, dtype=torch.float32)
+            diff_d = torch.nn.functional.smooth_l1_loss(
+                bp_hat, smc_bp_pred, beta=0.2, reduction="none"
+            )
+            energy = (diff_d * smc_bp_weights.unsqueeze(0)).sum(dim=-1)
+            log_psi = -float(smc_blueprint_scale) * energy
+            smc_log_w = smc_log_w + (log_psi - smc_log_psi_prev)
+            smc_log_psi_prev = log_psi
+            w_norm = torch.softmax(smc_log_w, dim=0)
+            ess = 1.0 / (w_norm * w_norm).sum().clamp_min(1e-12)
+            if float(ess.item()) < float(smc_ess_ratio) * float(bs):
+                n_res = bs - smc_n_keep
+                cdf = torch.cumsum(w_norm, dim=0)
+                cdf[-1] = 1.0
+                if common_random_generator is not None:
+                    u0 = torch.rand(1, device=common_random_generator.device, generator=common_random_generator).to(X.device)
+                else:
+                    u0 = torch.rand(1, device=X.device)
+                u = (u0 + torch.arange(n_res, device=X.device, dtype=torch.float32)) / float(n_res)
+                anc = torch.searchsorted(cdf, u).clamp(0, bs - 1)
+                E = torch.cat([E[:smc_n_keep], E.index_select(0, anc)], dim=0)
+                smc_log_psi_prev = torch.cat(
+                    [smc_log_psi_prev[:smc_n_keep], smc_log_psi_prev.index_select(0, anc)], dim=0
+                )
+                if prev_clean is not None:
+                    prev_clean = torch.cat(
+                        [prev_clean[:smc_n_keep], prev_clean.index_select(0, anc)], dim=0
+                    )
+                smc_log_w.zero_()
 
     encoded["_last_self_cond_probs"] = prev_clean
     encoded.pop("_self_cond_probs", None)
@@ -892,6 +958,22 @@ def main():
     parser.add_argument(
         "--fg-cfg-scale", type=float, default=0.0,
         help="Stage 2B 零训练纯神经无分类器谱图+碎片引导系数 gamma（利用 spec_drop 训练的无条件分子式分支放大质谱似然）",
+    )
+    parser.add_argument(
+        "--smc-blueprint-scale", type=float, default=0.0,
+        help="Stage 2A 独立蓝图 Feynman-Kac / SMC 粒子引导强度 beta（0.0=关闭；>0=在 --smc-steps 处按独立蓝图势能重采样）",
+    )
+    parser.add_argument(
+        "--smc-steps", type=str, default="200,140,90,50",
+        help="SMC 粒子引导触发的反向扩散时间步（逗号分隔，默认 '200,140,90,50'）",
+    )
+    parser.add_argument(
+        "--smc-ess-ratio", type=float, default=0.60,
+        help="SMC 触发系统重采样的有效样本量比例阈值 ESS/K（默认 0.60）",
+    )
+    parser.add_argument(
+        "--smc-preserve-frac", type=float, default=0.25,
+        help="SMC 保留的自由探索粒子比例（默认 0.25，防止蓝图离群误差导致原本做对的分子丢失）",
     )
     parser.add_argument(
         "--sampling-steps", type=int, default=0,
@@ -1317,6 +1399,10 @@ def main():
                 sc_max_t=float(args.sc_max_t),
                 sc_min_t=float(args.sc_min_t),
                 fg_cfg_scale=float(args.fg_cfg_scale),
+                smc_blueprint_scale=float(args.smc_blueprint_scale),
+                smc_steps=tuple(int(s.strip()) for s in str(args.smc_steps).split(",") if s.strip()),
+                smc_ess_ratio=float(args.smc_ess_ratio),
+                smc_preserve_frac=float(args.smc_preserve_frac),
             )
             final_attempt_uniforms_cpu = None
             if common_rng is not None:
