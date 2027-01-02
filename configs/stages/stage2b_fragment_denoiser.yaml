@@ -84,8 +84,16 @@ model:
   fragment_guided_time_gate_max_t: 0.55
   fragment_guided_time_gate_width: 0.03
 
+  # Focus 100% of training on active low/mid-noise window (t <= 0.55) + Stage-1 self-rollout
+  # to eliminate exposure bias so delta_out_E learns to fix real Stage-1 isomer/bond errors
+  fragment_guided_train_max_t: 275
+  fragment_guided_self_rollout_prob: 0.40
+  fragment_guided_self_rollout_steps: 2
+  fragment_guided_self_rollout_delta: 8
+  fragment_guided_self_rollout_max_t: 250
+
   # Clean 2-term unbiased loss: standard L_diff + 0.30 * L_attn_align (ZERO KL choke / ZERO bias)
-  backbone_adapt_mid_t_prob: 0.45
+  backbone_adapt_mid_t_prob: 0.0
   backbone_adapt_base_kl_weight: 0.0
   backbone_adapt_attn_align_weight: 0.30
   backbone_adapt_attn_align_max_t: 0.45

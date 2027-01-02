@@ -2035,6 +2035,10 @@ def run_epoch(
                 corrector_max_t = int(cfg.model.get("corrector_train_max_t", T))
                 if 1 <= corrector_max_t < T:
                     stage_max_t = corrector_max_t
+            elif stage_name == "fragment_guided_train":
+                fg_max_t_int = int(cfg.model.get("fragment_guided_train_max_t", T))
+                if 1 <= fg_max_t_int < T:
+                    stage_max_t = fg_max_t_int
             t_int = torch.randint(1, stage_max_t + 1, (bs,), device=device)  # 离散步 t ∈ [1, stage_max_t]
             if training and stage_name in ("backbone_adapt", "fragment_guided_train"):
                 mid_t_prob = float(cfg.model.get("backbone_adapt_mid_t_prob", 0.0))
