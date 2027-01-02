@@ -3262,6 +3262,13 @@ def main():
                 )
             ):
                 warm_ignore_list.append("correction_trust_gate.")
+            if (
+                getattr(model, "fragment_poe_token_proj", None) is not None
+                and "fragment_poe_token_proj.0.weight" in warm_state
+                and warm_state["fragment_poe_token_proj.0.weight"].shape
+                != model.fragment_poe_token_proj[0].weight.shape
+            ):
+                warm_ignore_list.append("fragment_poe_token_proj.")
         _load_initial_model_state(model, warm_state, ignore_prefixes=tuple(warm_ignore_list))
         if (
             bool(cfg.model.get("fragment_guided_denoiser_enabled", False))
