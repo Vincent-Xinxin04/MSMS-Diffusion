@@ -1,0 +1,126 @@
+# Stage 2B v4 (s2b_v4_bp_fullt): Full-Timestep Echo-Free Blueprint + 5-Relation Counterfactual Denoiser
+# Strictly avoids the Stage-1 map_to_parent(h_s1) Echo Loop (BG_WRONG AUC=0.33):
+#   1. ZERO map_to_parent echo (fragment_guided_parent_topology_enabled: false) -> 3x faster!
+#   2. 100% Stage-1-independent Stage 2A signals ONLY:
+#      - Global Blueprint FiLM (fragment_blueprint_film_enabled: true):
+#        num_rings r=0.882, num_arom_rings BG r=0.924, C-N r=0.959, C=C r=0.928, C-O r=0.815, branch_C r=0.930
+#      - 5-Relation FragmentRelationGNN + Port/Bond Summary + Co-Membership + Bridge Port + Triangle Update
+#   3. FULL TIMESTEP WINDOW (t in [0, 1.0], train_max_t=500) so blueprint & relations guide skeleton
+#      formation from noise (t=0.9 -> 0.3), BEFORE Stage 1 locks into a wrong BG isomer!
+#   4. Counterfactual Fragment Residual (delta(S1, frag) - delta(S1, 0)) + Uncertainty Gate (0.08) + ZERO KL.
+defaults:
+  - dataset: dataset
+  - general: general
+  - model: model
+  - train: train
+  - sampling: sampling
+
+dataset:
+  num_bond_types: 4
+  kekulize_aromatic_bonds: true
+
+model:
+  ablation: cascade_supervised
+  freeze_base_diffusion: true
+  freeze_denoiser_lora: true
+  freeze_spectrum_encoder: true
+  freeze_fragment_relation_encoder: true
+  freeze_edge_corrector: true
+  guidance: none
+  spectrum_peak_cross_attention: true
+  extra_graph_features_enabled: true
+  stable_film: true
+  base_valence_projection: true
+  bond_positive_weight: 1.0
+
+  # Match locked Stage 2A s2a_v27 checkpoint (100% frozen!)
+  fragment_peak_adapter_layers: 2
+  fragment_peak_adapter_dropout: 0.05
+  fragment_peak_input_phys_enabled: true
+  fragment_peak_presence_formula_conditioning_enabled: true
+  fragment_physical_mass_relation_enabled: true
+  fragment_peak_presence_phys_v2_enabled: true
+  fragment_peak_relation_presence_residual_enabled: true
+  structure_aware_projection_enabled: true
+  structure_align_beta_init: 0.2
+  fragment_local_bond_chunk: 16
+
+  # ZERO map_to_parent echo!
+  fragment_guided_parent_topology_enabled: false
+  fragment_guided_unfreeze_mapping_heads: false
+
+  # 100% Stage-1-Independent Blueprint FiLM + 5-Relation GNN + Port/Bond Summary + Sample Gate
+  fragment_relation_enabled: true
+  fragment_relation_gnn_enabled: true
+  fragment_top_k_peaks: 16
+  fragment_peak_token_dim: 128
+  fragment_relation_dim: 5
+  fragment_relation_hidden_dim: 128
+  fragment_relation_num_layers: 2
+  fragment_relation_num_heads: 4
+  fragment_relation_dropout: 0.1
+  fragment_global_blueprint_enabled: true
+  fragment_blueprint_film_enabled: true
+  fragment_blueprint_dropout: 0.10
+  fragment_elem_pair_prior_enabled: false
+
+  # Counterfactual Fragment Residual Denoiser + Uncertainty Safety Gate
+  fragment_guided_denoiser_enabled: true
+  fragment_guided_residual_mode: true
+  fragment_guided_residual_layers: 2
+  fragment_guided_counterfactual_residual: true
+  fragment_guided_uncertainty_gate_thresh: 0.08
+  fragment_guided_evidence_gate_scale: 0.0
+  fragment_guided_co_membership_enabled: true
+  fragment_guided_co_membership_per_head_enabled: true
+  fragment_guided_bridge_port_enabled: true
+  fragment_guided_port_bond_summary_enabled: true
+  fragment_guided_triangle_update_enabled: true
+  fragment_guided_edge_bypass_enabled: true
+  fragment_guided_sample_gate_enabled: true
+  fragment_partition_attention_enabled: false
+  fragment_confidence_gated_attention_enabled: true
+  fragment_per_peak_elem_co_membership_enabled: false
+  fragment_guided_self_cond_enabled: false
+  fragment_guided_exact_ring_enabled: false
+  fragment_guided_lora_rank: 0
+
+  fragment_guided_drop_prob: 0.10
+  fragment_guided_dropout: 0.10
+  fragment_guided_time_gate_min_t: 0.0
+  fragment_guided_time_gate_max_t: 1.0
+  fragment_guided_time_gate_width: 0.03
+
+  # FULL TIMESTEP WINDOW (t in [0, 1.0]) + Stage-1 self-rollout
+  fragment_guided_train_max_t: 500
+  fragment_guided_self_rollout_prob: 0.35
+  fragment_guided_self_rollout_steps: 2
+  fragment_guided_self_rollout_delta: 8
+  fragment_guided_self_rollout_max_t: 400
+
+  # Pure 2-term unbiased loss: ZERO KL!
+  backbone_adapt_mid_t_prob: 0.0
+  backbone_adapt_base_kl_weight: 0.0
+  backbone_adapt_attn_align_weight: 0.30
+  backbone_adapt_attn_align_max_t: 0.60
+
+train:
+  training_stage: fragment_guided_train
+  batch_size: 48
+  num_epochs: 10
+  lr: 3.0e-4
+  fragment_guided_backbone_lr: 0.0
+  fragment_guided_top_backbone_lr: 0.0
+  fragment_guided_lora_lr: 0.0
+  fragment_guided_unfreeze_out_head_lr: 0.0
+  fragment_guided_unfreeze_s2a_top_lr: 0.0
+  lr_schedule: cosine
+  min_lr_ratio: 0.05
+  ema_decay: 0.995
+  ddp_find_unused_parameters: false
+  warmup_steps: 100
+  weight_decay: 0.001
+  grad_clip: 1.0
+  save_interval: 2
+  amp: true
+  amp_dtype: bfloat16

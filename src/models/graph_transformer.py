@@ -1435,6 +1435,7 @@ class FragmentResidualDenoiser(nn.Module):
         fragment_part_attn_bias_enabled: bool = False,
         fragment_parent_edge_feat_dim: int = 0,
         fragment_parent_node_feat_dim: int = 0,
+        fragment_blueprint_dim: int = 0,
         counterfactual_residual: bool = False,
         evidence_gate_scale: float = 0.0,
     ):
@@ -1445,6 +1446,15 @@ class FragmentResidualDenoiser(nn.Module):
         self.uncertainty_gate_thresh = max(0.0, min(0.95, float(uncertainty_gate_thresh)))
         self.counterfactual_residual = bool(counterfactual_residual)
         self.evidence_gate_scale = max(0.0, float(evidence_gate_scale))
+        self.in_bp_proj = (
+            nn.Sequential(
+                nn.Linear(int(fragment_blueprint_dim), hidden_dim),
+                nn.GELU(),
+                nn.Linear(hidden_dim, hidden_dim),
+            )
+            if int(fragment_blueprint_dim) > 0
+            else None
+        )
         self.in_h_norm = nn.LayerNorm(hidden_dim)
         self.in_e_norm = nn.LayerNorm(hidden_dim)
         self.in_p_proj = nn.Linear(bond_dim, hidden_dim)
@@ -1537,6 +1547,7 @@ class FragmentResidualDenoiser(nn.Module):
         return_peak_attn: bool = False,
         parent_frag_h: torch.Tensor | None = None,
         parent_frag_e: torch.Tensor | None = None,
+        fragment_blueprint: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         bs, n, _ = h_s1.shape
         h = self.in_h_norm(h_s1.detach())
@@ -1561,6 +1572,8 @@ class FragmentResidualDenoiser(nn.Module):
             if fragment_global is not None
             else torch.zeros_like(t_emb)
         )
+        if self.in_bp_proj is not None and fragment_blueprint is not None:
+            fg = fg + self.in_bp_proj(fragment_blueprint.to(h.dtype))
         cond = self.cond_mlp(torch.cat([t_emb, fg], dim=-1))
         if self.stable_film:
             cond = F.layer_norm(cond.float(), (self.hidden_dim,)).to(cond.dtype)
@@ -1609,14 +1622,15 @@ class FragmentResidualDenoiser(nn.Module):
         return_peak_attn: bool = False,
         parent_frag_h: torch.Tensor | None = None,
         parent_frag_e: torch.Tensor | None = None,
+        fragment_blueprint: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         bs, n, _ = h_s1.shape
         delta_zero = None
         if self.counterfactual_residual:
             # Run zero-fragment baseline FIRST so layer.last_fragment_attn_weights
             # is always overwritten by the real fragment pass below (preserving L_attn_align).
-            # Zeroing every fragment tensor (including parent_frag_h/e) guarantees exact
-            # bit-for-bit delta_eff == 0.000000 when all fragment evidence is zero,
+            # Zeroing every fragment tensor (including parent_frag_h/e & fragment_blueprint)
+            # guarantees exact bit-for-bit delta_eff == 0.000000 when all fragment evidence is zero,
             # mathematically eliminating any Stage-1-only bond-deletion shortcut.
             def _z(x):
                 return torch.zeros_like(x) if x is not None else None
@@ -1637,6 +1651,7 @@ class FragmentResidualDenoiser(nn.Module):
                 return_peak_attn=False,
                 parent_frag_h=_z(parent_frag_h),
                 parent_frag_e=_z(parent_frag_e),
+                fragment_blueprint=_z(fragment_blueprint),
             )
 
         h, e, delta_e = self._run_residual_stack(
@@ -1656,6 +1671,7 @@ class FragmentResidualDenoiser(nn.Module):
             return_peak_attn=return_peak_attn,
             parent_frag_h=parent_frag_h,
             parent_frag_e=parent_frag_e,
+            fragment_blueprint=fragment_blueprint,
         )
         if delta_zero is not None:
             delta_e = delta_e - delta_zero

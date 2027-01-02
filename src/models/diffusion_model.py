@@ -690,6 +690,11 @@ class FEGDiffModel(nn.Module):
                         if bool(self.cfg.get("fragment_guided_parent_topology_enabled", False))
                         else 0
                     ),
+                    fragment_blueprint_dim=(
+                        hidden + 22
+                        if bool(self.cfg.get("fragment_blueprint_film_enabled", False))
+                        else 0
+                    ),
                     counterfactual_residual=bool(
                         self.cfg.get("fragment_guided_counterfactual_residual", False)
                     ),
@@ -3022,6 +3027,7 @@ class FEGDiffModel(nn.Module):
                     return_peak_attn=need_peak_attn,
                     parent_frag_h=p_frag_h,
                     parent_frag_e=p_frag_e,
+                    fragment_blueprint=frag_blueprint,
                 )
                 parent_nodes = h_s1
                 base_logits = logits_s1 + delta_logits.to(logits_s1.dtype)
@@ -3259,6 +3265,7 @@ class FEGDiffModel(nn.Module):
                         return_peak_attn=False,
                         parent_frag_h=p_frag_h_ev,
                         parent_frag_e=p_frag_e_ev,
+                        fragment_blueprint=frag_blueprint,
                     )
                     parent_nodes = h_s1
                     base_logits = logits_s1 + delta_logits.to(logits_s1.dtype)
