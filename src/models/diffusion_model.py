@@ -671,6 +671,15 @@ class FEGDiffModel(nn.Module):
                     fragment_bridge_port_enabled=bool(
                         self.cfg.get("fragment_guided_bridge_port_enabled", False)
                     ),
+                    fragment_partition_attention_enabled=bool(
+                        self.cfg.get("fragment_partition_attention_enabled", False)
+                    ),
+                    fragment_partition_pure_only=bool(
+                        self.cfg.get("fragment_partition_pure_only", False)
+                    ),
+                    fragment_part_attn_bias_enabled=bool(
+                        self.cfg.get("fragment_part_attn_bias_enabled", False)
+                    ),
                 )
             else:
                 self.fragment_guided_denoiser = GraphTransformer(
@@ -2817,8 +2826,14 @@ class FEGDiffModel(nn.Module):
                     p_s1=p_s1_probs,
                     fragment_tokens=poe_tokens,
                     fragment_token_mask=frag_token_mask,
+                    fragment_token_conf=frag_token_conf,
                     fragment_global=fg_g_in,
+                    fragment_global_conf=poe_global_conf,
                     fragment_elem_pair_prior=fg_m_in,
+                    fragment_per_peak_prior=frag_per_peak_prior,
+                    fragment_elem_compat=frag_elem_compat,
+                    fragment_atom_cap=frag_atom_cap,
+                    fragment_rel_mat=frag_rel_mat,
                     fragment_scale=keep_fg,
                     return_peak_attn=need_peak_attn,
                 )
@@ -3037,8 +3052,14 @@ class FEGDiffModel(nn.Module):
                         p_s1=p_s1_probs,
                         fragment_tokens=poe_tokens,
                         fragment_token_mask=frag_token_mask,
+                        fragment_token_conf=frag_token_conf,
                         fragment_global=fg_g_in,
+                        fragment_global_conf=poe_global_conf,
                         fragment_elem_pair_prior=fg_m_in,
+                        fragment_per_peak_prior=frag_per_peak_prior,
+                        fragment_elem_compat=frag_elem_compat,
+                        fragment_atom_cap=frag_atom_cap,
+                        fragment_rel_mat=frag_rel_mat,
                         fragment_scale=keep_fg,
                         return_peak_attn=False,
                     )

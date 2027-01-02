@@ -1014,6 +1014,20 @@ def compute_losses(
             p_ent_fg = F.softmax(out["base_logits"].detach().float(), dim=-1).clamp_min(EPS)
             norm_ent_fg = -(p_ent_fg * p_ent_fg.log()).sum(dim=-1) / math.log(max(p_ent_fg.shape[-1], 2))
             eff_w_mask = eff_w_mask * (1.0 + hard_ent_w * norm_ent_fg)
+        s1_err_focus_w = (
+            float(cfg.model.get("fragment_guided_s1_error_focus_weight", 0.0))
+            if training_stage == "fragment_guided_train"
+            else 0.0
+        )
+        if s1_err_focus_w > 0.0 and "_ref_base_probs" in out:
+            p_ref_ef = out["_ref_base_probs"].float().clamp_min(EPS)
+            e0_ef = (
+                F.one_hot(clean_edges.long(), num_classes=p_ref_ef.shape[-1]).float()
+                if clean_edges.ndim == 3
+                else clean_edges.float()
+            )
+            p_ref_true_ef = (p_ref_ef * e0_ef).sum(dim=-1)
+            eff_w_mask = eff_w_mask * (1.0 + s1_err_focus_w * (1.0 - p_ref_true_ef))
         base_diff_loss = (
             (base_nll * eff_w_mask).sum() / eff_w_mask.sum().clamp(min=1)
         ) + out.get("parameter_anchor", loss_diffusion * 0)
@@ -3241,6 +3255,7 @@ def main():
                     "fragment_poe_global_proj.",
                     "fragment_poe_token_proj.",
                     "fragment_port_bond_proj.",
+                    "fragment_relation_gnn.",
                 ]
             )
         if training_stage == "corrector_train":

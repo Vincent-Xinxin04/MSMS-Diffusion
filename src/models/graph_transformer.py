@@ -1427,6 +1427,9 @@ class FragmentResidualDenoiser(nn.Module):
         fragment_elem_pair_prior_dim: int = 0,
         uncertainty_gate_thresh: float = 0.0,
         fragment_bridge_port_enabled: bool = False,
+        fragment_partition_attention_enabled: bool = False,
+        fragment_partition_pure_only: bool = False,
+        fragment_part_attn_bias_enabled: bool = False,
     ):
         super().__init__()
         self.hidden_dim = hidden_dim
@@ -1455,6 +1458,9 @@ class FragmentResidualDenoiser(nn.Module):
                     fragment_triangle_update_enabled=fragment_triangle_update_enabled,
                     fragment_elem_pair_prior_dim=fragment_elem_pair_prior_dim,
                     fragment_bridge_port_enabled=fragment_bridge_port_enabled,
+                    fragment_partition_attention_enabled=fragment_partition_attention_enabled,
+                    fragment_partition_pure_only=fragment_partition_pure_only,
+                    fragment_part_attn_bias_enabled=fragment_part_attn_bias_enabled,
                 )
                 for _ in range(max(1, int(num_layers)))
             ]
