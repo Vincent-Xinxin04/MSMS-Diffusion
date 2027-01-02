@@ -1433,6 +1433,8 @@ class FragmentResidualDenoiser(nn.Module):
         fragment_partition_attention_enabled: bool = False,
         fragment_partition_pure_only: bool = False,
         fragment_part_attn_bias_enabled: bool = False,
+        fragment_parent_edge_feat_dim: int = 0,
+        fragment_parent_node_feat_dim: int = 0,
     ):
         super().__init__()
         self.hidden_dim = hidden_dim
@@ -1441,6 +1443,24 @@ class FragmentResidualDenoiser(nn.Module):
         self.in_h_norm = nn.LayerNorm(hidden_dim)
         self.in_e_norm = nn.LayerNorm(hidden_dim)
         self.in_p_proj = nn.Linear(bond_dim, hidden_dim)
+        self.in_frag_e_proj = (
+            nn.Sequential(
+                nn.Linear(fragment_parent_edge_feat_dim, hidden_dim),
+                nn.GELU(),
+                nn.Linear(hidden_dim, hidden_dim),
+            )
+            if int(fragment_parent_edge_feat_dim) > 0
+            else None
+        )
+        self.in_frag_h_proj = (
+            nn.Sequential(
+                nn.Linear(fragment_parent_node_feat_dim, hidden_dim),
+                nn.GELU(),
+                nn.Linear(hidden_dim, hidden_dim),
+            )
+            if int(fragment_parent_node_feat_dim) > 0
+            else None
+        )
         self.time_mlp = MLP([hidden_dim, hidden_dim * 2, hidden_dim])
         self.cond_mlp = MLP([hidden_dim * 2, hidden_dim * 2, hidden_dim])
         self.layers = nn.ModuleList(
@@ -1510,12 +1530,18 @@ class FragmentResidualDenoiser(nn.Module):
         fragment_rel_mat: torch.Tensor | None = None,
         fragment_scale: torch.Tensor | None = None,
         return_peak_attn: bool = False,
+        parent_frag_h: torch.Tensor | None = None,
+        parent_frag_e: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         bs, n, _ = h_s1.shape
         h = self.in_h_norm(h_s1.detach())
         e = self.in_e_norm(e_s1.detach())
         if p_s1 is not None:
             e = e + self.in_p_proj(p_s1.detach().to(e.dtype))
+        if self.in_frag_h_proj is not None and parent_frag_h is not None:
+            h = h + self.in_frag_h_proj(parent_frag_h.detach().to(h.dtype))
+        if self.in_frag_e_proj is not None and parent_frag_e is not None:
+            e = e + self.in_frag_e_proj(parent_frag_e.detach().to(e.dtype))
         e = 0.5 * (e + e.transpose(1, 2))
 
         t_emb = self.time_mlp(sinusoidal_embedding(t, self.hidden_dim).to(h.dtype))

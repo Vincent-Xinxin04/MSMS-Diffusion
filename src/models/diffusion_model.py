@@ -680,6 +680,16 @@ class FEGDiffModel(nn.Module):
                     fragment_part_attn_bias_enabled=bool(
                         self.cfg.get("fragment_part_attn_bias_enabled", False)
                     ),
+                    fragment_parent_edge_feat_dim=(
+                        bond_dim + 3
+                        if bool(self.cfg.get("fragment_guided_parent_topology_enabled", False))
+                        else 0
+                    ),
+                    fragment_parent_node_feat_dim=(
+                        hidden + 1
+                        if bool(self.cfg.get("fragment_guided_parent_topology_enabled", False))
+                        else 0
+                    ),
                 )
             else:
                 self.fragment_guided_denoiser = GraphTransformer(
@@ -2036,6 +2046,119 @@ class FEGDiffModel(nn.Module):
             explicit_positive_correction,
         )
 
+    @torch.no_grad()
+    def _project_parent_fragment_topology(
+        self,
+        local: dict[str, torch.Tensor],
+        parent_nodes: torch.Tensor,
+        X: torch.Tensor,
+        node_mask: torch.Tensor,
+        parent_edge_probs: torch.Tensor | None,
+        encoded: dict[str, torch.Tensor],
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Project Stage 2A 32-node local fragment subgraphs into parent-space
+        node/edge topology features for Stage 2B conditioning (frozen Stage 2A)."""
+        use_eval_cache = not self.training
+        cached_proj = encoded.get("_eval_fg_proj_cache") if use_eval_cache else None
+        if cached_proj is not None:
+            local_for_proj, peak_evidence_weight = cached_proj
+        else:
+            local_for_proj = local
+            peak_evidence_weight = None
+            proj_topk = int(self.cfg.get("projection_topk_peaks", 20))
+            local_peak_mask = local["peak_mask"].bool()
+            if proj_topk > 0 and local_peak_mask.shape[1] > proj_topk:
+                score = local.get("peak_presence_prob")
+                if score is None:
+                    score = local["confidence"].max(dim=-1).values
+                score = score.float()
+                if "choice" in local:
+                    ch_w = local["choice"].float().exp()
+                    ch_w = ch_w / ch_w.sum(dim=-1, keepdim=True).clamp_min(1e-6)
+                    score = score * (0.5 + 0.5 * ch_w.max(dim=-1).values)
+                score = score.masked_fill(~local_peak_mask, -1e4)
+                top_idx = score.topk(proj_topk, dim=1).indices
+                local_for_proj = self.fragment_relation_encoder.slice_peaks(local, top_idx)
+            min_proj_conf = float(self.cfg.get("projection_min_confidence", 0.25))
+            if min_proj_conf > 0.0:
+                p_conf_proj = local_for_proj.get("peak_presence_prob")
+                if p_conf_proj is None:
+                    p_conf_proj = local_for_proj["confidence"].max(dim=-1).values
+                conf_gate = torch.sigmoid((p_conf_proj.float() - min_proj_conf) / 0.08)
+                peak_evidence_weight = conf_gate * local_for_proj["peak_mask"].to(conf_gate.dtype)
+            if use_eval_cache:
+                fre = self.fragment_relation_encoder
+                cached_local = dict(local_for_proj)
+                cached_local["_cached_local_query"] = fre.local_query(cached_local["local_nodes"])
+                atom_compat = torch.einsum(
+                    "bkjla,bna->bkjln", cached_local["local_atom_probs"], X
+                ).clamp_min(1e-8)
+                cached_local["_cached_atom_compat_log"] = (
+                    fre.mapping_element_compatibility_scale * atom_compat.log()
+                )
+                if fre.structure_align_beta is not None and "local_bond" in cached_local:
+                    lc = cached_local["local_nodes"].shape[3]
+                    off_local = ~torch.eye(lc, device=X.device, dtype=torch.bool)
+                    la_f = cached_local["local_active"].float()
+                    l_adj = (
+                        (1.0 - cached_local["local_bond"][..., 0].float())
+                        * la_f.unsqueeze(-1)
+                        * la_f.unsqueeze(-2)
+                        * off_local
+                    )
+                    cached_local["_cached_local_adj_norm"] = (
+                        l_adj / l_adj.sum(dim=-1, keepdim=True).clamp_min(1.0)
+                    )
+                if fre.mapping_assignment == "partial_sinkhorn":
+                    if fre.dustbin_head is not None:
+                        cached_local["_cached_dustbin"] = (
+                            fre.dustbin_head(cached_local["local_nodes"]).float()
+                            / fre.mapping_temperature
+                            + fre.mapping_unmatched_bias
+                        )
+                    else:
+                        b_, p_, s_, lc_, _ = cached_local["local_nodes"].shape
+                        cached_local["_cached_dustbin"] = torch.full(
+                            (b_, p_, s_, lc_, 1),
+                            fre.mapping_unmatched_bias,
+                            dtype=torch.float32,
+                            device=X.device,
+                        )
+                local_for_proj = cached_local
+                encoded["_eval_fg_proj_cache"] = (local_for_proj, peak_evidence_weight)
+
+        frag = self.fragment_relation_encoder.map_to_parent(
+            local_for_proj,
+            parent_nodes.detach(),
+            X,
+            node_mask,
+            project_edges=True,
+            peak_evidence_weight=peak_evidence_weight,
+            compute_reliability=False,
+            joint_fragment_mapping=False,
+            parent_edge_probs=(
+                parent_edge_probs.detach().float()
+                if (parent_edge_probs is not None and self.fragment_relation_encoder.structure_align_beta is not None)
+                else None
+            ),
+        )
+        node_ev = frag["node_evidence"].float()
+        if "parent_boundary" in frag:
+            p_bnd = frag["parent_boundary"].float()
+        else:
+            p_bnd = node_ev.new_zeros((node_ev.shape[0], node_ev.shape[1]))
+        parent_frag_h = torch.cat([node_ev, p_bnd.unsqueeze(-1)], dim=-1)
+        parent_frag_e = torch.cat(
+            [
+                frag["edge_evidence"].float(),
+                frag["edge_support"].float().unsqueeze(-1),
+                frag["edge_negative_support"].float().unsqueeze(-1),
+                frag["edge_coverage_support"].float().unsqueeze(-1),
+            ],
+            dim=-1,
+        )
+        return parent_frag_h, parent_frag_e
+
     def _compute_fg_sample_gate(
         self,
         node_mask: torch.Tensor,
@@ -2824,6 +2947,15 @@ class FEGDiffModel(nn.Module):
                     p_s1_probs = F.softmax(logits_s1.float(), dim=-1).detach()
                     if need_fg_kl:
                         fg_ref_probs = p_s1_probs
+                p_frag_h = None
+                p_frag_e = None
+                if (
+                    bool(self.cfg.get("fragment_guided_parent_topology_enabled", False))
+                    and float(keep_fg.max().item()) > 1e-4
+                ):
+                    p_frag_h, p_frag_e = self._project_parent_fragment_topology(
+                        encoded["fragment_local"], h_s1, X, node_mask, p_s1_probs, encoded
+                    )
                 _, _, delta_logits = self.fragment_guided_denoiser(
                     h_s1, e_s1, node_mask, t, E[..., 1:].sum(-1),
                     p_s1=p_s1_probs,
@@ -2839,6 +2971,8 @@ class FEGDiffModel(nn.Module):
                     fragment_rel_mat=frag_rel_mat,
                     fragment_scale=keep_fg,
                     return_peak_attn=need_peak_attn,
+                    parent_frag_h=p_frag_h,
+                    parent_frag_e=p_frag_e,
                 )
                 parent_nodes = h_s1
                 base_logits = logits_s1 + delta_logits.to(logits_s1.dtype)
@@ -3050,6 +3184,15 @@ class FEGDiffModel(nn.Module):
                         return_peak_attn=False,
                     )
                     p_s1_probs = F.softmax(logits_s1.float(), dim=-1).detach()
+                    p_frag_h_ev = None
+                    p_frag_e_ev = None
+                    if (
+                        bool(self.cfg.get("fragment_guided_parent_topology_enabled", False))
+                        and float(keep_fg.max().item()) > 1e-4
+                    ):
+                        p_frag_h_ev, p_frag_e_ev = self._project_parent_fragment_topology(
+                            encoded["fragment_local"], h_s1, X, node_mask, p_s1_probs, encoded
+                        )
                     _, _, delta_logits = self.fragment_guided_denoiser(
                         h_s1, e_s1, node_mask, t, E[..., 1:].sum(-1),
                         p_s1=p_s1_probs,
@@ -3065,6 +3208,8 @@ class FEGDiffModel(nn.Module):
                         fragment_rel_mat=frag_rel_mat,
                         fragment_scale=keep_fg,
                         return_peak_attn=False,
+                        parent_frag_h=p_frag_h_ev,
+                        parent_frag_e=p_frag_e_ev,
                     )
                     parent_nodes = h_s1
                     base_logits = logits_s1 + delta_logits.to(logits_s1.dtype)

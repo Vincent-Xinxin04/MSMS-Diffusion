@@ -1,11 +1,9 @@
-# Stage 2B (Clean Redesign): Native 6-Layer Fragment-Conditioned Graph Denoiser
-# Warm-starts from Stage 1 (row1) + frozen Stage 2A (s2a_v27).
-# Key design principles:
-#   1. Native 6-layer GraphTransformer (unfrozen backbone lr=5e-5, new fragment layers lr=2e-4)
-#   2. Full Stage 2A assets: FragmentRelationGNN (5 relations) + 32-node Port/Bond summary +
-#      Global Blueprint FiLM + Fragment Cross-Attn + Co-Membership + Bridge-Port + Triangle Update
-#   3. Breaks Modality Laziness via 30% Spectrum Dropout during training (inference uses 100% both)
-#   4. Clean 2-term unbiased loss: L_diff + 0.30 * L_attn_align (ZERO KL choke / ZERO gate hacks)
+# Stage 2B (Parent-Space Fragment Topology Conditioned Denoiser):
+# Projects Stage 2A (s2a_v27) 32-node local fragment subgraphs via map_to_parent into
+# parent-space edge_evidence (4), edge_support, edge_negative_support, edge_coverage_support,
+# node_evidence, and cleavage-port parent_boundary, feeding them into FragmentResidualDenoiser
+# alongside FragmentRelationGNN (5 relations) + Fragment Cross-Attn + Triangle Update.
+# Strictly Stage 2B (guidance: none -> ZERO Stage 3 edge_corrector_relational / trust_gate).
 defaults:
   - dataset: dataset
   - general: general
@@ -43,7 +41,12 @@ model:
   structure_align_beta_init: 0.2
   fragment_local_bond_chunk: 16
 
-  # Stage 2A -> Stage 2B Conditioning: 5-Relation GNN + Port/Bond Summary + Global Blueprint FiLM
+  # Stage 2A Parent-Space Fragment Topology Projection (top-20 peaks, min_conf=0.25)
+  fragment_guided_parent_topology_enabled: true
+  projection_topk_peaks: 20
+  projection_min_confidence: 0.25
+
+  # Stage 2A 5-Relation GNN + Port/Bond Summary + Residual Denoiser with Parent Topology
   fragment_relation_enabled: true
   fragment_relation_gnn_enabled: true
   fragment_top_k_peaks: 16
@@ -54,14 +57,14 @@ model:
   fragment_relation_num_heads: 4
   fragment_relation_dropout: 0.1
   fragment_global_blueprint_enabled: true
-  fragment_blueprint_film_enabled: true
+  fragment_blueprint_film_enabled: false
   fragment_blueprint_dropout: 0.15
   fragment_elem_pair_prior_enabled: false
 
-  # Native 6-Layer Fragment-Conditioned Denoiser (copy-initialized from Stage 1, unfrozen!)
   fragment_guided_denoiser_enabled: true
-  fragment_guided_residual_mode: false
-  fragment_guided_top_layers: 6
+  fragment_guided_residual_mode: true
+  fragment_guided_residual_layers: 2
+  fragment_guided_uncertainty_gate_thresh: 0.0
   fragment_guided_co_membership_enabled: true
   fragment_guided_co_membership_per_head_enabled: true
   fragment_guided_bridge_port_enabled: true
@@ -75,12 +78,14 @@ model:
   fragment_guided_exact_ring_enabled: false
   fragment_guided_lora_rank: 0
 
-  # Modality Dropout to break Stage 1 laziness (both paths 100% open at inference)
-  fragment_guided_spec_drop_prob: 0.30
   fragment_guided_drop_prob: 0.10
   fragment_guided_dropout: 0.10
+  fragment_guided_time_gate_min_t: 0.0
+  fragment_guided_time_gate_max_t: 0.55
+  fragment_guided_time_gate_width: 0.03
 
-  # Pure 2-term unbiased loss: L_diff + 0.30 * L_attn_align (ZERO KL / ZERO time-gate / ZERO bias)
+  # Clean 2-term unbiased loss: standard L_diff + 0.30 * L_attn_align (ZERO KL choke / ZERO bias)
+  backbone_adapt_mid_t_prob: 0.45
   backbone_adapt_base_kl_weight: 0.0
   backbone_adapt_attn_align_weight: 0.30
   backbone_adapt_attn_align_max_t: 0.45
@@ -88,9 +93,9 @@ model:
 train:
   training_stage: fragment_guided_train
   batch_size: 32
-  num_epochs: 20
-  lr: 2.0e-4
-  fragment_guided_backbone_lr: 5.0e-5
+  num_epochs: 12
+  lr: 3.0e-4
+  fragment_guided_backbone_lr: 0.0
   fragment_guided_top_backbone_lr: 0.0
   fragment_guided_lora_lr: 0.0
   fragment_guided_unfreeze_out_head_lr: 0.0
@@ -99,7 +104,7 @@ train:
   min_lr_ratio: 0.05
   ema_decay: 0.995
   ddp_find_unused_parameters: false
-  warmup_steps: 150
+  warmup_steps: 120
   weight_decay: 0.001
   grad_clip: 1.0
   save_interval: 2
