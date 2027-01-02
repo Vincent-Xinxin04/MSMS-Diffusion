@@ -221,6 +221,14 @@ def _load_initial_model_state(model, state, ignore_prefixes: tuple[str, ...] = (
             name: tensor for name, tensor in state.items()
             if not name.startswith("fragment_backbone_adapter.")
         }
+    unexpected = {
+        name for name in unexpected
+        if ".fragment_bridge_proj." not in name
+    }
+    state = {
+        name: tensor for name, tensor in state.items()
+        if ".fragment_bridge_proj." not in name
+    }
     if ignore_prefixes:
         allowed.update(
             name for name in target
