@@ -3430,6 +3430,8 @@ def main():
                 parameter.requires_grad_(False)
         model.fragment_poe_token_proj.requires_grad_(True)
         model.fragment_poe_global_proj.requires_grad_(True)
+        if getattr(model, "fragment_port_bond_proj", None) is not None:
+            model.fragment_port_bond_proj.requires_grad_(True)
         if getattr(model, "fragment_relation_gnn", None) is not None:
             model.fragment_relation_gnn.requires_grad_(True)
         if getattr(model, "fragment_guided_sample_gate", None) is not None:
