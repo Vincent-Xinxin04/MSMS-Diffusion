@@ -3233,16 +3233,20 @@ def main():
         if training_stage == "corrector_train":
             if (
                 model.edge_corrector_relational is not None
-                and "edge_corrector_relational.edge_fuse.0.weight" in warm_state
-                and warm_state["edge_corrector_relational.edge_fuse.0.weight"].shape
-                != model.edge_corrector_relational.edge_fuse[0].weight.shape
+                and (
+                    "edge_corrector_relational.edge_fuse.0.weight" not in warm_state
+                    or warm_state["edge_corrector_relational.edge_fuse.0.weight"].shape
+                    != model.edge_corrector_relational.edge_fuse[0].weight.shape
+                )
             ):
                 warm_ignore_list.append("edge_corrector_relational.")
             if (
                 model.correction_trust_gate is not None
-                and "correction_trust_gate.0.weight" in warm_state
-                and warm_state["correction_trust_gate.0.weight"].shape
-                != model.correction_trust_gate[0].weight.shape
+                and (
+                    "correction_trust_gate.0.weight" not in warm_state
+                    or warm_state["correction_trust_gate.0.weight"].shape
+                    != model.correction_trust_gate[0].weight.shape
+                )
             ):
                 warm_ignore_list.append("correction_trust_gate.")
         _load_initial_model_state(model, warm_state, ignore_prefixes=tuple(warm_ignore_list))

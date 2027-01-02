@@ -46,7 +46,7 @@ model:
   fragment_guided_top_layers: 6
   fragment_guided_edge_bypass_enabled: false
   fragment_relation_gnn_enabled: false
-  fragment_per_peak_elem_co_membership_enabled: false
+  fragment_per_peak_elem_co_membership_enabled: true
   fragment_guided_co_membership_enabled: true
   fragment_guided_co_membership_per_head_enabled: false
   fragment_partition_attention_enabled: true
