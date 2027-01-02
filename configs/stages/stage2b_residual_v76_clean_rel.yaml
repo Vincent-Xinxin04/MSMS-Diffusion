@@ -1,0 +1,114 @@
+# Stage 2B v76_clean_rel (Clean Retrain from Stage 1 row1 + Stage 2A s2a_v27):
+# Fixes ALL 4 audited issues from v74_align and v75_rel_focus:
+#   1. Zero Bayes prior bias: replaces label-dependent s1_error_focus with symmetric Stage-1 entropy weight (2.0x)
+#   2. No silent module clash: disables partition_attention so FragmentRelationGNN (5 relations) +
+#      fragment_cross_attention + co_membership + bridge_port + triangle_update ALL run together cleanly
+#   3. Normalized frag_attn_w for L_attn_align (restores < 1.2 convergence)
+#   4. Unlocks residual head (uncertainty_gate_thresh=0.0, gentle Anti-Harm KL=0.05 @ 0.85, full 16 epochs)
+# Strictly pure Stage 2B (ZERO Stage 3 edge_corrector / map_to_parent).
+defaults:
+  - dataset: dataset
+  - general: general
+  - model: model
+  - train: train
+  - sampling: sampling
+
+dataset:
+  num_bond_types: 4
+  kekulize_aromatic_bonds: true
+
+model:
+  ablation: cascade_supervised
+  freeze_base_diffusion: true
+  freeze_denoiser_lora: true
+  freeze_spectrum_encoder: true
+  freeze_fragment_relation_encoder: true
+  freeze_edge_corrector: true
+  guidance: none
+  spectrum_peak_cross_attention: true
+  extra_graph_features_enabled: true
+  stable_film: true
+  base_valence_projection: true
+  bond_positive_weight: 1.0
+
+  # Match locked Stage 2A s2a_v27 checkpoint architecture (100% frozen!)
+  fragment_peak_adapter_layers: 2
+  fragment_peak_adapter_dropout: 0.05
+  fragment_peak_input_phys_enabled: true
+  fragment_peak_presence_formula_conditioning_enabled: true
+  fragment_physical_mass_relation_enabled: true
+  fragment_peak_presence_phys_v2_enabled: true
+  fragment_peak_relation_presence_residual_enabled: true
+  structure_aware_projection_enabled: true
+  structure_align_beta_init: 0.2
+  fragment_local_bond_chunk: 16
+
+  # Stage 2A 5-relation GNN -> FragmentResidualDenoiser (co-membership + bridge-port + triangle)
+  fragment_relation_enabled: true
+  fragment_relation_gnn_enabled: true
+  fragment_top_k_peaks: 16
+  fragment_peak_token_dim: 128
+  fragment_relation_dim: 5
+  fragment_relation_hidden_dim: 128
+  fragment_relation_num_layers: 2
+  fragment_relation_num_heads: 4
+  fragment_relation_dropout: 0.1
+  fragment_global_blueprint_enabled: true
+  fragment_blueprint_film_enabled: false
+  fragment_blueprint_dropout: 0.15
+  fragment_elem_pair_prior_enabled: false
+
+  fragment_guided_denoiser_enabled: true
+  fragment_guided_residual_mode: true
+  fragment_guided_residual_layers: 2
+  fragment_guided_uncertainty_gate_thresh: 0.0
+  fragment_guided_co_membership_enabled: true
+  fragment_guided_co_membership_per_head_enabled: true
+  fragment_guided_bridge_port_enabled: true
+  fragment_guided_port_bond_summary_enabled: true
+  fragment_guided_triangle_update_enabled: true
+  fragment_guided_edge_bypass_enabled: true
+  fragment_partition_attention_enabled: false
+  fragment_confidence_gated_attention_enabled: true
+  fragment_per_peak_elem_co_membership_enabled: false
+  fragment_guided_self_cond_enabled: false
+  fragment_guided_exact_ring_enabled: false
+  fragment_guided_lora_rank: 0
+
+  fragment_guided_drop_prob: 0.10
+  fragment_guided_dropout: 0.10
+  fragment_guided_time_gate_min_t: 0.02
+  fragment_guided_time_gate_max_t: 0.55
+  fragment_guided_time_gate_width: 0.03
+
+  # Symmetric Bayes-unbiased Stage-1 entropy weighting + gentle Anti-Harm KL + Attn Align
+  fragment_guided_frag_edge_focus_weight: 1.0
+  fragment_guided_s1_error_focus_weight: 0.0
+  fragment_guided_hard_edge_entropy_weight: 2.0
+  fragment_guided_anti_harm_kl_enabled: true
+  fragment_guided_anti_harm_kl_threshold: 0.85
+  backbone_adapt_mid_t_prob: 0.45
+  backbone_adapt_base_kl_weight: 0.05
+  backbone_adapt_attn_align_weight: 0.50
+  backbone_adapt_attn_align_max_t: 0.45
+
+train:
+  training_stage: fragment_guided_train
+  batch_size: 32
+  num_epochs: 16
+  lr: 3.0e-4
+  fragment_guided_backbone_lr: 0.0
+  fragment_guided_top_backbone_lr: 0.0
+  fragment_guided_lora_lr: 0.0
+  fragment_guided_unfreeze_out_head_lr: 0.0
+  fragment_guided_unfreeze_s2a_top_lr: 0.0
+  lr_schedule: cosine
+  min_lr_ratio: 0.05
+  ema_decay: 0.995
+  ddp_find_unused_parameters: false
+  warmup_steps: 120
+  weight_decay: 0.001
+  grad_clip: 1.0
+  save_interval: 2
+  amp: true
+  amp_dtype: bfloat16

@@ -1010,8 +1010,12 @@ def compute_losses(
             if training_stage == "fragment_guided_train"
             else 0.0
         )
-        if hard_ent_w > 0.0 and "base_logits" in out:
-            p_ent_fg = F.softmax(out["base_logits"].detach().float(), dim=-1).clamp_min(EPS)
+        if hard_ent_w > 0.0 and ("_ref_base_probs" in out or "base_logits" in out):
+            p_ent_fg = (
+                out["_ref_base_probs"].detach().float().clamp_min(EPS)
+                if "_ref_base_probs" in out
+                else F.softmax(out["base_logits"].detach().float(), dim=-1).clamp_min(EPS)
+            )
             norm_ent_fg = -(p_ent_fg * p_ent_fg.log()).sum(dim=-1) / math.log(max(p_ent_fg.shape[-1], 2))
             eff_w_mask = eff_w_mask * (1.0 + hard_ent_w * norm_ent_fg)
         s1_err_focus_w = (
