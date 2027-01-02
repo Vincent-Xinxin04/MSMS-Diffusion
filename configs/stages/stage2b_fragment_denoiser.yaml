@@ -1,7 +1,11 @@
-# Stage 2B v74_align (Clean Retrain from Stage 1 row1 + Stage 2A s2a_v27):
-# Adds training-only Fragment Cross-Attention Alignment (L_attn_align) to FragmentResidualDenoiser
-# so frag_attn[i, k] learns atom-to-fragment & port/bridge disambiguation for BG isomers,
-# while keeping Stage 1 100% frozen + Edge-Entropy Uncertainty Gate + Triangle Update.
+# Stage 2B (Clean Redesign): Native 6-Layer Fragment-Conditioned Graph Denoiser
+# Warm-starts from Stage 1 (row1) + frozen Stage 2A (s2a_v27).
+# Key design principles:
+#   1. Native 6-layer GraphTransformer (unfrozen backbone lr=5e-5, new fragment layers lr=2e-4)
+#   2. Full Stage 2A assets: FragmentRelationGNN (5 relations) + 32-node Port/Bond summary +
+#      Global Blueprint FiLM + Fragment Cross-Attn + Co-Membership + Bridge-Port + Triangle Update
+#   3. Breaks Modality Laziness via 30% Spectrum Dropout during training (inference uses 100% both)
+#   4. Clean 2-term unbiased loss: L_diff + 0.30 * L_attn_align (ZERO KL choke / ZERO gate hacks)
 defaults:
   - dataset: dataset
   - general: general
@@ -27,7 +31,7 @@ model:
   base_valence_projection: true
   bond_positive_weight: 1.0
 
-  # Match locked Stage 2A s2a_v27 checkpoint architecture (100% frozen!)
+  # Match locked Stage 2A s2a_v27 checkpoint architecture (100% frozen)
   fragment_peak_adapter_layers: 2
   fragment_peak_adapter_dropout: 0.05
   fragment_peak_input_phys_enabled: true
@@ -39,7 +43,9 @@ model:
   structure_align_beta_init: 0.2
   fragment_local_bond_chunk: 16
 
+  # Stage 2A -> Stage 2B Conditioning: 5-Relation GNN + Port/Bond Summary + Global Blueprint FiLM
   fragment_relation_enabled: true
+  fragment_relation_gnn_enabled: true
   fragment_top_k_peaks: 16
   fragment_peak_token_dim: 128
   fragment_relation_dim: 5
@@ -48,46 +54,43 @@ model:
   fragment_relation_num_heads: 4
   fragment_relation_dropout: 0.1
   fragment_global_blueprint_enabled: true
-  fragment_blueprint_film_enabled: false
+  fragment_blueprint_film_enabled: true
   fragment_blueprint_dropout: 0.15
   fragment_elem_pair_prior_enabled: false
 
-  # FragmentResidualDenoiser + Edge-Entropy Uncertainty Gate + Triangle Update + Attn Align
+  # Native 6-Layer Fragment-Conditioned Denoiser (copy-initialized from Stage 1, unfrozen!)
   fragment_guided_denoiser_enabled: true
-  fragment_guided_residual_mode: true
-  fragment_guided_residual_layers: 2
-  fragment_guided_uncertainty_gate_thresh: 0.18
+  fragment_guided_residual_mode: false
+  fragment_guided_top_layers: 6
   fragment_guided_co_membership_enabled: true
   fragment_guided_co_membership_per_head_enabled: true
   fragment_guided_bridge_port_enabled: true
   fragment_guided_port_bond_summary_enabled: true
   fragment_guided_triangle_update_enabled: true
   fragment_guided_edge_bypass_enabled: true
+  fragment_partition_attention_enabled: false
+  fragment_confidence_gated_attention_enabled: true
   fragment_per_peak_elem_co_membership_enabled: false
   fragment_guided_self_cond_enabled: false
   fragment_guided_exact_ring_enabled: false
   fragment_guided_lora_rank: 0
 
+  # Modality Dropout to break Stage 1 laziness (both paths 100% open at inference)
+  fragment_guided_spec_drop_prob: 0.30
   fragment_guided_drop_prob: 0.10
   fragment_guided_dropout: 0.10
-  fragment_guided_time_gate_min_t: 0.02
-  fragment_guided_time_gate_max_t: 0.55
-  fragment_guided_time_gate_width: 0.03
 
-  fragment_guided_frag_edge_focus_weight: 1.0
-  fragment_guided_anti_harm_kl_enabled: true
-  fragment_guided_anti_harm_kl_threshold: 0.70
-  backbone_adapt_mid_t_prob: 0.45
-  backbone_adapt_base_kl_weight: 0.50
-  backbone_adapt_attn_align_weight: 0.50
+  # Pure 2-term unbiased loss: L_diff + 0.30 * L_attn_align (ZERO KL / ZERO time-gate / ZERO bias)
+  backbone_adapt_base_kl_weight: 0.0
+  backbone_adapt_attn_align_weight: 0.30
   backbone_adapt_attn_align_max_t: 0.45
 
 train:
   training_stage: fragment_guided_train
   batch_size: 32
-  num_epochs: 16
-  lr: 3.0e-4
-  fragment_guided_backbone_lr: 0.0
+  num_epochs: 20
+  lr: 2.0e-4
+  fragment_guided_backbone_lr: 5.0e-5
   fragment_guided_top_backbone_lr: 0.0
   fragment_guided_lora_lr: 0.0
   fragment_guided_unfreeze_out_head_lr: 0.0
@@ -96,7 +99,7 @@ train:
   min_lr_ratio: 0.05
   ema_decay: 0.995
   ddp_find_unused_parameters: false
-  warmup_steps: 120
+  warmup_steps: 150
   weight_decay: 0.001
   grad_clip: 1.0
   save_interval: 2

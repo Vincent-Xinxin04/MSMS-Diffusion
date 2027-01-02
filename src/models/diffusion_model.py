@@ -717,6 +717,9 @@ class FEGDiffModel(nn.Module):
                     fragment_triangle_update_enabled=bool(
                         self.cfg.get("fragment_guided_triangle_update_enabled", False)
                     ),
+                    fragment_bridge_port_enabled=bool(
+                        self.cfg.get("fragment_guided_bridge_port_enabled", False)
+                    ),
                     fragment_elem_pair_prior_dim=(
                         bond_dim
                         if (

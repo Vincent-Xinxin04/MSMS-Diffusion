@@ -39,6 +39,7 @@ class GraphTransformer(nn.Module):
         fragment_co_membership_enabled: bool = False,
         fragment_co_membership_per_head_enabled: bool = False,
         fragment_triangle_update_enabled: bool = False,
+        fragment_bridge_port_enabled: bool = False,
         fragment_elem_pair_prior_dim: int = 0,
         fragment_per_peak_prior_dim: int = 0,
         fragment_film_enabled: bool = False,
@@ -75,6 +76,7 @@ class GraphTransformer(nn.Module):
         self.fragment_co_membership_enabled = bool(fragment_co_membership_enabled)
         self.fragment_co_membership_per_head_enabled = bool(fragment_co_membership_per_head_enabled)
         self.fragment_triangle_update_enabled = bool(fragment_triangle_update_enabled)
+        self.fragment_bridge_port_enabled = bool(fragment_bridge_port_enabled)
         self.fragment_elem_pair_prior_dim = max(0, int(fragment_elem_pair_prior_dim))
         self.fragment_per_peak_prior_dim = max(0, int(fragment_per_peak_prior_dim))
         self.fragment_blueprint_dim = max(0, int(fragment_blueprint_dim))
@@ -174,6 +176,7 @@ class GraphTransformer(nn.Module):
                     fragment_co_membership_enabled=self.fragment_co_membership_enabled,
                     fragment_co_membership_per_head_enabled=self.fragment_co_membership_per_head_enabled,
                     fragment_triangle_update_enabled=self.fragment_triangle_update_enabled,
+                    fragment_bridge_port_enabled=self.fragment_bridge_port_enabled,
                     fragment_elem_pair_prior_dim=self.fragment_elem_pair_prior_dim,
                     fragment_per_peak_prior_dim=self.fragment_per_peak_prior_dim,
                     fragment_partition_attention_enabled=self.fragment_partition_attention_enabled,

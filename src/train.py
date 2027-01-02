@@ -3250,7 +3250,6 @@ def main():
         warm_ignore_list: list[str] = []
         if (
             training_stage == "fragment_guided_train"
-            and bool(cfg.model.get("fragment_guided_residual_mode", False))
             and not any(k.startswith("fragment_guided_denoiser.") for k in warm_state)
         ):
             warm_ignore_list.extend(
