@@ -2143,7 +2143,16 @@ class FEGDiffModel(nn.Module):
             ),
         )
         node_ev = frag["node_evidence"].float()
-        if "parent_boundary" in frag:
+        if "boundary" in frag:
+            slot_w = (
+                frag["choice"].exp()
+                * frag["confidence"]
+                * frag["peak_mask"].unsqueeze(-1)
+            )
+            if frag.get("peak_evidence_weight") is not None:
+                slot_w = slot_w * frag["peak_evidence_weight"].unsqueeze(-1).to(slot_w.dtype)
+            p_bnd = (frag["boundary"] * slot_w.unsqueeze(-1)).sum((1, 2)).clamp(0, 1).float().unsqueeze(-1)
+        elif "parent_boundary" in frag:
             p_bnd = frag["parent_boundary"].float()
             if p_bnd.ndim == 2:
                 p_bnd = p_bnd.unsqueeze(-1)

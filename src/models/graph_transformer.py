@@ -1539,9 +1539,15 @@ class FragmentResidualDenoiser(nn.Module):
         if p_s1 is not None:
             e = e + self.in_p_proj(p_s1.detach().to(e.dtype))
         if self.in_frag_h_proj is not None and parent_frag_h is not None:
-            h = h + self.in_frag_h_proj(parent_frag_h.detach().to(h.dtype))
+            h = h + self.in_frag_h_proj(parent_frag_h.detach().to(h.dtype)) * node_mask.unsqueeze(-1).to(h.dtype)
         if self.in_frag_e_proj is not None and parent_frag_e is not None:
-            e = e + self.in_frag_e_proj(parent_frag_e.detach().to(e.dtype))
+            off_d_in = (~torch.eye(n, device=e.device, dtype=torch.bool)).view(1, n, n, 1)
+            pm_e_in = (
+                node_mask.unsqueeze(1).unsqueeze(-1)
+                & node_mask.unsqueeze(2).unsqueeze(-1)
+                & off_d_in
+            ).to(e.dtype)
+            e = e + self.in_frag_e_proj(parent_frag_e.detach().to(e.dtype)) * pm_e_in
         e = 0.5 * (e + e.transpose(1, 2))
 
         t_emb = self.time_mlp(sinusoidal_embedding(t, self.hidden_dim).to(h.dtype))
