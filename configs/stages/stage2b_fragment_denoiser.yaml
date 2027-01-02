@@ -83,6 +83,8 @@ model:
   fragment_guided_time_gate_min_t: 0.0
   fragment_guided_time_gate_max_t: 0.55
   fragment_guided_time_gate_width: 0.03
+  fragment_guided_multi_regime_eval: true
+  fragment_guided_multi_regime_cons_scale: 0.25
 
   # Focus 100% of training on active low/mid-noise window (t <= 0.55) + Stage-1 self-rollout
   # to eliminate exposure bias so delta_out_E learns to fix real Stage-1 isomer/bond errors
