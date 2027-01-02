@@ -690,6 +690,12 @@ class FEGDiffModel(nn.Module):
                         if bool(self.cfg.get("fragment_guided_parent_topology_enabled", False))
                         else 0
                     ),
+                    counterfactual_residual=bool(
+                        self.cfg.get("fragment_guided_counterfactual_residual", False)
+                    ),
+                    evidence_gate_scale=float(
+                        self.cfg.get("fragment_guided_evidence_gate_scale", 0.0)
+                    ),
                 )
             else:
                 self.fragment_guided_denoiser = GraphTransformer(
@@ -2167,15 +2173,39 @@ class FEGDiffModel(nn.Module):
             def _as_4d(t_in: torch.Tensor) -> torch.Tensor:
                 t_f = t_in.float()
                 return t_f.unsqueeze(-1) if t_f.ndim == 3 else t_f
-            parent_frag_e = torch.cat(
-                [
-                    frag["edge_evidence"].float(),
-                    _as_4d(frag["edge_support"]),
-                    _as_4d(frag["edge_negative_support"]),
-                    _as_4d(frag["edge_coverage_support"]),
-                ],
-                dim=-1,
-            )
+            if bool(self.cfg.get("fragment_guided_clean_edge_features", False)):
+                # Cleaned 7-dim chemistry-grounded edge features:
+                # drops inverted edge_negative_support (which is > edge_support on BG/HG
+                # sp3 aliphatic chains), adds log1p positive support, co-occurrence-normalized
+                # positive support ratio, and symmetric cleavage-port pair score sqrt(bnd_i*bnd_j).
+                edge_ev = frag["edge_evidence"].float()
+                edge_sup = _as_4d(frag["edge_support"]).clamp_min(0.0)
+                edge_cov = _as_4d(frag["edge_coverage_support"]).clamp_min(0.0)
+                log_sup = torch.log1p(edge_sup)
+                pos_ratio = edge_sup / (edge_cov + 0.1)
+                bnd_c = p_bnd.clamp(0.0, 1.0)
+                bnd_prod = (bnd_c[:, :, None, :] * bnd_c[:, None, :, :]).clamp_min(0.0)
+                port_pair = torch.where(
+                    bnd_prod > 0.0,
+                    torch.sqrt(bnd_prod.clamp_min(1e-12)),
+                    torch.zeros_like(bnd_prod),
+                )
+                n_atoms = node_mask.shape[1]
+                off_diag_p = (~torch.eye(n_atoms, device=node_mask.device, dtype=torch.bool)).view(1, n_atoms, n_atoms, 1)
+                pm_p = (node_mask[:, :, None, None] & node_mask[:, None, :, None] & off_diag_p).float()
+                parent_frag_e = torch.cat(
+                    [edge_ev, log_sup, pos_ratio, port_pair], dim=-1
+                ) * pm_p
+            else:
+                parent_frag_e = torch.cat(
+                    [
+                        frag["edge_evidence"].float(),
+                        _as_4d(frag["edge_support"]),
+                        _as_4d(frag["edge_negative_support"]),
+                        _as_4d(frag["edge_coverage_support"]),
+                    ],
+                    dim=-1,
+                )
         return parent_frag_h, parent_frag_e
 
     def _compute_fg_sample_gate(

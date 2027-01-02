@@ -1435,11 +1435,16 @@ class FragmentResidualDenoiser(nn.Module):
         fragment_part_attn_bias_enabled: bool = False,
         fragment_parent_edge_feat_dim: int = 0,
         fragment_parent_node_feat_dim: int = 0,
+        counterfactual_residual: bool = False,
+        evidence_gate_scale: float = 0.0,
     ):
         super().__init__()
         self.hidden_dim = hidden_dim
+        self.bond_dim = int(bond_dim)
         self.stable_film = bool(stable_film)
         self.uncertainty_gate_thresh = max(0.0, min(0.95, float(uncertainty_gate_thresh)))
+        self.counterfactual_residual = bool(counterfactual_residual)
+        self.evidence_gate_scale = max(0.0, float(evidence_gate_scale))
         self.in_h_norm = nn.LayerNorm(hidden_dim)
         self.in_e_norm = nn.LayerNorm(hidden_dim)
         self.in_p_proj = nn.Linear(bond_dim, hidden_dim)
@@ -1510,7 +1515,7 @@ class FragmentResidualDenoiser(nn.Module):
         nn.init.zeros_(self.delta_out_E[-1].weight)
         nn.init.zeros_(self.delta_out_E[-1].bias)
 
-    def forward(
+    def _run_residual_stack(
         self,
         h_s1: torch.Tensor,
         e_s1: torch.Tensor,
@@ -1580,6 +1585,81 @@ class FragmentResidualDenoiser(nn.Module):
 
         delta_e = self.delta_out_E(e)
         delta_e = 0.5 * (delta_e + delta_e.transpose(1, 2))
+        return h, e, delta_e
+
+    def forward(
+        self,
+        h_s1: torch.Tensor,
+        e_s1: torch.Tensor,
+        node_mask: torch.Tensor,
+        t: torch.Tensor,
+        adjacency: torch.Tensor,
+        p_s1: torch.Tensor | None = None,
+        fragment_tokens: torch.Tensor | None = None,
+        fragment_token_mask: torch.Tensor | None = None,
+        fragment_token_conf: torch.Tensor | None = None,
+        fragment_global: torch.Tensor | None = None,
+        fragment_global_conf: torch.Tensor | None = None,
+        fragment_elem_pair_prior: torch.Tensor | None = None,
+        fragment_per_peak_prior: torch.Tensor | None = None,
+        fragment_elem_compat: torch.Tensor | None = None,
+        fragment_atom_cap: torch.Tensor | None = None,
+        fragment_rel_mat: torch.Tensor | None = None,
+        fragment_scale: torch.Tensor | None = None,
+        return_peak_attn: bool = False,
+        parent_frag_h: torch.Tensor | None = None,
+        parent_frag_e: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        bs, n, _ = h_s1.shape
+        delta_zero = None
+        if self.counterfactual_residual:
+            # Run zero-fragment baseline FIRST so layer.last_fragment_attn_weights
+            # is always overwritten by the real fragment pass below (preserving L_attn_align).
+            # Zeroing every fragment tensor (including parent_frag_h/e) guarantees exact
+            # bit-for-bit delta_eff == 0.000000 when all fragment evidence is zero,
+            # mathematically eliminating any Stage-1-only bond-deletion shortcut.
+            def _z(x):
+                return torch.zeros_like(x) if x is not None else None
+            _, _, delta_zero = self._run_residual_stack(
+                h_s1, e_s1, node_mask, t, adjacency,
+                p_s1=p_s1,
+                fragment_tokens=_z(fragment_tokens),
+                fragment_token_mask=_z(fragment_token_mask),
+                fragment_token_conf=_z(fragment_token_conf),
+                fragment_global=_z(fragment_global),
+                fragment_global_conf=_z(fragment_global_conf),
+                fragment_elem_pair_prior=_z(fragment_elem_pair_prior),
+                fragment_per_peak_prior=_z(fragment_per_peak_prior),
+                fragment_elem_compat=_z(fragment_elem_compat),
+                fragment_atom_cap=_z(fragment_atom_cap),
+                fragment_rel_mat=_z(fragment_rel_mat),
+                fragment_scale=fragment_scale,
+                return_peak_attn=False,
+                parent_frag_h=_z(parent_frag_h),
+                parent_frag_e=_z(parent_frag_e),
+            )
+
+        h, e, delta_e = self._run_residual_stack(
+            h_s1, e_s1, node_mask, t, adjacency,
+            p_s1=p_s1,
+            fragment_tokens=fragment_tokens,
+            fragment_token_mask=fragment_token_mask,
+            fragment_token_conf=fragment_token_conf,
+            fragment_global=fragment_global,
+            fragment_global_conf=fragment_global_conf,
+            fragment_elem_pair_prior=fragment_elem_pair_prior,
+            fragment_per_peak_prior=fragment_per_peak_prior,
+            fragment_elem_compat=fragment_elem_compat,
+            fragment_atom_cap=fragment_atom_cap,
+            fragment_rel_mat=fragment_rel_mat,
+            fragment_scale=fragment_scale,
+            return_peak_attn=return_peak_attn,
+            parent_frag_h=parent_frag_h,
+            parent_frag_e=parent_frag_e,
+        )
+        if delta_zero is not None:
+            delta_e = delta_e - delta_zero
+
         off_diag = (~torch.eye(n, device=e.device, dtype=torch.bool)).view(1, n, n, 1)
         pair_valid = (
             node_mask.unsqueeze(1).unsqueeze(-1)
@@ -1590,12 +1670,18 @@ class FragmentResidualDenoiser(nn.Module):
             pair_valid = pair_valid * fragment_scale.to(delta_e.dtype).view(bs, 1, 1, 1)
         delta_e = delta_e * pair_valid
         if self.uncertainty_gate_thresh > 0.0 and p_s1 is not None:
-            # Stage 1 edge-entropy uncertainty gate: zero perturbation on confident Stage 1 edges,
-            # open fragment residual where Stage 1 is uncertain (e.g. competing BG/SM isomers).
+            # Stage 1 edge-entropy uncertainty gate + optional positive fragment evidence OR-gate:
+            # protects confident Stage 1 edges unless Stage 2A provides strong positive fragment support.
             p_clamped = p_s1.detach().float().clamp_min(1e-8)
             ent = -(p_clamped * p_clamped.log()).sum(dim=-1) / math.log(max(2, p_clamped.shape[-1]))
             u_gate = ((ent - self.uncertainty_gate_thresh) / max(1e-4, 1.0 - self.uncertainty_gate_thresh)).clamp(0.0, 1.0)
-            delta_e = delta_e * u_gate.unsqueeze(-1).to(delta_e.dtype)
+            if self.evidence_gate_scale > 0.0 and parent_frag_e is not None:
+                pos_sup = parent_frag_e[..., self.bond_dim].detach().float().clamp_min(0.0)
+                ev_gate = torch.tanh(pos_sup / self.evidence_gate_scale)
+                comb_gate = 1.0 - (1.0 - u_gate) * (1.0 - ev_gate)
+            else:
+                comb_gate = u_gate
+            delta_e = delta_e * comb_gate.unsqueeze(-1).to(delta_e.dtype)
         return h, e, delta_e
 
 
