@@ -221,6 +221,11 @@ def _load_initial_model_state(model, state, ignore_prefixes: tuple[str, ...] = (
             name: tensor for name, tensor in state.items()
             if not name.startswith("fragment_backbone_adapter.")
         }
+    if ignore_prefixes:
+        allowed.update(
+            name for name in target
+            if any(name.startswith(prefix) for prefix in ignore_prefixes)
+        )
     if unexpected or not missing.issubset(allowed):
         raise ValueError(
             "初始化权重差异超出已启用的可选模块: "
